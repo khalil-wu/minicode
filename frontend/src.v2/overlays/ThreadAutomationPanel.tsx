@@ -107,7 +107,9 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
   );
   const [targetId, setTargetId] = useState(editor.task?.conversation_id || (createDialog ? "" : editor.owner.id));
   const createdTargetId = useRef("");
-  const [executionRoot, setExecutionRoot] = useState<string | null>(editor.task?.execution_workspace_root ?? null);
+  const [executionRoot, setExecutionRoot] = useState<string | null>(
+    editor.task?.execution_workspace_root ?? (createDialog && !editor.task && editor.owner.workspaceRoot === "" ? "" : null),
+  );
   const [provider, setProvider] = useState<string | null>(editor.task?.provider ?? null);
   const [model, setModel] = useState<string | null>(editor.task?.model ?? null);
   const [effort, setEffort] = useState<string | null>(editor.task?.reasoning_effort ?? null);
@@ -135,15 +137,18 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
     : modelOptions
       ? (effort && effortOptions.includes(effort) ? effort : null)
       : effort;
+  const resolvedExecutionRoot = executionRoot !== null
+    ? executionRoot
+    : (!savedTask?.workspace_root && editor.owner.workspaceRoot === "" ? "" : null);
   const rawFields = useMemo(() => ({
     name: createDialog && !savedTask ? prompt.trim().split("\n")[0] : name.trim(), prompt: prompt.trim(), schedule: effectiveSchedule ?? "", kind,
     timezone: savedTask?.timezone ?? localTimezone, isolation: kind === "cron" ? isolation : (savedTask?.isolation ?? "workspace"),
     permission_mode: savedTask?.permission_mode ?? "auto", notification_policy: notificationPolicy,
     conversation_id: kind === "heartbeat" ? targetId : "",
-    execution_workspace_root: kind === "cron" ? executionRoot : null,
+    execution_workspace_root: kind === "cron" ? resolvedExecutionRoot : null,
     provider: kind === "cron" ? provider : null, model: kind === "cron" ? model : null,
     reasoning_effort: kind === "cron" ? effort : null,
-  }), [name, prompt, effectiveSchedule, kind, isolation, createDialog, savedTask, notificationPolicy, targetId, executionRoot, provider, model, effort]);
+  }), [name, prompt, effectiveSchedule, kind, isolation, createDialog, savedTask, notificationPolicy, targetId, resolvedExecutionRoot, provider, model, effort]);
   const fields = useMemo(() => ({
     ...rawFields,
     reasoning_effort: kind === "cron" ? effectiveEffort : null,

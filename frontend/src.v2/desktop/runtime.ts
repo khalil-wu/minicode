@@ -513,7 +513,7 @@ export interface BrowserCaptureRequest { id: string; conversationId: string; exp
 export interface BrowserCaptureImage { data: string; mimeType: "image/png"; width: number; height: number; url: string }
 
 export type RemoteConnectionColor = "black" | "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "pink";
-export type RemoteDesktopConnection = { id: string; displayName: string; kind: "ssh" | "wsl"; color?: RemoteConnectionColor | null; source?: "manual" | "discovered"; alias?: string; sshHost?: string; sshPort?: number | null; identity?: string | null; distribution?: string; appServerVersion?: string; status?: "connecting" | "connected" | "disconnected" };
+export type RemoteDesktopConnection = { id: string; displayName: string; kind: "ssh" | "wsl"; color?: RemoteConnectionColor | null; source?: "manual" | "discovered"; alias?: string; sshHost?: string; sshPort?: number | null; identity?: string | null; distribution?: string; appServerVersion?: string; status?: "connecting" | "connected" | "disconnected" | "ssh_authentication_paused" | "error"; disconnectReason?: string | null; authPaused?: boolean };
 
 export interface RemoteDirectoryEntries {
   directoryPath: string;

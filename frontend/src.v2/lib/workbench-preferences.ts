@@ -57,10 +57,13 @@ export const defaultWorkbenchPreferences: WorkbenchPreferences = {
   renderWhitespace: "selection", scrollBeyondLastLine: false, autoSave: "off", autoSaveDelay: 1000,
   formatOnSave: false, lineNumbers: true, stickyScroll: true, previewTabs: true, terminalCopyOnSelect: false, rulers: [], columnSelection: false, gitBlameInline: false, fullWidthPages: false, smartPunctuation: false, snippets: [],
 };
-export function migrateWorkbenchPreferences(stored: Partial<WorkbenchPreferences> & { speechVocabulary?: string }): WorkbenchPreferences {
-  const { speechVocabulary, ...preferences } = stored;
+export function migrateWorkbenchPreferences(stored: Partial<WorkbenchPreferences> & { speechVocabulary?: string } | null | undefined): WorkbenchPreferences {
+  const safeStored = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+  const { speechVocabulary, ...preferences } = safeStored;
   return { ...defaultWorkbenchPreferences, ...preferences,
-    dictationDictionary: preferences.dictationDictionary ?? (speechVocabulary?.trim() ? [speechVocabulary.trim()] : []) };
+    dictationDictionary: Array.isArray(preferences.dictationDictionary)
+      ? preferences.dictationDictionary
+      : (typeof speechVocabulary === "string" && speechVocabulary.trim() ? [speechVocabulary.trim()] : []) };
 }
 export function applyWorkbenchPreferences(preferences: WorkbenchPreferences) {
   // Appearance now owns chat typography. Keep legacy proseSize data without repainting it.

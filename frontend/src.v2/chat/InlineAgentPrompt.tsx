@@ -42,6 +42,7 @@ import { MarkdownRenderer } from "./messages/MarkdownRenderer";
 import { Button } from "../components/Button";
 import { parseUnifiedDiffLines, type UnifiedDiffLine } from "../lib/unified-diff";
 import { safeJsonParse } from "../lib/safe-parse";
+import { clearDiffReviewApprovalPolicy, getDiffReviewApprovalPolicy } from "./controlEvents";
 import "./InlineAgentPrompt.css";
 import { RequestUserInputCard } from "./RequestUserInputCard";
 import { McpUrlElicitationCard } from "./McpUrlElicitationCard";
@@ -813,6 +814,7 @@ const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
       const result = await sendPromptResponseCommand(command);
       if (!commandResultSucceeded(result)) throw new Error(result.message || tr("审批未被后端接受"));
       useAppStore.getState().updateDiffReviewStatus(request.requestId, { status: allowed ? "approved" : "rejected", error: undefined }, request);
+      clearDiffReviewApprovalPolicy(request.requestId);
       useAppStore.getState().clearDiffReview(request.requestId, request);
     } catch (error) {
       setError(error instanceof Error ? error.message : tr("审批提交失败"));
@@ -864,13 +866,36 @@ const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
       <div className="inline-prompt-actions inline-prompt-button-row">
         <Button variant="ghost" size="sm" onClick={openDiff}>
           <ExternalLink size={14} />{tr("打开差异")}</Button>
-        <ApprovalActions responding={responding} onDeny={() => void respond(false)} onAllow={() => void respond(true)}
-          nativeScopeApproval={{
-            label: pick("允许所有编辑", "Allow all edits"),
-            tooltip: pick("允许此对话中的本次及后续文件编辑，不再询问", "Allow this and future file edits in this conversation without asking again"),
-            onAllow: () => void respond(true, true),
-          }}
-          denyLabel={tr("拒绝文件更改")} allowLabel={tr("允许文件更改")} />
+        {(() => {
+          const policy = getDiffReviewApprovalPolicy(request.requestId);
+          const reqExt = request as PendingDiffReview & {
+            strictAutoReview?: boolean;
+            strict_auto_review?: boolean;
+            availableDecisions?: unknown[];
+            available_decisions?: unknown[];
+            mcpApproval?: { allow_session_remember?: boolean };
+          };
+          const strictAutoReview = Boolean(
+            reqExt.strictAutoReview ?? reqExt.strict_auto_review ?? policy?.strictAutoReview,
+          );
+          const availableDecisions = reqExt.availableDecisions ?? reqExt.available_decisions ?? policy?.availableDecisions;
+          const allowSessionRemember = reqExt.mcpApproval?.allow_session_remember ?? policy?.allowSessionRemember;
+          const allowsSessionApproval = !strictAutoReview
+            && allowSessionRemember !== false
+            && (
+              !Array.isArray(availableDecisions)
+              || availableDecisions.some((decision) => decision === "approved_for_session" || decision === "acceptForSession")
+            );
+          return (
+            <ApprovalActions responding={responding} onDeny={() => void respond(false)} onAllow={() => void respond(true)}
+              nativeScopeApproval={allowsSessionApproval ? {
+                label: pick("允许所有编辑", "Allow all edits"),
+                tooltip: pick("允许此对话中的本次及后续文件编辑，不再询问", "Allow this and future file edits in this conversation without asking again"),
+                onAllow: () => void respond(true, true),
+              } : undefined}
+              denyLabel={tr("拒绝文件更改")} allowLabel={tr("允许文件更改")} />
+          );
+        })()}
       </div>
     </section>
   );

@@ -451,8 +451,12 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       };
     }),
   setThemeMode: (mode) => {
-    localStorage.setItem(APPEARANCE_STORAGE_KEYS.mode, mode);
-    applySavedAppearance(readAppearanceStorage());
+    try {
+      localStorage.setItem(APPEARANCE_STORAGE_KEYS.mode, mode);
+    } catch {
+      /* keep in-memory selection when storage is unavailable */
+    }
+    applySavedAppearance(initialAppearanceState());
   },
   setAppearanceColor: (variant, role, value) => {
     ++themeEditRevision[variant];

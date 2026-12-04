@@ -22,8 +22,26 @@ export type AppearanceThemeSelection = z.infer<typeof selectionSchema>;
 export type AppearanceThemes = Record<AppearanceVariant, AppearanceThemeSelection | null>;
 export const emptyAppearanceThemes = (): AppearanceThemes => ({ light: null, dark: null });
 const savedThemes = z.object({ light: selectionSchema.nullable(), dark: selectionSchema.nullable() });
-export const parseAppearanceThemes = (raw: string | null): AppearanceThemes =>
-  raw === null ? emptyAppearanceThemes() : savedThemes.parse(JSON.parse(raw));
+export const parseAppearanceThemes = (raw: string | null): AppearanceThemes => {
+  if (raw === null) return emptyAppearanceThemes();
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const full = savedThemes.safeParse(parsed);
+    if (full.success) return full.data;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const light = selectionSchema.nullable().safeParse(record.light);
+      const dark = selectionSchema.nullable().safeParse(record.dark);
+      return {
+        light: light.success ? light.data : null,
+        dark: dark.success ? dark.data : null,
+      };
+    }
+  } catch {
+    // Corrupted or drifted theme catalog IDs fall back cleanly to default themes.
+  }
+  return emptyAppearanceThemes();
+};
 
 // Default theme preferences. Colors are captured separately so enabling the
 // picker does not replace an existing MiniCode palette on startup.

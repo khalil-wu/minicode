@@ -3,7 +3,8 @@ import { pushToast } from "../overlays/ToastContainer";
 import { uploadAttachment, type UploadResponse } from "../protocol/api";
 import { useAppStore } from "../stores";
 import { conversationWorkspacePath } from "../stores/shared-helpers";
-import type { ComposerAttachment, FileContextRef } from "../stores/types";
+import type { ComposerAttachment, FileContextRef, MessageAttachmentRef } from "../stores/types";
+import { normalizeSourceImageMetadata } from "../components/image-preview/image-preview-source-metadata";
 import { getPastedTextMetadata, PASTED_TEXT_INPUT_SOURCE } from "./pastedText";
 import { prepareNativeImageFile } from "./imagePreparation";
 import { desktop, type AppshotCaptureEvent, type AppshotContext, type AppshotTarget, type DesktopPickedAttachment } from "../desktop/runtime";
@@ -372,6 +373,158 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
 
 export const uploadComposerFiles = (files: File[], sideConversationId?: string, owner?: CapturedComposerOwner) =>
   uploadComposerInputs(files.map(file => ({ file })), sideConversationId, owner);
+
+export interface IsolatedAttachmentUploadOptions {
+  conversationId: string;
+  workspaceRoot?: string;
+  onAdd: (attachments: ComposerAttachment[]) => void;
+  onPatch: (id: string, patch: Partial<ComposerAttachment>) => void;
+}
+
+export const cancelIsolatedUpload = (id: string): void => {
+  cancelledUploads.add(id);
+  activeUploads.get(id)?.abort();
+  activeUploads.delete(id);
+};
+
+export const composerAttachmentToTransportAndRef = (
+  attachment: ComposerAttachment,
+): { transport: Record<string, unknown>; ref: MessageAttachmentRef } | null => {
+  if (attachment.status !== "ready" || !attachment.attachment) return null;
+  const payload = attachment.attachment as Record<string, unknown>;
+  const kind = String(payload.kind || (attachment.type.startsWith("image/") ? "image" : "document"));
+  return {
+    transport: payload,
+    ref: {
+      id: String(payload.id || attachment.id),
+      name: String(payload.file_name || attachment.name),
+      kind: kind === "image" ? "image" : kind === "document" ? "document" : "file",
+      mediaType: String(payload.media_type || attachment.type),
+      sizeBytes: Number(payload.size_bytes || attachment.size || 0),
+      artifactId: String(payload.artifact_id || attachment.artifactId || ""),
+      docId: String(payload.doc_id || attachment.docId || ""),
+      dataUrl: attachment.type.startsWith("image/") ? attachment.dataUrl : undefined,
+      inputSource: payload.input_source === "pasted_text" || attachment.inputSource === "pasted_text"
+        ? "pasted_text"
+        : "upload",
+      sourceCharCount: Number(payload.source_char_count ?? attachment.sourceCharCount ?? 0) || undefined,
+      sourceImage: normalizeSourceImageMetadata(payload.sourceImage),
+    },
+  };
+};
+
+/**
+ * Upload files into a caller-owned draft (such as an inline user-message edit)
+ * without mutating the main Composer draft or any other store attachment list.
+ */
+export const uploadIsolatedFiles = (
+  files: File[],
+  options: IsolatedAttachmentUploadOptions,
+): (() => void) => {
+  const sessionId = getWebSocket()?.sessionId?.trim() || "";
+  const ownerConversationId = options.conversationId.trim();
+  const state = useAppStore.getState();
+  const workspace = conversationWorkspacePath(state.conversations.find((item) => item.id === ownerConversationId))
+    || options.workspaceRoot
+    || state.workingDirectory;
+
+  const created: ComposerAttachment[] = files.map((file) => {
+    const isImage = Boolean(file.type.startsWith("image/"));
+    const pastedText = getPastedTextMetadata(file);
+    const hasSession = Boolean(sessionId && ownerConversationId);
+    return {
+      id: attachmentId(),
+      name: file.name || (isImage ? "粘贴的图片.png" : "附件"),
+      type: file.type || "application/octet-stream",
+      size: file.size ?? 0,
+      status: hasSession ? "uploading" : "error",
+      progress: hasSession ? 0 : undefined,
+      uploadPhase: hasSession ? "uploading" : undefined,
+      conversationId: ownerConversationId || undefined,
+      workspaceRoot: workspace,
+      dataUrl: isImage && typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+        ? URL.createObjectURL(file)
+        : undefined,
+      inputSource: pastedText?.inputSource ?? "upload",
+      sourceCharCount: pastedText?.charCount,
+      localFile: file,
+      ...(!hasSession ? { error: sessionId ? "会话尚未创建，无法上传附件。" : "连接已断开，请在重连后上传。" } : {}),
+    };
+  });
+
+  for (const attachment of created) {
+    cancelledUploads.delete(attachment.id);
+  }
+  options.onAdd(created);
+
+  if (sessionId && ownerConversationId && created.length > 0) {
+    void Promise.all(created.map(async (attachment) => {
+      if (!attachment.localFile || cancelledUploads.has(attachment.id)) return;
+      const controller = new AbortController();
+      activeUploads.get(attachment.id)?.abort();
+      activeUploads.set(attachment.id, controller);
+      try {
+        const uploadFile = attachment.localFile.type.startsWith("image/")
+          ? await prepareNativeImageFile(attachment.localFile)
+          : attachment.localFile;
+        const result = await uploadAttachment(
+          sessionId,
+          ownerConversationId,
+          uploadFile,
+          {
+            signal: controller.signal,
+            workspaceRoot: workspace,
+            onProgress: (progress, uploadPhase) => {
+              if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) return;
+              options.onPatch(attachment.id, { progress, uploadPhase });
+            },
+          },
+        );
+        if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) return;
+        activeUploads.delete(attachment.id);
+        const actualOwner = String(result.conversation_id || "").trim();
+        if (!actualOwner || actualOwner !== ownerConversationId) {
+          throw new Error("附件所属会话已变化，请重新上传。");
+        }
+        options.onPatch(attachment.id, {
+          status: "ready",
+          progress: 100,
+          uploadPhase: undefined,
+          conversationId: ownerConversationId,
+          artifactId: result.artifact_id,
+          docId: result.doc_id,
+          attachment: normalizedTransportAttachment(attachment.localFile, result),
+          ...(result.source ? {
+            remoteSourcePath: result.source.path,
+            name: result.source.name,
+            type: result.source.mediaType,
+            size: result.source.sizeBytes,
+          } : {}),
+          error: uploadWarning(result),
+        });
+      } catch (error: unknown) {
+        if (activeUploads.get(attachment.id) !== controller) return;
+        activeUploads.delete(attachment.id);
+        if (controller.signal.aborted || cancelledUploads.has(attachment.id)) return;
+        const message = error && typeof error === "object" && "message" in error
+          ? String((error as { message?: unknown }).message)
+          : "上传失败";
+        options.onPatch(attachment.id, {
+          status: "error",
+          progress: undefined,
+          uploadPhase: undefined,
+          error: shortUploadError(message),
+        });
+      } finally {
+        cancelledUploads.delete(attachment.id);
+      }
+    }));
+  }
+
+  return () => {
+    for (const attachment of created) cancelIsolatedUpload(attachment.id);
+  };
+};
 
 export const addPickedComposerAttachments = (picked: DesktopPickedAttachment[]) => {
   const state = useAppStore.getState();

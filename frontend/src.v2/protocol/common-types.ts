@@ -566,6 +566,7 @@ export interface ControlCanUseToolRequest {
   source_thread?: string;
   source_tool?: string;
   network_unisolated?: boolean;
+  strict_auto_review?: boolean;
   mcp_approval?: {
     server: string;
     tool_name: string;

@@ -1293,4 +1293,65 @@ describe("InlineAgentPrompt control protocol responses", () => {
       }),
     }));
   });
+
+  it("hides session-wide Allow all edits in DiffApprovalCard under strict_auto_review or restricted available_decisions", async () => {
+    const { handleControlEvent } = await import("./controlEvents");
+    useAppStore.setState({ conversationId: "conv-diff-policy", pendingDiffReview: null, diffReviewQueue: [] });
+
+    // Strict auto review hides "允许所有编辑"
+    handleControlEvent({
+      type: "control_request",
+      conversation_id: "conv-diff-policy",
+      request_id: "diff-strict-1",
+      request: {
+        subtype: "diff_review",
+        tool_name: "edit_file",
+        file_path: "src/app.ts",
+        diff: "@@ -1 +1 @@\n-a\n+b",
+        strict_auto_review: true,
+      },
+    } as never);
+    const view = render(<InlineAgentPrompt />);
+    expect(screen.getByRole("button", { name: "允许文件更改" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "选择允许范围" })).toBeNull();
+
+    // Restricted available_decisions (no acceptForSession) also hides scope menu ("允许所有编辑")
+    act(() => {
+      useAppStore.setState({ pendingDiffReview: null, diffReviewQueue: [] });
+      handleControlEvent({
+        type: "control_request",
+        conversation_id: "conv-diff-policy",
+        request_id: "diff-restricted-2",
+        request: {
+          subtype: "diff_review",
+          tool_name: "edit_file",
+          file_path: "src/app.ts",
+          diff: "@@ -1 +1 @@\n-a\n+b",
+          available_decisions: ["approved", "denied"],
+        },
+      } as never);
+    });
+    view.rerender(<InlineAgentPrompt />);
+    expect(screen.queryByRole("button", { name: "选择允许范围" })).toBeNull();
+
+    // Normal diff_review without restrictions shows scope menu with "允许所有编辑"
+    act(() => {
+      useAppStore.setState({ pendingDiffReview: null, diffReviewQueue: [] });
+      handleControlEvent({
+        type: "control_request",
+        conversation_id: "conv-diff-policy",
+        request_id: "diff-normal-3",
+        request: {
+          subtype: "diff_review",
+          tool_name: "edit_file",
+          file_path: "src/app.ts",
+          diff: "@@ -1 +1 @@\n-a\n+b",
+        },
+      } as never);
+    });
+    view.rerender(<InlineAgentPrompt />);
+    const scopeTrigger = screen.getByRole("button", { name: "选择允许范围" });
+    fireEvent.click(scopeTrigger);
+    expect(screen.getByRole("menuitem", { name: "允许所有编辑" })).toBeTruthy();
+  });
 });

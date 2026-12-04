@@ -9,8 +9,17 @@ export const promptDraftKey = (request: Pick<AgentPromptDraft, "requestId" | "co
     ? [request.conversationId ?? "", request.requestId, request.inputOwner.turnId, request.inputOwner.messageId, request.inputOwner.taskId]
     : [request.conversationId ?? "", request.requestId]);
 
-export const loadPromptDrafts = (): Record<string, AgentPromptDraft> =>
-  safeJsonParse<Record<string, AgentPromptDraft>>(readLS(STORAGE_KEY) ?? "{}", {});
+export const loadPromptDrafts = (): Record<string, AgentPromptDraft> => {
+  const parsed = safeJsonParse<unknown>(readLS(STORAGE_KEY) ?? "{}", {});
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const result: Record<string, AgentPromptDraft> = {};
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (value && typeof value === "object" && !Array.isArray(value) && typeof (value as { requestId?: unknown }).requestId === "string") {
+      result[key] = value as AgentPromptDraft;
+    }
+  }
+  return result;
+};
 
 export const persistPromptDrafts = (drafts: Record<string, AgentPromptDraft>) => {
   writeLS(STORAGE_KEY, JSON.stringify(drafts));

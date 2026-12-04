@@ -15,17 +15,22 @@ describe("permission mode protocol mapping", () => {
     expect(() => normalizeUiPermissionMode("ask_permissions")).toThrow("Unsupported permission mode");
   });
 
-  it("rejects non-canonical frontend and backend modes", () => {
+  it("safely falls back on non-canonical backend modes while keeping strict validator", () => {
     expect(fromBackendPermissionMode("plan")).toBe("plan");
-    expect(() => fromBackendPermissionMode("accept_edits")).toThrow("Unsupported permission mode");
+    expect(fromBackendPermissionMode("ask_permissions")).toBe("confirm");
+    expect(fromBackendPermissionMode("accept_edits")).toBe("confirm");
+    expect(fromBackendPermissionMode("unknown-future-mode")).toBe("confirm");
     expect(() => normalizeUiPermissionMode("not-a-mode")).toThrow("Unsupported permission mode");
   });
 
-  it("defaults fresh Windows private beta installs to Ask", () => {
+  it("defaults fresh Windows private beta installs and corrupted storage to Ask", () => {
     expect(initialUiPermissionMode(null)).toBe("confirm");
     expect(initialUiPermissionMode("")).toBe("confirm");
     expect(initialUiPermissionMode("bypass")).toBe("bypass");
     expect(initialUiPermissionMode("ask_permissions")).toBe("confirm");
+    expect(initialUiPermissionMode("default")).toBe("confirm");
+    expect(initialUiPermissionMode("full-access")).toBe("confirm");
+    expect(initialUiPermissionMode("read-only")).toBe("confirm");
   });
 
   it("sends only supported backend permission tokens from current UI modes", () => {

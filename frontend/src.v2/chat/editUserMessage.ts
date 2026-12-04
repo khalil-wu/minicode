@@ -1,6 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { useAppStore } from "../stores";
-import type { ChatMessage } from "../stores/types";
+import type { ChatMessage, ComposerAttachment, MessageAttachmentRef, MessageContextRef } from "../stores/types";
+import { getWebSocket } from "../hooks/useWebSocket";
+import { composerReferenceKey, composerReferenceMarkdown, type InlineComposerReference } from "../composer/composer-references";
+import { buildContextNativeAttachments, buildContextPayload } from "../composer/contextPayload";
+import { inlineComposerReferences, type RichComposerDocument } from "../composer/rich-composer-document";
+import { composerAttachmentToTransportAndRef } from "../composer/uploads";
 import { getChatSendBlockReason, sendChatMessage } from "./sendChatMessage";
 import { replaceAuthoredUserMessage, userMessageAttachmentsForTransport } from "./userMessageInput";
 import type { LocalUserMessageFormat } from "./localUserMessageFormats";
@@ -53,30 +58,136 @@ export function editableUserMessage(
   return latest;
 }
 
-export async function submitEditedUserMessage({ conversationId, messageId, turnId, message, userMessageFormat, onAccepted }: {
+const isInlineContextRef = (reference: MessageContextRef): reference is InlineComposerReference =>
+  reference.kind !== "diff_comment" && reference.kind !== "browser_annotation";
+
+function resolveEditedContextRefs(
+  original: ChatMessage,
+  document?: RichComposerDocument,
+): { mergedContextRefs: MessageContextRef[] | undefined; addedRefs: InlineComposerReference[] } {
+  const originalRefs = original.contextRefs ?? [];
+  const docRefs = document ? inlineComposerReferences(document) : [];
+  if (!document) {
+    return { mergedContextRefs: original.contextRefs, addedRefs: [] };
+  }
+
+  const docKeys = new Set(docRefs.map(composerReferenceKey));
+  const originalKeys = new Set<string>();
+  const merged: MessageContextRef[] = [];
+
+  for (const ref of originalRefs) {
+    if (!isInlineContextRef(ref)) {
+      merged.push(ref);
+      continue;
+    }
+    const key = composerReferenceKey(ref);
+    originalKeys.add(key);
+    const wasInlineInContent = Boolean(original.content && original.content.includes(composerReferenceMarkdown(ref)));
+    if (!wasInlineInContent || docKeys.has(key)) {
+      merged.push(ref);
+    }
+  }
+
+  const addedRefs: InlineComposerReference[] = [];
+  const mergedInlineKeys = new Set(
+    merged.filter(isInlineContextRef).map(composerReferenceKey),
+  );
+  for (const ref of docRefs) {
+    const key = composerReferenceKey(ref);
+    const alreadyInOriginalContent = Boolean(original.content && original.content.includes(composerReferenceMarkdown(ref)));
+    if (!originalKeys.has(key) && alreadyInOriginalContent) {
+      continue;
+    }
+    if (!mergedInlineKeys.has(key)) {
+      mergedInlineKeys.add(key);
+      merged.push(ref);
+    }
+    if (!originalKeys.has(key)) {
+      addedRefs.push(ref);
+    }
+  }
+
+  return {
+    mergedContextRefs: merged.length > 0 ? merged : original.contextRefs,
+    addedRefs,
+  };
+}
+
+export async function submitEditedUserMessage({ conversationId, messageId, turnId, message, userMessageFormat, document, newAttachments, workspaceRoot, onAccepted }: {
   conversationId: string;
   messageId: string;
   turnId: string;
   message: string;
   userMessageFormat: LocalUserMessageFormat;
+  document?: RichComposerDocument;
+  newAttachments?: ComposerAttachment[];
+  workspaceRoot?: string;
   onAccepted(): void;
 }): Promise<boolean> {
   const key = editSubmissionKey(conversationId, messageId);
   if (pendingUserMessageEdits.has(key)) return false;
-  const original = editableUserMessage(useAppStore.getState(), conversationId, messageId, turnId);
+  const initialState = useAppStore.getState();
+  const original = editableUserMessage(initialState, conversationId, messageId, turnId);
   if (!original || getChatSendBlockReason(conversationId)) return false;
+  const effectiveWorkspaceRoot = workspaceRoot
+    ?? initialState.conversations.find((item) => item.id === conversationId)?.workspaceRoot
+    ?? initialState.workingDirectory;
   let admitted = false;
   let submission!: Promise<boolean>;
   submission = (async () => {
     try {
+      const { mergedContextRefs, addedRefs } = resolveEditedContextRefs(original, document);
+      let addedContextPayload = "";
+      let addedNativeAttachments: Record<string, unknown>[] = [];
+      let addedNativeAttachmentRefs: MessageAttachmentRef[] = [];
+      let addedNativeNotes = "";
+      if (addedRefs.length > 0) {
+        const hasCodebaseRef = addedRefs.some((ref) => ref.kind === "workbench" && ref.source === "codebase");
+        addedContextPayload = hasCodebaseRef
+          ? await buildContextPayload(addedRefs, { query: message, workspaceRoot: effectiveWorkspaceRoot })
+          : await buildContextPayload(addedRefs);
+        const nativeContext = await buildContextNativeAttachments(
+          addedRefs,
+          getWebSocket()?.sessionId,
+          conversationId,
+          effectiveWorkspaceRoot,
+        );
+        addedNativeAttachments = nativeContext.attachments;
+        addedNativeAttachmentRefs = nativeContext.attachmentRefs;
+        addedNativeNotes = nativeContext.notes;
+      }
+
+      const readyDraftEntries = (newAttachments ?? [])
+        .map(composerAttachmentToTransportAndRef)
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+      const mergedAttachmentRefs: MessageAttachmentRef[] | undefined =
+        readyDraftEntries.length > 0 || addedNativeAttachmentRefs.length > 0
+          ? [
+              ...(original.attachmentRefs ?? []),
+              ...readyDraftEntries.map((entry) => entry.ref),
+              ...addedNativeAttachmentRefs,
+            ]
+          : original.attachmentRefs;
+      const mergedTransportAttachments = [
+        ...userMessageAttachmentsForTransport(original),
+        ...readyDraftEntries.map((entry) => entry.transport),
+        ...addedNativeAttachments,
+      ];
+
+      const baseBackendContent = replaceAuthoredUserMessage(original, message);
+      const addedPrefix = [addedContextPayload, addedNativeNotes].filter(Boolean).join("\n\n");
+      const backendContent = addedPrefix
+        ? [addedPrefix, baseBackendContent].filter(Boolean).join("\n\n")
+        : baseBackendContent;
+
       await sendChatMessage({
         conversationId,
         displayContent: message,
-        backendContent: replaceAuthoredUserMessage(original, message),
+        backendContent,
         quotedMessage: original.quotedMessage,
-        contextRefs: original.contextRefs,
-        attachmentRefs: original.attachmentRefs,
-        attachments: userMessageAttachmentsForTransport(original),
+        contextRefs: mergedContextRefs,
+        attachmentRefs: mergedAttachmentRefs,
+        attachments: mergedTransportAttachments,
         codeReview: original.codeReview,
         retryFromMessageId: original.id,
         turnTrigger: "edit_user_message",

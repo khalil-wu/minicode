@@ -13,7 +13,25 @@ const createPromises = new Map<string, Promise<void>>();
 const createdOnServerIds = new Set<string>();
 const closingIds = new Set<string>();
 const pendingComposerFocusIds = new Set<string>();
+const pendingAutoSubmitPrompts = new Map<string, string>();
 let pendingGenericComposerFocus = false;
+
+export function registerSideChatAutoSubmitPrompt(id: string, prompt: string): void {
+  const trimmed = prompt.trim();
+  if (!id || !trimmed) return;
+  pendingAutoSubmitPrompts.set(id, trimmed);
+}
+
+export function consumeSideChatAutoSubmitPrompt(id: string): string | null {
+  const prompt = pendingAutoSubmitPrompts.get(id);
+  if (prompt === undefined) return null;
+  pendingAutoSubmitPrompts.delete(id);
+  return prompt;
+}
+
+export function clearSideChatAutoSubmitPrompt(id: string): void {
+  pendingAutoSubmitPrompts.delete(id);
+}
 
 export function requestSideChatComposerFocus(id?: string): void {
   if (id) {
@@ -208,6 +226,7 @@ export async function discardSideChatThread(id: string): Promise<boolean> {
       afterDelete.restorePreviewState(afterDelete.conversationId || undefined);
     }
     clearSideChatLocalPrompts(id);
+    clearSideChatAutoSubmitPrompt(id);
     afterDelete.removeSideChat(id);
     if (useAppStore.getState().activeSideChatId === id) {
       useAppStore.setState({ activeSideChatId: null });
@@ -219,11 +238,25 @@ export async function discardSideChatThread(id: string): Promise<boolean> {
 }
 
 /** A header action creates a new ephemeral child; each existing side draft keeps its own owner. */
-export function openNewSideChat(owner: { conversationId: string; workspaceRoot: string; permissionMode: PermissionMode }) {
+export function openNewSideChat(owner: {
+  conversationId: string;
+  workspaceRoot: string;
+  permissionMode: PermissionMode;
+  initialPrompt?: string;
+}) {
   const state = useAppStore.getState();
   const id = newSideChatId();
   requestSideChatComposerFocus(id);
-  state.ensureSideChat(id, { workspaceRoot: owner.workspaceRoot, permissionMode: owner.permissionMode, parentConversationId: owner.conversationId });
+  state.ensureSideChat(id, {
+    workspaceRoot: owner.workspaceRoot,
+    permissionMode: owner.permissionMode,
+    ...(owner.conversationId ? { parentConversationId: owner.conversationId } : {}),
+  });
+  const initialPrompt = owner.initialPrompt?.trim() || "";
+  if (initialPrompt) {
+    state.setSideChatDraft(id, initialPrompt);
+    registerSideChatAutoSubmitPrompt(id, initialPrompt);
+  }
   useAppStore.setState({ activeSideChatId: id });
   state.setRightStackTab("sidechat");
   return id;

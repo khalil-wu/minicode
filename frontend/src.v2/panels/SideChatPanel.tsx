@@ -48,6 +48,7 @@ import { useReplyViewport } from "../chat/useReplyViewport";
 import {
   clearSideChatCreatedOnServer,
   clearSideChatCreatePromise,
+  consumeSideChatAutoSubmitPrompt,
   consumeSideChatComposerFocus,
   isSideChatClosing,
   isSideChatCreatedOnServer,
@@ -387,6 +388,16 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const stop = () => {
     sendClientCommand(buildInterruptCommand(useAppStore.getState(), id));
   };
+
+  useEffect(() => {
+    if (!thread || !active || !isConnected || !serverReady || submitting || waitingForInput) return;
+    const autoPrompt = consumeSideChatAutoSubmitPrompt(id);
+    if (!autoPrompt) return;
+    const latestDraft = useAppStore.getState().sideChats[id]?.draft?.trim() ?? "";
+    if (latestDraft === autoPrompt) {
+      void submit();
+    }
+  }, [active, id, isConnected, serverReady, submitting, waitingForInput, thread]);
 
   const sendDisabled = useMemo(
     () => !thread || submitting || waitingForInput || !isConnected || !serverReady

@@ -490,7 +490,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
       if (!open || composing || e.isComposing || e.keyCode === 229) return;
-      const owner = listRef.current?.closest(".composer-container");
+      const owner = listRef.current?.closest(".composer-container, .user-cell-editor-shell, [data-completion-menu-owner]");
       const target = e.target instanceof Node ? e.target : null;
       if (owner && (!target || !owner.contains(target))) return;
       if (e.key !== "Escape" && target && listRef.current?.contains(target)) return;

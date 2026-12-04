@@ -18,6 +18,74 @@
   background: var(--codex-background-control);
 }
 
+.user-cell-editor-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px 0;
+}
+
+.user-cell-editor-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 3px 6px 3px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: calc(.5rem * var(--corner-radius-scale));
+  background: var(--surface-base);
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+}
+
+.user-cell-editor-attachment-chip[data-status="error"] {
+  border-color: var(--state-error, #e5484d);
+}
+
+.user-cell-editor-attachment-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.user-cell-editor-attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-cell-editor-attachment-status {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.user-cell-editor-attachment-error {
+  color: var(--state-error, #e5484d);
+  flex-shrink: 0;
+}
+
+.user-cell-editor-attachment-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.user-cell-editor-attachment-remove:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
 .user-cell-editor-input {
   position: relative;
   flex: 1;

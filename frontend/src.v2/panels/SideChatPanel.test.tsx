@@ -737,4 +737,21 @@ describe("SideChatPanel server lifecycle", () => {
     expect(await screen.findByText("Completed cold answer")).toBeTruthy();
     expect(useAppStore.getState().sideChats[id]?.hasHistory).toBe(true);
   });
+
+  it("auto-submits initialPrompt passed via openNewSideChat (/side <prompt>)", async () => {
+    const { openNewSideChat } = await import("../chat/openSideChat");
+    useAppStore.setState({ isConnected: true, conversationId: "main-conv", workingDirectory: "/repo" });
+    const id = openNewSideChat({
+      conversationId: "main-conv",
+      workspaceRoot: "/repo",
+      permissionMode: "confirm",
+      initialPrompt: "Explain why this test failed",
+    });
+
+    render(<SideChatPanel active />);
+    await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: id,
+      displayContent: "Explain why this test failed",
+    })));
+  });
 });

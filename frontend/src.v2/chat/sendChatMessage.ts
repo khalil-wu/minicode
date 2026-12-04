@@ -20,6 +20,7 @@ import { reconcileRetainedInputOutcome } from "../composer/retainedComposerInput
 import { normalizeMessageSource } from "./transcriptHydration";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { normalizeUserMessageFormat, readLocalUserMessageFormat, saveLocalUserMessageFormat, type LocalUserMessageFormat } from "./localUserMessageFormats";
+import { getLostWorktreeBlockReason } from "./WorktreeRestoreBanner";
 
 export interface SendChatMessageOptions {
   /** Captured session transport and live source ownership for app actions. */
@@ -339,6 +340,10 @@ export const getChatSendBlockReason = (conversationId?: string): string | null =
   if (targetStreaming) {
     return "当前对话仍在运行，请等待完成或先停止；你也可以在新对话中继续。";
   }
+  const lostWorktreeReason = getLostWorktreeBlockReason(targetConversationId);
+  if (lostWorktreeReason) {
+    return lostWorktreeReason;
+  }
   return null;
 };
 
@@ -499,6 +504,11 @@ const dispatchChatMessage = ({
 
   const targetConversationId = conversationId || state.conversationId || "";
   if (targetConversationId && isComposerConversationDeleted(targetConversationId)) return false;
+  const lostWorktreeReason = getLostWorktreeBlockReason(targetConversationId);
+  if (lostWorktreeReason) {
+    pushToast(lostWorktreeReason, "warning", 5000);
+    return false;
+  }
   const targetConversation = targetConversationId
     ? state.conversations.find((item) => item.id === targetConversationId)
     : undefined;

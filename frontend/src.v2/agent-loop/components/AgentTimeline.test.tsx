@@ -991,4 +991,29 @@ describe("AgentTimeline wheel history guard", () => {
     fireEvent.wheel(inner, { deltaY: -40 });
     expect(onHistoryStartReached).toHaveBeenCalledOnce();
   });
+
+  it("allows reading full long thinking content without 8.75rem maxHeight or bottom mask clipping when expanded", () => {
+    const longThinking: AgentLoopProcessCell = {
+      kind: "thinking",
+      id: "long-thought",
+      content: Array.from({ length: 12 }, (_, i) => `Line ${i + 1}: detailed reasoning step`).join("\n"),
+      isStreaming: false,
+      collapsible: true,
+      createdAt: 1,
+    };
+    const { container } = render(
+      <AgentTimeline
+        cells={[longThinking, exec("after-thought", "echo done")]}
+        renderCell={renderCell}
+      />,
+    );
+    const toggle = container.querySelector<HTMLButtonElement>(".agent-loop-thinking-toggle");
+    expect(toggle).toBeTruthy();
+    fireEvent.click(toggle!);
+    const body = container.querySelector<HTMLElement>(".agent-loop-timeline-group-items");
+    expect(body).toBeTruthy();
+    expect(body!.style.maxHeight).toBe("");
+    expect(body!.style.maskImage).toBe("");
+    expect(body!.textContent).toContain("Line 12: detailed reasoning step");
+  });
 });

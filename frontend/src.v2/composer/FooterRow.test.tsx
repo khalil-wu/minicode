@@ -11,6 +11,13 @@ import { showChoice, showConfirm } from "../overlays/DialogService";
 import { handleSessionEvent } from "../chat/sessionEvents";
 import { handleRuntimeEvent } from "../chat/runtimeEvents";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
+import {
+  applyServiceTierSetting,
+  getServiceTier,
+  normalizeServiceTier,
+  resetServiceTierStateForTests,
+  setProjectedServiceTier,
+} from "./serviceTierState";
 
 const reasoningPreference = vi.hoisted(() => ({ enabled: ["low", "medium", "high", "xhigh", "max", "ultra"] as string[] | null }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({
@@ -1715,5 +1722,75 @@ describe("FooterRow permission picker", () => {
     fireEvent.keyDown(menu, { key: "Escape" });
     expect(screen.queryByRole("listbox", { name: "更改权限" })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("normalizes OpenAI priority to fast, isolates fallbackTier from existing conversations, and guards concurrent tier writes", async () => {
+    resetServiceTierStateForTests();
+    try {
+      expect(normalizeServiceTier("priority")).toBe("fast");
+      expect(normalizeServiceTier("FAST")).toBe("fast");
+      expect(normalizeServiceTier("flex")).toBe("flex");
+      expect(normalizeServiceTier("default")).toBe("");
+
+      // Fallback tier for unsaved/new draft must not leak into an existing conversation.
+      setProjectedServiceTier(null, "fast");
+      expect(getServiceTier(null)).toBe("fast");
+      expect(getServiceTier("conv-existing")).toBe("");
+
+      // Concurrent out-of-order responses must not overwrite a newer selection.
+      let resolveFirst!: (value: unknown) => void;
+      let resolveSecond!: (value: unknown) => void;
+      vi.mocked(sendClientCommandAwaitResult)
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }) as never)
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }) as never);
+
+      const first = applyServiceTierSetting("fast", "conv-race");
+      const second = applyServiceTierSetting("flex", "conv-race");
+      expect(getServiceTier("conv-race")).toBe("flex");
+
+      resolveSecond({
+        type: "command.result",
+        command: "turn.settings.update",
+        level: "success",
+        message: "",
+        data: { status: "applied", service_tier: "flex" },
+      });
+      await second;
+      expect(getServiceTier("conv-race")).toBe("flex");
+
+      resolveFirst({
+        type: "command.result",
+        command: "turn.settings.update",
+        level: "success",
+        message: "",
+        data: { status: "applied", service_tier: "priority" },
+      });
+      await first;
+      expect(getServiceTier("conv-race")).toBe("flex");
+
+      // Speed selector in FooterRow exposes only Standard / Fast / Flex (never a 4th Priority tier).
+      useAppStore.setState({
+        conversationId: "conv-speed-ui",
+        currentProvider: "openai",
+        currentProviderId: "openai",
+        currentModel: "gpt-5.4",
+        availableModels: ["gpt-5.4"],
+      });
+      setProjectedServiceTier("conv-speed-ui", "priority");
+      expect(getServiceTier("conv-speed-ui")).toBe("fast");
+      render(<FooterRow sendState="idle" onSend={() => {}} />);
+      const activeChip = screen.getByRole("button", { name: /关闭 快速 速度档位/ });
+      expect(activeChip.getAttribute("data-service-tier")).toBe("fast");
+      fireEvent.click(screen.getByRole("button", { name: "5.4" }));
+      const speedGroups = screen.getAllByRole("group", { name: "速度档位" });
+      expect(speedGroups.length).toBeGreaterThanOrEqual(1);
+      for (const speedGroup of speedGroups) {
+        expect(speedGroup.textContent).toContain("快速");
+        expect(speedGroup.textContent).toContain("Flex");
+        expect(speedGroup.textContent).not.toMatch(/Priority|优先/i);
+      }
+    } finally {
+      resetServiceTierStateForTests();
+    }
   });
 });

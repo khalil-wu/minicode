@@ -6,6 +6,8 @@ import { useAppStore } from "../stores";
 import type { ServerEvent } from "../protocol/events";
 import type { TurnDiffState } from "../stores/types";
 import { pushToast } from "../overlays/ToastContainer";
+import { consumeSideChatAutoSubmitPrompt } from "./openSideChat";
+import * as handoffWorktree from "../lib/handoff-worktree";
 
 vi.mock("../protocol/ws-outbox", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../protocol/ws-outbox")>()),
@@ -488,5 +490,78 @@ describe("clear command result", () => {
     expect(afterActive.quotedMessage).toBeNull();
     expect(afterActive.turnDiffs["conv-command"]).toBeUndefined();
     expect(afterActive.draft).toBe("Unsent active draft");
+  });
+});
+
+describe("slash /side and /fork worktree ui_action routing", () => {
+  it("passes data.prompt and data.conversation_id when /side opens a side chat", () => {
+    useAppStore.setState({
+      conversationId: "conv-other",
+      workingDirectory: "/repo/other",
+      conversations: [
+        { id: "conv-other", title: "Other", workspaceRoot: "/repo/other", updatedAt: "" },
+        { id: "conv-source", title: "Source", workspaceRoot: "/repo/source", updatedAt: "" },
+      ],
+      sideChats: {},
+      activeSideChatId: null,
+    });
+
+    expect(applyCommandResultEvent({
+      type: "command.result",
+      command: "side",
+      level: "info",
+      message: "Opening side chat.",
+      data: {
+        ui_action: "open_side_chat",
+        conversation_id: "conv-source",
+        prompt: "Explain this stack trace",
+      },
+    } as ServerEvent)).toBe(true);
+
+    const state = useAppStore.getState();
+    expect(state.activeSideChatId).toBeTruthy();
+    const sideId = state.activeSideChatId!;
+    expect(state.sideChats[sideId]).toMatchObject({
+      parentConversationId: "conv-source",
+      workspaceRoot: "/repo/source",
+      draft: "Explain this stack trace",
+    });
+    expect(consumeSideChatAutoSubmitPrompt(sideId)).toBe("Explain this stack trace");
+  });
+
+  it("targets data.conversation_id for /fork worktree even before active conversation switches or when source is already isolated", () => {
+    const handoffSpy = vi.spyOn(handoffWorktree, "handoffConversationWorktree").mockResolvedValue(undefined);
+    try {
+      useAppStore.setState({
+        conversationId: "conv-source-isolated",
+        workingDirectory: "/repo/.minicode/worktrees/conv-source-isolated",
+        conversations: [
+          {
+            id: "conv-source-isolated",
+            title: "Original Isolated",
+            workspaceRoot: "/repo/.minicode/worktrees/conv-source-isolated",
+            worktreePath: "/repo/.minicode/worktrees/conv-source-isolated",
+            gitIsolated: true,
+            updatedAt: "",
+          },
+        ],
+      });
+
+      expect(applyCommandResultEvent({
+        type: "command.result",
+        command: "fork",
+        level: "success",
+        message: "Forked conversation.",
+        data: {
+          ui_action: "handoff_worktree",
+          conversation_id: "conv-new-fork",
+        },
+      } as ServerEvent)).toBe(true);
+
+      expect(handoffSpy).toHaveBeenCalledTimes(1);
+      expect(handoffSpy).toHaveBeenCalledWith("conv-new-fork", expect.any(String), "worktree");
+    } finally {
+      handoffSpy.mockRestore();
+    }
   });
 });

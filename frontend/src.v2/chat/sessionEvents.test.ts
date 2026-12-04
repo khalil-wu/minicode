@@ -3752,4 +3752,63 @@ describe("authoritative empty resets clear stale history without disturbing draf
     expect(useAppStore.getState().messages).toEqual(cached);
     expect(useAppStore.getState().conversationMessages["conv-cache"]).toEqual(cached);
   });
+
+  it("preserves worktree_repo_root on conversation summaries and avoids injecting llm.model.updated notices during reconnect or settings edits", () => {
+    const buffers = { textStreamBuffer: makeBuffer(), thinkingStreamBuffer: makeBuffer() };
+    const existingMessages: ChatMessage[] = [{ id: "m-existing", role: "user", content: "Hello", artifacts: [], timestamp: 1 }];
+    useAppStore.setState({
+      conversationId: "conv-model",
+      currentModel: "gpt-5.3",
+      settingsOpen: false,
+      messages: existingMessages,
+      conversationMessages: { "conv-model": existingMessages },
+    });
+
+    // Backend ConversationSummary.worktree_repo_root is preserved on ConversationMeta.
+    handleSessionEvent({
+      type: "conversation.list",
+      active_conversation_id: "conv-model",
+      conversations: [{
+        id: "conv-model",
+        title: "Worktree chat",
+        updated_at: "2026-12-04T00:00:00Z",
+        workspace_root: "/Users/dev/.minicode/worktrees/abc/repo",
+        worktree_path: "/Users/dev/.minicode/worktrees/abc/repo",
+        worktree_repo_root: "/Users/dev/repos/repo",
+        git_isolated: true,
+      }],
+    } as unknown as ServerEvent, buffers);
+    expect((useAppStore.getState().conversations[0] as unknown as { worktreeRepoRoot?: string }).worktreeRepoRoot).toBe("/Users/dev/repos/repo");
+
+    // Reconnect/global llm.model.updated (no client_command_type) must NOT insert a fake system message.
+    handleSessionEvent({
+      type: "llm.model.updated",
+      conversation_id: "conv-model",
+      current_model: "gpt-5.4",
+    } as unknown as ServerEvent, buffers);
+    expect(useAppStore.getState().currentModel).toBe("gpt-5.4");
+    expect(useAppStore.getState().messages).toHaveLength(1);
+
+    // Settings-open llm.model.set must NOT pollute the active conversation timeline either.
+    useAppStore.setState({ settingsOpen: true });
+    handleSessionEvent({
+      type: "llm.model.updated",
+      conversation_id: "conv-model",
+      current_model: "gpt-5.4-mini",
+      client_command_type: "llm.model.set",
+    } as unknown as ServerEvent, buffers);
+    expect(useAppStore.getState().messages).toHaveLength(1);
+
+    // Explicit in-conversation model switch DOES append a system notice.
+    useAppStore.setState({ settingsOpen: false });
+    handleSessionEvent({
+      type: "llm.model.updated",
+      conversation_id: "conv-model",
+      current_model: "gpt-5.5",
+      client_command_type: "llm.model.set",
+    } as unknown as ServerEvent, buffers);
+    expect(useAppStore.getState().messages).toHaveLength(2);
+    expect(useAppStore.getState().messages[1]?.role).toBe("system");
+    expect(useAppStore.getState().messages[1]?.content).toContain("gpt-5.5");
+  });
 });

@@ -5,10 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentProcessSummary } from "./AgentProcessSummary";
 import { projectChatTurnToAgentLoop } from "../projection/project-turn";
 import { projectMessagesToTurns } from "../../chat/chatSurfaceState";
+import { clearLocallyInterruptedTurnsForTests, markTurnLocallyInterrupted } from "../../chat/localInterruptedTurns";
 import type { ChatMessage } from "../../stores/types";
 import { LanguageProvider } from "../../i18n";
 
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); clearLocallyInterruptedTurnsForTests(); });
 
 describe("AgentProcessSummary", () => {
   it("updates real elapsed time while running and switches to settled worked copy at completion", () => {
@@ -303,9 +304,18 @@ describe("AgentProcessSummary", () => {
     expect(interruptedCrashTurn.interruptedByThisClient).toBe(false);
     expect(projectChatTurnToAgentLoop(interruptedCrashTurn).status).toBe("interrupted");
 
+    const [remoteCancelTurn] = projectMessagesToTurns([
+      { id: "u-stop", role: "user", content: "Manual stop", artifacts: [], timestamp: 500 },
+      { id: "a-stop", role: "assistant", turnId: "turn-stop", content: "", artifacts: [], timestamp: 600, terminalStatus: "interrupted", terminationReason: "user_cancelled", blocks: [] },
+    ], false, "/repo");
+    expect(remoteCancelTurn.status).toBe("interrupted");
+    expect(remoteCancelTurn.interruptedByThisClient).toBe(false);
+    expect(projectChatTurnToAgentLoop(remoteCancelTurn).status).toBe("interrupted");
+
+    markTurnLocallyInterrupted("turn-stop", "a-stop");
     const [manualStopTurn] = projectMessagesToTurns([
       { id: "u-stop", role: "user", content: "Manual stop", artifacts: [], timestamp: 500 },
-      { id: "a-stop", role: "assistant", content: "", artifacts: [], timestamp: 600, terminalStatus: "interrupted", terminationReason: "user_cancelled", blocks: [] },
+      { id: "a-stop", role: "assistant", turnId: "turn-stop", content: "", artifacts: [], timestamp: 600, terminalStatus: "interrupted", terminationReason: "user_cancelled", blocks: [] },
     ], false, "/repo");
     expect(manualStopTurn.status).toBe("interrupted");
     expect(manualStopTurn.interruptedByThisClient).toBe(true);

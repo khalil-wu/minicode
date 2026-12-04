@@ -18,8 +18,26 @@ export const defaultAppearanceColors: Record<AppearanceVariant, AppearanceColorV
   light: { accent: "#339cff", surface: "#ffffff", ink: "#1a1c1f" },
   dark: { accent: "#339cff", surface: "#181818", ink: "#ffffff" },
 };
-export const parseAppearanceColors = (raw: string | null): AppearanceColors =>
-  raw === null ? emptyAppearanceColors() : savedColors.parse(JSON.parse(raw));
+export const parseAppearanceColors = (raw: string | null): AppearanceColors => {
+  if (raw === null) return emptyAppearanceColors();
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const full = savedColors.safeParse(parsed);
+    if (full.success) return full.data;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const light = colorValues.nullable().safeParse(record.light);
+      const dark = colorValues.nullable().safeParse(record.dark);
+      return {
+        light: light.success ? light.data : null,
+        dark: dark.success ? dark.data : null,
+      };
+    }
+  } catch {
+    // Corrupted localStorage falls back to default colors rather than crashing startup.
+  }
+  return emptyAppearanceColors();
+};
 
 // Keep incomplete input local; commit only six hex digits.
 export const colorInputDraft = (value: string) => `#${value.toUpperCase().replace(/[^0-9A-F]/g, "").slice(0, 6)}`;

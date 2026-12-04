@@ -212,6 +212,12 @@ export function AsyncUserMessage({
   const currentDraft = questionDrafts[activeIndex];
   const hasOptions = Boolean(activeQuestion.options && activeQuestion.options.length > 0);
   const isLastQuestion = activeIndex === questions.length - 1;
+  const hasLaterUnresolvedQuestion = questions.some((_, index) => {
+    if (index <= activeIndex) return false;
+    const qId = questionIds[index];
+    return !(qId in resolution.answeredByQuestionId) && !resolution.skippedByQuestionId[qId];
+  });
+  const isFinalSubmitStep = !hasLaterUnresolvedQuestion;
   const currentAnswer = questionAnswerValue(currentDraft);
 
   const unansweredIndices = questions
@@ -264,7 +270,7 @@ export function AsyncUserMessage({
   };
 
   const skipCurrentQuestion = () => {
-    if (activeControlsDisabled) return;
+    if (activeControlsDisabled || activeQuestionSkipped) return;
     cancelPendingAdvance();
     const existingSkips = new Set(savedDraft?.skippedQuestionIds ?? []);
     existingSkips.add(activeQuestionId);
@@ -374,7 +380,7 @@ export function AsyncUserMessage({
 
   const handleConfirmStep = () => {
     if (activeControlsDisabled) return;
-    if (isLastQuestion) {
+    if (isFinalSubmitStep) {
       if (!hasPendingUnansweredWithValue) return;
       void submitAnswers(savedDraft?.answers ?? {}, ownerKey);
       return;
@@ -481,7 +487,7 @@ export function AsyncUserMessage({
             <button
               type="button"
               className="async-user-skip"
-              disabled={activeControlsDisabled}
+              disabled={activeControlsDisabled || activeQuestionSkipped}
               onClick={skipCurrentQuestion}
             >
               {t("跳过")}
@@ -490,13 +496,13 @@ export function AsyncUserMessage({
           <button
             type="submit"
             className="async-user-submit"
-            disabled={activeQuestionAnswered || busy || !canAnswer || (isLastQuestion ? !hasPendingUnansweredWithValue : !currentAnswer)}
+            disabled={activeQuestionAnswered || busy || !canAnswer || (isFinalSubmitStep ? !hasPendingUnansweredWithValue : !currentAnswer)}
           >
             {activeQuestionAnswered
               ? t("已回答")
               : sending
                 ? t("发送中…")
-                : isLastQuestion
+                : isFinalSubmitStep
                   ? t("发送回答")
                   : t("下一步")}
           </button>

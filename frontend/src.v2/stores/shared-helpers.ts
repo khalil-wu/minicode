@@ -140,9 +140,16 @@ export const resolveTheme = (mode: UISlice["themeMode"]): ResolvedTheme => {
 };
 
 // Store-only tools run without a renderer. Persistence belongs to the window.
-export const initialAppearanceState = () => typeof window === "undefined"
-  ? { appearanceColors: emptyAppearanceColors(), appearanceThemes: emptyAppearanceThemes() }
-  : readAppearanceStorage();
+export const initialAppearanceState = () => {
+  if (typeof window === "undefined") {
+    return { appearanceColors: emptyAppearanceColors(), appearanceThemes: emptyAppearanceThemes() };
+  }
+  try {
+    return readAppearanceStorage();
+  } catch {
+    return { appearanceColors: emptyAppearanceColors(), appearanceThemes: emptyAppearanceThemes() };
+  }
+};
 
 // Painting consumes renderer state; persistence initialization stays with its owner.
 export const applyTheme = (mode: UISlice["themeMode"], appearance?: ReturnType<typeof readAppearanceStorage>): ResolvedTheme => {
@@ -573,9 +580,15 @@ const legacyEditorWorkspaceIndex = (workspace?: string | null, includeBrowserLeg
         seen.add(key);
         return true;
       });
-    const tabMeta = safeJsonParse<EditorWorkspaceIndex["metadata"]>(readLS(storageKey + ":meta") ?? "{}", {});
+    const rawTabMeta = safeJsonParse<unknown>(readLS(storageKey + ":meta") ?? "{}", {});
+    const tabMeta: EditorWorkspaceIndex["metadata"] = rawTabMeta && typeof rawTabMeta === "object" && !Array.isArray(rawTabMeta)
+      ? rawTabMeta as EditorWorkspaceIndex["metadata"]
+      : {};
     const locationKey = ownedRaw !== null || !inherited ? editorLocationStorageKey(workspace) : `${LS.editorLocation}:${editorWorkspaceKey(workspace)}`;
-    const location = safeJsonParse<{ activeTabPath?: string | null; activeEditorPath?: string | null }>(readLS(locationKey) ?? "{}", {});
+    const rawLocation = safeJsonParse<unknown>(readLS(locationKey) ?? "{}", {});
+    const location: { activeTabPath?: string | null; activeEditorPath?: string | null } = rawLocation && typeof rawLocation === "object" && !Array.isArray(rawLocation)
+      ? rawLocation as { activeTabPath?: string | null; activeEditorPath?: string | null }
+      : {};
     return { workspace: editorWorkspaceKey(workspace), ...(ownedRaw !== null ? { windowOwnerId: draftWindowOwnerId() } : {}), paths: normalizedPaths,
       metadata: Object.fromEntries(normalizedPaths.map(path => [path, tabMeta[editorPathComparisonKey(path, workspace ?? "")] ?? {}])),
       activeTabPath: location.activeTabPath ?? null, activeEditorPath: location.activeEditorPath ?? null };
@@ -621,9 +634,13 @@ const editorDraftsRecoveryKey = (workspace?: string | null, includeBrowserLegacy
   return readLS(owned) !== null || !inherited ? owned : `${LS.editorDrafts}:${editorWorkspaceKey(workspace)}`;
 };
 
-const legacyEditorDrafts = (workspace?: string | null, includeBrowserLegacy = false): EditorTab[] =>
-  safeJsonParse<EditorTab[]>(readLS(editorDraftsRecoveryKey(workspace, includeBrowserLegacy)) ?? "[]", [])
+const legacyEditorDrafts = (workspace?: string | null, includeBrowserLegacy = false): EditorTab[] => {
+  const parsed = safeJsonParse<unknown>(readLS(editorDraftsRecoveryKey(workspace, includeBrowserLegacy)) ?? "[]", []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((tab): tab is EditorTab => Boolean(tab && typeof tab === "object" && !Array.isArray(tab) && typeof (tab as { path?: unknown }).path === "string"))
     .map(tab => ({ ...tab, path: normalizeEditorPath(tab.path, workspace ?? "") }));
+};
 
 export function mergeRestoredEditorTabs(tabs: EditorTab[], restored: EditorTab[], workspace: string) {
   return tabs.flatMap(tab => {
@@ -910,7 +927,13 @@ export const initialFollowUpBehavior = (): UISlice["followUpBehavior"] => (
 
 export const initialShortcutKeymap = (): ShortcutKeymap => {
   const raw = safeJsonParse<unknown>(readLS(LS.shortcutBindings) ?? "{}", {});
-  if (Array.isArray(raw)) return raw as ShortcutKeymap;
+  if (Array.isArray(raw)) {
+    return raw.filter((entry): entry is ShortcutKeymap[number] => (
+      Boolean(entry && typeof entry === "object" && !Array.isArray(entry))
+      && typeof (entry as { command?: unknown }).command === "string"
+      && ((entry as { key?: unknown }).key === null || typeof (entry as { key?: unknown }).key === "string")
+    ));
+  }
   const parsed = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   return shortcutKeymapFromSavedBindings(parsed);
 };

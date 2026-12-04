@@ -674,4 +674,74 @@ describe("ordinary user-message inline edit through the real input and admission
     });
     expect(screen.getByRole("button", { name: "发送", exact: true }).getAttribute("aria-busy")).toBeNull();
   });
+
+  it("keeps pasted files private to the inline edit draft and sends merged new attachments and inline @/$ context refs without polluting main composer", async () => {
+    const api = await import("../../protocol/api");
+    const uploadSpy = vi.spyOn(api, "uploadAttachment").mockImplementation(async (_sid, convId, file) => ({
+      artifact_id: "inline-art-1",
+      doc_id: "inline-doc-1",
+      conversation_id: convId,
+      file_name: file.name,
+      attachment: {
+        id: "inline-att-payload-1",
+        kind: "document",
+        file_name: file.name,
+        media_type: file.type || "text/plain",
+        artifact_id: "inline-art-1",
+        doc_id: "inline-doc-1",
+        size_bytes: file.size,
+      },
+    }));
+    const f = await fixture({
+      savedFormat: "markdown",
+      raw: {
+        content: "original text",
+        attachments: [{
+          id: "orig-att",
+          artifact_id: "orig-art",
+          kind: "document",
+          file_name: "original.txt",
+          media_type: "text/plain",
+          size_bytes: 5,
+        }],
+      },
+    });
+    mount(f);
+    const input = await beginEdit();
+    const pastedFile = new File(["inline pasted bytes"], "pasted-note.txt", { type: "text/plain" });
+    fireEvent.paste(input, {
+      clipboardData: { items: [], files: [pastedFile], types: ["Files"], getData: () => "" },
+    });
+
+    await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(draftOf(f).attachments?.[0]?.status).toBe("ready"));
+    expect(screen.getByText("pasted-note.txt")).toBeTruthy();
+    // Main composer draft MUST remain completely untouched!
+    await expectProtectedInputs(f);
+
+    // Insert a new inline @file context reference into the edited ProseMirror document.
+    const view = viewOf(input);
+    const newRef = { kind: "file" as const, name: "added.ts", path: `${f.root}/added.ts` };
+    const schema = view.state.schema;
+    act(() => {
+      view.dispatch(
+        view.state.tr
+          .insertText(" check ", view.state.doc.content.size - 1)
+          .insert(view.state.doc.content.size - 1 + 7, schema.nodes.context_mention.create({ reference: newRef })),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "发送", exact: true }));
+    const sent = await packet();
+    expect(sent.command.attachments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ artifact_id: "orig-art", file_name: "original.txt" }),
+      expect.objectContaining({ artifact_id: "inline-art-1", file_name: "pasted-note.txt" }),
+    ]));
+    expect(sent.command.context_refs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "file", name: "added.ts", path: `${f.root}/added.ts` }),
+    ]));
+    expect(sent.command.content).toContain(`File reference: ${f.root}/added.ts`);
+    expect(await deliver(sent.command, { admitted: true })).toBe(true);
+    await expectProtectedInputs(f);
+  });
 });

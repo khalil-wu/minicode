@@ -16,10 +16,10 @@ import { createInspectorSlice } from "./inspector-slice";
 import { createEditorSlice } from "./editor-slice";
 import { applyWorkbenchPreferences, migrateWorkbenchPreferences, dictationPreferencesOf, usesDesktopDictationPreferences, type WorkbenchPreferences } from "../lib/workbench-preferences";
 import { getDiffCommentScope, transferDiffComments } from "../lib/diff-comment-storage";
-import { applyCodeTextScale, applyReducedMotion, applyPointerCursors, applyDiffMarkerStyle, applyTheme, applyTextScale, initialTheme, readAppearancePreferences, reducedMotionFor, LS, readLS, writeLS, persistEditorTabs, restoreWorkspaceEditorDrafts, reconcileRestoredEditorTabs, editorWorkspaceKey, editorWorkspaceRecoveryLocation } from "./shared-helpers";
+import { applyCodeTextScale, applyReducedMotion, applyPointerCursors, applyDiffMarkerStyle, applyTheme, applyTextScale, initialAppearanceState, initialTheme, readAppearancePreferences, reducedMotionFor, LS, readLS, writeLS, persistEditorTabs, restoreWorkspaceEditorDrafts, reconcileRestoredEditorTabs, editorWorkspaceKey, editorWorkspaceRecoveryLocation } from "./shared-helpers";
 import { initialShortcutKeymap } from "./shared-helpers";
 import { resolveShortcutKeymap } from "../lib/shortcut-keymap";
-import { isAppearanceStorageKey, readAppearanceStorage } from "../lib/appearance-storage";
+import { isAppearanceStorageKey } from "../lib/appearance-storage";
 import { safeJsonParse } from "../lib/safe-parse";
 import { flushEditorDrafts, hasPendingEditorDrafts, cachedEditorDrafts } from "./editor-drafts";
 import { workspaceRootsEqual } from "../lib/workspace-path";
@@ -333,7 +333,12 @@ if (typeof window !== "undefined") {
       useAppStore.setState({ shortcutKeymap, shortcutBindings: resolveShortcutKeymap(shortcutKeymap) });
     }
     if (event.key === null || event.key === "minicode.workbench.preferences") {
-      const stored = migrateWorkbenchPreferences(safeJsonParse<Partial<WorkbenchPreferences> & { speechVocabulary?: string }>(localStorage.getItem("minicode.workbench.preferences") ?? "{}", {}));
+      const rawStored = safeJsonParse<unknown>(readLS("minicode.workbench.preferences") ?? "{}", {});
+      const stored = migrateWorkbenchPreferences(
+        rawStored && typeof rawStored === "object" && !Array.isArray(rawStored)
+          ? rawStored as Partial<WorkbenchPreferences> & { speechVocabulary?: string }
+          : {},
+      );
       const workbenchPreferences = usesDesktopDictationPreferences() ? { ...stored, ...dictationPreferencesOf(useAppStore.getState().workbenchPreferences) } : stored;
       useAppStore.setState({ workbenchPreferences });
       applyWorkbenchPreferences(workbenchPreferences);
@@ -350,7 +355,7 @@ if (typeof window !== "undefined") {
     if (!isAppearanceStorageKey(event.key)) return;
     // Read the complete latest snapshot rather than replaying an older event
     // payload after multiple windows have written their separate variants.
-    const appearance = readAppearanceStorage();
+    const appearance = initialAppearanceState();
     const themeMode = initialTheme();
     const resolvedTheme = applyTheme(themeMode, appearance);
     useAppStore.setState({ ...appearance, themeMode, resolvedTheme });

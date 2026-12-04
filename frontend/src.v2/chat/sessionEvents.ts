@@ -1,4 +1,5 @@
 import { useAppStore } from "../stores";
+import { getAppLocale } from "../i18n";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
 import { setProjectedServiceTier } from "../composer/serviceTierState";
 import { normalizeUserMessageFormat } from "./localUserMessageFormats";
@@ -320,6 +321,9 @@ export const toConversationMeta = (conversation: ConversationSummary) => ({
   projectlessBrowserRoot: maybeString(conversation.projectless_browser_root),
   gitBranch: maybeString(conversation.git_branch),
   worktreePath: maybeString(conversation.worktree_path),
+  ...(maybeString(conversation.worktree_repo_root)
+    ? { worktreeRepoRoot: maybeString(conversation.worktree_repo_root) }
+    : {}),
   gitIsolated: conversation.git_isolated,
   agentMode: conversation.agent_mode,
   goal: toConversationGoal(conversation.goal),
@@ -1395,8 +1399,16 @@ export const handleSessionEvent = (
         setProjectedServiceTier(ev.conversation_id ?? s.conversationId, ev.service_tier);
       }
       useAppStore.setState(modelSelectionPatch(ev));
+      const explicitCommandType = String((e as { client_command_type?: unknown }).client_command_type || "").trim();
+      const isExplicitInConversationModelSwitch = Boolean(
+        ev.conversation_id
+        && ev.conversation_id === s.conversationId
+        && !s.settingsOpen
+        && (explicitCommandType === "llm.model.set" || explicitCommandType === "turn.settings.update"),
+      );
       if (
         !isReplayedEvent(e)
+        && isExplicitInConversationModelSwitch
         && s.conversationId
         && !s.pendingConversationSwitchId
         && previousModel
@@ -1406,13 +1418,16 @@ export const handleSessionEvent = (
       ) {
         const noticeId = uniqueMessageId("model-changed");
         const targetConversationId = s.conversationId;
+        const noticeTitle = getAppLocale() === "en-US"
+          ? `Model switched to ${model}`
+          : `模型已切换为 ${model}`;
         useAppStore.setState((state) => updateMessagesForConversation(state, targetConversationId, (messages) => [
           ...messages,
           {
             id: noticeId,
             role: "system",
             content: `${previousModel} → ${model}`,
-            systemNoticeTitle: `模型已切换为 ${model}`,
+            systemNoticeTitle: noticeTitle,
             artifacts: [],
             timestamp: Date.now(),
           },

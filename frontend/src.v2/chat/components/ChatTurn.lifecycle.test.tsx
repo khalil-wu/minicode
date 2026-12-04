@@ -6,6 +6,7 @@ import { ChatTurn } from "./ChatTurn";
 import { handleChatStreamEvent } from "../chatStreamEvents";
 import { handleRuntimeEvent } from "../runtimeEvents";
 import { projectMessagesToTurns } from "../chatSurfaceState";
+import { clearLocallyInterruptedTurnsForTests, markTurnLocallyInterrupted } from "../localInterruptedTurns";
 import { hydrateMessages } from "../transcriptHydration";
 import { releaseConversationReadingState } from "../transcriptReadingState";
 import { TranscriptSearchContext } from "../TranscriptSearchContext";
@@ -49,7 +50,10 @@ beforeEach(() => {
     ]},
   ]});
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearLocallyInterruptedTurnsForTests();
+});
 
 describe("real item/terminal disclosure and child roles", () => {
   it("retains the live code DOM from a pending item through authoritative completion and done", () => {
@@ -507,6 +511,7 @@ describe("real item/terminal disclosure and child roles", () => {
       fireEvent.click(screen.getByRole("button", { name: "展开处理步骤" }));
       fireEvent.click(screen.getByRole("button", { name: "收起处理步骤" }));
     }
+    markTurnLocallyInterrupted("actual-turn", "assistant");
     handle({ type: "done", conversation_id: "lifecycle", message_id: "assistant", turn_id: "actual-turn", status: "cancelled",
       reason: "user_interrupted", duration_ms: 196, usage: {} });
     rerender(<ChatTurn turn={turn()} conversationId="lifecycle" />);
@@ -522,6 +527,7 @@ describe("real item/terminal disclosure and child roles", () => {
   it("retains explicit activity-view folding for a cancelled turn", () => {
     const view = render(<ChatTurn turn={turn()} conversationId="lifecycle" allowCollapseBeforeFinal />);
     fireEvent.click(screen.getByRole("button", { name: "收起处理步骤" }));
+    markTurnLocallyInterrupted("actual-turn", "assistant");
     handle({ type: "done", conversation_id: "lifecycle", message_id: "assistant", turn_id: "actual-turn", status: "cancelled",
       reason: "user_interrupted", duration_ms: 1000, usage: {} });
     view.rerender(<ChatTurn turn={turn()} conversationId="lifecycle" allowCollapseBeforeFinal />);
@@ -529,6 +535,17 @@ describe("real item/terminal disclosure and child roles", () => {
     fireEvent.click(screen.getByRole("button", { name: "展开处理步骤" }));
     expect(screen.getByText("我会先查询来源并核对日期。")).toBeTruthy();
     expect(screen.getByText("你在 1秒 后停止了")).toBeTruthy();
+  });
+
+  it("renders remote or cold-reloaded user_cancelled turns as interrupted rather than stopped by this client", () => {
+    const view = render(<ChatTurn turn={turn()} conversationId="lifecycle" />);
+    handle({ type: "done", conversation_id: "lifecycle", message_id: "assistant", turn_id: "actual-turn", status: "cancelled",
+      reason: "user_cancelled", duration_ms: 1000, usage: {} });
+    view.rerender(<ChatTurn turn={turn()} conversationId="lifecycle" />);
+    expect(turn().status).toBe("interrupted");
+    expect(turn().interruptedByThisClient).toBe(false);
+    expect(screen.queryByText("你在 1秒 后停止了")).toBeNull();
+    expect(screen.getByRole("status", { name: "已中断（用时 1秒）" })).toBeTruthy();
   });
 
   it.each(["runtime-first", "done-first"] as const)("keeps failed-final folding and its owned error across %s terminal delivery", (order) => {
