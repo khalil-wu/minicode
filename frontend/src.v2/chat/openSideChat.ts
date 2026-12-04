@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useAppStore } from "../stores";
-import type { AppStore, EffortLevel, PermissionMode, SideChatThread } from "../stores/types";
+import type { AppStore, ComposerAttachment, EffortLevel, PermissionMode, SideChatThread } from "../stores/types";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
 import { cancelComposerUpload } from "../composer/uploads";
@@ -353,8 +353,9 @@ export async function discardSideChatThread(id: string): Promise<boolean> {
 
     const latest = useAppStore.getState();
     const thread = latest.sideChats[id];
-    const ownerWorkspaceRoot = thread?.workspaceRoot ?? latest.workingDirectory;
-    const ownerParentConversationId = thread?.parentConversationId;
+    const persistedConv = latest.conversations.find((item) => item.id === id);
+    const ownerWorkspaceRoot = thread?.workspaceRoot ?? persistedConv?.worktreePath ?? persistedConv?.workspaceRoot ?? latest.workingDirectory;
+    const ownerParentConversationId = thread?.parentConversationId ?? persistedConv?.attachedToThreadId ?? persistedConv?.parentConversationId;
     const ownedBeforeRemove = listOwnedSideChatThreads(latest, ownerWorkspaceRoot, ownerParentConversationId);
     const removedIndex = ownedBeforeRemove.findIndex((item) => item.id === id);
     const hasPendingPrompts = hasPendingPromptsForSideChat(latest, id);
@@ -373,7 +374,7 @@ export async function discardSideChatThread(id: string): Promise<boolean> {
       sendClientCommand(buildInterruptCommand(useAppStore.getState(), id), { silent: true });
     }
 
-    if (createdOnServerIds.has(id) || hasActiveOrSent) {
+    if (createdOnServerIds.has(id) || hasActiveOrSent || Boolean(persistedConv)) {
       const deleted = await sendConversationDeleteCommand({
         type: "conversation.delete",
         conversation_id: id,
@@ -394,7 +395,14 @@ export async function discardSideChatThread(id: string): Promise<boolean> {
     clearSideChatLocalPrompts(id);
     clearSideChatAutoSubmitPrompt(id);
     clearSideChatEffort(id);
+    markSideChatRead(id);
+    clearSideChatExpired(id);
     afterDelete.removeSideChat(id);
+    if (persistedConv) {
+      useAppStore.setState((state) => ({
+        conversations: state.conversations.filter((item) => item.id !== id),
+      }));
+    }
     const afterRemove = useAppStore.getState();
     if (afterRemove.activeSideChatId === id) {
       const remainingOwned = listOwnedSideChatThreads(afterRemove, ownerWorkspaceRoot, ownerParentConversationId);
@@ -415,6 +423,7 @@ export function openNewSideChat(owner: {
   workspaceRoot: string;
   permissionMode: PermissionMode;
   initialPrompt?: string;
+  initialAttachments?: ComposerAttachment[];
 }) {
   const state = useAppStore.getState();
   const emptyShellIds = listOwnedSideChatThreads(state, owner.workspaceRoot, owner.conversationId || undefined)
@@ -432,6 +441,21 @@ export function openNewSideChat(owner: {
     ...(owner.conversationId ? { parentConversationId: owner.conversationId } : {}),
   });
   const initialPrompt = owner.initialPrompt?.trim() || "";
+  if (owner.initialAttachments && owner.initialAttachments.length > 0) {
+    useAppStore.setState((current) => {
+      const side = current.sideChats[id];
+      if (!side) return current;
+      return {
+        sideChats: {
+          ...current.sideChats,
+          [id]: {
+            ...side,
+            attachments: owner.initialAttachments!,
+          },
+        },
+      };
+    });
+  }
   if (initialPrompt) {
     state.setSideChatDraft(id, initialPrompt);
     registerSideChatAutoSubmitPrompt(id, initialPrompt);

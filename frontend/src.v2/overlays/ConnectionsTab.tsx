@@ -86,6 +86,12 @@ export const ConnectionsTab = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [devicesDeepLink, setDevicesDeepLink] = useState<{
+    subpath: string;
+    pairingCode?: string;
+    projectPath?: string;
+    activate?: string;
+  } | null>(null);
   const [editor, setEditor] = useState<{ draft: RemoteDesktopConnection; mode: "add" | "edit" } | null>(null);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const [selectedAliases, setSelectedAliases] = useState<string[]>([]);
@@ -128,6 +134,17 @@ export const ConnectionsTab = ({
       const subpath = (intent.subpath || "").trim().toLowerCase();
       if (subpath.startsWith("wsl")) {
         setKind("wsl");
+        onDeepLinkHandled?.();
+        return;
+      }
+      if (subpath.startsWith("devices") || subpath.startsWith("remotecontrol")) {
+        setKind("ssh");
+        setDevicesDeepLink({
+          subpath,
+          pairingCode: intent.params?.pairingCode,
+          projectPath: intent.params?.projectPath,
+          activate: intent.params?.activate,
+        });
         onDeepLinkHandled?.();
         return;
       }
@@ -260,6 +277,46 @@ export const ConnectionsTab = ({
     setBusy(null);
   };
   return <>
+    {devicesDeepLink && (
+      <section
+        className="settings-group"
+        data-connections-devices-deeplink="true"
+        data-settings-anchor="devices"
+        aria-label={locale === "en-US" ? "Remote devices & pairing" : "远程设备与配对"}
+      >
+        <div className="settings-card" style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px", fontSize: "12px" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+            <strong style={{ fontSize: "13px" }}>
+              {locale === "en-US" ? "Remote device pairing request" : "远程设备配对请求"}
+            </strong>
+            <button type="button" className="settings-action-button" onClick={() => setDevicesDeepLink(null)}>
+              {locale === "en-US" ? "Dismiss" : "关闭"}
+            </button>
+          </div>
+          <p className="settings-note" style={{ margin: 0 }}>
+            {locale === "en-US"
+              ? "Cloud relay device pairing is unavailable in standalone local mode. Use SSH or WSL remote connections below to connect directly to remote hosts."
+              : "独立本地模式下不提供云端中继设备配对服务；请使用下方 SSH / WSL 远程连接直连目标开发机。"}
+          </p>
+          {(devicesDeepLink.pairingCode || devicesDeepLink.projectPath || devicesDeepLink.activate) && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", fontFamily: "var(--font-mono)", fontSize: "11px", color: "var(--text-secondary)" }}>
+              {devicesDeepLink.pairingCode && <span>pairingCode: {devicesDeepLink.pairingCode}</span>}
+              {devicesDeepLink.projectPath && <span>projectPath: {devicesDeepLink.projectPath}</span>}
+              {devicesDeepLink.activate && <span>activate: {devicesDeepLink.activate}</span>}
+              {devicesDeepLink.pairingCode && (
+                <button
+                  type="button"
+                  className="settings-action-button"
+                  onClick={() => void copyText(devicesDeepLink.pairingCode!, locale === "en-US" ? "Pairing code" : "配对码")}
+                >
+                  {locale === "en-US" ? "Copy code" : "复制配对码"}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+    )}
     {desktop()?.platformInfo.platform === "win32" && <nav className="settings-integration-tabs" aria-label={tr("连接类型")}>
       <button type="button" aria-pressed={kind === "ssh"} onClick={() => setKind("ssh")}>SSH</button>
       <button type="button" aria-pressed={kind === "wsl"} onClick={() => setKind("wsl")}>WSL</button>

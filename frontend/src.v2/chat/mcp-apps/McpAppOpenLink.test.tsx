@@ -231,21 +231,31 @@ it("immediately hides and detaches the top-level overlay on unmount even if tear
 });
 
 it("W11UI-03: opens editable follow-up confirmation modal with 32KB JSON validation, supports raw output toggle and nav controls", async () => {
-  const onFollowUpMessage = vi.fn(async () => true);
-  mocks.request.mockImplementation(async (_app, operation) => operation === "open"
-    ? {
-      viewId: "view-w11",
-      frameUrl: "http://mcp-app-fixture.localhost:8000/mcp-app/frame/fixture",
-      frameOrigin: "http://mcp-app-fixture.localhost:8000",
-      readOnly: false,
-      csp: {},
-      prefersBorder: false,
-      toolInput: { query: "hello" },
-      toolResult: { ok: true, rows: 2 },
-      toolDefinition: { name: "fixture" },
-      widgetState: { step: 1 },
+  const callOrder: string[] = [];
+  const onFollowUpMessage = vi.fn(async () => {
+    callOrder.push("onFollowUpMessage");
+    return true;
+  });
+  mocks.request.mockImplementation(async (_app, operation, payload) => {
+    if (operation === "open") {
+      return {
+        viewId: "view-w11",
+        frameUrl: "http://mcp-app-fixture.localhost:8000/mcp-app/frame/fixture",
+        frameOrigin: "http://mcp-app-fixture.localhost:8000",
+        readOnly: false,
+        csp: {},
+        prefersBorder: false,
+        toolInput: { query: "hello" },
+        toolResult: { ok: true, rows: 2 },
+        toolDefinition: { name: "fixture" },
+        widgetState: { step: 1 },
+      };
     }
-    : {});
+    if (operation === "request" && payload && typeof payload === "object" && "method" in payload) {
+      callOrder.push(String((payload as { method: string }).method));
+    }
+    return {};
+  });
 
   const view = render(
     <McpAppRenderer
@@ -310,12 +320,85 @@ it("W11UI-03: opens editable follow-up confirmation modal with 32KB JSON validat
     app.id,
     "request",
     expect.objectContaining({
+      method: "ui/legacy/set-widget-state",
+      params: { state: { step: 2 } },
+    }),
+  );
+  expect(mocks.request).toHaveBeenCalledWith(
+    app.id,
+    "request",
+    expect.objectContaining({
       method: "ui/update-model-context",
-      params: { widgetState: { step: 2 } },
+      params: { structuredContent: { widgetState: { step: 2 } } },
+    }),
+  );
+  expect(callOrder).toEqual(["ui/legacy/set-widget-state", "ui/update-model-context", "onFollowUpMessage"]);
+
+  view.unmount();
+  document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
+});
+
+it("W10FW3-04 & W10FW3-02: guards unmount during pending bridge.connect/follow-up modal and consumes matching mcp-app deep links", async () => {
+  // 1. Unmount while bridge.connect is still pending must not leak the 5s init timer or emit timeout error
+  vi.useFakeTimers();
+  try {
+    let resolveConnect!: () => void;
+    mocks.bridge.connect = vi.fn(() => new Promise<void>((resolve) => { resolveConnect = resolve; }));
+    const onStateChange = vi.fn();
+    const view = render(<McpAppRenderer app={app} conversationId="owner" onStateChange={onStateChange} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.bridge.connect).toHaveBeenCalledTimes(1);
+    view.unmount();
+    await act(async () => {
+      resolveConnect();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(onStateChange).not.toHaveBeenCalledWith(expect.objectContaining({ error: expect.stringContaining("5") }));
+  } finally {
+    vi.useRealTimers();
+    mocks.bridge.connect = vi.fn(async () => {});
+    document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
+  }
+
+  // 2. Unmount while follow-up modal is open settles bridge.onmessage Promise cleanly + consumes matching deep-link
+  const view2 = render(<McpAppRenderer app={app} conversationId="owner" onFollowUpMessage={vi.fn(async () => true)} />);
+  await waitFor(() => expect(mocks.bridge.onmessage).toBeTypeOf("function"));
+  await act(async () => {
+    (mocks.bridge.oninitialized as (() => void) | undefined)?.();
+  });
+
+  act(() => {
+    window.dispatchEvent(new CustomEvent("mcp-app:deep-link", {
+      detail: { server: app.server, toolName: app.tool, view: "board", tab: "tasks", params: "q=1" },
+    }));
+  });
+  const deepLinkBanner = view2.container.querySelector('[data-mcp-app-deeplink="true"]');
+  expect(deepLinkBanner?.textContent).toContain("view=board");
+  expect(deepLinkBanner?.textContent).toContain("tab=tasks");
+  expect(deepLinkBanner?.textContent).toContain("params=q=1");
+  expect(mocks.request).toHaveBeenCalledWith(
+    app.id,
+    "request",
+    expect.objectContaining({
+      method: "ui/update-model-context",
+      params: { structuredContent: { deepLink: { view: "board", tab: "tasks", params: "q=1" } } },
     }),
   );
 
-  view.unmount();
+  let pendingPromise!: Promise<{ isError: boolean }>;
+  act(() => {
+    pendingPromise = mocks.bridge.onmessage!({
+      role: "user",
+      content: [{ type: "text", text: "Will unmount before confirm" }],
+    });
+  });
+  await screen.findByRole("dialog");
+  view2.unmount();
+  expect(await pendingPromise).toEqual({ isError: true });
   document.body.querySelector('[data-mcp-app-global-host="true"]')?.remove();
 });
 

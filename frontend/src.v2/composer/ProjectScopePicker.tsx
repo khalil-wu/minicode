@@ -272,10 +272,15 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     if (!workspaceRoot || targetBusyStage) return;
     setTargetError("");
     if (conversationId) {
-      setTargetOpen(false);
       setTargetBusyStage(isEn ? "Handing off chat to worktree…" : "正在将当前会话移交至隔离工作树…");
       try {
-        await handoffConversationWorktree(conversationId, conversation?.title || tr("新聊天"), "worktree");
+        const ok = await handoffConversationWorktree(
+          conversationId,
+          conversation?.title || tr("新聊天"),
+          "worktree",
+          { throwOnError: true },
+        );
+        if (ok) setTargetOpen(false);
       } catch (reason) {
         setTargetError(reason instanceof Error ? reason.message : String(reason));
       } finally {
@@ -294,7 +299,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
           workspace_root: workspaceRoot,
           permission_mode: toBackendPermissionMode(state.permissionMode),
           ...(selectedBaseBranch ? { base_branch: selectedBaseBranch } : {}),
-        } as unknown as import("../protocol/events").ClientCommand,
+        },
         "conversation.create",
         { timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS, silent: true },
       );
@@ -310,26 +315,38 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     }
   };
 
+  const handoffToLocalWorkspace = async () => {
+    if (!conversationId || targetBusyStage) return;
+    setTargetError("");
+    setTargetBusyStage(isEn ? "Moving chat back to local checkout…" : "正在移回本地工作区…");
+    try {
+      const ok = await handoffConversationWorktree(
+        conversationId,
+        conversation?.title || tr("新聊天"),
+        "local",
+        { throwOnError: true },
+      );
+      if (ok) setTargetOpen(false);
+    } catch (reason) {
+      setTargetError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTargetBusyStage(null);
+    }
+  };
+
   const switchToExistingWorktree = async (targetPath: string) => {
     if (!workspaceRoot || targetBusyStage) return;
     setTargetError("");
-    if (conversationId && worktree && worktreeInfo?.main_repo_path && workspaceRootsEqual(targetPath, worktreeInfo.main_repo_path)) {
-      setTargetOpen(false);
-      setTargetBusyStage(isEn ? "Moving chat back to local checkout…" : "正在移回本地工作区…");
-      try {
-        await handoffConversationWorktree(conversationId, conversation?.title || tr("新聊天"), "local");
-      } catch (reason) {
-        setTargetError(reason instanceof Error ? reason.message : String(reason));
-      } finally {
-        setTargetBusyStage(null);
-      }
+    const mainPath = worktreeInfo?.main_repo_path || conversation?.workspaceRoot;
+    if (conversationId && (worktree || conversation?.gitIsolated) && mainPath && workspaceRootsEqual(targetPath, mainPath)) {
+      await handoffToLocalWorkspace();
       return;
     }
     setTargetBusyStage(isEn ? "Switching worktree…" : "正在切换工作树…");
     try {
       const switched = await switchWorkspaceGitWorktree(workspaceRoot, targetPath);
-      if (switched && switched.success === false) {
-        throw new Error(switched.error || (isEn ? "Unable to switch worktree" : "无法切换工作树"));
+      if (!switched || switched.success === false) {
+        throw new Error(switched?.error || (isEn ? "Unable to switch worktree" : "无法切换工作树"));
       }
       await workspaceFolder.activateWorkspaceFolder(targetPath, appMode === "code" ? "code" : "cowork");
       setTargetOpen(false);
@@ -376,7 +393,11 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
           aria-pressed={!worktree}
           disabled={Boolean(targetBusyStage)}
           onClick={() => {
-            if (!worktree) { setTargetOpen(false); return; }
+            if (!worktree && !conversation?.gitIsolated) { setTargetOpen(false); return; }
+            if (conversationId) {
+              void handoffToLocalWorkspace();
+              return;
+            }
             const mainPath = worktreeInfo?.main_repo_path || conversation?.workspaceRoot;
             if (mainPath) void switchToExistingWorktree(mainPath);
             else setTargetOpen(false);

@@ -558,16 +558,8 @@ export const uploadIsolatedFiles = (
             workspaceRoot: workspace,
             onProgress: (progress, uploadPhase) => {
               if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) {
-          if (result.artifact_id) {
-            deleteDraftUploadedAttachment({
-              id: attachment.id,
-              artifactId: result.artifact_id,
-              conversationId: String(result.conversation_id || ownerConversationId || ""),
-              workspaceRoot: options.workspaceRoot,
-            });
-          }
-          return;
-        }
+                return;
+              }
               options.onPatch(attachment.id, { progress, uploadPhase });
             },
           },

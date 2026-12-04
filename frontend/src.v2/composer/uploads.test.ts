@@ -74,7 +74,8 @@ afterEach(() => { useAppStore.setState({ isConnected: false }); });
 afterEach(() => { delete window.__MINICODE_RUNTIME__; vi.unstubAllGlobals(); });
 import { buildPastedTextFile } from "./pastedText";
 import { addPickedComposerAttachments, applyComposerAppshotEvent, cancelComposerUpload, captureComposerOwner, completeComposerAppshot,
-  failComposerAppshot, reserveComposerAppshot, retryComposerAttachment, uploadComposerFiles, uploadComposerRemoteFiles } from "./uploads";
+  failComposerAppshot, reserveComposerAppshot, retryComposerAttachment, uploadComposerFiles, uploadComposerRemoteFiles, uploadIsolatedFiles } from "./uploads";
+import { discardConversationDraftsForOwner } from "../stores/conversation-drafts";
 
 const appshot = { processId: 101, windowNumber: 22, appName: "Browser", bundleIdentifier: "fixture.browser", windowTitle: "Original window",
   axTree: "Original accessible text", imageName: "original.png", imageDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6wAAAABJRU5ErkJggg==" };
@@ -676,6 +677,111 @@ describe("composer uploads", () => {
       "conv-delete-attach",
       "art-late-2",
       { workspaceRoot: "/repo/delete-attach" },
+    ));
+  });
+
+  it("W10FW3-01: avoids TDZ crash in uploadIsolatedFiles onProgress cancel and deletes ready draft uploads on retained cancel / draft discard", async () => {
+    // 1. uploadIsolatedFiles cancelled during onProgress must NOT throw ReferenceError and must still delete late artifact_id
+    let resolveIsolated!: (value: unknown) => void;
+    let triggerProgress: ((progress: number) => void) | undefined;
+    mocks.uploadAttachment.mockImplementationOnce((_session, _owner, _file, options) => {
+      triggerProgress = options.onProgress;
+      return new Promise((resolve) => { resolveIsolated = resolve; });
+    });
+    const isolatedItems: Array<{ id: string; status?: string }> = [];
+    uploadIsolatedFiles(
+      [new File(["side"], "side.txt", { type: "text/plain" })],
+      {
+        conversationId: "side-owner-tdz",
+        workspaceRoot: "/repo/side-tdz",
+        onAdd: (items) => {
+          for (const item of items) isolatedItems.push({ id: item.id, status: item.status });
+        },
+        onUpdate: (id, patch) => {
+          const hit = isolatedItems.find((entry) => entry.id === id);
+          if (hit && patch.status) hit.status = patch.status;
+        },
+      },
+    );
+    await waitFor(() => expect(mocks.uploadAttachment).toHaveBeenCalledOnce());
+    expect(isolatedItems).toHaveLength(1);
+    cancelComposerUpload(isolatedItems[0].id);
+    expect(() => triggerProgress?.(45)).not.toThrow();
+    resolveIsolated({
+      conversation_id: "side-owner-tdz",
+      file_name: "side.txt",
+      artifact_id: "art-isolated-late",
+      attachment: { artifact_id: "art-isolated-late", file_name: "side.txt", kind: "document" },
+    });
+    await waitFor(() => expect(mocks.deleteUploadedAttachment).toHaveBeenCalledWith(
+      "session-1",
+      "side-owner-tdz",
+      "art-isolated-late",
+      { workspaceRoot: "/repo/side-tdz" },
+    ));
+
+    // 2. cancelRetainedInputEdit deletes newly uploaded ready attachments without deleting backup attachments
+    mocks.deleteUploadedAttachment.mockClear();
+    useAppStore.setState({
+      conversationId: "conv-retained-cleanup",
+      workingDirectory: "/repo/retained",
+      activeConversationDraftId: null,
+      draft: "backup draft",
+      attachments: [
+        { id: "backup-att", name: "keep.txt", type: "text/plain", size: 4, status: "ready", artifactId: "art-backup-keep", conversationId: "conv-retained-cleanup" },
+      ],
+      retainedComposerInputs: {},
+      retainedInputEdit: undefined,
+    });
+    retainFailedComposerInput({
+      owner: { kind: "conversation", id: "conv-retained-cleanup", workspaceRoot: "/repo/retained" },
+      message: { id: "failed-ret-1", role: "user", content: "old", timestamp: 1, artifacts: [] },
+      draft: { ...emptyComposerDraft(), draft: "old" },
+      comments: [],
+    });
+    restoreRetainedComposerInput("failed-ret-1");
+    useAppStore.getState().addAttachment({
+      id: "new-ready-during-edit",
+      name: "discarded.txt",
+      type: "text/plain",
+      size: 9,
+      status: "ready",
+      artifactId: "art-discarded-ready",
+      conversationId: "conv-retained-cleanup",
+    });
+    cancelRetainedInputEdit();
+    await waitFor(() => expect(mocks.deleteUploadedAttachment).toHaveBeenCalledWith(
+      "session-1",
+      "conv-retained-cleanup",
+      "art-discarded-ready",
+      { workspaceRoot: "/repo/retained" },
+    ));
+    expect(mocks.deleteUploadedAttachment).not.toHaveBeenCalledWith(
+      "session-1",
+      "conv-retained-cleanup",
+      "art-backup-keep",
+      expect.anything(),
+    );
+
+    // 3. discardConversationDraftsForOwner cleans up ready draft attachments
+    mocks.deleteUploadedAttachment.mockClear();
+    useAppStore.setState({
+      conversationId: null,
+      activeConversationDraftId: "draft-discard-1",
+      workingDirectory: "/repo/discard-draft",
+      attachments: [
+        { id: "draft-ready-att", name: "orphan.txt", type: "text/plain", size: 5, status: "ready", artifactId: "art-draft-orphan", conversationId: "owner-discard-1" },
+      ],
+      conversationDrafts: {
+        "draft-discard-1": { id: "draft-discard-1", conversationId: "owner-discard-1", workspaceRoot: "/repo/discard-draft" } as never,
+      },
+    });
+    discardConversationDraftsForOwner("owner-discard-1");
+    await waitFor(() => expect(mocks.deleteUploadedAttachment).toHaveBeenCalledWith(
+      "session-1",
+      "owner-discard-1",
+      "art-draft-orphan",
+      { workspaceRoot: "/repo/discard-draft" },
     ));
   });
 });

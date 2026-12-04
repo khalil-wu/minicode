@@ -329,9 +329,9 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
         pushToast(result.message, "error");
         return;
       }
-      if (forkTarget === "worktree") {
-        const branchId = String(result.data?.branch_conversation_id || result.data?.conversation_id || "").trim();
-        if (branchId) {
+      if (forkTarget === "worktree" && result.data?.branch_created === true && !result.data?.superseded) {
+        const branchId = String(result.data?.branch_conversation_id || "").trim();
+        if (branchId && branchId !== conversationId) {
           const branchTitle = `${conversation?.title || tr("新聊天")} · ${tr("分支")}`;
           await handoffConversationWorktree(branchId, branchTitle, "worktree");
         }

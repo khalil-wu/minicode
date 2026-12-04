@@ -28,6 +28,8 @@ interface SelectionQuoteStoreState {
   byOwner: Record<string, SelectionQuoteItem[]>;
   activeHighlightId: string | null;
   addItem: (ownerKey: string, item: Omit<SelectionQuoteItem, "id" | "createdAt"> & { id?: string }) => SelectionQuoteItem;
+  restoreItems: (ownerKey: string, items: readonly SelectionQuoteItem[]) => void;
+  transferOwner: (fromOwnerKey: string, toOwnerKey: string) => void;
   updateComment: (ownerKey: string, id: string, comment: string) => void;
   removeItem: (ownerKey: string, id: string) => void;
   clearOwner: (ownerKey: string) => void;
@@ -36,7 +38,30 @@ interface SelectionQuoteStoreState {
 
 const DEFAULT_OWNER = "__draft__";
 const EMPTY_ITEMS: SelectionQuoteItem[] = [];
-const annotationAnchorRegistry = new Map<string, { messageId?: string; quote: string; filePath?: string; startLine?: number; pageNumber?: number }>();
+const MAX_ANNOTATION_ANCHORS = 500;
+interface RegisteredAnnotationAnchor {
+  messageId?: string;
+  quote: string;
+  filePath?: string;
+  startLine?: number;
+  endLine?: number;
+  pageNumber?: number;
+  sourceLabel?: string;
+}
+const annotationAnchorRegistry = new Map<string, RegisteredAnnotationAnchor>();
+
+function registerAnnotationAnchor(id: string, anchor: RegisteredAnnotationAnchor): void {
+  if (!id) return;
+  if (annotationAnchorRegistry.has(id)) {
+    annotationAnchorRegistry.delete(id);
+  }
+  annotationAnchorRegistry.set(id, anchor);
+  while (annotationAnchorRegistry.size > MAX_ANNOTATION_ANCHORS) {
+    const oldest = annotationAnchorRegistry.keys().next().value;
+    if (oldest === undefined) break;
+    annotationAnchorRegistry.delete(oldest);
+  }
+}
 
 export const selectionQuoteOwnerKey = (
   conversationId?: string | null,
@@ -58,12 +83,14 @@ export const useSelectionQuoteStore = create<SelectionQuoteStoreState>((set) => 
       comment: draft.comment?.trim() || undefined,
       createdAt: Date.now(),
     };
-    annotationAnchorRegistry.set(item.id, {
+    registerAnnotationAnchor(item.id, {
       messageId: item.messageId,
       quote: item.text,
       filePath: item.filePath,
       startLine: item.startLine,
+      endLine: item.endLine,
       pageNumber: item.pageNumber,
+      sourceLabel: item.sourceLabel,
     });
     set((state) => {
       const current = state.byOwner[owner] ?? [];
@@ -75,6 +102,51 @@ export const useSelectionQuoteStore = create<SelectionQuoteStoreState>((set) => 
       };
     });
     return item;
+  },
+  restoreItems: (rawOwner, items) => {
+    if (!items.length) return;
+    const owner = rawOwner.trim() || DEFAULT_OWNER;
+    for (const item of items) {
+      registerAnnotationAnchor(item.id, {
+        messageId: item.messageId,
+        quote: item.text,
+        filePath: item.filePath,
+        startLine: item.startLine,
+        endLine: item.endLine,
+        pageNumber: item.pageNumber,
+        sourceLabel: item.sourceLabel,
+      });
+    }
+    set((state) => {
+      const current = state.byOwner[owner] ?? [];
+      const seen = new Set(current.map((item) => item.id));
+      const merged = [...items.filter((item) => !seen.has(item.id)), ...current];
+      return {
+        byOwner: {
+          ...state.byOwner,
+          [owner]: merged,
+        },
+      };
+    });
+  },
+  transferOwner: (rawFrom, rawTo) => {
+    const from = rawFrom.trim() || DEFAULT_OWNER;
+    const to = rawTo.trim() || DEFAULT_OWNER;
+    if (from === to) return;
+    set((state) => {
+      const source = state.byOwner[from];
+      if (!source || source.length === 0) return state;
+      const existing = state.byOwner[to] ?? [];
+      const seen = new Set(existing.map((item) => item.id));
+      const merged = [...existing, ...source.filter((item) => !seen.has(item.id))];
+      const { [from]: _removed, ...rest } = state.byOwner;
+      return {
+        byOwner: {
+          ...rest,
+          [to]: merged,
+        },
+      };
+    });
   },
   updateComment: (rawOwner, id, comment) => {
     const owner = rawOwner.trim() || DEFAULT_OWNER;
@@ -125,11 +197,35 @@ export const addSelectionQuote = (
   item: Omit<SelectionQuoteItem, "id" | "createdAt"> & { id?: string },
 ): SelectionQuoteItem => useSelectionQuoteStore.getState().addItem(ownerKey, item);
 
+export const restoreSelectionQuotes = (ownerKey: string, items: readonly SelectionQuoteItem[]): void =>
+  useSelectionQuoteStore.getState().restoreItems(ownerKey, items);
+
+export const transferSelectionQuotes = (fromOwnerKey: string, toOwnerKey: string): void =>
+  useSelectionQuoteStore.getState().transferOwner(fromOwnerKey, toOwnerKey);
+
 export const removeSelectionQuote = (ownerKey: string, id: string): void =>
   useSelectionQuoteStore.getState().removeItem(ownerKey, id);
 
 export const clearSelectionQuotes = (ownerKey: string): void =>
   useSelectionQuoteStore.getState().clearOwner(ownerKey);
+
+export const summarizeSelectionQuotesForDisplay = (items: readonly SelectionQuoteItem[]): {
+  quoteSummary: string;
+  commentSummary: string;
+} => {
+  if (!items.length) return { quoteSummary: "", commentSummary: "" };
+  const quoteParts = items.map((item) => {
+    const excerpt = item.text.length > 140 ? `${item.text.slice(0, 140)}…` : item.text;
+    return `[${item.sourceLabel}] ${excerpt}`;
+  });
+  const commentParts = items
+    .filter((item) => Boolean(item.comment?.trim()))
+    .map((item) => (item.kind === "file_edit" ? `${item.sourceLabel}: ${item.comment}` : item.comment!));
+  return {
+    quoteSummary: quoteParts.join("\n"),
+    commentSummary: commentParts.join("\n"),
+  };
+};
 
 export const formatSelectionQuotesForBackend = (items: readonly SelectionQuoteItem[]): string => {
   if (!items.length) return "";
@@ -183,20 +279,55 @@ export const focusQuotedSourceAnchor = (target: { id?: string; messageId?: strin
   if (typeof document === "undefined") return false;
   const registered = target.id ? annotationAnchorRegistry.get(target.id) : undefined;
   const messageId = target.messageId || registered?.messageId;
-  if (!messageId) return false;
-  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-    ? CSS.escape(messageId)
-    : messageId.replace(/["\\]/g, "\\$&");
-  const node = document.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
-  if (!node) return false;
-  node.scrollIntoView?.({ block: "center", behavior: "smooth" });
-  node.setAttribute("data-annotation-highlight", "true");
-  useSelectionQuoteStore.getState().setActiveHighlightId(target.id ?? messageId);
-  window.setTimeout(() => {
-    node.removeAttribute("data-annotation-highlight");
-    if (useSelectionQuoteStore.getState().activeHighlightId === (target.id ?? messageId)) {
-      useSelectionQuoteStore.getState().setActiveHighlightId(null);
+  if (messageId) {
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(messageId)
+      : messageId.replace(/["\\]/g, "\\$&");
+    const node = document.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
+    if (node) {
+      node.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      node.setAttribute("data-annotation-highlight", "true");
+      useSelectionQuoteStore.getState().setActiveHighlightId(target.id ?? messageId);
+      window.setTimeout(() => {
+        node.removeAttribute("data-annotation-highlight");
+        if (useSelectionQuoteStore.getState().activeHighlightId === (target.id ?? messageId)) {
+          useSelectionQuoteStore.getState().setActiveHighlightId(null);
+        }
+      }, 2200);
+      return true;
     }
-  }, 2200);
-  return true;
+  }
+  if (registered?.filePath) {
+    useSelectionQuoteStore.getState().setActiveHighlightId(target.id ?? registered.filePath);
+    void Promise.all([import("../stores"), import("./openAttachmentPreview")]).then(([{ useAppStore }, { openWorkspaceFilePreview }]) => {
+      const state = useAppStore.getState();
+      openWorkspaceFilePreview({
+        path: registered.filePath!,
+        line: registered.startLine,
+        endLine: registered.endLine,
+        workspaceRoot: state.workingDirectory || undefined,
+        conversationId: state.conversationId,
+      });
+    }).catch(() => {});
+    return true;
+  }
+  if (typeof registered?.pageNumber === "number" && registered.pageNumber > 0) {
+    const pageNumber = registered.pageNumber;
+    useSelectionQuoteStore.getState().setActiveHighlightId(target.id ?? `pdf:${pageNumber}`);
+    void import("../stores").then(({ useAppStore }) => {
+      const state = useAppStore.getState();
+      if (state.previewArtifact) {
+        state.setRightStackTab("preview");
+      }
+    }).catch(() => {});
+    window.dispatchEvent(new CustomEvent("pdf-viewer:goto-page", {
+      detail: { pageNumber, sourceLabel: registered.sourceLabel },
+    }));
+    const pageEl = document.querySelector<HTMLElement>(`.page[data-page-number="${pageNumber}"]`);
+    pageEl?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    return true;
+  }
+  return false;
 };
+
+export const getRegisteredAnnotationAnchorCountForTests = (): number => annotationAnchorRegistry.size;

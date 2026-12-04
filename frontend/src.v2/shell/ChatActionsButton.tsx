@@ -76,16 +76,16 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
         conversation_id: owner.id,
         ...(owner.forkWorkspaceRoot ? { workspace_root: owner.forkWorkspaceRoot } : {}),
         message_id: owner.messages.at(-1)!.id,
-        create_branch: true,
+        create_branch: useWorktree,
         activate: true,
       }, "context.fork");
       if (!commandResultSucceeded(result)) {
         pushToast(result.message || tr("聊天操作未完成，请重试。"), "error");
         return;
       }
-      if (useWorktree) {
-        const branchId = String(result.data?.branch_conversation_id || result.data?.conversation_id || "").trim();
-        if (branchId) {
+      if (useWorktree && result.data?.branch_created === true && !result.data?.superseded) {
+        const branchId = String(result.data?.branch_conversation_id || "").trim();
+        if (branchId && branchId !== owner.id) {
           await handoffConversationWorktree(branchId, `${owner.title || tr("新聊天")} · ${tr("分支")}`, "worktree");
         }
       }

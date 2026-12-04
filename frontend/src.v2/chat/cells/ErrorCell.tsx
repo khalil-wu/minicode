@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, CircleAlert, Copy, GitBranch, Lightbulb, RotateCw, ShieldAlert } from "../../lib/icons";
 import { Lexer } from "marked";
 import type { ErrorCellState } from "./cellTypes";
@@ -7,7 +7,7 @@ import { openPreferredWebLink } from "../../lib/open-preferred-target";
 import { useI18n } from "../../i18n";
 import { copyText } from "../../lib/clipboard";
 import { getTurnError, type StructuredTurnError } from "../turnErrorRegistry";
-import { buildSanitizedDiagnosticReport, classifyTurnError, stringifyErrorField } from "../errorDiagnostics";
+import { buildSanitizedDiagnosticReport, classifyTurnError, sanitizeDiagnosticText, stringifyErrorField } from "../errorDiagnostics";
 import "./cells.css";
 
 function ErrorInlineLinks({ text, conversationId }: { text: string; conversationId?: string }) {
@@ -37,6 +37,8 @@ export interface ErrorCellProps {
   messageId?: string;
   turnError?: StructuredTurnError | null;
   showSelfHealing?: boolean;
+  /** Only active, freshly-failed latest turns may auto-countdown and retry without user click. */
+  allowAutoRetry?: boolean;
   onRetry?: () => void;
   onFork?: () => void;
   availableModels?: string[];
@@ -51,6 +53,7 @@ export function ErrorCell({
   messageId,
   turnError: explicitTurnError,
   showSelfHealing = false,
+  allowAutoRetry = false,
   onRetry,
   onFork,
   availableModels,
@@ -63,7 +66,7 @@ export function ErrorCell({
   const tone = isPermissionNotice ? "warning" : "danger";
   const displayMessage = purifyToolErrorText(cell.message);
   const ErrorIcon = isPermissionNotice ? ShieldAlert : CircleAlert;
-  const resolvedTurnError = explicitTurnError ?? getTurnError(messageId || cell.id);
+  const resolvedTurnError = explicitTurnError ?? getTurnError(messageId) ?? getTurnError(cell.id);
   const hasSelfHealing = Boolean(showSelfHealing || resolvedTurnError || onRetry || onFork || onSwitchModel);
   const attribution = useMemo(
     () => hasSelfHealing
@@ -78,9 +81,11 @@ export function ErrorCell({
   );
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
-  const initialCountdown = attribution?.isServerOverloaded ? (attribution.retryAfterSeconds ?? 5) : 0;
+  const initialCountdown = attribution?.isServerOverloaded && allowAutoRetry ? (attribution.retryAfterSeconds ?? 5) : 0;
   const [countdown, setCountdown] = useState(initialCountdown);
   const [countdownPaused, setCountdownPaused] = useState(false);
+  const onRetryRef = useRef(onRetry);
+  onRetryRef.current = onRetry;
   const fallbackModels = useMemo(
     () => (availableModels ?? []).filter((model) => model && model !== currentModel),
     [availableModels, currentModel],
@@ -99,17 +104,17 @@ export function ErrorCell({
   }, [fallbackModels, selectedModel]);
 
   useEffect(() => {
-    if (!hasSelfHealing || !attribution?.isServerOverloaded || !onRetry || countdownPaused || countdown <= 0) return;
+    if (!allowAutoRetry || !hasSelfHealing || !attribution?.isServerOverloaded || !onRetryRef.current || countdownPaused || countdown <= 0) return;
     const timer = window.setTimeout(() => {
       if (countdown <= 1) {
         setCountdown(0);
-        onRetry();
+        onRetryRef.current?.();
       } else {
         setCountdown((value) => Math.max(0, value - 1));
       }
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [hasSelfHealing, attribution?.isServerOverloaded, onRetry, countdownPaused, countdown]);
+  }, [allowAutoRetry, hasSelfHealing, attribution?.isServerOverloaded, countdownPaused, countdown]);
 
   const handleCopyDiagnostics = async () => {
     if (!attribution) return;
@@ -344,12 +349,12 @@ export function ErrorCell({
           </div>
           {Boolean(stringifyErrorField(resolvedTurnError?.codexErrorInfo)) && (
             <div style={{ fontFamily: "var(--font-mono)", fontSize: "11px" }}>
-              codexErrorInfo: {stringifyErrorField(resolvedTurnError?.codexErrorInfo)}
+              codexErrorInfo: {sanitizeDiagnosticText(stringifyErrorField(resolvedTurnError?.codexErrorInfo))}
             </div>
           )}
           {Boolean(stringifyErrorField(resolvedTurnError?.additionalDetails)) && (
             <div style={{ fontFamily: "var(--font-mono)", fontSize: "11px", whiteSpace: "pre-wrap" }}>
-              {stringifyErrorField(resolvedTurnError?.additionalDetails)}
+              {sanitizeDiagnosticText(stringifyErrorField(resolvedTurnError?.additionalDetails))}
             </div>
           )}
           <div>

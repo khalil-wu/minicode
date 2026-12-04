@@ -1504,7 +1504,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                     >
                       <SafeBoundary fallback={<TurnRenderFallback />}>
                         <Suspense fallback={null}>
-                        <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={switchPendingPreview ? undefined : captureHistoryScroll} />
+                        <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} isLatestTurn={false} onBeforeHistoryPrepend={switchPendingPreview ? undefined : captureHistoryScroll} />
                         </Suspense>
                       </SafeBoundary>
                     </div>
@@ -1530,7 +1530,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                 <div ref={isTail ? tailContentRef : undefined}>
                 <SafeBoundary fallback={<TurnRenderFallback />}>
                   <Suspense fallback={null}>
-                  <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={switchPendingPreview ? undefined : captureHistoryScroll} />
+                  <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} isLatestTurn={isTail} onBeforeHistoryPrepend={switchPendingPreview ? undefined : captureHistoryScroll} />
                   </Suspense>
                 </SafeBoundary>
                 </div>

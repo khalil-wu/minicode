@@ -10,6 +10,11 @@ import type { useComputerUseSettings } from "../hooks/useComputerUseSettings";
 import type { ComputerUseApprovedApp, ComputerUsePluginControl } from "../protocol/computer-use-settings";
 import "./ComputerUseSettings.css";
 
+const normalizeComputerUseAppSlug = (value: string): string => {
+  const slug = value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return slug === "google-chrome" ? "chrome" : slug;
+};
+
 export function ComputerUseSettings({ model }: { model: ReturnType<typeof useComputerUseSettings> }) {
   const { t } = useI18n();
   const resolvedTheme = useAppStore(state => state.resolvedTheme);
@@ -54,7 +59,8 @@ export function ComputerUseSettings({ model }: { model: ReturnType<typeof useCom
         {data.controls.length === 0 ? <div className="settings-row settings-computer-use-empty"><span className="settings-note">{t("电脑操控插件不可用")}</span></div>
           : data.controls.map(control => {
           const iconUrl = pluginIcon(control);
-          return <div className="settings-row settings-computer-use-control" key={control.id}>
+          const controlAppSlug = normalizeComputerUseAppSlug(control.id || control.display_name);
+          return <div className="settings-row settings-computer-use-control" key={control.id} data-app-id={controlAppSlug} data-settings-anchor={controlAppSlug}>
           <button type="button" className="settings-computer-use-plugin-details" data-plugin-id={control.plugin_id} disabled={busy}
             aria-label={t("查看插件详情 {pluginName}", { pluginName: control.display_name })} onClick={() => model.openPluginDetails(control)}>
             <BrandIcon className="settings-computer-use-plugin-icon" value={control.display_name} inferBrand={false} fallback="plugin" size={40} iconUrl={iconUrl} />
@@ -77,7 +83,10 @@ export function ComputerUseSettings({ model }: { model: ReturnType<typeof useCom
       <h3 className="settings-group-title" id="computer-use-allowed-apps">{t("始终允许的应用")}</h3>
       <div className="settings-card" aria-busy={busy}>
         {data.approved_apps!.length === 0 ? <div className="settings-row settings-computer-use-empty"><span className="settings-note">{t("暂无")}</span></div>
-          : data.approved_apps!.map(app => <div className="settings-row" key={app.app_id}>
+          : data.approved_apps!.map(app => {
+            const appSlug = normalizeComputerUseAppSlug(app.app_id || app.display_name);
+            const displaySlug = normalizeComputerUseAppSlug(app.display_name);
+            return <div className="settings-row" key={app.app_id} data-app-id={displaySlug || appSlug} data-settings-anchor={appSlug}>
             <div className="settings-computer-use-app">
               {app.icon_data_url ? <img className="settings-computer-use-app-icon" alt="" draggable={false} src={app.icon_data_url} />
                 : <span className="settings-computer-use-app-icon settings-computer-use-app-initial" aria-hidden="true">{app.display_name.slice(0, 1).toUpperCase()}</span>}
@@ -85,7 +94,7 @@ export function ComputerUseSettings({ model }: { model: ReturnType<typeof useCom
             </div>
             {data.capabilities.revoke_app_approval && <IconButton variant="danger" label={t("移除 {displayName}", { displayName: app.display_name })}
               disabled={busy} onClick={() => void remove(app)}><Trash2 size={16} /></IconButton>}
-          </div>)}
+          </div>; })}
       </div>
     </section>}
   </div>;

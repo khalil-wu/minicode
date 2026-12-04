@@ -251,6 +251,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     if (activeTab === "general" && contentRef.current) contentRef.current.scrollTop = licensesOpen ? 0 : generalBeforeLicenses.current;
   }, [licensesOpen]);
   const [connectionsDeepLink, setConnectionsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
+  const [environmentsDeepLink, setEnvironmentsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
   useEffect(() => {
     if (!settingsOpen) return;
     const applyDeepLink = (intent: SettingsDeepLinkIntent | null) => {
@@ -267,6 +268,8 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
         setMcpEditorRequest(v => v + 1);
       } else if (intent.section === "connections") {
         setConnectionsDeepLink(intent);
+      } else if (intent.section === "advanced") {
+        setEnvironmentsDeepLink(intent);
       }
       const anchor = (intent.hash || intent.app || intent.params?.view || "").trim().replace(/^#/, "");
       if (anchor) {
@@ -746,7 +749,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                 loadInventory={settingsOpen && integrationOpen} active={settingsOpen && (tab === activeTab || activeTab === "marketplace")}
                 searchTarget={searchTarget?.tab === "plugins" ? searchTarget.sourceTitle ?? searchTarget.title : undefined}
                 onMarketplaceDialogClose={() => setSearchTarget(previous => previous?.tab === "plugins" ? null : previous)} />}
-              {tab === "advanced" && <SourceEnvironmentsTab active={settingsOpen && tab === activeTab} hideIntroDescription />}
+              {tab === "advanced" && <SourceEnvironmentsTab active={settingsOpen && tab === activeTab} hideIntroDescription deepLinkIntent={environmentsDeepLink} onDeepLinkHandled={() => setEnvironmentsDeepLink(null)} />}
               {tab === "pets" && <SourcePetsTab active={settingsOpen && tab === activeTab} onCreatePet={createPetChat} toolbarHost={toolbarHost} />}
               {tab === "archived" && <ArchivedTab toolbarHost={toolbarHost} active={settingsOpen && tab === activeTab} />}
               </Suspense>

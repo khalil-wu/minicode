@@ -864,4 +864,43 @@ describe("SideChatPanel server lifecycle", () => {
     });
     expect(container.querySelector('[data-sidechat-expired="true"]')).toBeNull();
   });
+
+  it("W10FW3-06: renders side-chat queued edit banner and forwards active queuedEdit on submit", async () => {
+    useAppStore.setState({ isConnected: true });
+    const sideId = openNewSideChat({
+      conversationId: "main-conversation",
+      workspaceRoot: "C:/workspace/primary",
+      permissionMode: "confirm",
+    });
+    const { container } = render(<SideChatPanel active />);
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledTimes(1));
+
+    const queuedEdit = {
+      ownerId: sideId,
+      workspaceRoot: "C:/workspace/primary",
+      original: { id: "side-q-orig", role: "user" as const, content: "old side prompt", timestamp: 1, artifacts: [], queueState: "queued" as const, queueMessageId: "qm-side-1" },
+      backup: { draft: "prior draft", attachments: [], selectedMentions: [], selectedSkills: [], quotedMessage: null },
+      backupDiffComments: [],
+    };
+    act(() => {
+      useAppStore.setState((state) => ({
+        sideChats: {
+          ...state.sideChats,
+          [sideId]: { ...state.sideChats[sideId], draft: "edited side queued prompt" },
+        },
+        conversationWorkbenchStates: {
+          ...state.conversationWorkbenchStates,
+          [sideId]: { ...(state.conversationWorkbenchStates[sideId] ?? { draft: "", attachments: [], selectedMentions: [], selectedSkills: [], quotedMessage: null }), queuedEdit },
+        },
+      }));
+    });
+
+    expect(container.querySelector('[data-sidechat-queued-edit="true"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: sideId,
+      queuedEdit,
+      displayContent: "edited side queued prompt",
+    })));
+  });
 });

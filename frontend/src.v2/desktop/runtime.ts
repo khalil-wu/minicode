@@ -830,7 +830,7 @@ export interface MiniCodeDesktop {
       | { kind: "wake_thread"; conversationId: string }
       | { kind: "apply_config" }
       | { kind: "connector_oauth_callback"; fullRedirectUrl?: string; returnTo?: string; code?: string; state?: string; error?: string; errorDescription?: string; connectorId?: string; provider?: string; scope?: string }
-      | { kind: "mcp_app"; server: string; toolName?: string; pluginId?: string; hostId?: string; conversationId?: string; view?: string; tab?: string; params?: Record<string, string> }
+      | { kind: "mcp_app"; server: string; toolName?: string; pluginId?: string; hostId?: string; conversationId?: string; view?: string; tab?: string; params?: string }
       | { kind: "url"; url: string }
       | { kind: "file"; path: string; isRemote?: boolean }
       | { kind: "browser"; url: string; viewId?: string }

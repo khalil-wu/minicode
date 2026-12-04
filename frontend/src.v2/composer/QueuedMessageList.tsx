@@ -11,6 +11,8 @@ import type { ChatMessage } from "../stores/types";
 import { captureSteerTurnId } from "../lib/steer-command";
 import { pushToast } from "../overlays/ToastContainer";
 import { beginQueuedMessageEdit, deleteQueuedMessage } from "./queued-message-edit";
+import { userMessageAttachmentsForTransport } from "../chat/userMessageInput";
+import type { ComposerAttachment } from "../stores/types";
 import { artifactResourceUrl } from "../lib/artifact-resource";
 import { fileIcon } from "../lib/file-icons";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -206,15 +208,35 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
                       role="menuitem"
                       onClick={() => {
                         setMenuFor(null);
-                        const prompt = (message.content || label).trim();
-                        const state = useAppStore.getState();
-                        void deleteQueuedMessage(conversationId, message);
-                        openNewSideChat({
-                          conversationId,
-                          workspaceRoot: state.workingDirectory,
-                          permissionMode: state.permissionMode,
-                          initialPrompt: prompt,
-                        });
+                        void (async () => {
+                          const prompt = (message.content || label).trim();
+                          const state = useAppStore.getState();
+                          const deleted = await deleteQueuedMessage(conversationId, message, { preserveAttachments: true });
+                          if (!deleted) return;
+                          const transportPayloads = userMessageAttachmentsForTransport(message);
+                          const transferredAttachments: ComposerAttachment[] = (message.attachmentRefs ?? []).map((ref, idx) => ({
+                            id: `side-transfer-${message.id}-${idx}`,
+                            name: ref.name,
+                            type: ref.mediaType,
+                            size: ref.sizeBytes ?? 0,
+                            status: "ready",
+                            conversationId,
+                            workspaceRoot: state.workingDirectory,
+                            artifactId: ref.artifactId,
+                            docId: ref.docId,
+                            dataUrl: ref.dataUrl,
+                            attachment: transportPayloads[idx],
+                            inputSource: ref.inputSource,
+                            sourceCharCount: ref.sourceCharCount,
+                          }));
+                          openNewSideChat({
+                            conversationId,
+                            workspaceRoot: state.workingDirectory,
+                            permissionMode: state.permissionMode,
+                            initialPrompt: prompt,
+                            ...(transferredAttachments.length > 0 ? { initialAttachments: transferredAttachments } : {}),
+                          });
+                        })();
                       }}
                     >
                       <MessageCirclePlus size={14} aria-hidden="true" />

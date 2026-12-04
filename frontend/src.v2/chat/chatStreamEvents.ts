@@ -29,7 +29,7 @@ import { normalizeAgentErrorMessage } from "./errorMessages";
 import { addInspectorPayload } from "./inspectorEntries";
 import { providerTracePayloadFromDone, type ProviderUsageSummary } from "./providerTrace";
 import { hydrateMessages, normalizeContentBlocks, type BackendTranscriptMessage } from "./transcriptHydration";
-import { normalizeStructuredTurnError, recordTurnError } from "./turnErrorRegistry";
+import { markLiveTurnFailure, normalizeStructuredTurnError, recordTurnError } from "./turnErrorRegistry";
 import type { UserMessageItem } from "../protocol/streaming-types";
 import { projectArtifactPreviewEvent } from "./artifactEvents";
 import { isHiddenProviderReasoning } from "../lib/provider-reasoning";
@@ -1673,7 +1673,7 @@ const applyChatStreamEvent = (
           ?? (e as unknown as { turn_error?: unknown; turnError?: unknown }).turnError,
       );
       if (doneTurnError && (terminalMessageId || messageId)) {
-        recordTurnError(terminalMessageId || messageId!, doneTurnError);
+        recordTurnError(terminalMessageId || messageId!, doneTurnError, { live: true });
       }
       const doneMemoryCitation = (e as unknown as { memory_citation?: unknown }).memory_citation
         ?? (providerRaw as Record<string, unknown> | undefined)?.memory_citation;
@@ -1824,8 +1824,11 @@ const applyChatStreamEvent = (
               additionalDetails: err.additional_details ?? err.additionalDetails ?? undefined,
             })
           : null);
+      if (terminalMessageId || messageId) {
+        markLiveTurnFailure(terminalMessageId || messageId!);
+      }
       if (structuredTurnError && (terminalMessageId || messageId)) {
-        recordTurnError(terminalMessageId || messageId!, structuredTurnError);
+        recordTurnError(terminalMessageId || messageId!, structuredTurnError, { live: true });
       }
       if (isStaleApprovalResponseError(rawMessage)) {
         return true;

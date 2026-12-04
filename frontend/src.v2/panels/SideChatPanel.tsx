@@ -22,6 +22,7 @@ import { appendComposerTokenAnchor, composerTokenAtSelection, type ComposerSelec
 import { composerSkillReference, type ComposerReferenceInsertion, type InlineComposerReference } from "../composer/composer-references";
 import { MenuOverlay } from "../composer/MenuOverlay";
 import { QueuedMessageList } from "../composer/QueuedMessageList";
+import { cancelQueuedMessageEdit } from "../composer/queued-message-edit";
 import { cancelComposerUpload, uploadComposerFiles } from "../composer/uploads";
 import { buildContextNativeAttachments, buildContextPayload } from "../composer/contextPayload";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -387,12 +388,15 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       });
       finishSubmission();
     };
+    const activeQueuedEdit = useAppStore.getState().conversationWorkbenchStates[id]?.queuedEdit;
+    const isEditingQueued = Boolean(activeQueuedEdit && !activeQueuedEdit.completed);
     setSubmitting(true);
     try {
       const nativeContext = await buildContextNativeAttachments(contextRefs, getWebSocket()?.sessionId, id, workingDirectory);
       const prefix = await buildContextPayload(contextRefs);
       if (!mountedRef.current) return;
       await sendChatMessage({
+        ...(isEditingQueued ? { queuedEdit: activeQueuedEdit } : {}),
         displayContent: content,
         backendContent: [selectedPrefix, prefix, nativeContext.notes, content].filter(Boolean).join("\n\n"),
         conversationId: id,
@@ -665,6 +669,8 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     }
   };
 
+  const sideQueuedEdit = useAppStore((state) => state.conversationWorkbenchStates[id]?.queuedEdit);
+  const editingQueuedMessage = Boolean(sideQueuedEdit && !sideQueuedEdit.completed);
   const expiredReason = useSideChatMetaStore((state) => state.expiredIds[id] || "");
   const parentConversationId = thread?.parentConversationId || owner.parentConversationId || null;
   const parentExists = useAppStore((state) => !parentConversationId
@@ -714,6 +720,11 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       if (menuState !== null) {
         event.preventDefault();
         setMenuState(null);
+        return;
+      }
+      if (editingQueuedMessage) {
+        event.preventDefault();
+        void cancelQueuedMessageEdit(id);
         return;
       }
       if (thread.isStreaming) {
@@ -785,7 +796,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
                 data-reply-viewport={isTail && turn.userCell ? "true" : "false"}
                 style={{ flex: "0 0 auto", minHeight: isTail && turn.userCell ? replyViewportHeight : undefined }}>
                 <div ref={isTail ? tailContentRef : undefined}>
-                  <ChatTurn turn={turn} conversationId={id} workspaceRoot={workingDirectory} />
+                  <ChatTurn turn={turn} conversationId={id} workspaceRoot={workingDirectory} isLatestTurn={isTail} />
                 </div>
               </div>
               );
@@ -809,6 +820,36 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         <QueuedMessageList ownerId={id} minimal />
         <div className="side-chat-prompt-region"><InlineAgentPrompt conversationId={id} /></div>
         <div ref={composerRef} className="side-chat-composer composer-container" data-dictation-side-chat={id} data-command-mode={menuState?.kind === "slash" ? "true" : "false"} hidden={hasPendingApproval}>
+          {editingQueuedMessage && (
+            <div
+              role="status"
+              data-sidechat-queued-edit="true"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
+                padding: "6px 10px",
+                marginBottom: "6px",
+                borderRadius: "8px",
+                border: "1px solid var(--border-subtle)",
+                background: "var(--surface-elevated)",
+                fontSize: "12px",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <span>{isEn ? "Editing queued message (Esc to cancel)" : "正在编辑排队消息（按 Esc 取消并恢复原队列）"}</span>
+              <button
+                type="button"
+                className="mc-dialog-btn"
+                data-variant="ghost"
+                style={{ padding: "2px 8px", fontSize: "11px" }}
+                onClick={() => void cancelQueuedMessageEdit(id)}
+              >
+                {isEn ? "Cancel edit" : "取消编辑"}
+              </button>
+            </div>
+          )}
           {creationError && <div role="alert" className="side-chat-creation-error">
             <span>{creationError}</span>
             <button type="button" disabled={!isConnected} onClick={() => setCreationAttempt((attempt) => attempt + 1)}>{tr("重试创建")}</button>
@@ -842,6 +883,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
             menuOpen={menuState !== null} onDropFiles={attachFiles}
             onEscape={() => {
               if (menuState !== null) { setMenuState(null); return true; }
+              if (editingQueuedMessage) { void cancelQueuedMessageEdit(id); return true; }
               if (thread.isStreaming) { stop(); return true; }
               return false;
             }}

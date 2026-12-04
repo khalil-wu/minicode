@@ -140,6 +140,21 @@ export const PdfAttachmentPreview = ({ url, name, onRetry }: { url: string; name
     setPageInput(String(bounded));
   };
 
+  useEffect(() => {
+    const onGotoPage = (event: Event) => {
+      const detail = (event as CustomEvent<{ pageNumber?: number; sourceLabel?: string }>).detail;
+      if (!detail || typeof detail.pageNumber !== "number" || detail.pageNumber < 1) return;
+      if (detail.sourceLabel && !detail.sourceLabel.includes(name) && !name.includes(detail.sourceLabel.replace(/\s*·\s*P\.\d+$/i, ""))) {
+        // Still navigate when only one PDF preview is mounted; only skip if a clearly different filename is specified
+        const normalizedLabel = detail.sourceLabel.replace(/\s*·\s*P\.\d+$/i, "").trim();
+        if (normalizedLabel && normalizedLabel !== "PDF" && normalizedLabel !== name) return;
+      }
+      goToPage(detail.pageNumber);
+    };
+    window.addEventListener("pdf-viewer:goto-page", onGotoPage);
+    return () => window.removeEventListener("pdf-viewer:goto-page", onGotoPage);
+  }, [name, pageCount]);
+
   const commitPageInput = () => {
     const next = Number(pageInput);
     if (pageInput.trim() && Number.isFinite(next)) goToPage(next);

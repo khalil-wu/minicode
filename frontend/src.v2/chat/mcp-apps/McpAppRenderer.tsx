@@ -6,6 +6,7 @@ import { useI18n } from "../../i18n";
 import { desktop, isDesktop, openExternal } from "../../desktop/runtime";
 import { showConfirm } from "../../overlays/DialogService";
 import { copyText } from "../../lib/clipboard";
+import type { McpAppDeepLinkIntent } from "../../lib/settings-navigation";
 import type { McpAppReceipt } from "../../protocol/mcp-app-types";
 import { attachMcpAppOverlayAnchor, ensureMcpAppGlobalHost, hideOverlayHost } from "./app-container";
 import { AppFrameTransport, AppWebviewTransport, appHostContext, appHostRequest, createAppBridge, type McpAppView, type McpAppWebview } from "./app-host";
@@ -69,7 +70,9 @@ export function McpAppRenderer(props: McpAppRendererProps) {
   const [closed, setClosed] = useState(false);
   const [showRawOutput, setShowRawOutput] = useState(false);
   const [rawSnapshot, setRawSnapshot] = useState<{ toolInput?: unknown; toolResult?: unknown; widgetState?: unknown; frameOrigin?: string } | null>(null);
+  const [activeDeepLink, setActiveDeepLink] = useState<McpAppDeepLinkIntent | null>(null);
   const [pendingFollowUp, setPendingFollowUp] = useState<PendingFollowUpState | null>(null);
+  const pendingFollowUpRef = useRef<PendingFollowUpState | null>(null);
   const [followUpPrompt, setFollowUpPrompt] = useState("");
   const [followUpWidgetState, setFollowUpWidgetState] = useState("{}");
   const [followUpStateOpen, setFollowUpStateOpen] = useState(false);
@@ -106,6 +109,61 @@ export function McpAppRenderer(props: McpAppRendererProps) {
   useEffect(() => {
     latest.current.onStateChange?.({ loading, error, closed });
   }, [loading, error, closed]);
+
+  useEffect(() => {
+    let active = true;
+    const matchesApp = (intent: McpAppDeepLinkIntent | null | undefined): intent is McpAppDeepLinkIntent => {
+      if (!intent?.server) return false;
+      if (intent.server.toLowerCase() !== app.server.toLowerCase()) return false;
+      if (intent.toolName && intent.toolName.toLowerCase() !== app.tool.toLowerCase()) return false;
+      return true;
+    };
+    const applyDeepLink = (intent: McpAppDeepLinkIntent) => {
+      if (!active) return;
+      setActiveDeepLink(intent);
+      const current = live.current;
+      if (current && (intent.view || intent.tab || intent.params || intent.pluginId || intent.hostId)) {
+        void appHostRequest(app.id, "request", {
+          conversation_id: conversationId,
+          view_id: current.view.viewId,
+          method: "ui/update-model-context",
+          params: {
+            structuredContent: {
+              deepLink: {
+                ...(intent.view ? { view: intent.view } : {}),
+                ...(intent.tab ? { tab: intent.tab } : {}),
+                ...(intent.params ? { params: intent.params } : {}),
+                ...(intent.pluginId ? { pluginId: intent.pluginId } : {}),
+                ...(intent.hostId ? { hostId: intent.hostId } : {}),
+              },
+            },
+          },
+        }).catch(() => {});
+      }
+    };
+    void import("../../lib/settings-navigation")
+      .then(({ consumePendingMcpAppDeepLink }) => {
+        if (!active) return;
+        const initial = consumePendingMcpAppDeepLink(matchesApp);
+        if (initial) applyDeepLink(initial);
+      })
+      .catch(() => {});
+    const onDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<McpAppDeepLinkIntent | undefined>).detail;
+      if (!matchesApp(detail)) return;
+      applyDeepLink(detail);
+      void import("../../lib/settings-navigation")
+        .then(({ consumePendingMcpAppDeepLink }) => {
+          consumePendingMcpAppDeepLink(matchesApp);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("mcp-app:deep-link", onDeepLink);
+    return () => {
+      active = false;
+      window.removeEventListener("mcp-app:deep-link", onDeepLink);
+    };
+  }, [app.id, app.server, app.tool, conversationId, readyHost]);
 
   const syncHostContext = (sizeOverride?: { width: number; height: number }) => {
     const current = live.current;
@@ -275,27 +333,44 @@ export function McpAppRenderer(props: McpAppRendererProps) {
         return { isError: !window.open(url, "_blank", "noopener,noreferrer") };
       };
       bridge.onmessage = async ({ content }) => {
-        if (view.readOnly || !latest.current.onFollowUpMessage || content.some(block => block.type !== "text")) return { isError: true };
+        if (disposed || view.readOnly || !latest.current.onFollowUpMessage || content.some(block => block.type !== "text")) return { isError: true };
         const text = content.map(block => block.type === "text" ? block.text : "").join("\n");
         const initialWidgetStateJson = view.widgetState !== undefined
           ? JSON.stringify(view.widgetState, null, 2)
           : "{}";
         const decision = await new Promise<{ accepted: boolean; prompt: string; widgetStateChanged: boolean; widgetState?: unknown }>((resolve) => {
+          const entry: PendingFollowUpState = { initialPrompt: text, initialWidgetStateJson, resolve };
+          pendingFollowUpRef.current = entry;
           setFollowUpPrompt(text);
           setFollowUpWidgetState(initialWidgetStateJson);
           setFollowUpStateOpen(false);
-          setPendingFollowUp({ initialPrompt: text, initialWidgetStateJson, resolve });
+          setPendingFollowUp(entry);
         });
-        if (!decision.accepted || !decision.prompt.trim()) return { isError: true };
+        if (disposed || !decision.accepted || !decision.prompt.trim()) return { isError: true };
         if (decision.widgetStateChanged) {
+          try {
+            await appHostRequest(app.id, "request", {
+              conversation_id: conversationId,
+              view_id: view.viewId,
+              method: "ui/legacy/set-widget-state",
+              params: { state: decision.widgetState },
+            });
+            if (disposed) return { isError: true };
+            await appHostRequest(app.id, "request", {
+              conversation_id: conversationId,
+              view_id: view.viewId,
+              method: "ui/update-model-context",
+              params: { structuredContent: { widgetState: decision.widgetState } },
+            });
+          } catch (reason) {
+            if (!disposed) {
+              setError(reason instanceof Error ? reason.message : String(reason));
+            }
+            return { isError: true };
+          }
+          if (disposed) return { isError: true };
           view.widgetState = decision.widgetState;
           setRawSnapshot((current) => current ? { ...current, widgetState: decision.widgetState } : current);
-          void appHostRequest(app.id, "request", {
-            conversation_id: conversationId,
-            view_id: view.viewId,
-            method: "ui/update-model-context",
-            params: { widgetState: decision.widgetState },
-          }).catch(() => {});
         }
         return { isError: !await latest.current.onFollowUpMessage(decision.prompt) };
       };
@@ -324,9 +399,11 @@ export function McpAppRenderer(props: McpAppRendererProps) {
       bridge.onloggingmessage = params => console.info(`[MCP App ${app.server}]`, params.data);
       setHandshakePhase("connecting_transport");
       await bridge.connect(sandbox ? new AppWebviewTransport(frame as McpAppWebview) : new AppFrameTransport(frame as HTMLIFrameElement, view.frameOrigin));
+      if (disposed) return;
       setHandshakePhase("awaiting_ui_initialize");
       timer = setTimeout(() => {
-        if (!disposed) setTimedOut(true);
+        if (disposed) return;
+        setTimedOut(true);
         failed(new Error(isEn
           ? "MCP App initialization timed out after 5 seconds (waiting for ui/initialize -> ui/notifications/initialized)"
           : "MCP App 初始化超时（5 秒内未完成 ui/initialize → ui/notifications/initialized 握手）"));
@@ -340,6 +417,12 @@ export function McpAppRenderer(props: McpAppRendererProps) {
     });
     return () => {
       disposed = true; latest.current.onHostReady?.(null, null);
+      const pending = pendingFollowUpRef.current;
+      if (pending) {
+        pendingFollowUpRef.current = null;
+        setPendingFollowUp(null);
+        pending.resolve({ accepted: false, prompt: "", widgetStateChanged: false });
+      }
       live.current = undefined; void close().catch(reason => console.error("MCP App teardown", reason));
     };
   }, [app.id, conversationId, effectiveReloadNonce]);
@@ -378,8 +461,9 @@ export function McpAppRenderer(props: McpAppRendererProps) {
   }
   const canConfirmFollowUp = Boolean(pendingFollowUp && followUpPrompt.trim() && !widgetStateParseError);
   const settleFollowUp = (accepted: boolean) => {
-    const activeFollowUp = pendingFollowUp;
+    const activeFollowUp = pendingFollowUpRef.current ?? pendingFollowUp;
     if (!activeFollowUp) return;
+    pendingFollowUpRef.current = null;
     setPendingFollowUp(null);
     activeFollowUp.resolve({
       accepted,
@@ -547,6 +631,40 @@ export function McpAppRenderer(props: McpAppRendererProps) {
         )}
       </div>
     </div>}
+    {activeDeepLink && !closed && (
+      <div
+        data-mcp-app-deeplink="true"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "8px",
+          padding: "6px 10px",
+          fontSize: "12px",
+          borderTop: "1px solid var(--border-subtle)",
+          background: "var(--surface-subtle, var(--surface-base))",
+          color: "var(--text-secondary)",
+        }}
+      >
+        <span>
+          {isEn ? "Deep link" : "深链上下文"}:{" "}
+          {[
+            activeDeepLink.view ? `view=${activeDeepLink.view}` : "",
+            activeDeepLink.tab ? `tab=${activeDeepLink.tab}` : "",
+            activeDeepLink.params ? `params=${activeDeepLink.params}` : "",
+            activeDeepLink.pluginId ? `plugin=${activeDeepLink.pluginId}` : "",
+            activeDeepLink.hostId ? `host=${activeDeepLink.hostId}` : "",
+          ].filter(Boolean).join(" · ") || activeDeepLink.server}
+        </span>
+        <button
+          type="button"
+          className="mc-mcp-app-action-btn"
+          onClick={() => setActiveDeepLink(null)}
+        >
+          {isEn ? "Dismiss" : "关闭"}
+        </button>
+      </div>
+    )}
     {showRawOutput && !error && !closed && (
       <div
         data-mcp-raw-output="true"

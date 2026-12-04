@@ -874,4 +874,25 @@ describe("desktop remote connection controls", () => {
     fireEvent.click(removeItem);
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith("paused-status"));
   });
+
+  it("W10FW3-02: consumes devices/remoteControl deep-link intent with pairingCode and projectPath", async () => {
+    const onHandled = vi.fn();
+    const { container } = render(
+      <ConnectionsTab
+        active
+        deepLinkIntent={{
+          section: "connections",
+          subpath: "devices/remoteControl/add",
+          params: { pairingCode: "PAIR-999", projectPath: "/repo/demo", activate: "true" },
+        }}
+        onDeepLinkHandled={onHandled}
+      />,
+    );
+    await screen.findByText("Build server");
+    const banner = container.querySelector('[data-connections-devices-deeplink="true"]');
+    expect(banner).toBeTruthy();
+    expect(banner?.textContent).toContain("PAIR-999");
+    expect(banner?.textContent).toContain("/repo/demo");
+    expect(onHandled).toHaveBeenCalled();
+  });
 });

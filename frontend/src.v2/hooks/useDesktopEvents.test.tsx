@@ -969,7 +969,14 @@ describe("useDesktopEvents open actions", () => {
       consumePendingConnectorOAuthCallback,
       consumePendingMcpAppDeepLink,
       consumePendingSettingsDeepLink,
+      consumePendingThreadAccessDeepLink,
     } = await import("../lib/settings-navigation");
+    const wsOutbox = await import("../protocol/ws-outbox");
+    const sentCommands: Array<{ type: string }> = [];
+    wsOutbox.registerWebSocketSender((cmd) => {
+      sentCommands.push(cmd);
+      return true;
+    });
     let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
     const ackDeepLink = vi.fn(async () => true);
     window.__MINICODE_RUNTIME__ = {
@@ -990,30 +997,59 @@ describe("useDesktopEvents open actions", () => {
       } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
     };
 
-    const wakeEvents: CustomEvent[] = [];
+    const composerFocusSpy = vi.fn();
     const applyConfigEvents: Event[] = [];
     const accessEvents: CustomEvent[] = [];
-    const onWake = (e: Event) => wakeEvents.push(e as CustomEvent);
+    const feedbackEvents: CustomEvent[] = [];
     const onApply = (e: Event) => applyConfigEvents.push(e);
     const onAccess = (e: Event) => accessEvents.push(e as CustomEvent);
-    window.addEventListener("conversation:wake", onWake);
+    const onFeedback = (e: Event) => feedbackEvents.push(e as CustomEvent);
+    window.addEventListener("composer:focus", composerFocusSpy);
     window.addEventListener("settings:apply-config", onApply);
     window.addEventListener("conversation:deep-link-access", onAccess);
+    window.addEventListener("send-feedback", onFeedback);
+    const switchChat = vi.fn(async (targetId: string) => {
+      useAppStore.setState({ pendingConversationSwitchId: targetId });
+    });
+    useAppStore.setState({
+      conversationId: "native-current",
+      pendingConversationSwitchId: null,
+      requestConversationSwitch: switchChat,
+    });
     try {
       render(<Harness />);
 
+      // 1. wake_thread waits for conversation switch to settle before sending real sync/status & focusing composer
       await act(async () => {
         await emitDeepLink!({ id: "dl-wake", target: { kind: "wake_thread", conversationId: "thread-wake-1" } });
       });
-      expect(wakeEvents.at(-1)?.detail).toEqual({ conversationId: "thread-wake-1" });
+      expect(switchChat).toHaveBeenCalledWith("thread-wake-1");
+      expect(sentCommands.some((cmd) => cmd.type === "session.sync")).toBe(false);
+      expect(composerFocusSpy).not.toHaveBeenCalled();
+      act(() => {
+        useAppStore.setState({ conversationId: "thread-wake-1", pendingConversationSwitchId: null });
+      });
+      expect(sentCommands.map((cmd) => cmd.type)).toEqual(expect.arrayContaining(["session.sync", "session.status.inspect"]));
+      expect(composerFocusSpy).toHaveBeenCalledTimes(1);
       expect(ackDeepLink).toHaveBeenCalledWith("dl-wake");
 
+      // 2. apply_config dispatches real backend catalog/session refresh commands + settings:apply-config
+      sentCommands.length = 0;
       await act(async () => {
         await emitDeepLink!({ id: "dl-apply-config", target: { kind: "apply_config" } });
       });
+      expect(sentCommands.map((cmd) => cmd.type)).toEqual(expect.arrayContaining([
+        "session.sync",
+        "runtime.capabilities.inspect",
+        "mcp.list",
+        "skills.list",
+        "commands.list",
+        "env.list",
+      ]));
       expect(applyConfigEvents.length).toBe(1);
       expect(ackDeepLink).toHaveBeenCalledWith("dl-apply-config");
 
+      // 3. connector_oauth_callback publishes intent + refreshes mcp.list + opens connectors tab
       await act(async () => {
         await emitDeepLink!({
           id: "dl-oauth",
@@ -1023,34 +1059,74 @@ describe("useDesktopEvents open actions", () => {
       expect(consumePendingConnectorOAuthCallback()).toMatchObject({ connectorId: "github", code: "abc", state: "xyz" });
       expect(useAppStore.getState().settingsTab).toBe("connectors");
 
+      // 4. mcp_app publishes intent with string params
       await act(async () => {
         await emitDeepLink!({
           id: "dl-mcp-app",
-          target: { kind: "mcp_app", server: "sheets", toolName: "open_sheet", view: "table" },
+          target: { kind: "mcp_app", server: "sheets", toolName: "open_sheet", view: "table", params: "range=A1:B2" },
         });
       });
-      expect(consumePendingMcpAppDeepLink()).toMatchObject({ server: "sheets", toolName: "open_sheet", view: "table" });
+      expect(consumePendingMcpAppDeepLink()).toMatchObject({ server: "sheets", toolName: "open_sheet", view: "table", params: "range=A1:B2" });
 
+      // 5. local-environments & personal-vault map to "advanced" (<SourceEnvironmentsTab />), NOT "worktrees"
       await act(async () => {
         await emitDeepLink!({
           id: "dl-vault",
           target: { kind: "settings", section: "local-environments", params: { view: "personal-vault", name: "prod" } },
         });
       });
-      expect(useAppStore.getState().settingsTab).toBe("worktrees");
-      expect(consumePendingSettingsDeepLink()).toMatchObject({ section: "worktrees", params: { view: "personal-vault", name: "prod" } });
+      expect(useAppStore.getState().settingsTab).toBe("advanced");
+      expect(consumePendingSettingsDeepLink()).toMatchObject({ section: "advanced", params: { view: "personal-vault", name: "prod" } });
 
+      // 6. settings/feedback dispatches send-feedback
       await act(async () => {
         await emitDeepLink!({
-          id: "dl-conv-ext",
-          target: { kind: "conversation", conversationId: "native-current", threadAccess: "read_only" },
+          id: "dl-feedback",
+          target: { kind: "settings", section: "feedback", params: { source: "menu" } },
         });
       });
-      expect(accessEvents.at(-1)?.detail).toEqual({ conversationId: "native-current", threadAccess: "read_only" });
+      expect(feedbackEvents.length).toBe(1);
+
+      // 7. Cross-conversation browserUrl + threadAccess wait until target conversation switch settles
+      const browserRequests: Array<Record<string, unknown>> = [];
+      const unsubBrowser = subscribeBrowserRequests((req) => browserRequests.push(req as unknown as Record<string, unknown>));
+      try {
+        await act(async () => {
+          await emitDeepLink!({
+            id: "dl-conv-cross",
+            target: {
+              kind: "conversation",
+              conversationId: "thread-cross-2",
+              browserUrl: "https://example.com/docs",
+              threadAccess: "read_only",
+            },
+          });
+        });
+        expect(switchChat).toHaveBeenCalledWith("thread-cross-2");
+        expect(browserRequests).toHaveLength(0);
+        expect(accessEvents).toHaveLength(0);
+        act(() => {
+          useAppStore.setState({ conversationId: "thread-cross-2", pendingConversationSwitchId: null });
+        });
+        expect(browserRequests.at(-1)).toMatchObject({
+          kind: "open",
+          conversationId: "thread-cross-2",
+          url: "https://example.com/docs",
+        });
+        expect(accessEvents.at(-1)?.detail).toEqual({ conversationId: "thread-cross-2", threadAccess: "read_only" });
+        expect(consumePendingThreadAccessDeepLink("thread-cross-2")).toEqual({
+          conversationId: "thread-cross-2",
+          threadAccess: "read_only",
+        });
+      } finally {
+        unsubBrowser();
+      }
     } finally {
-      window.removeEventListener("conversation:wake", onWake);
+      wsOutbox.registerWebSocketSender(null);
+      window.removeEventListener("composer:focus", composerFocusSpy);
       window.removeEventListener("settings:apply-config", onApply);
       window.removeEventListener("conversation:deep-link-access", onAccess);
+      window.removeEventListener("send-feedback", onFeedback);
     }
   });
 });

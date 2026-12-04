@@ -27,7 +27,7 @@ const { sendMock, openPathMock, revealPathMock, openArtifactPreviewMock, openWor
     revealPathMock: vi.fn(),
     openArtifactPreviewMock: vi.fn(() => true),
     openWorkspaceFilePreviewMock: vi.fn(() => true),
-    transport: { sessionId: "session-image-test" },
+    transport: { sessionId: "session-image-test", nextAwaitData: null as Record<string, unknown> | null },
   };
 });
 
@@ -40,7 +40,9 @@ vi.mock("../../protocol/ws-outbox", async original => ({
   sendClientCommand: sendMock,
   sendClientCommandAwaitResult: async (command: { type: string }) => {
     sendMock(command);
-    return { type: "command.result", command: command.type, level: "success", message: "", data: {} };
+    const data = transport.nextAwaitData ?? {};
+    transport.nextAwaitData = null;
+    return { type: "command.result", command: command.type, level: "success", message: "", data };
   },
   commandResultSucceeded: (result: { level: string }) => result.level === "success",
 }));
@@ -1161,8 +1163,97 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
         create_branch: true,
         activate: true,
       })));
+      // W10FW3-08: When context.fork returns empty data (branch_created !== true), MUST NOT handoff source conversation
+      expect(handoffSpy).not.toHaveBeenCalled();
+
+      // W10FW3-08: When context.fork returns branch_created: false OR superseded: true, MUST NOT handoff
+      transport.nextAwaitData = { conversation_id: "conv-git-fork", branch_conversation_id: "branch-sup", branch_created: true, superseded: true };
+      fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+      fireEvent.click(within(await screen.findByRole("dialog", { name: "从此处分支聊天" })).getByRole("button", { name: "在新 Worktree 中分支" }));
+      await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2));
+      expect(handoffSpy).not.toHaveBeenCalled();
+
+      // W10FW3-08: Only when branch_created === true && !superseded && distinct branch_conversation_id -> handoff NEW branch
+      transport.nextAwaitData = { conversation_id: "conv-git-fork", branch_conversation_id: "branch-new-1", branch_created: true };
+      fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+      fireEvent.click(within(await screen.findByRole("dialog", { name: "从此处分支聊天" })).getByRole("button", { name: "在新 Worktree 中分支" }));
+      await waitFor(() => expect(handoffSpy).toHaveBeenCalledWith("branch-new-1", expect.any(String), "worktree"));
     } finally {
       handoffSpy.mockRestore();
+    }
+  });
+
+  it("W10FW3-05: transfers __draft__ quotes across startConversationDraft, builds visible quote summary, supports file/PDF anchors and caps anchor registry LRU", async () => {
+    const quoteStore = await import("../selectionQuoteStore");
+    quoteStore.clearSelectionQuotes("__draft__");
+    useAppStore.setState({
+      conversationId: null,
+      activeConversationDraftId: null,
+      workingDirectory: "C:/repo",
+      appMode: "code",
+    });
+    quoteStore.addSelectionQuote("__draft__", {
+      kind: "file_comment",
+      text: "const answer = 42;",
+      comment: "explain",
+      sourceLabel: "src/main.ts:L12",
+      filePath: "src/main.ts",
+      startLine: 12,
+      endLine: 14,
+    });
+    const draftId = useAppStore.getState().startConversationDraft({ appMode: "code", workspaceRoot: "C:/repo", bindWorkspace: true });
+    expect(quoteStore.useSelectionQuoteStore.getState().byOwner["__draft__"] ?? []).toHaveLength(0);
+    const transferred = quoteStore.useSelectionQuoteStore.getState().byOwner[draftId] ?? [];
+    expect(transferred).toHaveLength(1);
+    expect(transferred[0].filePath).toBe("src/main.ts");
+    expect(quoteStore.summarizeSelectionQuotesForDisplay(transferred).quoteSummary).toContain("src/main.ts:L12");
+
+    // File & PDF source anchor navigation via real addSelectionQuote registration
+    const pdfEvents: CustomEvent[] = [];
+    const onPdfGoto = (event: Event) => pdfEvents.push(event as CustomEvent);
+    window.addEventListener("pdf-viewer:goto-page", onPdfGoto);
+    try {
+      const fileItem = quoteStore.addSelectionQuote(draftId, {
+        id: "ann-file-1",
+        kind: "file_quote",
+        text: "const answer = 42;",
+        sourceLabel: "src/main.ts:L12",
+        filePath: "src/main.ts",
+        startLine: 12,
+        endLine: 14,
+      });
+      const pdfItem = quoteStore.addSelectionQuote(draftId, {
+        id: "ann-pdf-1",
+        kind: "pdf_quote",
+        text: "PDF excerpt",
+        sourceLabel: "paper.pdf · p.7",
+        pageNumber: 7,
+      });
+      expect(quoteStore.focusQuotedSourceAnchor({ id: fileItem.id })).toBe(true);
+      await waitFor(() => expect(openWorkspaceFilePreviewMock).toHaveBeenCalledWith(expect.objectContaining({
+        path: "src/main.ts",
+        line: 12,
+        endLine: 14,
+      })));
+      expect(quoteStore.focusQuotedSourceAnchor({ id: pdfItem.id })).toBe(true);
+      expect(pdfEvents.at(-1)?.detail).toEqual({ pageNumber: 7, sourceLabel: "paper.pdf · p.7" });
+
+      // LRU bound <= 500 entries: registering 520 anchors evicts the oldest ones
+      for (let i = 0; i < 520; i += 1) {
+        quoteStore.addSelectionQuote("lru-owner", {
+          id: `lru-${i}`,
+          kind: "pdf_quote",
+          text: `page ${i + 1}`,
+          sourceLabel: `doc.pdf · p.${i + 1}`,
+          pageNumber: i + 1,
+        });
+      }
+      expect(quoteStore.focusQuotedSourceAnchor({ id: "lru-0" })).toBe(false);
+      expect(quoteStore.focusQuotedSourceAnchor({ id: "lru-519" })).toBe(true);
+    } finally {
+      window.removeEventListener("pdf-viewer:goto-page", onPdfGoto);
+      quoteStore.clearSelectionQuotes(draftId);
+      quoteStore.clearSelectionQuotes("lru-owner");
     }
   });
 });

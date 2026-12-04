@@ -41,7 +41,12 @@ export interface McpAppDeepLinkIntent {
   conversationId?: string;
   view?: string;
   tab?: string;
-  params?: Record<string, string>;
+  params?: string;
+}
+
+export interface ThreadAccessDeepLinkIntent {
+  conversationId: string;
+  threadAccess: string;
 }
 
 export interface ConnectorOAuthCallbackIntent {
@@ -63,6 +68,7 @@ let pendingSettingsDeepLink: SettingsDeepLinkIntent | null = null;
 let pendingPluginDeepLink: PluginDeepLinkIntent | null = null;
 let pendingMcpAppDeepLink: McpAppDeepLinkIntent | null = null;
 let pendingConnectorOAuthCallback: ConnectorOAuthCallbackIntent | null = null;
+let pendingThreadAccessDeepLink: ThreadAccessDeepLinkIntent | null = null;
 
 export const publishSettingsDeepLink = (intent: SettingsDeepLinkIntent): void => {
   pendingSettingsDeepLink = intent;
@@ -97,7 +103,11 @@ export const publishMcpAppDeepLink = (intent: McpAppDeepLinkIntent): void => {
   }
 };
 
-export const consumePendingMcpAppDeepLink = (): McpAppDeepLinkIntent | null => {
+export const consumePendingMcpAppDeepLink = (
+  predicate?: (intent: McpAppDeepLinkIntent) => boolean,
+): McpAppDeepLinkIntent | null => {
+  if (!pendingMcpAppDeepLink) return null;
+  if (predicate && !predicate(pendingMcpAppDeepLink)) return null;
   const next = pendingMcpAppDeepLink;
   pendingMcpAppDeepLink = null;
   return next;
@@ -113,6 +123,21 @@ export const publishConnectorOAuthCallback = (intent: ConnectorOAuthCallbackInte
 export const consumePendingConnectorOAuthCallback = (): ConnectorOAuthCallbackIntent | null => {
   const next = pendingConnectorOAuthCallback;
   pendingConnectorOAuthCallback = null;
+  return next;
+};
+
+export const publishThreadAccessDeepLink = (intent: ThreadAccessDeepLinkIntent): void => {
+  pendingThreadAccessDeepLink = intent;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("conversation:deep-link-access", { detail: intent }));
+  }
+};
+
+export const consumePendingThreadAccessDeepLink = (conversationId?: string | null): ThreadAccessDeepLinkIntent | null => {
+  if (!pendingThreadAccessDeepLink) return null;
+  if (conversationId && pendingThreadAccessDeepLink.conversationId !== conversationId) return null;
+  const next = pendingThreadAccessDeepLink;
+  pendingThreadAccessDeepLink = null;
   return next;
 };
 
