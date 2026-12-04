@@ -552,6 +552,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const editorOpenRequests = useAppStore((s) => s.editorOpenRequests);
   const fileChanges = useAppStore((s) => s.fileChanges);
   const gitChanges = useAppStore((s) => s.gitChanges);
+  const gitOverviewInvalidation = useAppStore((s) => s.gitOverviewInvalidation);
   const conversationId = useAppStore((s) => s.conversationId);
   const currentGitBranch = useAppStore((s) => (
     s.workspaceGit?.branch
@@ -1270,6 +1271,33 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     return () => { cancelled = true; };
   }, [activeTab?.id, activeTab?.path, activeTab?.readOnly, activeTab?.loading, activeTab?.error, activeTab?.largeFile, workingDirectory, editorEpoch, fileTreeVersion]);
 
+  const activeGitGutterRefreshKey = useMemo(() => {
+    const rel = activeTabPath ? editorPathComparisonKey(activeTabPath, workingDirectory) : "";
+    const wt = rel
+      ? gitChanges.workingTree.find((item) => editorPathComparisonKey(item.path, workingDirectory) === rel)
+      : undefined;
+    const st = rel
+      ? gitChanges.staged.find((item) => editorPathComparisonKey(item.path, workingDirectory) === rel)
+      : undefined;
+    const untracked = rel
+      ? gitChanges.untracked.some((item) => editorPathComparisonKey(item, workingDirectory) === rel)
+      : false;
+    const invVer = !gitOverviewInvalidation.workspaceRoot || workspaceRootsEqual(gitOverviewInvalidation.workspaceRoot, workingDirectory)
+      ? gitOverviewInvalidation.version
+      : 0;
+    return `${invVer}\0${currentGitBranch}\0${fileTreeVersion}\0${wt ? `${wt.status}:${wt.additions}:${wt.deletions}` : ""}\0${st ? `${st.status}:${st.additions}:${st.deletions}` : ""}\0${untracked ? "1" : "0"}`;
+  }, [
+    activeTabPath,
+    workingDirectory,
+    gitChanges.workingTree,
+    gitChanges.staged,
+    gitChanges.untracked,
+    gitOverviewInvalidation.workspaceRoot,
+    gitOverviewInvalidation.version,
+    currentGitBranch,
+    fileTreeVersion,
+  ]);
+
   const gitGutter = useGitGutterDecorations({
     editorRef,
     path: activeTab?.path,
@@ -1278,6 +1306,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     workingDirectory,
     owner: activeTab ? resolveEditorWorkspaceOwner(activeTab.workspaceOwner, activeTab.path, workingDirectory) : undefined,
     editorEpoch,
+    refreshKey: activeGitGutterRefreshKey,
     enabled: Boolean(
       activeTab
       && !canRenderMarkdown
@@ -2119,6 +2148,18 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const changedPaths = new Map(newChanges.map((change) => [editorPathComparisonKey(change.path, workingDirectory), change]));
     for (const change of changedPaths.values()) {
       const currentState = useAppStore.getState();
+      const isDeleteEvent = change.event === "delete" || change.event === "deleted";
+      if (isDeleteEvent) {
+        const changeKey = editorPathComparisonKey(change.path, currentState.workingDirectory);
+        for (const candidate of currentState.editorTabs) {
+          if (isImagePath(candidate.path) || isPdfPath(candidate.path)) continue;
+          const tabKey = editorPathComparisonKey(candidate.path, currentState.workingDirectory);
+          if (tabKey === changeKey || (changeKey && tabKey.startsWith(`${changeKey}/`))) {
+            markTabExternalChanged(candidate.path);
+          }
+        }
+        continue;
+      }
       const tab = currentState.editorTabs.find((candidate) =>
         editorPathsEqual(candidate.path, change.path, currentState.workingDirectory));
       if (!tab) continue;
@@ -2128,11 +2169,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         markTabExternalChanged(tab.path);
         continue;
       }
-      if (change.event === "delete") {
-        markTabExternalChanged(tab.path);
-      } else {
-        void reloadFileFromDisk(tab.path, { silent: true, preserveEdits: true });
-      }
+      void reloadFileFromDisk(tab.path, { silent: true, preserveEdits: true });
     }
     // reloadFileFromDisk intentionally reads the latest workingDirectory and
     // store snapshot; fileChanges is the event fence for this effect.
@@ -3050,6 +3087,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               if (activeTab.readOnly) return;
               const editor = editorRef.current as unknown as {
                 getModel?: () => { getValue?: () => string } | null;
+                pushUndoStop?: () => boolean | void;
                 executeEdits?: (source: string, edits: Array<{ range: InlineEditRange; text: string; forceMoveMarkers?: boolean }>) => boolean;
                 focus?: () => void;
               } | null;
@@ -3063,9 +3101,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 endLineNumber: Math.max(1, lines.length),
                 endColumn: lastLen + 1,
               };
+              editor?.pushUndoStop?.();
               const applied = Boolean(editor?.executeEdits?.("minicode-timeline-restore", [
                 { range: fullRange, text: snapshotContent, forceMoveMarkers: true },
               ]));
+              editor?.pushUndoStop?.();
               if (!applied) {
                 updateTabContent(activeTab.path, snapshotContent);
               }
@@ -3415,8 +3455,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   setPredictionReady(true);
                   const keyDownSubscription = editor.onKeyDown?.((event) => {
                     const hasModifier = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
-                    if (!hasModifier && nextEditRef.current.prediction) {
-                      if (event.browserEvent?.key === "Tab" || event.keyCode === monacoRef.current?.KeyCode.Tab) {
+                    if (!hasModifier && (nextEditRef.current.prediction || nextEditRef.current.loading || nextEditRef.current.hasPending?.())) {
+                      if (nextEditRef.current.prediction && (event.browserEvent?.key === "Tab" || event.keyCode === monacoRef.current?.KeyCode.Tab)) {
                         event.preventDefault();
                         event.stopPropagation();
                         nextEditRef.current.accept();

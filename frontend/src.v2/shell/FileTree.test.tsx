@@ -530,4 +530,45 @@ describe("FileTree directory request ownership", () => {
       publishWorkbenchEditorStatus(null);
     }
   });
+
+  it("TREE-09: collapses a compacted folder chain completely when intermediate ancestor paths were expanded", async () => {
+    localStorage.setItem("minicode.files.compactFolders", "true");
+    localStorage.setItem("minicode.files.expanded:workspace-a", JSON.stringify(["a", "a/b"]));
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [
+        {
+          name: "a",
+          path: "a",
+          is_dir: true,
+          children: [
+            {
+              name: "b",
+              path: "a/b",
+              is_dir: true,
+              children: [
+                {
+                  name: "c",
+                  path: "a/b/c",
+                  is_dir: true,
+                  children: [{ name: "leaf.ts", path: "a/b/c/leaf.ts", is_dir: false }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    render(<FileTree />);
+    const compactedRow = await screen.findByRole("treeitem", { name: /a\/b\/c/ });
+    expect(compactedRow.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("treeitem", { name: /leaf\.ts/ })).toBeTruthy();
+
+    fireEvent.click(compactedRow);
+    await waitFor(() => expect(compactedRow.getAttribute("aria-expanded")).toBe("false"));
+    expect(screen.queryByRole("treeitem", { name: /leaf\.ts/ })).toBeNull();
+    expect(readExpandedPaths("workspace-a")).toEqual(new Set());
+  });
 });

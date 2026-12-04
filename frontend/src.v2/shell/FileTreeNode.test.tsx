@@ -151,4 +151,54 @@ describe("TreeNode", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector('svg[data-folder-state="open"]')).toBeTruthy();
   });
+
+  it("TREE-09: passes full compacted chainPaths when collapsing via click or ArrowLeft", () => {
+    const onToggleExpanded = vi.fn();
+    const chainNode = {
+      name: "a",
+      path: "a",
+      is_dir: true,
+      children: [
+        {
+          name: "b",
+          path: "a/b",
+          is_dir: true,
+          children: [
+            {
+              name: "c",
+              path: "a/b/c",
+              is_dir: true,
+              children: [{ name: "file.ts", path: "a/b/c/file.ts", is_dir: false }],
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <TreeNode
+        node={chainNode}
+        depth={0}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set(["a", "a/b"])}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        compactFolders
+        onToggleExpanded={onToggleExpanded}
+        onContextMenu={vi.fn()}
+      />,
+    );
+
+    const compactedItem = screen.getByRole("treeitem", { name: /a\/b\/c/ });
+    expect(compactedItem.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(compactedItem);
+    expect(onToggleExpanded).toHaveBeenNthCalledWith(1, "a/b/c", false, ["a", "a/b", "a/b/c"]);
+
+    fireEvent.keyDown(compactedItem, { key: "ArrowLeft" });
+    expect(onToggleExpanded).toHaveBeenNthCalledWith(2, "a/b/c", false, ["a", "a/b", "a/b/c"]);
+  });
 });
