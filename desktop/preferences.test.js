@@ -533,3 +533,17 @@ test("composer behavior preferences preserve legacy absence and publish only dur
   assert.equal(preferences.getPreferences().followUpBehavior, "steer");
   assert.equal(fs.readFileSync(file, "utf8"), before);
 });
+
+test("miniQuickChatEnabled preference and readDesktopFeatureGate unlock QuickChat without hardcoding false", (t) => {
+  const { directory, file } = fixture();
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  assert.equal(preferences.getPreferences().miniQuickChatEnabled, true);
+  assert.equal(preferences.readDesktopFeatureGate("1532120159", { env: {} }), true);
+  assert.equal(preferences.readDesktopFeatureGate("unknown-gate", { env: {} }), false);
+  assert.equal(preferences.readDesktopFeatureGate("1532120159", { env: { MINICODE_DISABLE_MINI_QUICK_CHAT: "1" } }), false);
+  preferences.setPreferences({ miniQuickChatEnabled: false });
+  preferences.init(file);
+  assert.equal(preferences.getPreferences().miniQuickChatEnabled, false);
+  assert.equal(preferences.readDesktopFeatureGate("1532120159", { env: {} }), false);
+  assert.equal(preferences.readDesktopFeatureGate("1532120159", { env: { MINICODE_ENABLE_MINI_QUICK_CHAT: "1" } }), true);
+});

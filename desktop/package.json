@@ -88,6 +88,7 @@
     ],
     "files": [
       "main.js",
+      "startup-env.js",
       "task-presence.js",
       "build/trayTemplate.png",
       "dictation-hotkeys.js",
@@ -183,7 +184,16 @@
       },
       {
         "from": "../bundled-skills",
-        "to": "bundled-skills"
+        "to": "bundled-skills",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/.pytest_cache/**",
+          "!**/*.pyc",
+          "!**/*.pyo",
+          "!**/tests/**",
+          "!**/*.test.*"
+        ]
       },
       {
         "from": ".tmp/release-identity.json",
@@ -247,7 +257,16 @@
       },
       {
         "from": "../skills",
-        "to": "skills"
+        "to": "skills",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/.pytest_cache/**",
+          "!**/*.pyc",
+          "!**/*.pyo",
+          "!**/tests/**",
+          "!**/*.test.*"
+        ]
       },
       {
         "from": "python-runtime",

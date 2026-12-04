@@ -2,6 +2,32 @@ const { app, BrowserWindow, crashReporter, dialog, globalShortcut, ipcMain, Menu
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const path = require("node:path");
+const {
+  sanitizeProcessEnv,
+  applyCodexChromiumSwitches,
+  loadLoginShellEnvironment,
+} = require("./startup-env");
+
+// Configure isolated userData before claiming the single-instance lock so
+// separate test/dev profiles do not collide, then bail out immediately on lock
+// loss before any disk reads, subsystem wiring, or app.whenReady() execution.
+if (process.env.MINICODE_USER_DATA_DIR) {
+  app.setPath("userData", process.env.MINICODE_USER_DATA_DIR);
+} else {
+  app.setPath("userData", path.join(app.getPath("appData"), require("./package.json").name));
+}
+
+const singleInstanceLock = app.requestSingleInstanceLock();
+if (!singleInstanceLock) {
+  app.quit();
+  if (typeof app.exit === "function") app.exit(0);
+  return;
+}
+
+if (!app.isPackaged) {
+  sanitizeProcessEnv(process.env);
+}
+applyCodexChromiumSwitches(app.commandLine);
 
 // ---------------------------------------------------------------------------
 // Extracted modules
@@ -64,8 +90,7 @@ const popoutWindow = createPopoutWindow({ globalShortcut, preferences: desktopPr
   onError: error => dialog.showErrorBox("Popout Window", error.message) });
 const dockIcon = createDockIcon({ app, nativeTheme, nativeImage, getPreferences: desktopPreferences.getPreferences });
 const miniQuickChat = createMiniQuickChat({ BrowserWindow, screen, windowManager,
-  // MiniCode has no Statsig/bootstrap producer for pu3n.Pe's 1532120159 gate.
-  readFeatureGate: () => false,
+  readFeatureGate: gate => desktopPreferences.readDesktopFeatureGate(gate),
   getRuntimeConfig: getBackendRuntimeConfig,
   getAppshotState: () => appshots.get(),
   frontmostWindow: () => appshots.frontmostWindow(),
@@ -256,11 +281,6 @@ if (process.env.MINICODE_ENABLE_EMBEDDED_BROWSER_CDP === "1") {
     process.env.MINICODE_BROWSER_DEBUG_PORT || "9222",
   );
 }
-if (process.env.MINICODE_USER_DATA_DIR) {
-  app.setPath("userData", process.env.MINICODE_USER_DATA_DIR);
-} else {
-  app.setPath("userData", path.join(app.getPath("appData"), require("./package.json").name));
-}
 desktopPreferences.init(path.join(app.getPath("userData"), "desktop-preferences.json"), {
   defaultTaskDirectory: process.env.MINICODE_DEFAULT_TASK_DIRECTORY || path.join(app.getPath("documents"), "MiniCode"),
 });
@@ -269,11 +289,6 @@ browserBookmarks.init(path.join(app.getPath("userData"), "browser-bookmarks.json
 const threadCatalogStore = createThreadCatalogStore({ userData: app.getPath("userData") });
 const browserPersonalData = createBrowserPersonalData({ filePath: path.join(app.getPath("userData"), "browser-personal-data.enc"), safeStorage });
 crashReporting.init({ crashReporter, app, logger: appendDesktopLog });
-
-const singleInstanceLock = app.requestSingleInstanceLock();
-if (!singleInstanceLock) {
-  app.quit();
-}
 
 // ---------------------------------------------------------------------------
 // Core functions retained in main.js
@@ -1392,7 +1407,12 @@ windowManager.init({
     }
     if (appQuitRequested && windowManager.getMainWindows().length === 0 && windowManager.getAuxiliaryWindows().length === 0) app.quit();
   },
-  onMainWindowCloseCancelled: () => { appQuitRequested = false; miniQuickChat.cancelClose(); backendSidecar.resetStopRequested(); },
+  onMainWindowCloseCancelled: () => {
+    appQuitRequested = false;
+    quitCleanupStarted = false;
+    miniQuickChat.cancelClose();
+    backendSidecar.resetStopRequested();
+  },
   onDiagnosticIncident: recordDiagnosticIncident,
 });
 
@@ -1675,14 +1695,16 @@ async function prepareAutomaticRollback() {
   backendSidecar.requestBackendStop();
   try {
     miniQuickChat.prepareClose();
-    await closeWindowsAfterDraftCommit(windowManager.getAuxiliaryWindows());
-    await closeWindowsAfterDraftCommit(windowManager.getMainWindows());
+    await closeWindowsAfterDraftCommit(windowManager.getAuxiliaryWindows(), { timeoutMs: 10_000, forceOnTimeout: true });
+    await closeWindowsAfterDraftCommit(windowManager.getMainWindows(), { timeoutMs: 15_000, forceOnTimeout: false });
     await drainDesktopResources();
     const pythonCommand = app.isPackaged && process.platform === "win32"
       ? path.join(process.resourcesPath, "python-runtime", "python.exe") : PYTHON_COMMAND;
     return await updater.prepareRollbackData({ pythonCommand, backendRoot: getAppRoot(), stateRoot: app.getPath("userData") });
   } catch (error) {
     rollbackPreparationInProgress = false;
+    miniQuickChat.cancelClose?.();
+    backendSidecar.resetStopRequested?.();
     throw error;
   }
 }
@@ -1707,8 +1729,13 @@ app.on("before-quit", (event) => {
     app.quit();
   }).catch(async (error) => {
     quitCleanupStarted = false;
+    appQuitRequested = false;
     appendDesktopLog(`[desktop] shutdown failed: ${error.message}`);
-    await createStartupFailureWindow(serializeError(error, "MiniCode could not finish shutting down its owned resources."));
+    try {
+      await createStartupFailureWindow(serializeError(error, "MiniCode could not finish shutting down its owned resources."));
+    } catch (windowError) {
+      appendDesktopLog(`[desktop] failed to show shutdown failure surface: ${windowError.message}`);
+    }
   });
 });
 
@@ -1741,7 +1768,12 @@ app.on("child-process-gone", (_event, details) => {
 // ---------------------------------------------------------------------------
 
 app.whenReady().then(async () => {
+  if (!singleInstanceLock) return;
   app.setAppUserModelId("MiniCode.Desktop");
+  await loadLoginShellEnvironment({
+    isPackaged: app.isPackaged,
+    logger: appendDesktopLog,
+  });
   dockIcon.initialize();
   sandboxServices = createSandboxServices({ session, ipcMain, logger: appendDesktopLog });
   mcpAppSandbox = sandboxServices.mcpAppSandbox;

@@ -158,7 +158,8 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
     dispatchPrimary();
   };
   const service = {
-    get: () => snapshot,
+    get: () => ({ ...snapshot, quickChatEnabled: getQuickChatEnabled() }),
+    syncFeatureState: () => publish({}),
     onStateChanged(listener) { stateListeners.add(listener); return () => stateListeners.delete(listener); },
     async initialize() {
       preferencesFile = path.join(app.getPath("userData"), "appshots-state.json");

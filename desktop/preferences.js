@@ -45,6 +45,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   appshotDestination: "automatic",
   appshotAlwaysSendToMini: false,
   appshotSoundEnabled: true,
+  miniQuickChatEnabled: true,
   primaryNumberShortcutTarget: "tabs",
   externalBrowserLinkShortcut: "primary",
   dockIconPreference: "app-default",
@@ -91,6 +92,7 @@ const OPTIONS = {
   appshotDestination: ["automatic", "last-chat", "new-chat"],
   appshotAlwaysSendToMini: [true, false],
   appshotSoundEnabled: [true, false],
+  miniQuickChatEnabled: [true, false],
   primaryNumberShortcutTarget: ["tabs", "sidebar"],
   externalBrowserLinkShortcut: ["unassigned", "primary", "alt", "primaryShift"],
   dockIconPreference: ["app-default", "minicode-system"],
@@ -314,4 +316,14 @@ function needsCloseConfirmation(source) {
     || preferences.confirmBeforeClose === "keyboardOnly" && source === "keyboard";
 }
 
-module.exports = { init, getPreferences, initializeSidebarWidth, getDictationPreferences, setPreferences, migrateDictationPreferences, preferredFileOpenTarget, setPreferredFileOpenTarget, fileOpenTarget, fileOpenTargets, terminalShellTargets, resolveTerminalShell, shouldNotify, needsCloseConfirmation, DEFAULT_PREFERENCES };
+function readDesktopFeatureGate(gate, { preferencesSnapshot = getPreferences(), env = process.env } = {}) {
+  if (gate !== "1532120159") return false;
+  const disabledFlag = String(env?.MINICODE_DISABLE_MINI_QUICK_CHAT ?? "").trim().toLowerCase();
+  if (disabledFlag === "1" || disabledFlag === "true") return false;
+  const enabledFlag = String(env?.MINICODE_ENABLE_MINI_QUICK_CHAT ?? "").trim().toLowerCase();
+  if (enabledFlag === "0" || enabledFlag === "false") return false;
+  if (enabledFlag === "1" || enabledFlag === "true") return true;
+  return preferencesSnapshot?.miniQuickChatEnabled === true;
+}
+
+module.exports = { init, getPreferences, initializeSidebarWidth, getDictationPreferences, setPreferences, migrateDictationPreferences, preferredFileOpenTarget, setPreferredFileOpenTarget, fileOpenTarget, fileOpenTargets, terminalShellTargets, resolveTerminalShell, shouldNotify, needsCloseConfirmation, readDesktopFeatureGate, DEFAULT_PREFERENCES };

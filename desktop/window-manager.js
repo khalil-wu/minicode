@@ -355,7 +355,13 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
         type: "question", title: chinese ? "关闭窗口" : "Close window", message: chinese ? "关闭这个 MiniCode 窗口？" : "Close this MiniCode window?", buttons: chinese ? ["取消", "关闭"] : ["Cancel", "Close"], defaultId: 0, cancelId: 0,
       }).then(({ response }) => {
         if (response === 1) { record.closeConfirmed = true; mainWindow.close(); }
-        else onMainWindowCloseCancelled(mainWindow);
+        else {
+          if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
+          onMainWindowCloseCancelled(mainWindow);
+        }
+      }, () => {
+        if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
+        onMainWindowCloseCancelled(mainWindow);
       });
       return;
     }

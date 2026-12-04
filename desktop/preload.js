@@ -177,7 +177,13 @@ const runtimeConfig = {
       release: id => ipcRenderer.invoke("minicode:mcpApp:release", id),
       clearData: () => ipcRenderer.invoke("minicode:mcpApp:clearData"),
       setPermissionDeclarations: (id, declarations) => ipcRenderer.invoke("minicode:mcpApp:setPermissionDeclarations", id, declarations),
+      setAnnotationState: (id, state) => ipcRenderer.invoke("minicode:mcpApp:setAnnotationState", id, state),
       getDiagnostics: id => ipcRenderer.invoke("minicode:mcpApp:getDiagnostics", id),
+      onAnnotationEvent: callback => {
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:mcpApp:annotationEvent", listener);
+        return () => ipcRenderer.removeListener("minicode:mcpApp:annotationEvent", listener);
+      },
       onNavigation: callback => {
         const listener = (_event, payload) => callback(payload);
         ipcRenderer.on("minicode:sandbox:navigation", listener);
@@ -550,6 +556,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 }
 
 if (process.contextIsolated) {
+  ipcRenderer.on("minicode:mcpApp:annotationEvent", (_event, detail) => dispatchWindowCustomEvent("minicode:mcp-app-annotation-event", detail));
   ipcRenderer.on("minicode:sandbox:navigation", (_event, detail) => dispatchWindowCustomEvent("minicode:sandbox-navigation", detail));
   ipcRenderer.on("minicode:sandbox:shortcut", (_event, detail) => dispatchWindowCustomEvent("minicode:sandbox-shortcut", detail));
   ipcRenderer.on("minicode:menu:new-chat", () => window.dispatchEvent(new Event("new-conversation")));

@@ -637,3 +637,126 @@ test("preserves valid leading and trailing spaces in filenames and spaced direct
   assert.equal(fs.existsSync(normalFile), true);
   assert.equal(fs.readFileSync(normalFile, "utf8"), "NORMAL FILE MUST REMAIN\n");
 });
+
+test("startup-env sanitizes npm pollution, merges Codex Chromium switches, and loads login shell PATH with fallback", async () => {
+  const startupEnv = require("./startup-env");
+
+  const polluted = {
+    PATH: "/usr/bin",
+    INIT_CWD: "/tmp/init",
+    npm_command: "run",
+    npm_config_registry: "https://registry.npmjs.org",
+    npm_lifecycle_event: "dev",
+    npm_package_name: "minicode",
+    PNPM_PACKAGE_NAME: "minicode",
+    MINICODE_BACKEND_PORT: "8765",
+  };
+  const removed = startupEnv.sanitizeProcessEnv(polluted);
+  assert.equal("INIT_CWD" in polluted, false);
+  assert.equal("npm_command" in polluted, false);
+  assert.equal("npm_config_registry" in polluted, false);
+  assert.equal("npm_lifecycle_event" in polluted, false);
+  assert.equal("npm_package_name" in polluted, false);
+  assert.equal("PNPM_PACKAGE_NAME" in polluted, false);
+  assert.equal(polluted.MINICODE_BACKEND_PORT, "8765");
+  assert.ok(removed.length >= 6);
+
+  const switches = new Map([["enable-blink-features", "ExistingFeature"]]);
+  const commandLine = {
+    getSwitchValue: name => switches.get(name) || "",
+    removeSwitch: name => { switches.delete(name); },
+    appendSwitch: (name, value) => { switches.set(name, value); },
+  };
+  startupEnv.applyCodexChromiumSwitches(commandLine);
+  const blinkFeatures = switches.get("enable-blink-features").split(",");
+  assert.ok(blinkFeatures.includes("ExistingFeature"));
+  assert.ok(blinkFeatures.includes("WebMCP"));
+  assert.ok(blinkFeatures.includes("FocusgroupV2"));
+  const enabledFeatures = switches.get("enable-features").split(",");
+  assert.ok(enabledFeatures.includes("DevToolsWebMCPSupport"));
+
+  const packagedEnv = { PATH: "/usr/bin", MINICODE_CONFIG_DIR: "/custom/minicode" };
+  const loaded = await startupEnv.loadLoginShellEnvironment({
+    platform: "darwin",
+    isPackaged: true,
+    env: packagedEnv,
+    execFileFn: (_file, args, _opts, cb) => {
+      const markerMatch = String(args.at(-1) || "").match(/__MINICODE_ENV_[a-f0-9]+__/);
+      assert.ok(markerMatch);
+      const marker = markerMatch[0];
+      const payload = `banner\n${marker}PATH=/opt/homebrew/bin:/usr/local/bin\0MINICODE_CONFIG_DIR=/shell/override\0CUSTOM_TOOL=ok\0${marker}tail`;
+      cb(null, payload, "");
+      return { kill() {} };
+    },
+  });
+  assert.equal(loaded.status, "loaded");
+  assert.ok(packagedEnv.PATH.includes("/opt/homebrew/bin"));
+  assert.ok(packagedEnv.PATH.includes("/usr/bin"));
+  assert.equal(packagedEnv.MINICODE_CONFIG_DIR, "/custom/minicode");
+  assert.equal(packagedEnv.CUSTOM_TOOL, "ok");
+
+  const logs = [];
+  const timeoutEnv = { PATH: "/usr/bin" };
+  const timedOut = await startupEnv.loadLoginShellEnvironment({
+    platform: "linux",
+    isPackaged: true,
+    env: timeoutEnv,
+    timeoutMs: 25,
+    logger: msg => logs.push(msg),
+    execFileFn: (_file, _args, _opts, cb) => {
+      const err = Object.assign(new Error("killed"), { killed: true, signal: "SIGKILL" });
+      cb(err, "", "");
+      return { kill() {} };
+    },
+  });
+  assert.equal(timedOut.status, "timed_out");
+  assert.equal(timeoutEnv.PATH, "/usr/bin");
+  assert.ok(logs.some(line => line.includes("timed_out")));
+});
+
+test("main.js exits immediately on single-instance lock loss before any disk init or whenReady", () => {
+  const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  const calls = [];
+  const forbiddenRequires = [];
+  const fakeApp = {
+    isPackaged: false,
+    setPath: (name, value) => calls.push(["setPath", name, value]),
+    getPath: name => `/tmp/mock-${name}`,
+    requestSingleInstanceLock: () => { calls.push(["requestSingleInstanceLock"]); return false; },
+    quit: () => calls.push(["quit"]),
+    exit: code => calls.push(["exit", code]),
+    whenReady: () => { calls.push(["whenReady"]); return new Promise(() => {}); },
+    on: event => calls.push(["on", event]),
+    commandLine: {
+      getSwitchValue: () => "",
+      removeSwitch: () => {},
+      appendSwitch: name => calls.push(["appendSwitch", name]),
+    },
+  };
+  const wrapper = `(function(exports, require, module, __filename, __dirname) {\n${source}\n})`;
+  const fn = vm.runInThisContext(wrapper, { filename: path.join(__dirname, "main.js") });
+  const mod = { exports: {} };
+  fn(mod.exports, name => {
+    if (name === "electron") return { app: fakeApp };
+    if (name === "./package.json") return { name: "minicode-desktop" };
+    if (name === "./startup-env") return require("./startup-env");
+    if (name === "node:fs" || name === "node:crypto" || name === "node:path") return require(name);
+    forbiddenRequires.push(name);
+    throw new Error(`Unexpected require after lock loss: ${name}`);
+  }, mod, path.join(__dirname, "main.js"), __dirname);
+  assert.deepEqual(forbiddenRequires, []);
+  assert.deepEqual(calls.map(entry => entry[0]), ["setPath", "requestSingleInstanceLock", "quit", "exit"]);
+  assert.equal(calls[3][1], 0);
+});
+
+test("desktop package extraResources exclude Python caches and test artifacts from bundled-skills and skills", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
+  for (const fromPath of ["../bundled-skills", "../skills"]) {
+    const entry = pkg.build.extraResources.find(item => item.from === fromPath);
+    assert.ok(entry, `missing extraResources entry for ${fromPath}`);
+    assert.ok(Array.isArray(entry.filter), `missing filter array for ${fromPath}`);
+    for (const pattern of ["!**/__pycache__/**", "!**/*.pyc", "!**/tests/**", "!**/*.test.*"]) {
+      assert.ok(entry.filter.includes(pattern), `${fromPath} filter missing ${pattern}`);
+    }
+  }
+});

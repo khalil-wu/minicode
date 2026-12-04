@@ -317,7 +317,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:window:fontFamilies",
   "minicode:embeddedBrowser:getSitePolicy", "minicode:embeddedBrowser:setSitePolicy", "minicode:embeddedBrowser:removeSiteDevice",
   "minicode:mcpApp:prepare", "minicode:mcpApp:release", "minicode:mcpApp:clearData",
-  "minicode:mcpApp:setPermissionDeclarations", "minicode:mcpApp:getDiagnostics",
+  "minicode:mcpApp:setPermissionDeclarations", "minicode:mcpApp:setAnnotationState", "minicode:mcpApp:getDiagnostics",
   "minicode:visualization:registration", "minicode:visualization:prepare",
   "minicode:visualization:release", "minicode:visualization:consume-user-gesture",
   "minicode:visualization:getDiagnostics",

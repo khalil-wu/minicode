@@ -88,7 +88,7 @@ async function settingsFixture(t) {
   const localRuntime = { apiBaseUrl, runtimeToken: "owned-runtime-token" };
   const remoteDesktop = new RemoteDesktop({ userData: directory, windowManager: { getMainWindows: () => [window] } });
   remoteDesktop.hosts.connect = () => { throw new Error("Settings opening must not connect or authenticate a host"); };
-  async function addRemote({ id = "connected-host", platform = "linux", file = "/home/lab/.minicode/audit.config.toml" } = {}) {
+  async function addRemote({ id = "connected-host", platform = "linux", file = "/home/lab/.minicode/audit.config.toml", includeWorkspaceRoot = true } = {}) {
     const remoteServer = http.createServer((request, response) => {
       const url = new URL(request.url, "http://remote-fixture");
       requests.push({ url, token: request.headers["x-minicode-token"], host: id });
@@ -97,11 +97,13 @@ async function settingsFixture(t) {
         response.writeHead(401).end(JSON.stringify({ detail: "Wrong remote runtime token" }));
         return;
       }
-      if (url.pathname !== "/api/settings/open-target" || url.searchParams.get("scope_id") !== "user") {
+      const isSupportedConfig = url.pathname === "/api/settings/open-target" && url.searchParams.get("scope_id") === "user";
+      const isSupportedHook = url.pathname === "/api/settings/open-target" && url.searchParams.get("kind") === "hook" && url.searchParams.get("hook_key") === "profile-key";
+      if (!isSupportedConfig && !isSupportedHook) {
         response.writeHead(404).end(JSON.stringify({ detail: "Remote configuration scope is no longer available." }));
         return;
       }
-      response.end(JSON.stringify({ path: file, workspace_root: "" }));
+      response.end(JSON.stringify(includeWorkspaceRoot ? { path: file, workspace_root: "" } : { path: file }));
     });
     await new Promise(resolve => remoteServer.listen(0, "127.0.0.1", resolve));
     t.after(() => new Promise(resolve => remoteServer.close(resolve)));
@@ -476,4 +478,62 @@ test("workspace folder opening uses the authenticated registered boundary and lo
   fixture.state.shellError = "Explorer failed to open workspace folder";
   await assert.rejects(fixture.open({ kind: "workspace", workspaceRoot: fixture.workspace }), /Explorer failed to open workspace folder/);
   assert.deepEqual([...security.getTrustedWorkspaceRoots()], originalRoots);
+});
+
+test("remote hook and remote config targets never query the local backend or fall through to local shell.openPath", async t => {
+  const fixture = await settingsFixture(t);
+  await fixture.addRemote({ platform: "linux", file: "/home/lab/.minicode/hooks.json" });
+
+  // 1. Local window asking to open a remote host's hook rejects local opening without querying local backend
+  await assert.rejects(
+    fixture.open({ kind: "hook", hookKey: "profile-key", hostId: "connected-host" }),
+    /Remote settings paths cannot be opened/,
+  );
+  assert.deepEqual(fixture.requests, []);
+  assert.deepEqual(fixture.opened, []);
+  assert.deepEqual(fixture.preferredOpened, []);
+
+  // 2. Disconnected remote host reports disconnection rather than falling back to local
+  fixture.remoteDesktop.hosts.hosts.set("offline-host", { closed: false, status: "disconnected", connection: { id: "offline-host", kind: "ssh" } });
+  await assert.rejects(
+    fixture.open({ kind: "hook", hookKey: "profile-key", hostId: "offline-host" }),
+    /settings host is disconnected/,
+  );
+  assert.deepEqual(fixture.requests, []);
+  assert.deepEqual(fixture.opened, []);
+
+  // 3. Same-host remote window with editorWorkspaceRoot opens remote hook in built-in editor via remote runtime
+  fixture.record.remoteHostId = "connected-host";
+  const remoteOpened = await fixture.open({
+    kind: "hook",
+    hookKey: "profile-key",
+    hostId: "connected-host",
+    editorWorkspaceRoot: "/home/lab/project",
+    sessionId: "remote-editor-session",
+    conversationId: "",
+  });
+  assert.equal(remoteOpened.openInEditor, true);
+  assert.equal(remoteOpened.path, "/home/lab/.minicode/hooks.json");
+  assert.equal(remoteOpened.workspaceRoot, "/home/lab/project");
+  assert.equal(fixture.requests.at(-1).host, "connected-host");
+  assert.deepEqual(fixture.opened, []);
+  assert.deepEqual(fixture.preferredOpened, []);
+
+  // 4. Remote window trying to open local hook cannot trigger local file manager
+  await assert.rejects(
+    fixture.open({ kind: "hook", hookKey: "profile-key", hostId: "local" }),
+    /Remote settings paths cannot be opened/,
+  );
+  assert.deepEqual(fixture.opened, []);
+  assert.deepEqual(fixture.preferredOpened, []);
+
+  // 5. Remote config missing workspace_root never falls through to local shell.openPath
+  await fixture.addRemote({ id: "no-ws-host", platform: "linux", file: "/home/lab/.minicode/no-ws.toml", includeWorkspaceRoot: false });
+  fixture.record.remoteHostId = "no-ws-host";
+  await assert.rejects(
+    fixture.open({ kind: "config", hostId: "no-ws-host", workspaceRoot: null, scopeId: "user", editorWorkspaceRoot: "/home/lab/project" }),
+    /Remote settings paths cannot be opened/,
+  );
+  assert.deepEqual(fixture.opened, []);
+  assert.deepEqual(fixture.preferredOpened, []);
 });

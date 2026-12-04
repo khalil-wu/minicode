@@ -920,6 +920,7 @@ function registerIpcHandlers() {
     if ("dockIconPreference" in patch) ctx.dockIcon.sync();
     if ("localeOverride" in patch) ctx.onLocaleChanged();
     if ("macMenuBarEnabled" in patch || "preventSleepWhileRunning" in patch) ctx.taskPresence.syncPreferences();
+    if ("miniQuickChatEnabled" in patch) ctx.appshots?.syncFeatureState?.();
     const snapshot = await preferencesSnapshot();
     for (const window of ctx.getPreferenceWindows()) window.webContents.send("minicode:preferences:changed", snapshot);
     return snapshot;
@@ -999,6 +1000,9 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:mcpApp:clearData", withMainSender("minicode:mcpApp:clearData", () => ctx.getMcpAppSandbox().clearData()));
   ipcMain.handle("minicode:mcpApp:setPermissionDeclarations", withMainSender("minicode:mcpApp:setPermissionDeclarations", (event, id, declarations) => {
     return ctx.getMcpAppSandbox().setPermissionDeclarations?.(event.sender.id, id, declarations) ?? false;
+  }));
+  ipcMain.handle("minicode:mcpApp:setAnnotationState", withMainSender("minicode:mcpApp:setAnnotationState", (event, id, state) => {
+    return ctx.getMcpAppSandbox().setAnnotationState?.(event.sender.id, id, state) ?? false;
   }));
   ipcMain.handle("minicode:mcpApp:getDiagnostics", withMainSender("minicode:mcpApp:getDiagnostics", (event, id) => {
     return ctx.getMcpAppSandbox().getDiagnostics?.(event.sender.id, id) ?? [];
@@ -1174,7 +1178,7 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:settings:openTarget", withMainSender("minicode:settings:openTarget", async (event, request) => {
     if (!request || !["config", "hook", "data", "import-item", "workspace"].includes(request.kind)
       || (request.workspaceRoot !== undefined && !(request.kind === "config" && request.workspaceRoot === null) && typeof request.workspaceRoot !== "string")
-      || (request.hostId !== undefined && (request.kind !== "config" || typeof request.hostId !== "string"))
+      || (request.hostId !== undefined && (!["config", "hook"].includes(request.kind) || typeof request.hostId !== "string"))
       || (request.editorWorkspaceRoot !== undefined && (!["config", "hook"].includes(request.kind) || typeof request.editorWorkspaceRoot !== "string"))
       || (request.scopeId !== undefined && (request.kind !== "config" || typeof request.scopeId !== "string"))
       || (request.sessionId !== undefined && typeof request.sessionId !== "string")
@@ -1185,12 +1189,28 @@ function registerIpcHandlers() {
     }
     const window = getWin(event);
     const record = getWindowRecord(window);
-    if (request.kind !== "config" && record.remoteHostId) {
+    const isHostScopedKind = request.kind === "config" || request.kind === "hook";
+    if (!isHostScopedKind && record.remoteHostId) {
       throw new Error("Remote settings paths cannot be opened by the local file manager.");
     }
-    const hostId = request.kind === "config" ? request.hostId ?? record.remoteHostId ?? "local" : "local";
+    const hostId = isHostScopedKind ? request.hostId ?? record.remoteHostId ?? "local" : "local";
     const sameHost = hostId === (record.remoteHostId ?? "local");
-    const runtime = request.kind === "config" ? ctx.getRemoteDesktop().settingsRuntime(hostId, ctx.getBackendRuntimeConfig()) : ctx.getRuntimeConfig(window);
+    if (request.kind === "hook" && hostId !== "local") {
+      if (sameHost && !request.editorWorkspaceRoot) {
+        throw new Error("Remote settings paths cannot be opened by the local file manager.");
+      }
+      if (!sameHost) {
+        // Validate remote host connectivity via remote runtime before rejecting local opening.
+        ctx.getRemoteDesktop().settingsRuntime(hostId, ctx.getBackendRuntimeConfig());
+        throw new Error("Remote settings paths cannot be opened by the local file manager.");
+      }
+    }
+    if (request.kind === "hook" && hostId === "local" && record.remoteHostId) {
+      throw new Error("Remote settings paths cannot be opened by the local file manager.");
+    }
+    const runtime = request.kind === "config" || (request.kind === "hook" && hostId !== "local")
+      ? ctx.getRemoteDesktop().settingsRuntime(hostId, ctx.getBackendRuntimeConfig())
+      : ctx.getRuntimeConfig(window);
     const url = new URL("/api/settings/open-target", runtime.apiBaseUrl);
     url.searchParams.set("kind", request.kind);
     if (request.kind !== "config" || request.workspaceRoot != null) url.searchParams.set("workspace_root", request.workspaceRoot ?? "");
@@ -1229,6 +1249,9 @@ function registerIpcHandlers() {
           }
           return { openInEditor: true, path: target.path, workspaceRoot: ["config", "hook"].includes(request.kind) ? request.editorWorkspaceRoot : target.workspace_root };
         }
+        if (request.kind === "hook") {
+          throw new Error("Remote settings paths cannot be opened by the local file manager.");
+        }
         const targetWindow = await ctx.createNewWindow({
           remoteHostId: hostId === "local" ? null : hostId,
           runtime: hostId === "local" ? null : runtime,
@@ -1237,10 +1260,16 @@ function registerIpcHandlers() {
         ctx.focusMainWindow(targetWindow);
         return true;
       }
+      if (hostId !== "local" || record.remoteHostId) {
+        throw new Error("Remote settings paths cannot be opened by the local file manager.");
+      }
       const opener = await ctx.desktopPreferences.fileOpenTarget(targetId);
       if (!opener) throw new Error("The selected file application is no longer installed.");
       await openInTarget(opener, target.path);
       return true;
+    }
+    if (hostId !== "local" || record.remoteHostId) {
+      throw new Error("Remote settings paths cannot be opened by the local file manager.");
     }
     const error = await shell.openPath(target.path);
     if (error) throw new Error(error);
