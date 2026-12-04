@@ -626,3 +626,51 @@ for (const action of ["transport-close", "window-release-disconnect"]) {
     assert.doesNotMatch(log, /Exception in ASGI application|httpx\.RemoteProtocolError|Unclosed <MemoryObjectReceiveStream|ResourceWarning|Traceback/);
   });
 }
+
+test("W11SET-08: RemoteDesktop exposes updateRequired, busy concurrency guard, authStatus/logout, and validatePath across IPC and preload", async (t) => {
+  const { remote, broadcasts } = desktopFixture(t);
+  await remote.save({ id: "wsl-old", kind: "wsl", displayName: "Ubuntu Old", distribution: "Ubuntu-24.04" });
+
+  // 1) Busy concurrency guard rejects concurrent remove/logout while connect is in flight
+  let finishConnect;
+  remote.hosts.connect = async () => new Promise((_resolve, reject) => {
+    finishConnect = reject;
+  });
+  const pendingConnect = remote.connect("wsl-old");
+  await new Promise(setImmediate);
+  const midList = remote.decorateConnections(remote.hosts.list());
+  assert.equal(midList.find((c) => c.id === "wsl-old").busy, true);
+  await assert.rejects(
+    remote.logout("wsl-old"),
+    (err) => err.code === "ERR_REMOTE_CONNECTION_BUSY",
+  );
+  const versionErr = Object.assign(new Error("CLI 0.0.5 < 0.1.0"), {
+    code: "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED",
+    details: { currentVersion: "0.0.5", minRequiredVersion: "0.1.0", wslTooltip: "Upgrade in Ubuntu-24.04" },
+  });
+  finishConnect(versionErr);
+  await assert.rejects(pendingConnect, (err) => err.code === "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED");
+  const failedRow = remote.decorateConnections(remote.hosts.list()).find((c) => c.id === "wsl-old");
+  assert.equal(failedRow.connectionFailed, true);
+  assert.equal(failedRow.updateRequired, true);
+  assert.equal(failedRow.upgradeGuidance.minRequiredVersion, "0.1.0");
+  assert.equal(failedRow.busy, undefined);
+
+  // 2) validatePath requires connected host first, then validates POSIX/traversal rules
+  assert.equal(remote.validatePath("wsl-old", "/home/ubuntu/repo").code, "connect_first");
+  const liveHost = ownedHost(remote.hosts.catalog.find((c) => c.id === "wsl-old"), "gen-wsl");
+  liveHost.ready.platform = "linux";
+  liveHost.ready.home = "/home/ubuntu";
+  liveHost.logout = async () => { await liveHost.close(); return { id: "wsl-old", loggedOut: true, authStatus: "login_required" }; };
+  liveHost.checkAuthStatus = async () => ({ authenticated: false, loginRequired: true, status: "login_required", message: "Login required" });
+  remote.hosts.hosts.set("wsl-old", liveHost);
+
+  assert.equal(remote.validatePath("wsl-old", "/home/ubuntu/repo").valid, true);
+  assert.equal(remote.validatePath("wsl-old", "/home/ubuntu/../etc").valid, false);
+  const authSnap = await remote.authStatus("wsl-old");
+  assert.equal(authSnap.loginRequired, true);
+  const logoutRes = await remote.logout("wsl-old");
+  assert.equal(logoutRes.loggedOut, true);
+  assert.equal(remote.decorateConnections(remote.hosts.list()).find((c) => c.id === "wsl-old").authRequired, true);
+  assert.ok(broadcasts.length > 0);
+});

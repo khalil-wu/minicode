@@ -196,7 +196,12 @@ function dispatchWindowCustomEvent(type, detail) {
 
 async function connectionCommand(action, ...args) {
   const result = await ipcRenderer.invoke(`minicode:connections:${action}`, ...args);
-  if (!result.ok) throw new Error(result.error);
+  if (!result.ok) {
+    const error = new Error(result.error);
+    if (result.code) error.code = result.code;
+    if (result.details) error.details = result.details;
+    throw error;
+  }
   return result.value;
 }
 
@@ -408,6 +413,9 @@ const runtimeConfig = {
       connect: (id) => connectionCommand("connect", id),
       disconnect: (id) => connectionCommand("disconnect", id),
       open: (id) => connectionCommand("open", id),
+      logout: (id, options) => connectionCommand("logout", id, options),
+      authStatus: (id) => connectionCommand("authStatus", id),
+      validatePath: (id, remotePath) => connectionCommand("validatePath", id, remotePath),
       onChanged: (callback) => {
         const handler = (_event, connections) => callback(connections);
         ipcRenderer.on("minicode:connections:changed", handler);
@@ -497,6 +505,8 @@ const runtimeConfig = {
       consumeInitialNavigation: () => ipcRenderer.sendSync("minicode:window:initialNavigation:consume"),
       openConversation: (conversationId) => ipcRenderer.invoke("minicode:window:openConversation", conversationId),
       detachTarget: (payload) => ipcRenderer.invoke("minicode:window:detachTarget", payload),
+      focusSource: () => ipcRenderer.invoke("minicode:window:focusSource"),
+      restoreDetachedTarget: (payload) => ipcRenderer.invoke("minicode:window:restoreDetachedTarget", payload),
       getState: () => ipcRenderer.invoke("minicode:window:state"),
       setTitle: (title) => ipcRenderer.invoke("minicode:window:setTitle", title),
       setAlwaysOnTop: (flag) => ipcRenderer.invoke("minicode:window:setAlwaysOnTop", Boolean(flag)),
@@ -663,6 +673,8 @@ const runtimeConfig = {
       getState: () => ipcRenderer.invoke("minicode:pets:getState"),
       refresh: () => ipcRenderer.invoke("minicode:pets:refresh"),
       update: (patch) => ipcRenderer.invoke("minicode:pets:update", patch),
+      setOpenAvatarOverlayShortcut: (shortcut) => ipcRenderer.invoke("minicode:pets:setOpenAvatarOverlayShortcut", shortcut),
+      updateCustomPet: (request) => ipcRenderer.invoke("minicode:pets:updateCustomPet", request),
       toggleMini: () => ipcRenderer.invoke("minicode:pets:toggleMini"),
       setNotificationMuted: (request) => ipcRenderer.invoke("minicode:pets:setNotificationMuted", request),
       openFolder: () => ipcRenderer.invoke("minicode:pets:openFolder"),

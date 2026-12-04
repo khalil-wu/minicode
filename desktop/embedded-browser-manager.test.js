@@ -3427,3 +3427,141 @@ test("W10DW6-03: native-browser-proxy auto-recovers attachedSessions on crash, f
   assert.ok(order.indexOf("attachSession:done") < order.indexOf("loadURL:https://example.org/start"), "loadURL must wait for attachSession");
   assert.ok(order.indexOf("setApprovedOrigins:done") < order.indexOf("loadURL:https://example.org/start"), "loadURL must wait for setApprovedOrigins");
 });
+
+test("DESKTOP-03 & W9FDR-05: transferViewToWindow supports lossless create() claim even when receiver ignores viewId and auto-reaps unclaimed hidden views", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const managerFilename = path.join(__dirname, "embedded-browser-manager.js");
+  const loadUrlCalls = [];
+  const closedViews = [];
+  let nextWcId = 7100;
+  const mockSession = {
+    cookies: { get: async () => [], remove: async () => {}, flushStore: async () => {}, on() {} },
+    webRequest: { onBeforeRequest() {}, onHeadersReceived() {}, onCompleted() {}, onErrorOccurred() {}, onBeforeSendHeaders() {} },
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    setUSBProtectedClassesHandler() {},
+    setProxy: async () => {},
+    on() {},
+  };
+  class FakeWebContentsView {
+    constructor() {
+      this.bounds = { x: 0, y: 0, width: 0, height: 0 };
+      this.visible = false;
+      const wcId = nextWcId++;
+      const wc = Object.assign(new EventEmitter(), {
+        id: wcId,
+        session: mockSession,
+        url: "about:blank",
+        destroyed: false,
+        mainFrame: { url: "about:blank", frameToken: `frame-${wcId}` },
+        navigationHistory: { canGoBack: () => true, canGoForward: () => false },
+        setWindowOpenHandler() {},
+        getURL() { return this.url; },
+        getTitle: () => "Stateful Form Page",
+        isLoading: () => false,
+        isDestroyed() { return this.destroyed; },
+        getZoomFactor: () => 1,
+        setZoomFactor() {},
+        setBackgroundThrottling() {},
+        close() { this.destroyed = true; closedViews.push(wcId); },
+        async loadURL(url) { loadUrlCalls.push({ wcId, url }); this.url = url; this.mainFrame.url = url; },
+      });
+      this.webContents = wc;
+    }
+    setBounds(b) { this.bounds = { ...b }; }
+    getBounds() { return this.bounds; }
+    setVisible(v) { this.visible = Boolean(v); }
+  }
+  const makeWin = (id) => {
+    const children = new Set();
+    return {
+      id,
+      children,
+      isDestroyed: () => false,
+      webContents: { id, getZoomFactor: () => 1, send() {} },
+      getContentBounds: () => ({ width: 1200, height: 800 }),
+      contentView: {
+        addChildView(v) { children.add(v); },
+        removeChildView(v) { children.delete(v); },
+      },
+    };
+  };
+  const winA = makeWin("win-a");
+  const winB = makeWin("win-b");
+  const winC = makeWin("win-c");
+  const winMap = new Map([["win-a", winA], ["win-b", winB], ["win-c", winC]]);
+  const managerBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(managerFilename, "utf8"), {
+    module: managerBox, exports: managerBox.exports, __dirname, __filename: managerFilename,
+    process, Buffer, URL, URLSearchParams, console, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          WebContentsView: FakeWebContentsView,
+          session: { fromPartition: () => mockSession },
+          dialog: {}, shell: {}, Menu: { buildFromTemplate: () => ({ popup() {} }) },
+          clipboard: { writeText() {} },
+        };
+      }
+      return require(name);
+    },
+  }, { filename: managerFilename });
+  const manager = managerBox.exports;
+  t.after(() => manager.disposeAll());
+  manager.init({
+    getWindowByInstanceId: (id) => winMap.get(id) || null,
+    getMainWindows: () => [...winMap.values()],
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  // Create stateful view in win-a
+  await manager.create({
+    id: "orig-tab-1",
+    url: "https://example.org/workspace",
+    conversation_id: "conv-source",
+    window_instance_id: "win-a",
+  });
+  assert.equal(loadUrlCalls.length, 1);
+  assert.equal(winA.children.size, 1);
+  const matched = manager.findTransferableViewForUrl({ windowInstanceId: "win-a", url: "https://example.org/workspace" });
+  assert.equal(matched?.id, "orig-tab-1");
+
+  // Transfer view from win-a to win-b
+  const transferred = manager.transferViewToWindow({
+    id: "orig-tab-1",
+    fromWindowInstanceId: "win-a",
+    toWindowInstanceId: "win-b",
+    handoffTtlMs: 30_000,
+  });
+  assert.equal(transferred.awaitingHandoff, true);
+  assert.equal(winA.children.size, 0);
+  assert.equal(winB.children.size, 1);
+
+  // Receiver in win-b ignores viewId and calls create() with a brand new tab id & new conversationId for the same URL
+  const claimed = await manager.create({
+    id: "receiver-new-tab-99",
+    url: "https://example.org/workspace",
+    conversation_id: "conv-detached-draft",
+    window_instance_id: "win-b",
+  });
+  assert.equal(claimed.reusedTransferredView, true);
+  assert.equal(claimed.originalViewId, "orig-tab-1");
+  assert.equal(claimed.id, "receiver-new-tab-99");
+  assert.equal(loadUrlCalls.length, 1, "lossless handoff must NOT call loadURL again");
+  assert.equal(winB.children.size, 1, "must reuse existing WebContentsView without leaking a second hidden view");
+
+  // Transfer to win-c with short TTL and verify unclaimed view is reaped automatically without leaking
+  const transferred2 = manager.transferViewToWindow({
+    id: "receiver-new-tab-99",
+    fromWindowInstanceId: "win-b",
+    toWindowInstanceId: "win-c",
+    handoffTtlMs: 30,
+  });
+  assert.equal(transferred2.awaitingHandoff, true);
+  assert.equal(winC.children.size, 1);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(winC.children.size, 0, "unclaimed transferred view must be reaped after handoff TTL");
+  assert.equal(closedViews.length, 1);
+});

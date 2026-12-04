@@ -16,6 +16,7 @@ const systemSettings = require("./system-settings");
 const systemFonts = require("./system-fonts");
 const { countFolderFiles } = require("./folder-file-count");
 const { parseOriginPattern } = require("./browser-use-permissions");
+const { normalizeRemoteOrLocalFilePath } = require("./deep-link");
 
 const {
   isHttpUrl,
@@ -769,7 +770,36 @@ function registerIpcHandlers() {
 
   ipcMain.handle("minicode:pets:getState", withMainSender("minicode:pets:getState", async () => (await ctx.getPetManager()).getState()));
   ipcMain.handle("minicode:pets:refresh", withMainSender("minicode:pets:refresh", () => ctx.refreshPets()));
-  ipcMain.handle("minicode:pets:update", withMainSender("minicode:pets:update", async (_event, patch) => (await ctx.getPetManager()).update(patch)));
+  ipcMain.handle("minicode:pets:update", withMainSender("minicode:pets:update", async (_event, patch) => {
+    const manager = await ctx.getPetManager();
+    const state = await manager.update(patch);
+    if (patch && typeof patch === "object") {
+      const prefSync = {};
+      if (Object.hasOwn(patch, "petVisibility")) prefSync.petVisibility = state.petVisibility;
+      if (Object.hasOwn(patch, "openAvatarOverlayShortcut")) prefSync.openAvatarOverlayShortcut = state.openAvatarOverlayShortcut;
+      if (Object.keys(prefSync).length > 0 && typeof ctx.desktopPreferences?.setPreferences === "function") {
+        try {
+          ctx.desktopPreferences.setPreferences(prefSync);
+          const snapshot = await preferencesSnapshot();
+          for (const window of ctx.getPreferenceWindows?.() || []) window.webContents.send("minicode:preferences:changed", snapshot);
+        } catch { /* ignore secondary preference sync errors */ }
+      }
+    }
+    return state;
+  }));
+  ipcMain.handle("minicode:pets:setOpenAvatarOverlayShortcut", withMainSender("minicode:pets:setOpenAvatarOverlayShortcut", async (_event, shortcut) => {
+    const manager = await ctx.getPetManager();
+    const state = manager.setOpenAvatarOverlayShortcut(shortcut);
+    if (typeof ctx.desktopPreferences?.setPreferences === "function") {
+      try {
+        ctx.desktopPreferences.setPreferences({ openAvatarOverlayShortcut: state.openAvatarOverlayShortcut });
+        const snapshot = await preferencesSnapshot();
+        for (const window of ctx.getPreferenceWindows?.() || []) window.webContents.send("minicode:preferences:changed", snapshot);
+      } catch { /* ignore secondary preference sync errors */ }
+    }
+    return state;
+  }));
+  ipcMain.handle("minicode:pets:updateCustomPet", withMainSender("minicode:pets:updateCustomPet", async (_event, request) => (await ctx.getPetManager()).updateCustomPet(request)));
   ipcMain.handle("minicode:pets:toggleMini", withMainSender("minicode:pets:toggleMini", async () => (await ctx.getPetManager()).toggleMini()));
   ipcMain.handle("minicode:pets:setNotificationMuted", withMainSender("minicode:pets:setNotificationMuted", async (_event, request) => (await ctx.getPetManager()).setNotificationMuted(request)));
   ipcMain.handle("minicode:pets:openFolder", withMainSender("minicode:pets:openFolder", async () => (await ctx.getPetManager()).openFolder()));
@@ -816,16 +846,20 @@ function registerIpcHandlers() {
 
     if (kind === "file") {
       const rawPath = typeof payload.path === "string" ? payload.path.trim() : "";
-      const targetPathApi = source.remoteHostId
-        ? (source.runtime?.remoteHost?.platform === "win32" ? path.win32 : path.posix)
-        : path;
-      if (!rawPath || !targetPathApi.isAbsolute(rawPath)) {
+      const isRemoteTarget = Boolean(source.remoteHostId || payload.isRemote);
+      const remotePlatform = source.runtime?.remoteHost?.platform
+        || (typeof payload.remotePlatform === "string" ? payload.remotePlatform : null);
+      const normalized = normalizeRemoteOrLocalFilePath(rawPath, {
+        isRemote: isRemoteTarget,
+        remotePlatform,
+      });
+      if (!normalized) {
         throw new Error("Detach file target requires an absolute path.");
       }
       deepLinkTarget = {
         kind: "file",
-        path: source.remoteHostId ? targetPathApi.normalize(rawPath) : path.resolve(rawPath),
-        ...(source.remoteHostId ? { isRemote: true } : {}),
+        path: normalized.path,
+        ...(normalized.isRemote ? { isRemote: true } : {}),
       };
     } else if (kind === "browser") {
       const rawUrl = typeof payload.url === "string" ? payload.url.trim() : "";
@@ -839,6 +873,18 @@ function registerIpcHandlers() {
         throw new Error("Detach browser target only supports HTTP(S) URLs.");
       }
       browserViewId = typeof payload.viewId === "string" && payload.viewId.trim() ? payload.viewId.trim() : null;
+      if (
+        !browserViewId
+        && payload.reuseView !== false
+        && !source.remoteHostId
+        && typeof ctx.embeddedBrowserManager?.findTransferableViewForUrl === "function"
+      ) {
+        const matchedView = ctx.embeddedBrowserManager.findTransferableViewForUrl({
+          windowInstanceId: source.windowInstanceId,
+          url: parsed.href,
+        });
+        if (matchedView?.id) browserViewId = matchedView.id;
+      }
       if (typeof payload.conversationId === "string" && payload.conversationId.trim()) {
         conversationId = payload.conversationId.trim();
       }
@@ -856,12 +902,18 @@ function registerIpcHandlers() {
       throw new Error(`Unsupported detach target kind: ${String(kind || "")}`);
     }
 
+    const detachedMode = payload.detached !== false;
     const win = await ctx.createNewWindow({
       ...(conversationId ? { conversationId } : {}),
       ...(workspaceRoot ? { initialWorkspaceRoot: workspaceRoot } : {}),
+      detached: detachedMode,
+      detachedKind: kind,
+      sourceWindowInstanceId: source.windowInstanceId,
+      ...(deepLinkTarget ? { detachedTarget: deepLinkTarget } : {}),
       ...(source.remoteHostId ? { remoteHostId: source.remoteHostId, runtime: source.runtime } : {}),
     });
     const record = getWindowRecord(win);
+    let transferredViewId = null;
     if (
       kind === "browser"
       && browserViewId
@@ -875,7 +927,12 @@ function registerIpcHandlers() {
           toWindowInstanceId: record.windowInstanceId,
           toConversationId: conversationId,
         });
-        if (!transferred && deepLinkTarget) delete deepLinkTarget.viewId;
+        if (transferred) {
+          transferredViewId = transferred.id || browserViewId;
+          if (deepLinkTarget) deepLinkTarget.viewId = transferredViewId;
+        } else if (deepLinkTarget) {
+          delete deepLinkTarget.viewId;
+        }
       } catch {
         if (deepLinkTarget) delete deepLinkTarget.viewId;
       }
@@ -884,10 +941,80 @@ function registerIpcHandlers() {
     if (deepLinkTarget && typeof ctx.dispatchDeepLink === "function") {
       ctx.dispatchDeepLink(deepLinkTarget, win);
     }
-    return { windowOwnerId: record.windowOwnerId, windowInstanceId: record.windowInstanceId };
+    return {
+      windowOwnerId: record.windowOwnerId,
+      windowInstanceId: record.windowInstanceId,
+      detached: Boolean(record.detached ?? detachedMode),
+      sourceWindowInstanceId: source.windowInstanceId,
+      ...(transferredViewId ? { viewId: transferredViewId, transferred: true } : {}),
+    };
   }));
 
-  for (const action of ["list", "discover", "save", "saveMany", "connect", "disconnect", "remove", "open"]) {
+  ipcMain.handle("minicode:window:focusSource", withMainSender("minicode:window:focusSource", (event) => {
+    const win = getWin(event);
+    if (typeof ctx.focusSourceWindow === "function") {
+      return Boolean(ctx.focusSourceWindow(win));
+    }
+    const record = getWindowRecord(win);
+    const sourceWin = record?.sourceWindowInstanceId ? ctx.getWindowByInstanceId?.(record.sourceWindowInstanceId) : null;
+    if (sourceWin && !sourceWin.isDestroyed?.()) {
+      ctx.focusMainWindow(sourceWin);
+      return true;
+    }
+    return false;
+  }));
+
+  ipcMain.handle("minicode:window:restoreDetachedTarget", withMainSender("minicode:window:restoreDetachedTarget", async (event, payload = {}) => {
+    const win = getWin(event);
+    const record = getWindowRecord(win);
+    if (!record) return { restored: false };
+    let targetWin = record.sourceWindowInstanceId ? ctx.getWindowByInstanceId?.(record.sourceWindowInstanceId) : null;
+    if (!targetWin || targetWin.isDestroyed?.() || targetWin === win) {
+      targetWin = (ctx.getMainWindows?.() || []).find((candidate) => candidate !== win && !candidate.isDestroyed?.()) || null;
+    }
+    if (!targetWin && typeof ctx.createNewWindow === "function") {
+      targetWin = await ctx.createNewWindow({ restoreLastConversation: true });
+    }
+    if (!targetWin || targetWin.isDestroyed?.()) return { restored: false };
+    const targetRecord = getWindowRecord(targetWin);
+    const viewId = typeof payload?.viewId === "string" && payload.viewId.trim() ? payload.viewId.trim() : null;
+    const url = typeof payload?.url === "string" ? payload.url.trim() : "";
+    const conversationId = typeof payload?.conversationId === "string" && payload.conversationId.trim() ? payload.conversationId.trim() : null;
+    let transferredViewId = null;
+    if (
+      viewId
+      && !record.remoteHostId
+      && typeof ctx.embeddedBrowserManager?.transferViewToWindow === "function"
+    ) {
+      const transferred = ctx.embeddedBrowserManager.transferViewToWindow({
+        id: viewId,
+        fromWindowInstanceId: record.windowInstanceId,
+        toWindowInstanceId: targetRecord.windowInstanceId,
+        toConversationId: conversationId,
+      });
+      if (transferred) transferredViewId = transferred.id || viewId;
+    }
+    ctx.focusMainWindow(targetWin);
+    if (typeof ctx.dispatchDeepLink === "function") {
+      if (url && /^https?:\/\//i.test(url)) {
+        ctx.dispatchDeepLink({ kind: "browser", url, ...(transferredViewId ? { viewId: transferredViewId } : {}) }, targetWin);
+      } else if (typeof payload?.path === "string" && payload.path.trim()) {
+        ctx.dispatchDeepLink({ kind: "file", path: payload.path.trim(), ...(payload.isRemote ? { isRemote: true } : {}) }, targetWin);
+      } else if (conversationId) {
+        ctx.dispatchDeepLink({ kind: "conversation", conversationId }, targetWin);
+      }
+    }
+    if (payload?.closeWindow === true && !win.isDestroyed?.()) {
+      win.close?.();
+    }
+    return {
+      restored: true,
+      targetWindowInstanceId: targetRecord.windowInstanceId,
+      ...(transferredViewId ? { viewId: transferredViewId, transferred: true } : {}),
+    };
+  }));
+
+  for (const action of ["list", "discover", "save", "saveMany", "connect", "disconnect", "remove", "open", "logout", "authStatus", "validatePath"]) {
     const channel = `minicode:connections:${action}`;
     ipcMain.handle(channel, withMainSender(channel, async (_event, ...args) => {
       try {
@@ -895,7 +1022,12 @@ function registerIpcHandlers() {
         return { ok: true, value: ["connect", "disconnect", "open"].includes(action) ? undefined : value };
       } catch (error) {
         appendDesktopLog(`[desktop] ${channel}: ${error.message}`);
-        return { ok: false, error: error.message };
+        return {
+          ok: false,
+          error: error.message,
+          ...(error?.code ? { code: error.code } : {}),
+          ...(error?.details ? { details: error.details } : {}),
+        };
       }
     }));
   }
@@ -1224,6 +1356,7 @@ function registerIpcHandlers() {
     return snapshot;
   }));
   ipcMain.handle("minicode:preferences:set", withMainSender("minicode:preferences:set", async (_event, patch) => {
+    const previousPrefs = ctx.desktopPreferences.getPreferences();
     if ("popoutWindowShortcut" in patch) ctx.popoutWindow.update(patch);
     else ctx.desktopPreferences.setPreferences(patch);
     if ("dockIconPreference" in patch) ctx.dockIcon.sync();
@@ -1239,6 +1372,23 @@ function registerIpcHandlers() {
         void ctx.miniQuickChat.registerGlobalHotkeyAsync(nextHotkey).catch(() => {});
       } else {
         ctx.miniQuickChat?.registerGlobalHotkey?.(nextHotkey);
+      }
+    }
+    if (("petVisibility" in patch || "openAvatarOverlayShortcut" in patch) && typeof ctx.getPetManager === "function") {
+      const manager = await ctx.getPetManager();
+      if (manager) {
+        const petPatch = {};
+        if ("petVisibility" in patch) petPatch.petVisibility = patch.petVisibility;
+        if ("openAvatarOverlayShortcut" in patch) petPatch.openAvatarOverlayShortcut = patch.openAvatarOverlayShortcut;
+        try {
+          await manager.update(petPatch);
+        } catch (error) {
+          const rollback = {};
+          if ("petVisibility" in patch) rollback.petVisibility = previousPrefs.petVisibility;
+          if ("openAvatarOverlayShortcut" in patch) rollback.openAvatarOverlayShortcut = previousPrefs.openAvatarOverlayShortcut;
+          try { ctx.desktopPreferences.setPreferences(rollback); } catch { /* ignore rollback error */ }
+          throw error;
+        }
       }
     }
     const snapshot = await preferencesSnapshot();

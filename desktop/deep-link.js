@@ -30,6 +30,46 @@ const COMPUTER_USE_APP_ALIASES = {
   "google-chrome": "chrome",
 };
 
+const REMOTE_FILE_URI_SCHEMES = new Set(["ssh:", "wsl:", "remote:", "vscode-remote:", "minicode-remote:"]);
+
+function isRemoteFileUri(rawPath) {
+  if (typeof rawPath !== "string") return false;
+  const trimmed = rawPath.trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) return false;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  if (REMOTE_FILE_URI_SCHEMES.has(protocol)) {
+    return Boolean(parsed.hostname || parsed.pathname);
+  }
+  if (protocol === "file:") {
+    const host = (parsed.hostname || "").toLowerCase();
+    return Boolean(host && host !== "localhost" && host !== "127.0.0.1");
+  }
+  return false;
+}
+
+function normalizeRemoteOrLocalFilePath(rawPath, { isRemote = false, remotePlatform = null } = {}) {
+  if (typeof rawPath !== "string") return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) return null;
+  if (isRemoteFileUri(trimmed)) {
+    return { path: trimmed, isRemote: true };
+  }
+  if (isRemote) {
+    const useWin32 = remotePlatform === "win32" || (!remotePlatform && /^[A-Za-z]:[\\/]/.test(trimmed));
+    const api = useWin32 ? path.win32 : path.posix;
+    if (!api.isAbsolute(trimmed)) return null;
+    return { path: api.normalize(trimmed), isRemote: true };
+  }
+  if (!path.isAbsolute(trimmed)) return null;
+  return { path: path.resolve(trimmed), isRemote: false };
+}
+
 function parseSafeHttpUrl(raw) {
   const text = typeof raw === "string" ? raw.trim() : "";
   if (!text) return null;
@@ -444,13 +484,18 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       };
     }
     if (target.kind === "file") {
-      const rawPath = typeof target.path === "string" ? target.path.trim() : "";
-      if (!rawPath) return null;
-      if (target.isRemote) {
-        const isAbs = rawPath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rawPath);
-        return isAbs ? { kind: "file", path: rawPath, isRemote: true } : null;
-      }
-      return path.isAbsolute(rawPath) ? { kind: "file", path: path.resolve(rawPath) } : null;
+      const normalized = normalizeRemoteOrLocalFilePath(target.path, {
+        isRemote: Boolean(target.isRemote),
+        remotePlatform: typeof target.remotePlatform === "string" ? target.remotePlatform : null,
+      });
+      if (!normalized) return null;
+      return {
+        kind: "file",
+        path: normalized.path,
+        ...(normalized.isRemote ? { isRemote: true } : {}),
+        ...(Number.isInteger(target.line) && target.line > 0 ? { line: target.line } : {}),
+        ...(target.side === "left" || target.side === "right" ? { side: target.side } : {}),
+      };
     }
     if (target.kind === "browser") {
       const href = parseSafeHttpUrl(target.url);
@@ -504,7 +549,12 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
     if (host === "file") {
       if (hasDuplicateParams(sp)) return null;
       const filePath = String(sp.get("path") || "").trim();
-      if (!filePath || /[\0\r\n]/.test(filePath) || !path.isAbsolute(filePath)) return null;
+      const remoteFlag = sp.get("remote") === "true" || sp.get("isRemote") === "true" || Boolean(sp.get("hostId"));
+      const normalized = normalizeRemoteOrLocalFilePath(filePath, {
+        isRemote: remoteFlag,
+        remotePlatform: sp.get("remotePlatform") || null,
+      });
+      if (!normalized) return null;
       const rawLine = sp.get("line");
       let lineNum = NaN;
       if (rawLine !== null) {
@@ -516,7 +566,8 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       if (rawSide !== null && rawSide !== "left" && rawSide !== "right") return null;
       return {
         kind: "file",
-        path: path.resolve(filePath),
+        path: normalized.path,
+        ...(normalized.isRemote ? { isRemote: true } : {}),
         ...(Number.isInteger(lineNum) && lineNum > 0 ? { line: lineNum } : {}),
         ...(rawSide ? { side: rawSide } : {}),
       };
@@ -723,4 +774,6 @@ module.exports = {
   parseSafeHttpUrl,
   isLocalDeepLinkUrl,
   isConnectorOAuthCallbackUrl,
+  isRemoteFileUri,
+  normalizeRemoteOrLocalFilePath,
 };

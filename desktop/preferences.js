@@ -32,6 +32,8 @@ const DEFAULT_PREFERENCES = Object.freeze({
   defaultWorkspaceFullView: false,
   popoutWindowShortcut: null,
   popoutWindowProjectlessDefault: false,
+  petVisibility: "always-visible",
+  openAvatarOverlayShortcut: null,
   confettiEnabled: false,
   autoDownloadUpdates: false,
   autoInstallUpdatesWhenIdle: false,
@@ -80,6 +82,7 @@ const OPTIONS = {
   showBottomPanel: [true, false],
   defaultWorkspaceFullView: [true, false],
   popoutWindowProjectlessDefault: [true, false],
+  petVisibility: ["always-visible", "on-demand"],
   confettiEnabled: [true, false],
   autoDownloadUpdates: [true, false],
   autoInstallUpdatesWhenIdle: [true, false],
@@ -164,6 +167,7 @@ function setPreferences(patch) {
   for (const [key, value] of Object.entries(patch)) {
     if (key === "sidebarWidth" && Number.isFinite(value) && value >= 240 && value <= 520) continue;
     if (key === "popoutWindowShortcut" && (value === null || typeof value === "string" && value.trim())) continue;
+    if (key === "openAvatarOverlayShortcut" && (value === null || typeof value === "string" && value.trim())) continue;
     if (key === "miniQuickChatHotkey" && (value === null || typeof value === "string")) continue;
     if (key === "defaultTaskDirectory" && (value === null || typeof value === "string" && path.isAbsolute(value))) continue;
     if (key === "notificationSound" && isNotificationSound(value)) continue;

@@ -209,6 +209,9 @@ async function apply(next) {
   const actionIds = new Set(state.activity.tasks.flatMap(task => (task.actions ?? []).map(action => action.id)));
   for (const id of actionErrors.keys()) if (!actionIds.has(id)) actionErrors.delete(id);
   document.documentElement.lang = next.locale;
+  if (document.documentElement.dataset) {
+    document.documentElement.dataset.petVisibility = next.petVisibility || "always-visible";
+  }
   sprite.style.width = `${state.size}px`;
   sprite.style.height = `${state.size * 208 / 192}px`;
   renderActivity();
@@ -290,6 +293,12 @@ document.addEventListener("mouseleave", () => {
   if (!drag) {
     pointerInteraction(false);
     animate();
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && state?.petVisibility === "on-demand" && state?.miniOpen) {
+    event.preventDefault();
+    act("dismiss-on-demand");
   }
 });
 window.miniPet.onState(next => { void apply(next).catch(showError); });

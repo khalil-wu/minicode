@@ -1782,6 +1782,9 @@ windowManager.init({
       if (orphanedDeepLinks?.length) {
         pendingDeepLinksByWindow.delete(record.windowInstanceId);
         for (const entry of orphanedDeepLinks) {
+          // Do not re-queue window-bound transferred WebContentsView deep links after the
+          // destination window closes and destroys that view.
+          if (entry?.target?.kind === "browser" && entry.target.viewId) continue;
           entry.windowInstanceId = null;
           unassignedPendingDeepLinks.push(entry);
         }
@@ -1906,6 +1909,8 @@ ipcHandlers.init({
   }),
   createNewWindow: windowManager.createNewWindow,
   focusMainWindow: windowManager.focusMainWindow,
+  focusSourceWindow: windowManager.focusSourceWindow,
+  getWindowByInstanceId: windowManager.getWindowByInstanceId,
   requestCloseWindow: windowManager.requestCloseWindow,
   setWindowTitle: windowManager.setWindowTitle,
   returnPopoutToMain: (win, payload = {}) => popoutWindow.returnToMain({
@@ -2012,12 +2017,24 @@ async function attemptAppStartup(source = "startup") {
     }
     const appshotsPromise = appshots.initialize();
     if (!petManager) {
+      const initialPrefs = desktopPreferences.getPreferences();
       petManager = createPetManager({
         configRoot: process.env.MINICODE_CONFIG_DIR || path.join(app.getPath("home"), ".minicode"),
         builtinAssetRoot: app.isPackaged
           ? path.join(process.resourcesPath, "frontend", "dist", "pets")
           : path.join(getAppRoot(), "frontend", "public", "pets"),
         getMainWindow: windowManager.getFocusedMainWindow,
+        globalShortcut,
+        initialPetVisibility: initialPrefs.petVisibility,
+        initialOpenAvatarOverlayShortcut: initialPrefs.openAvatarOverlayShortcut,
+        onShortcutPersisted: (patch) => {
+          try {
+            desktopPreferences.setPreferences({
+              ...(Object.hasOwn(patch, "openAvatarOverlayShortcut") ? { openAvatarOverlayShortcut: patch.openAvatarOverlayShortcut } : {}),
+              ...(Object.hasOwn(patch, "petVisibility") ? { petVisibility: patch.petVisibility } : {}),
+            });
+          } catch { /* ignore sync errors */ }
+        },
         getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
         onOpenSettings: async window => {
           const target = window || await windowManager.createMainWindow();

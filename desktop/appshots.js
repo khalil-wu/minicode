@@ -8,7 +8,65 @@ const { spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { atomicWriteTextSync, readJsonFileWithRecovery } = require("./utils");
 
-const HOTKEYS = ["DoubleCommand", "DoubleOption", "DoubleShift"];
+const MACOS_HOTKEYS = Object.freeze(["DoubleCommand", "DoubleOption", "DoubleShift"]);
+const WINDOWS_HOTKEYS = Object.freeze(["DoubleAlt", "DoubleShift"]);
+const HOTKEYS = Object.freeze(["DoubleCommand", "DoubleOption", "DoubleAlt", "DoubleShift"]);
+
+function getSupportedAppshotHotkeys(platform = process.platform) {
+  if (platform === "darwin") return [...MACOS_HOTKEYS];
+  if (platform === "win32") return [...WINDOWS_HOTKEYS];
+  return [...WINDOWS_HOTKEYS];
+}
+
+function getRecommendedAppshotHotkeyCatalog(platform = process.platform) {
+  if (platform === "darwin") {
+    return [
+      {
+        id: "DoubleCommand",
+        label: "⌘ + ⌘",
+        descriptionKey: "settings.appshotHotkey.option.doubleCommand",
+        description: "Press both ⌘ keys simultaneously",
+        recommended: true,
+      },
+      {
+        id: "DoubleOption",
+        label: "⌥ + ⌥",
+        descriptionKey: "settings.appshotHotkey.option.doubleOption",
+        description: "Press both ⌥ keys simultaneously",
+        recommended: false,
+      },
+      {
+        id: "DoubleShift",
+        label: "⇧ + ⇧",
+        descriptionKey: "settings.appshotHotkey.option.doubleShift",
+        description: "Press both ⇧ keys simultaneously",
+        recommended: false,
+      },
+    ];
+  }
+  return [
+    {
+      id: "DoubleAlt",
+      label: "Alt + Alt",
+      descriptionKey: "settings.appshotHotkey.option.windowsAlt",
+      description: "Press both Alt keys simultaneously",
+      recommended: true,
+    },
+    {
+      id: "DoubleShift",
+      label: "Shift + Shift",
+      descriptionKey: "settings.appshotHotkey.option.windowsShift",
+      description: "Press both Shift keys simultaneously",
+      recommended: false,
+    },
+  ];
+}
+
+function normalizeAppshotHotkeyForPlatform(hotkey, platform = process.platform) {
+  if (hotkey === null || hotkey === undefined || hotkey === "") return null;
+  const supported = getSupportedAppshotHotkeys(platform);
+  return supported.includes(hotkey) ? hotkey : null;
+}
 
 function appshotDestination(route, destination, lastFocusedAt, now = Date.now()) {
   if (!route?.canAccept) return "new";
@@ -28,9 +86,22 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
   let restartTimer = null;
   let restarting = null;
   let preferencesFile = "";
+  const supportedHotkeys = getSupportedAppshotHotkeys(platform);
+  const hotkeyCatalog = getRecommendedAppshotHotkeyCatalog(platform);
+  const recommendedHotkey = hotkeyCatalog.find(item => item.recommended)?.id ?? null;
   let saved = { configuredHotkey: platform === "darwin" ? "DoubleCommand" : null, hasAcceptedIntro: false };
-  let snapshot = { supported: false, configuredHotkey: saved.configuredHotkey, isActive: false, hasAcceptedIntro: false,
-    quickChatEnabled: getQuickChatEnabled(), error: "" };
+  let snapshot = {
+    supported: false,
+    platform,
+    supportedHotkeys,
+    recommendedHotkey,
+    hotkeyCatalog,
+    configuredHotkey: saved.configuredHotkey,
+    isActive: false,
+    hasAcceptedIntro: false,
+    quickChatEnabled: getQuickChatEnabled(),
+    error: "",
+  };
   const routes = new Map();
   const lastActiveAt = new Map();
   let lastActiveSenderId = null;
@@ -38,8 +109,17 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
   const captures = new Map();
   const stateListeners = new Set();
   const publish = patch => {
-    snapshot = { ...snapshot, ...patch, configuredHotkey: saved.configuredHotkey, hasAcceptedIntro: saved.hasAcceptedIntro,
-      quickChatEnabled: getQuickChatEnabled() };
+    snapshot = {
+      ...snapshot,
+      ...patch,
+      platform,
+      supportedHotkeys,
+      recommendedHotkey,
+      hotkeyCatalog,
+      configuredHotkey: saved.configuredHotkey,
+      hasAcceptedIntro: saved.hasAcceptedIntro,
+      quickChatEnabled: getQuickChatEnabled(),
+    };
     for (const listener of stateListeners) listener(snapshot);
     for (const window of getMainWindows()) window.webContents.send("minicode:appshots:stateChanged", snapshot);
     return snapshot;
@@ -236,7 +316,14 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
             validate: parsed => Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed)),
             logger,
           });
-          saved = { ...saved, ...loaded };
+          saved = {
+            ...saved,
+            ...loaded,
+            configuredHotkey: normalizeAppshotHotkeyForPlatform(
+              Object.hasOwn(loaded, "configuredHotkey") ? loaded.configuredHotkey : saved.configuredHotkey,
+              platform,
+            ),
+          };
         }
         publish({});
         if (platform === "win32" && windowsCaptureBridge) {
@@ -263,12 +350,36 @@ function createAppshots({ app, getMainWindows, getFocusedMainWindow, focusMainWi
       return snapshot;
     },
     async setHotkey(hotkey) {
-      if (hotkey !== null && !HOTKEYS.includes(hotkey)) throw new Error("Unsupported Appshot shortcut.");
+      if (hotkey !== null && !supportedHotkeys.includes(hotkey)) {
+        throw new Error(`Unsupported Appshot shortcut for platform ${platform}: ${String(hotkey)}`);
+      }
       const previous = saved.configuredHotkey;
       if (platform === "win32" && windowsCaptureBridge) {
-        persist({ ...saved, configuredHotkey: hotkey });
-        publish({ supported: true, isActive: Boolean(hotkey), error: "" });
-        return snapshot;
+        try {
+          let active = Boolean(hotkey);
+          if (typeof windowsCaptureBridge.configure === "function") {
+            const bridgeResult = await windowsCaptureBridge.configure({ hotkey });
+            if (bridgeResult && bridgeResult.success === false) {
+              const message = bridgeResult.error || "Failed to register Windows Appshot shortcut.";
+              return { ...publish({ error: message }), success: false, error: message, state: snapshot };
+            }
+            active = Boolean(hotkey && bridgeResult?.isActive !== false);
+          }
+          try {
+            persist({ ...saved, configuredHotkey: hotkey });
+          } catch (error) {
+            if (typeof windowsCaptureBridge.configure === "function") {
+              try { await windowsCaptureBridge.configure({ hotkey: previous }); } catch { /* ignore */ }
+            }
+            throw error;
+          }
+          const nextState = publish({ supported: true, isActive: active, error: "" });
+          return { ...nextState, success: true, state: nextState };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const nextState = publish({ error: message });
+          return { ...nextState, success: false, error: message, state: nextState };
+        }
       }
       try {
         if (!worker && platform === "darwin" && !disposed) await recoverWorker();
@@ -868,6 +979,12 @@ function createWindowsAppshotBridge({
       emit({ type: "captureEvent", id, phase: "screenshot", context: { ...context } });
       return context;
     },
+    async configure({ hotkey } = {}) {
+      if (hotkey !== null && hotkey !== undefined && !WINDOWS_HOTKEYS.includes(hotkey)) {
+        return { success: false, isActive: false, error: `Unsupported Windows Appshot shortcut: ${String(hotkey)}` };
+      }
+      return { success: true, isActive: Boolean(hotkey), error: "" };
+    },
     async cancelCapture() {},
     async dispose() {},
   };
@@ -877,6 +994,12 @@ module.exports = {
   createAppshots,
   createWindowsAppshotBridge,
   appshotDestination,
+  HOTKEYS,
+  MACOS_HOTKEYS,
+  WINDOWS_HOTKEYS,
+  getSupportedAppshotHotkeys,
+  getRecommendedAppshotHotkeyCatalog,
+  normalizeAppshotHotkeyForPlatform,
   DEFAULT_REGION_SCREENSHOT_HOTKEYS,
   validateRegionScreenshotHotkey,
   createRegionScreenshotController,

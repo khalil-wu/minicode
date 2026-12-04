@@ -344,7 +344,8 @@ function nextWindowOwnerId() {
 }
 
 async function createNewWindow({ conversationId = null, restoreLastConversation = false, remoteHostId = null, runtime = null, settingsTab,
-  windowOwnerId: requestedOwnerId, popout = false, initialWorkspaceRoot = "", initialSettingsTarget, deferShow = false } = {}) {
+  windowOwnerId: requestedOwnerId, popout = false, detached = false, detachedKind = null, sourceWindowInstanceId = null, detachedTarget = null,
+  initialWorkspaceRoot = "", initialSettingsTarget, deferShow = false } = {}) {
   const { app } = require("electron");
   const target = getFrontendTarget();
   const windowOwnerId = requestedOwnerId ?? nextWindowOwnerId();
@@ -352,6 +353,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   const windowBindingToken = crypto.randomBytes(32).toString("hex");
   const savedWindowState = readWindowState(windowOwnerId);
   const initialBackdrop = initialWindowBackdropOptions();
+  const isCompactHeader = Boolean(popout || detached);
   const mainWindow = new BrowserWindow({
     x: savedWindowState.x,
     y: savedWindowState.y,
@@ -363,7 +365,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     maximizable: true,
     show: false,
     ...(process.platform === "darwin"
-      ? { titleBarStyle: "hiddenInset", trafficLightPosition: windowButtonPosition(1, popout ? 44 : 46), acceptFirstMouse: true }
+      ? { titleBarStyle: "hiddenInset", trafficLightPosition: windowButtonPosition(1, isCompactHeader ? 44 : 46), acceptFirstMouse: true }
       : { frame: false }),
     autoHideMenuBar: true,
     ...initialBackdrop,
@@ -381,18 +383,38 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
         ...getRendererAdditionalArguments(),
         `--minicode-window-owner-id=${windowOwnerId}`,
         `--minicode-window-instance-id=${windowInstanceId}`,
+        ...(detached ? ["--minicode-window-mode=detached"] : []),
+        ...(detached && detachedKind ? [`--minicode-detached-kind=${detachedKind}`] : []),
+        ...(detached && sourceWindowInstanceId ? [`--minicode-source-window-instance-id=${sourceWindowInstanceId}`] : []),
         ...(remoteHostId ? [`--minicode-remote-host-id=${remoteHostId}`] : []),
       ],
     },
   });
+  const normalizedWorkspaceRoot = typeof initialWorkspaceRoot === "string" ? initialWorkspaceRoot.trim() : "";
+  const initialNavigation = initialSettingsTarget
+    ? { conversationId: null, settingsTarget: initialSettingsTarget }
+    : popout
+      ? { conversationId, popout, workspaceRoot: normalizedWorkspaceRoot, restoreLastConversation }
+      : detached
+        ? {
+            conversationId,
+            detached: true,
+            ...(detachedKind ? { detachedKind } : {}),
+            ...(sourceWindowInstanceId ? { sourceWindowInstanceId } : {}),
+            ...(normalizedWorkspaceRoot ? { workspaceRoot: normalizedWorkspaceRoot } : {}),
+            ...(detachedTarget ? { detachedTarget } : {}),
+          }
+        : restoreLastConversation
+          ? (normalizedWorkspaceRoot ? { conversationId: null, workspaceRoot: normalizedWorkspaceRoot, restoreLastConversation } : null)
+          : { conversationId, ...(normalizedWorkspaceRoot ? { workspaceRoot: normalizedWorkspaceRoot } : {}) };
   const record = { window: mainWindow, webContents: mainWindow.webContents, windowOwnerId, windowInstanceId, windowBindingToken,
-    remoteHostId, runtime, initialNavigation: initialSettingsTarget ? { conversationId: null, settingsTarget: initialSettingsTarget }
-      : popout ? { conversationId, popout, workspaceRoot: initialWorkspaceRoot, restoreLastConversation }
-      : restoreLastConversation
-        ? (initialWorkspaceRoot ? { conversationId: null, workspaceRoot: initialWorkspaceRoot, restoreLastConversation } : null)
-        : { conversationId, ...(initialWorkspaceRoot ? { workspaceRoot: initialWorkspaceRoot } : {}) },
+    remoteHostId, runtime, initialNavigation,
     pendingProviderSettings: settingsTab === "provider",
     popout: Boolean(popout),
+    detached: Boolean(detached),
+    detachedKind: detachedKind || null,
+    sourceWindowInstanceId: sourceWindowInstanceId || null,
+    detachedTarget: detachedTarget || null,
     deferShow: Boolean(deferShow), readyToShow: false,
     nativeCloseAttempt: false, requestedReload: null, unloadIntent: null,
     closeDialogPending: false,
@@ -566,9 +588,21 @@ function publishWindowState(win) {
   const state = getWindowState(win);
   const record = typeof mainWindows !== "undefined" && win?.webContents ? mainWindows.get(win.webContents) : null;
   if (process.platform === "darwin") {
-    win.setWindowButtonPosition(windowButtonPosition(state.zoomFactor, record?.popout ? 44 : 46));
+    win.setWindowButtonPosition(windowButtonPosition(state.zoomFactor, (record?.popout || record?.detached) ? 44 : 46));
   }
   win.webContents.send("minicode:window:state", state);
+}
+
+function focusSourceWindow(win) {
+  const record = win ? getWindowRecord(win) : null;
+  const sourceId = record?.sourceWindowInstanceId;
+  let sourceWin = sourceId ? getWindowByInstanceId(sourceId) : null;
+  if (!sourceWin || sourceWin.isDestroyed?.() || sourceWin === win) {
+    sourceWin = getMainWindows().find((candidate) => candidate !== win && !candidate.isDestroyed?.()) || null;
+  }
+  if (!sourceWin) return null;
+  focusMainWindow(sourceWin);
+  return sourceWin;
 }
 
 function getMainWindow() {
@@ -716,6 +750,7 @@ module.exports = {
   createNewWindow,
   revealMainWindow,
   focusMainWindow,
+  focusSourceWindow,
   getMainWindow,
   getMainWindows,
   getWindowRecord,
