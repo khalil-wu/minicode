@@ -3201,6 +3201,7 @@ class OpenAIAdapter(LLMAdapter):
         size: str | None = None,
         quality: str | None = None,
         background: str | None = None,
+        gif: dict[str, Any] | None = None,
         input_images: list[tuple[str, bytes, str]] | None = None,
         metadata: dict[str, Any] | None = None,
         wire_payload_sink: dict[str, Any] | None = None,
@@ -3235,6 +3236,13 @@ class OpenAIAdapter(LLMAdapter):
             payload["quality"] = requested_quality
         if background:
             payload["background"] = background
+        if gif is not None:
+            payload["output_format"] = "gif"
+            if isinstance(gif, dict):
+                if gif.get("frame_count") is not None:
+                    payload["frame_count"] = int(gif["frame_count"])
+                if gif.get("frame_duration_ms") is not None:
+                    payload["frame_duration_ms"] = int(gif["frame_duration_ms"])
         if input_images:
             payload.pop("response_format")
             sent_payload, headers = await self._prepare_http_request(
@@ -3274,8 +3282,10 @@ class OpenAIAdapter(LLMAdapter):
         self, prompt: str, *, size: str | None = None, quality: str | None = None,
         input_images: list[tuple[str, bytes, str]] | None = None,
         background: str | None = None,
+        gif: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
         wire_payload_sink: dict[str, Any] | None = None,
+        response_meta_sink: dict[str, Any] | None = None,
         turn_context: LLMTurnContext | None = None,
     ) -> list[tuple[str, str]]:
         """Generate images and account for this auxiliary request's actual usage."""
@@ -3287,9 +3297,24 @@ class OpenAIAdapter(LLMAdapter):
             self.annotate_side_call(context, provider=provider, model_id=image_model)
             response = await self._generate_images_response(
                 prompt, size=size, quality=quality, input_images=input_images, background=background,
+                gif=gif,
                 metadata={**(metadata or {}), **context.request_metadata()},
                 wire_payload_sink=sent_payload,
             )
+            if response_meta_sink is not None:
+                response_meta_sink.clear()
+                resp_bg = _get_attr_or_item(response, "background", None)
+                if isinstance(resp_bg, str) and resp_bg.strip():
+                    response_meta_sink["background"] = resp_bg.strip().lower()
+                raw_data = _get_attr_or_item(response, "data", None)
+                first_item = raw_data[0] if isinstance(raw_data, list) and raw_data else raw_data
+                if first_item is not None:
+                    rev_prompt = _get_attr_or_item(first_item, "revised_prompt", None)
+                    if isinstance(rev_prompt, str) and rev_prompt.strip():
+                        response_meta_sink["revised_prompt"] = rev_prompt.strip()
+                    gen_id = _get_attr_or_item(first_item, "generation_id", None)
+                    if isinstance(gen_id, str) and gen_id.strip():
+                        response_meta_sink["generation_id"] = gen_id.strip()
             model_id = str(sent_payload.get("model") or image_model)
             self.record_non_stream_usage(
                 _get_attr_or_item(response, "usage", None), provider=provider, model_id=model_id,

@@ -1019,7 +1019,8 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
     # those errors must remain visible instead of being replaced with an empty
     # provider that silently changes the runtime boundary.
     llm_settings_data = settings_data
-    layer_provider = config_layer_stack.resolve_configured_provider()
+    resolve_provider = getattr(config_layer_stack, "resolve_configured_provider", None)
+    layer_provider = resolve_provider() if callable(resolve_provider) else None
     if layer_provider:
         raw_llm_tbl = settings_data.get("llm") if isinstance(settings_data.get("llm"), Mapping) else {}
         if str(raw_llm_tbl.get("provider") or "").strip() != layer_provider:

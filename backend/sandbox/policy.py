@@ -1282,6 +1282,8 @@ def _has_structured_network_constraints(value: Any) -> bool:
             "enableSocks5Udp",
             "enable_socks5",
             "enable_socks5_udp",
+            "mitm",
+            "mitm_hooks",
         )
     )
 

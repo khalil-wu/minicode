@@ -33,6 +33,7 @@ _FILE_CHANGE_TOOLS = frozenset({
 })
 _WEB_SEARCH_TOOLS = frozenset({"web_search", "websearch"})
 _IMAGE_VIEW_TOOLS = frozenset({"view_image", "imageview"})
+_IMAGE_GENERATION_TOOLS = frozenset({"generate_image", "image_gen:imagegen", "imagegen", "imagegeneration"})
 _MCP_BRIDGE_TOOLS = frozenset({
     "list_mcp_resources",
     "read_mcp_resource",
@@ -491,6 +492,8 @@ def map_tool_name_to_v2_item_type(tool_name: str) -> str:
         return "fileChange"
     if lowered in _IMAGE_VIEW_TOOLS:
         return "imageView"
+    if lowered in _IMAGE_GENERATION_TOOLS:
+        return "imageGeneration"
     if lowered in _WEB_SEARCH_TOOLS:
         return "webSearch"
     if lowered in _COLLAB_AGENT_TOOL_MAP:
@@ -901,6 +904,7 @@ def build_v2_tool_item(
     mcp_app: Mapping[str, Any] | None = None,
     mcp_app_ui: Mapping[str, Any] | None = None,
     mcp_app_resource_uri: str | None = None,
+    image_generation: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a valid Codex v2 ThreadItem payload for live events and thread history."""
     item_id = str(call_id or "").strip() or f"tool_{uuid.uuid4().hex[:8]}"
@@ -1123,6 +1127,55 @@ def build_v2_tool_item(
             "type": "imageView",
             "path": resolved_path,
         }
+
+    if item_type == "imageGeneration":
+        ig = dict(image_generation) if isinstance(image_generation, Mapping) else {}
+        if not is_terminal:
+            ig_status = str(ig.get("status") or "in_progress")
+        elif is_error:
+            ig_status = str(ig.get("status") or "failed")
+        else:
+            ig_status = str(ig.get("status") or "completed")
+        revised_prompt = ig.get("revisedPrompt") if "revisedPrompt" in ig else ig.get("revised_prompt")
+        if revised_prompt is None and is_terminal:
+            raw_prompt = arg_map.get("prompt")
+            revised_prompt = str(raw_prompt) if isinstance(raw_prompt, str) and raw_prompt.strip() else None
+        raw_file_id = ig.get("fileId") if "fileId" in ig else ig.get("file_id")
+        raw_result = ig.get("result")
+        raw_transparent = (
+            ig.get("transparentBackground")
+            if "transparentBackground" in ig
+            else ig.get("transparent_background")
+        )
+        raw_failure = ig.get("failure")
+        raw_saved_path = ig.get("savedPath") if "savedPath" in ig else ig.get("saved_path")
+        raw_input_images = ig.get("inputImages") if "inputImages" in ig else ig.get("input_images")
+        raw_generation_id = ig.get("generationId") if "generationId" in ig else ig.get("generation_id")
+        item = {
+            "id": item_id,
+            "type": "imageGeneration",
+            "status": ig_status,
+            "revisedPrompt": revised_prompt,
+            **(
+                {"fileId": str(raw_file_id)}
+                if isinstance(raw_file_id, str) and raw_file_id.strip()
+                else {"result": str(raw_result) if isinstance(raw_result, str) else ""}
+            ),
+            "transparentBackground": raw_transparent if isinstance(raw_transparent, bool) else None,
+            "failure": copy.deepcopy(dict(raw_failure)) if isinstance(raw_failure, Mapping) else None,
+            "generationId": str(raw_generation_id) if isinstance(raw_generation_id, str) and raw_generation_id.strip() else None,
+        }
+        if isinstance(raw_saved_path, str) and raw_saved_path.strip():
+            item["savedPath"] = raw_saved_path.strip()
+        if isinstance(raw_input_images, list) and raw_input_images:
+            normalized_inputs = [
+                {"path": str(entry.get("path") or ""), "sha256": str(entry.get("sha256") or "")}
+                for entry in raw_input_images
+                if isinstance(entry, Mapping) and entry.get("path") and entry.get("sha256")
+            ]
+            if normalized_inputs:
+                item["inputImages"] = normalized_inputs
+        return item
 
     item = {
         "id": item_id,
@@ -5302,6 +5355,11 @@ async def run_thread_turn(
                     raw_mcp_app_resource_uri = (
                         str(data.get("mcp_app_resource_uri") or data.get("mcpAppResourceUri") or "").strip() or None
                     )
+                    raw_image_generation = (
+                        data.get("image_generation")
+                        if isinstance(data.get("image_generation"), Mapping)
+                        else (data.get("imageGeneration") if isinstance(data.get("imageGeneration"), Mapping) else None)
+                    )
                     is_image_view = v2_item_type == "imageView"
                     if is_image_view and not is_error:
                         resolved_path = _extract_image_view_path(targs, data, output_text)
@@ -5334,6 +5392,8 @@ async def run_thread_turn(
                         call_record["mcpAppUi"] = copy.deepcopy(dict(raw_mcp_app_ui))
                     if raw_mcp_app_resource_uri is not None:
                         call_record["mcpAppResourceUri"] = raw_mcp_app_resource_uri
+                    if raw_image_generation is not None:
+                        call_record["imageGeneration"] = copy.deepcopy(dict(raw_image_generation))
                     if command_id:
                         call_record["processId"] = command_id
                     if tool_visibility:
@@ -5387,6 +5447,7 @@ async def run_thread_turn(
                                 mcp_app=raw_mcp_app,
                                 mcp_app_ui=raw_mcp_app_ui,
                                 mcp_app_resource_uri=raw_mcp_app_resource_uri,
+                                image_generation=raw_image_generation,
                             )
                         )
                 elif etype == "turn.diff.updated":

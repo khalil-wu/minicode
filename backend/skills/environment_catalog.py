@@ -163,6 +163,144 @@ async def _walk_bundle(root: ExecutorCapabilityRoot) -> dict:
         "namespaceManifests": namespaces, "plugin": plugin, "warnings": warnings, "error": None}
 
 
+async def discover_capabilities_v2(
+    environment,
+    *,
+    cwd: str,
+    sandbox: dict | None = None,
+) -> dict:
+    """Call Codex `capabilities/discoverV2` (`exec-server-protocol/src/capabilities.rs`)."""
+    from copy import deepcopy
+    from backend.environments.filesystem import file_uri
+
+    info = await environment.info()
+    capabilities = (info.get("capabilities") or {}) if isinstance(info, dict) else {}
+    if not capabilities.get("capabilityDiscoveryV2", False):
+        raise ExecutorProtocolError("exec-server does not support capabilities/discoverV2")
+    client = await environment.get_client()
+    response = await client.request(
+        "capabilities/discoverV2",
+        {"cwd": file_uri(cwd), "sandbox": deepcopy(sandbox)},
+    )
+    if not isinstance(response, dict) or not isinstance(response.get("plugins"), list) or not isinstance(response.get("skills"), list):
+        raise ExecutorProtocolError("exec-server returned an invalid capabilities/discoverV2 response")
+    return response
+
+
+def discoveries_from_v2_response(
+    response: dict,
+    *,
+    environment,
+    environment_id: str,
+    cwd: str,
+    sandbox: dict | None = None,
+    platform_os: str | None = None,
+) -> tuple[ExecutorRootDiscovery, ...]:
+    """Translate `DiscoverV2CapabilitiesResponse` into `ExecutorRootDiscovery` bundles."""
+    discoveries: list[ExecutorRootDiscovery] = []
+    top_warnings = list(response.get("warnings") or [])
+    for plugin in response.get("plugins") or []:
+        if not isinstance(plugin, dict):
+            continue
+        plugin_id = str(plugin.get("id") or "").strip()
+        root_path = str(plugin.get("root") or "").strip()
+        if not plugin_id or not root_path:
+            continue
+        cap_root = ExecutorCapabilityRoot(
+            id=plugin_id,
+            environment_id=environment_id,
+            path=root_path,
+            environment=environment,
+            sandbox=sandbox,
+            platform_os=platform_os,
+            high_level=True,
+            requires_sandbox=sandbox is not None,
+        )
+        files = plugin.get("files") if isinstance(plugin.get("files"), dict) else {}
+        manifest = files.get("manifest")
+        plugin_skills = [
+            item for item in (plugin.get("skills") or []) if isinstance(item, dict)
+        ]
+        discoveries.append(
+            ExecutorRootDiscovery(
+                cap_root,
+                {
+                    "id": plugin_id,
+                    "path": root_path,
+                    "skills": [],
+                    "v2Skills": plugin_skills,
+                    "namespaceManifests": [manifest] if isinstance(manifest, dict) else [],
+                    "plugin": files if isinstance(manifest, dict) else None,
+                    "remotePluginId": plugin.get("remotePluginId"),
+                    "warnings": [],
+                    "error": None,
+                },
+            )
+        )
+    standalone_by_root: dict[tuple[str, str], list[dict]] = {}
+    for skill in response.get("skills") or []:
+        if not isinstance(skill, dict):
+            continue
+        disc_root = skill.get("discoveryRoot") if isinstance(skill.get("discoveryRoot"), dict) else {}
+        root_id = str(disc_root.get("id") or f"v2:{environment_id}").strip()
+        root_path = str(disc_root.get("path") or cwd).strip()
+        standalone_by_root.setdefault((root_id, root_path), []).append(skill)
+    for (root_id, root_path), skill_items in standalone_by_root.items():
+        cap_root = ExecutorCapabilityRoot(
+            id=root_id,
+            environment_id=environment_id,
+            path=root_path,
+            environment=environment,
+            sandbox=sandbox,
+            platform_os=platform_os,
+            high_level=True,
+            requires_sandbox=sandbox is not None,
+        )
+        discoveries.append(
+            ExecutorRootDiscovery(
+                cap_root,
+                {
+                    "id": root_id,
+                    "path": root_path,
+                    "skills": [],
+                    "v2Skills": skill_items,
+                    "namespaceManifests": [],
+                    "plugin": None,
+                    "warnings": top_warnings,
+                    "error": None,
+                },
+            )
+        )
+        top_warnings = []
+    if top_warnings and not discoveries:
+        cap_root = ExecutorCapabilityRoot(
+            id=f"v2:{environment_id}",
+            environment_id=environment_id,
+            path=cwd,
+            environment=environment,
+            sandbox=sandbox,
+            platform_os=platform_os,
+            high_level=True,
+            requires_sandbox=sandbox is not None,
+        )
+        discoveries.append(
+            ExecutorRootDiscovery(
+                cap_root,
+                {
+                    "id": cap_root.id,
+                    "path": cwd,
+                    "skills": [],
+                    "v2Skills": [],
+                    "namespaceManifests": [],
+                    "plugin": None,
+                    "warnings": top_warnings,
+                    "error": None,
+                },
+            )
+        )
+    return tuple(discoveries)
+
+
 async def discover_executor_roots(roots: tuple[ExecutorCapabilityRoot, ...]) -> tuple[ExecutorRootDiscovery, ...]:
     grouped = {}
     for root in roots:
@@ -175,7 +313,8 @@ async def discover_executor_roots(roots: tuple[ExecutorCapabilityRoot, ...]) -> 
                 batch = selected[start:start + MAX_ROOTS_PER_REQUEST]
                 try:
                     info = await environment.info()
-                    if any(root.requires_sandbox for root in batch) and not info["capabilities"].get("capabilityDiscoverySandbox", False):
+                    capabilities = (info.get("capabilities") or {}) if isinstance(info, dict) else {}
+                    if any(root.requires_sandbox for root in batch) and not capabilities.get("capabilityDiscoverySandbox", False):
                         raise ExecutorProtocolError("exec-server does not support sandboxed capability discovery")
                     client = await environment.get_client()
                     response = await client.request("capabilityRoots/discoverV1", {"roots": [
@@ -297,6 +436,46 @@ class ExecutorSkillCatalog:
                         _dependencies(details)))
                 except ValueError as error:
                     self.warnings.append(f"Failed to load environment skill at {path}: {error}")
+            for v2_skill in bundle.get("v2Skills", []):
+                try:
+                    raw_path = v2_skill.get("path")
+                    raw_name = str(v2_skill.get("name") or "").strip()
+                    raw_desc = str(v2_skill.get("description") or "").strip()
+                    if not isinstance(raw_path, str) or not raw_path or not raw_name:
+                        raise ValueError("V2 capability skill requires name and path")
+                    if len(raw_name) > 129 or len(raw_desc) > 1024:
+                        raise ValueError("V2 capability skill exceeds name/description limit")
+                    path = root.uri(raw_path)
+                    raw_policy = v2_skill.get("policy") if isinstance(v2_skill.get("policy"), dict) else {}
+                    products = raw_policy.get("products") or []
+                    normalized_products = [str(product).lower() for product in products if isinstance(product, str)]
+                    if normalized_products and restriction_product is not None and restriction_product.lower() not in normalized_products:
+                        continue
+                    allow_implicit = raw_policy.get("allowImplicitInvocation", raw_policy.get("allow_implicit_invocation"))
+                    short_desc = v2_skill.get("shortDescription", v2_skill.get("short_description"))
+                    raw_deps = v2_skill.get("dependencies") if isinstance(v2_skill.get("dependencies"), dict) else {}
+                    prefix = f"skill://{root.id}/"
+                    resource = prefix + path.native.replace("\\", "/").lstrip("/")
+                    package = prefix + path.parent.native.replace("\\", "/").lstrip("/")
+                    self.entries.append(ExecutorSkillEntry(
+                        root.id,
+                        root.environment_id,
+                        raw_name,
+                        raw_desc,
+                        package,
+                        resource,
+                        path.uri,
+                        prefix + root.uri(root.path).native.replace("\\", "/").lstrip("/"),
+                        path.uri not in disabled_paths.get(root.environment_id, set()),
+                        allow_implicit is not False,
+                        " ".join(short_desc.split()) or None if isinstance(short_desc, str) else None,
+                        None,
+                        _dependencies({"dependencies": raw_deps}),
+                        plugin_id=root.id if bundle.get("plugin") is not None else None,
+                        remote_plugin_id=bundle.get("remotePluginId") if isinstance(bundle.get("remotePluginId"), str) else None,
+                    ))
+                except ValueError as error:
+                    self.warnings.append(f"Failed to load V2 environment skill in {root.id}: {error}")
         self.entries.sort(key=lambda entry: (entry.name, entry.main_path, entry.authority_id))
         alias_roots = list(dict.fromkeys(entry.alias_root for entry in self.entries if entry.enabled and entry.allow_implicit_invocation))
         self.aliases = {f"e{index}": root for index, root in enumerate(alias_roots)}

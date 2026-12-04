@@ -2521,6 +2521,8 @@ def store_result(
     for key in ("stdout_preview", "stderr_preview", "exit_code", "command_id", "process_status"):
         if truncated.runtime_metadata.get(key) is not None:
             result_event.data[key] = truncated.runtime_metadata[key]
+    if isinstance(truncated.runtime_metadata.get("image_generation"), dict):
+        result_event.data["image_generation"] = deepcopy(truncated.runtime_metadata["image_generation"])
     if committed_record.recipient_id is not None:
         result_event.data["recipient_id"] = committed_record.recipient_id
     if committed_record.recipient_ids:

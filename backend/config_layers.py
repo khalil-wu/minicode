@@ -45,6 +45,8 @@ _PROJECT_LOCAL_CONFIG_DENYLIST = frozenset(
         # MiniCode keeps provider endpoints under this table. Project content
         # must not choose where host-owned credentials are sent.
         "llm",
+        # Project-local config must never self-declare project trust levels.
+        "projects",
     }
 )
 
@@ -145,6 +147,8 @@ class ConfigLayer:
         normalize_memory_config(copied)
         if self.disabled_reason is None:
             _normalize_project_document_config(copied, self.source.display())
+            _validate_projects_trust_config(copied, self.source.display())
+            _validate_permissions_profiles_config(copied, self.source.display())
         shell_environment_policy = copied.get("shell_environment_policy")
         if shell_environment_policy is not None and self.disabled_reason is None:
             try:
@@ -234,7 +238,31 @@ class ConfigLayerStack:
             from backend.permissions.approval_policy import ApprovalPolicy
 
             merged["approval_policy"] = ApprovalPolicy.parse(merged["approval_policy"]).to_wire()
+        _resolve_active_permission_profile_in_config(merged)
         return merged
+
+    def resolve_permission_profile(self, profile_name: str | None = None) -> dict[str, Any] | None:
+        """Resolve `profile_name` (or `default_permissions`) across `permissions.<id>` including `extends`."""
+        from backend.permissions.profiles import (
+            PermissionProfileResolutionError,
+            apply_network_toml_mitm,
+            extract_named_permission_profiles,
+            resolve_permission_profile_toml,
+        )
+
+        effective = self.effective_config()
+        target_name = str(profile_name or effective.get("default_permissions") or "").strip()
+        if not target_name:
+            return None
+        profiles = extract_named_permission_profiles(effective.get("permissions"))
+        try:
+            resolved = resolve_permission_profile_toml(profiles, target_name)
+        except PermissionProfileResolutionError as exc:
+            raise ConfigLayerError(str(exc)) from exc
+        if isinstance(resolved.get("network"), Mapping):
+            resolved["network"] = apply_network_toml_mitm(resolved["network"])
+        resolved["id"] = target_name
+        return resolved
 
     def resolve_configured_provider(self) -> str | None:
         """Resolve active provider honoring layer precedence between `llm.provider` and `model_provider`."""
@@ -472,7 +500,16 @@ def load_config_layers_state(
         resolved_cwd = Path(cwd).expanduser().resolve()
         markers = _project_root_markers(effective_before_project)
         project_root = _find_project_root(resolved_cwd, markers)
-        resolver = trust_resolver or _default_trust_resolver
+
+        def _configured_trust_resolver(target_dir: Path) -> bool:
+            declared = resolve_project_trust_from_config(effective_before_project, target_dir)
+            if declared == "trusted":
+                return True
+            if declared == "untrusted":
+                return False
+            return _default_trust_resolver(target_dir)
+
+        resolver = trust_resolver or _configured_trust_resolver
         project_trusted = bool(resolver(resolved_cwd))
         for directory in _directories_between(project_root, resolved_cwd):
             project_config_dir = directory / ".minicode"
@@ -608,6 +645,157 @@ def _normalize_project_document_config(
         raise ConfigLayerError(
             f"project_doc_max_bytes in {source} must be a non-negative integer"
         )
+
+
+def _validate_projects_trust_config(
+    config: dict[str, Any],
+    source: str,
+) -> None:
+    raw_projects = config.get("projects")
+    if raw_projects is None:
+        return
+    if not isinstance(raw_projects, Mapping):
+        raise ConfigLayerError(f"projects in {source} must be a table")
+    normalized: dict[str, dict[str, Any]] = {}
+    for raw_path, raw_entry in raw_projects.items():
+        path_key = str(raw_path).strip()
+        if not path_key:
+            raise ConfigLayerError(f"projects keys in {source} must be non-empty paths")
+        if not isinstance(raw_entry, Mapping):
+            raise ConfigLayerError(f"projects.{path_key!r} in {source} must be a table")
+        entry = copy.deepcopy(dict(raw_entry))
+        if "trust_level" in entry and entry["trust_level"] is not None:
+            raw_level = entry["trust_level"]
+            if not isinstance(raw_level, str) or raw_level.strip().lower() not in {"trusted", "untrusted"}:
+                raise ConfigLayerError(
+                    f"projects.{path_key!r}.trust_level in {source} must be 'trusted' or 'untrusted'"
+                )
+            entry["trust_level"] = raw_level.strip().lower()
+        normalized[path_key] = entry
+    config["projects"] = normalized
+
+
+def _validate_permissions_profiles_config(
+    config: dict[str, Any],
+    source: str,
+) -> None:
+    from backend.permissions.profiles import (
+        PermissionProfileResolutionError,
+        extract_named_permission_profiles,
+        parse_and_validate_network_mitm,
+    )
+
+    raw_permissions = config.get("permissions")
+    if not isinstance(raw_permissions, Mapping):
+        return
+    flat_net = raw_permissions.get("network")
+    if isinstance(flat_net, Mapping) and isinstance(flat_net.get("mitm"), Mapping):
+        try:
+            parse_and_validate_network_mitm(flat_net["mitm"])
+        except PermissionProfileResolutionError as exc:
+            raise ConfigLayerError(f"Invalid permissions.network.mitm in {source}: {exc}") from exc
+    for profile_name, profile in extract_named_permission_profiles(raw_permissions).items():
+        raw_extends = profile.get("extends")
+        if raw_extends is not None and (not isinstance(raw_extends, str) or not raw_extends.strip()):
+            raise ConfigLayerError(
+                f"permissions.{profile_name}.extends in {source} must be a non-empty string"
+            )
+        prof_net = profile.get("network")
+        if isinstance(prof_net, Mapping) and isinstance(prof_net.get("mitm"), Mapping):
+            try:
+                parse_and_validate_network_mitm(prof_net["mitm"])
+            except PermissionProfileResolutionError as exc:
+                raise ConfigLayerError(
+                    f"Invalid permissions.{profile_name}.network.mitm in {source}: {exc}"
+                ) from exc
+
+
+def _resolve_active_permission_profile_in_config(merged: dict[str, Any]) -> None:
+    from backend.permissions.profiles import (
+        PermissionProfileResolutionError,
+        apply_network_toml_mitm,
+        extract_named_permission_profiles,
+        resolve_permission_profile_toml,
+    )
+
+    raw_permissions = merged.get("permissions")
+    if isinstance(raw_permissions, dict):
+        flat_net = raw_permissions.get("network")
+        if isinstance(flat_net, Mapping) and isinstance(flat_net.get("mitm"), Mapping):
+            try:
+                raw_permissions["network"] = apply_network_toml_mitm(flat_net)
+            except PermissionProfileResolutionError as exc:
+                raise ConfigLayerError(str(exc)) from exc
+
+    raw_default = merged.get("default_permissions")
+    if not isinstance(raw_default, str) or not raw_default.strip():
+        return
+    profile_name = raw_default.strip()
+    profiles = extract_named_permission_profiles(raw_permissions if isinstance(raw_permissions, Mapping) else None)
+    if not profiles:
+        return
+    try:
+        resolved = resolve_permission_profile_toml(profiles, profile_name)
+    except PermissionProfileResolutionError as exc:
+        raise ConfigLayerError(str(exc)) from exc
+    if isinstance(resolved.get("network"), Mapping):
+        try:
+            resolved["network"] = apply_network_toml_mitm(resolved["network"])
+        except PermissionProfileResolutionError as exc:
+            raise ConfigLayerError(str(exc)) from exc
+    active_profile = {
+        "id": profile_name,
+        **({"description": resolved["description"]} if isinstance(resolved.get("description"), str) else {}),
+        **({"extends": resolved["extends"]} if isinstance(resolved.get("extends"), str) else {}),
+        **({"workspace_roots": resolved["workspace_roots"]} if isinstance(resolved.get("workspace_roots"), Mapping) else {}),
+        **({"filesystem": resolved["filesystem"]} if isinstance(resolved.get("filesystem"), Mapping) else {}),
+        **({"network": resolved["network"]} if isinstance(resolved.get("network"), Mapping) else {}),
+    }
+    merged["active_permission_profile"] = active_profile
+
+
+def resolve_project_trust_from_config(
+    config: Mapping[str, Any],
+    target_path: Path,
+) -> str | None:
+    """Resolve `[projects.<path>].trust_level` (`trusted` | `untrusted`) matching Codex loader semantics."""
+    raw_projects = config.get("projects")
+    if not isinstance(raw_projects, Mapping) or not raw_projects:
+        return None
+    try:
+        resolved_target = Path(target_path).expanduser().resolve()
+    except OSError:
+        resolved_target = Path(target_path).expanduser()
+    target_norm = os.path.normcase(str(resolved_target))
+
+    best_match: tuple[int, str] | None = None
+    for raw_key, raw_entry in raw_projects.items():
+        if not isinstance(raw_entry, Mapping):
+            continue
+        raw_level = raw_entry.get("trust_level")
+        if not isinstance(raw_level, str):
+            continue
+        level = raw_level.strip().lower()
+        if level not in {"trusted", "untrusted"}:
+            continue
+        key_str = str(raw_key).strip()
+        if not key_str:
+            continue
+        try:
+            candidate = Path(key_str).expanduser().resolve()
+        except OSError:
+            candidate = Path(key_str).expanduser()
+        cand_norm = os.path.normcase(str(candidate))
+        if cand_norm == target_norm:
+            return level
+        try:
+            resolved_target.relative_to(candidate)
+        except ValueError:
+            continue
+        specificity = len(candidate.parts)
+        if best_match is None or specificity > best_match[0]:
+            best_match = (specificity, level)
+    return best_match[1] if best_match is not None else None
 
 
 def _find_project_root(cwd: Path, markers: tuple[str, ...]) -> Path:

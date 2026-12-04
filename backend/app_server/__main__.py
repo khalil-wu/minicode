@@ -295,6 +295,7 @@ async def _run_unix_socket(
         service.bind(session)
         await session.serve_forever()
 
+    created_socket = False
     try:
         async with unix_serve(
             handle_client,
@@ -303,6 +304,7 @@ async def _run_unix_socket(
             process_request=build_ws_process_request(service, policy),
             process_response=build_ws_process_response(),
         ):
+            created_socket = True
             try:
                 os.chmod(socket_path, 0o600)
             except OSError:
@@ -311,6 +313,15 @@ async def _run_unix_socket(
             await asyncio.Future()
     finally:
         await service.shutdown()
+        if created_socket:
+            try:
+                import stat as _stat
+
+                st = socket_path.lstat()
+                if _stat.S_ISSOCK(st.st_mode):
+                    socket_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -27,11 +27,11 @@ async def discover_environment_http(manager, environment, warnings) -> list:
     try:
         async with asyncio.timeout(10):
             info = await environment.environment.info()
-            capabilities = info["capabilities"]
+            capabilities = (info.get("capabilities") or {}) if isinstance(info, dict) else {}
             if not capabilities.get("environmentConfigRead", False):
                 return []
             client = await environment.environment.get_client()
-            response = await client.request("environment/config/read", {"cwd": environment.selection.cwd,
+            response = await client.request("environmentConfig/read", {"cwd": environment.selection.cwd,
                 "configPaths": [["mcp_servers"]], "requirementsPaths": [["mcp_servers"]]})
         requirements = compose_requirements(RequirementsLayerEntry(RequirementSource("unknown", layer["source"]),
             tomllib.loads(layer["toml"])) for layer in response["requirements"]["layers"])

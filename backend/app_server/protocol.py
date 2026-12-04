@@ -441,20 +441,23 @@ class StdioJsonRpcTransport:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._reader_thread: threading.Thread | None = None
         self._closed = False
+        self._closed_event: asyncio.Event | None = None
         self._pending_put_lock = threading.Lock()
         self._pending_put_future: Any | None = None
 
     def _put_blocking(self, item: str | None) -> bool:
         """Deliver one item to the asyncio queue with blocking backpressure (no silent drops)."""
-        loop = self._loop
-        queue = self._queue
-        if loop is None or queue is None or loop.is_closed():
-            return False
-        try:
-            fut = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
-        except RuntimeError:
-            return False
         with self._pending_put_lock:
+            if self._closed:
+                return False
+            loop = self._loop
+            queue = self._queue
+            if loop is None or queue is None or loop.is_closed():
+                return False
+            try:
+                fut = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
+            except RuntimeError:
+                return False
             self._pending_put_future = fut
         try:
             fut.result()
@@ -485,6 +488,9 @@ class StdioJsonRpcTransport:
             return
         self._loop = asyncio.get_running_loop()
         self._queue = asyncio.Queue(maxsize=self._max_queue_size)
+        self._closed_event = asyncio.Event()
+        if self._closed:
+            self._closed_event.set()
 
         def _read_loop() -> None:
             try:
@@ -506,8 +512,9 @@ class StdioJsonRpcTransport:
             except Exception as exc:
                 logger.debug("Stdio app-server reader terminated: %s", exc)
             finally:
-                # Guarantee EOF sentinel delivery (backpressured, never silently dropped).
-                self._put_blocking(None)
+                # Deliver EOF sentinel on natural EOF without ever blocking after close().
+                if not self._closed:
+                    self._put_blocking(None)
 
         self._reader_thread = threading.Thread(
             target=_read_loop,
@@ -519,7 +526,27 @@ class StdioJsonRpcTransport:
     async def read_message(self) -> str | None:
         self._ensure_started()
         assert self._queue is not None
-        return await self._queue.get()
+        assert self._closed_event is not None
+        if self._closed and self._queue.empty():
+            return None
+        get_task = asyncio.create_task(self._queue.get())
+        close_task = asyncio.create_task(self._closed_event.wait())
+        try:
+            done, pending = await asyncio.wait(
+                {get_task, close_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            if get_task in done and not get_task.cancelled():
+                return get_task.result()
+            return None
+        except asyncio.CancelledError:
+            get_task.cancel()
+            close_task.cancel()
+            await asyncio.gather(get_task, close_task, return_exceptions=True)
+            raise
 
     async def write_message(self, text: str) -> None:
         if self._closed:
@@ -530,11 +557,14 @@ class StdioJsonRpcTransport:
             self._stdout.flush()
 
     async def close(self) -> None:
-        self._closed = True
         with self._pending_put_lock:
+            self._closed = True
             fut = self._pending_put_future
+            self._pending_put_future = None
         if fut is not None and not fut.done():
             fut.cancel()
+        if self._closed_event is not None:
+            self._closed_event.set()
 
 
 class FastAPIWebSocketTransport:

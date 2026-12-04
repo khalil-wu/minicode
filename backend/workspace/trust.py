@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import tomllib
 from pathlib import Path
 
 from backend.config import DATA_ROOT
@@ -10,6 +11,111 @@ from backend.atomic_io import atomic_write_text, file_mutation_locks
 
 
 TRUSTED_WORKSPACES_FILE = Path(DATA_ROOT) / "trusted_workspaces.json"
+
+
+def _user_config_toml_path(state_root: Path | None = None) -> Path:
+    base = Path(state_root).expanduser() if state_root is not None else Path(DATA_ROOT)
+    return base / "config.toml"
+
+
+def project_trust_level_from_user_config(
+    workspace_root: Path,
+    *,
+    state_root: Path | None = None,
+) -> str | None:
+    """Read `[projects.<path>].trust_level` from user `config.toml`."""
+    config_path = _user_config_toml_path(state_root)
+    if not config_path.is_file():
+        return None
+    try:
+        parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    from backend.config_layers import resolve_project_trust_from_config
+
+    return resolve_project_trust_from_config(parsed, workspace_root)
+
+
+def _upsert_project_trust_in_toml(text: str, project_key: str, trust_level: str) -> str:
+    quoted_key = json.dumps(project_key, ensure_ascii=False)
+    header = f"[projects.{quoted_key}]"
+    lines = text.splitlines()
+    out: list[str] = []
+    in_section = False
+    replaced = False
+    found_section = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if in_section and not replaced:
+                out.append(f'trust_level = "{trust_level}"')
+                replaced = True
+            in_section = stripped == header
+            if in_section:
+                found_section = True
+            out.append(line)
+            continue
+        if in_section and stripped.startswith("trust_level") and "=" in stripped:
+            out.append(f'trust_level = "{trust_level}"')
+            replaced = True
+            continue
+        out.append(line)
+    if in_section and not replaced:
+        out.append(f'trust_level = "{trust_level}"')
+    elif not found_section:
+        if out and out[-1].strip():
+            out.append("")
+        out.append(header)
+        out.append(f'trust_level = "{trust_level}"')
+    return "\n".join(out) + "\n"
+
+
+def set_project_trust_level(
+    workspace_root: Path,
+    trust_level: str,
+    *,
+    state_root: Path | None = None,
+) -> None:
+    """Persist `[projects.<path>].trust_level` in user `config.toml` and sync the trust ledger."""
+    level = str(trust_level or "").strip().lower()
+    if level not in {"trusted", "untrusted"}:
+        raise ValueError(f"Unsupported project trust_level: {trust_level!r}")
+    directory = Path(workspace_root).expanduser().resolve()
+    normalized_directory = os.path.normcase(str(directory))
+    config_path = _user_config_toml_path(state_root)
+    ledger_path = (
+        Path(state_root).expanduser() / "trusted_workspaces.json"
+        if state_root is not None
+        else TRUSTED_WORKSPACES_FILE
+    )
+    with file_mutation_locks([config_path, ledger_path]):
+        existing_toml = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
+        updated_toml = _upsert_project_trust_in_toml(existing_toml, str(directory), level)
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(config_path, updated_toml)
+        payload = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else []
+        roots = payload if isinstance(payload, list) else payload.get("roots", [])
+        if not isinstance(roots, list):
+            roots = []
+        filtered = [
+            root
+            for root in roots
+            if not (
+                isinstance(root, str)
+                and os.path.normcase(str(Path(root).expanduser().resolve())) == normalized_directory
+            )
+        ]
+        if level == "trusted":
+            filtered.append(str(directory))
+        if isinstance(payload, dict):
+            payload["roots"] = filtered
+            out_payload = payload
+        else:
+            out_payload = filtered
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(ledger_path, json.dumps(out_payload, ensure_ascii=False, indent=2))
 
 
 def trust_created_task_directory(task_directory: Path) -> None:
@@ -129,6 +235,11 @@ def is_workspace_trusted(workspace_root: Path | None) -> bool:
         return False
     if not resolved.is_dir():
         return False
+    declared = project_trust_level_from_user_config(resolved)
+    if declared == "untrusted":
+        return False
+    if declared == "trusted":
+        return True
     # Native picker/task creation stores canonical roots. Check lexical
     # ancestors first, then resolve their actual current targets before trust.
     # Alias entries still participate; no authorization survives a ledger edit

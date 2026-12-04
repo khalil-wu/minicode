@@ -39,6 +39,7 @@ class Environment:
         self.closed = False
         self.borrowers = 0
         self.close_task: asyncio.Task | None = None
+        self.on_closed = None
         self.client.on_idle = self.close_if_unborrowed
 
     def close_if_unborrowed(self):
@@ -53,7 +54,12 @@ class Environment:
         self.closed = True
         self.close_task = asyncio.create_task(client.close(), name=f"retired-environment-close-{self.id}")
         # Host close awaits this same receipt, including any cleanup error.
-        self.close_task.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+        def _on_retired_closed(task: asyncio.Task) -> None:
+            if not task.cancelled():
+                err = task.exception()
+                if err is None and self.on_closed is not None:
+                    self.on_closed(self)
+        self.close_task.add_done_callback(_on_retired_closed)
         return self.close_task
 
     def borrow(self):
@@ -233,15 +239,36 @@ class EnvironmentManager:
             return {"status": "unknown", "error": f"unknown environment id `{environment_id}`"}
         return await environment.status()
 
+    def _prune_replaced_environments(self, completed: Environment | None = None) -> None:
+        if completed is not None:
+            self.replaced_environments = [
+                env for env in self.replaced_environments if env is not completed
+            ]
+            return
+        retained: list[Environment] = []
+        for env in self.replaced_environments:
+            if (
+                env.closed
+                and env.close_task is not None
+                and env.close_task.done()
+                and not env.close_task.cancelled()
+                and env.close_task.exception() is None
+            ):
+                continue
+            retained.append(env)
+        self.replaced_environments = retained
+
     def upsert(self, data: Mapping[str, object]) -> Environment:
         if self.closed:
             raise ExecutorClosed("environment manager is closed")
+        self._prune_replaced_environments()
         spec = parse_environment_spec(data, self.config_dir)
         environment = Environment(spec, client_name=self.client_name, inbound_request=self.inbound_request)
         previous = self.environments.get(spec.id)
         self.environments[spec.id] = environment
         if previous is not None:
             previous.retired = True
+            previous.on_closed = self._prune_replaced_environments
             self.replaced_environments.append(previous)
             previous.close_if_unborrowed()
         environment.start_connecting()

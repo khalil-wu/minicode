@@ -51,6 +51,7 @@ class CodeCell:
     discarded_calls: int = 0
     pending_tools: dict[str, str] = field(default_factory=dict)
     image_artifacts: dict[tuple[str, str, str], dict] = field(default_factory=dict)
+    image_artifacts_by_call: dict[tuple[str, str, str], dict] = field(default_factory=dict)
 
 
 class CodeExecutionRuntime:
@@ -297,16 +298,21 @@ class CodeExecutionRuntime:
                                         conversation_id=nested.conversation_id, workspace_root=artifact_owner_workspace_root(nested))
                                 value["images"].append({**image, "image_url": f"data:{image['media_type']};base64,{image['data']}", **({"artifact_id": artifact_id} if artifact_id else {})})
                                 if artifact_id:
-                                    cell.image_artifacts[(artifact_id, image["media_type"], image["data"])] = {
+                                    ownership = {
                                         "source": "image_generation" if result.result_kind == "image_generation" else "tool",
                                         "tool_call_id": call_id, "call_source": asdict(source), "operation": operation,
+                                    }
+                                    cell.image_artifacts[(artifact_id, image["media_type"], image["data"])] = ownership
+                                    cell.image_artifacts_by_call[(call_id, image["media_type"], image["data"])] = {
+                                        **ownership,
+                                        "artifact_id": artifact_id,
                                     }
                         if result.audios:
                             value["audios"] = [{**audio, "audio_url": f"data:{audio['media_type']};base64,{audio['data']}"} for audio in result.audios]
                         if result.mcp_result is not None:
                             value = deepcopy(result.mcp_result)
                         if not result.is_error and "code_mode_result" in result.runtime_metadata:
-                            value = result.runtime_metadata["code_mode_result"]
+                            value = deepcopy(result.runtime_metadata["code_mode_result"])
                         await cell.replies.put({"id": request_ids[call_id], "value": value, "tool_call_id": call_id})
 
     async def _run(self, cell: CodeCell) -> None:
@@ -334,16 +340,23 @@ class CodeExecutionRuntime:
                         yield_seen = True
                         continue
                     item = normalize_runtime_item(raw_item)
-                    if item["kind"] == "image" and item.get("artifact_id"):
+                    if item["kind"] == "image":
                         pixels = selected_media([item], "image")
-                        ownership = cell.image_artifacts.get((item["artifact_id"], pixels[0]["media_type"], pixels[0]["data"])) if pixels else None
-                        if ownership is None:
-                            item.pop("artifact_id")
-                        else:
-                            selected_as_generated = item.get("source") == "image_generation"
-                            item.update(ownership)
-                            if selected_as_generated:
-                                item["source"] = "image_generation"
+                        selected_as_generated = item.get("source") == "image_generation"
+                        if item.get("artifact_id"):
+                            ownership = cell.image_artifacts.get((item["artifact_id"], pixels[0]["media_type"], pixels[0]["data"])) if pixels else None
+                            if ownership is None:
+                                item.pop("artifact_id")
+                            else:
+                                item.update(ownership)
+                                if selected_as_generated:
+                                    item["source"] = "image_generation"
+                        elif raw_item.get("tool_call_id") and pixels:
+                            ownership = cell.image_artifacts_by_call.get((str(raw_item["tool_call_id"]), pixels[0]["media_type"], pixels[0]["data"]))
+                            if ownership is not None:
+                                item.update(ownership)
+                                if selected_as_generated:
+                                    item["source"] = "image_generation"
                     cell.output.append(item)
                 if yield_seen or packet["yielded"]:
                     cell.changed.set()

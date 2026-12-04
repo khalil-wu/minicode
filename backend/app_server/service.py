@@ -1372,6 +1372,11 @@ def _extract_transcript_turns(
                 raw_cmd_cwd = (
                     str(call.get("cwd") or (raw_cmd_pres.get("cwd") if raw_cmd_pres else "") or "").strip() or None
                 )
+                raw_image_generation = (
+                    call.get("imageGeneration")
+                    if isinstance(call.get("imageGeneration"), Mapping)
+                    else (call.get("image_generation") if isinstance(call.get("image_generation"), Mapping) else None)
+                )
                 _append_item(
                     turn,
                     build_v2_tool_item(
@@ -1390,6 +1395,7 @@ def _extract_transcript_turns(
                         mcp_app=raw_mcp_app,
                         mcp_app_ui=raw_mcp_app_ui,
                         mcp_app_resource_uri=raw_mcp_app_resource_uri,
+                        image_generation=raw_image_generation,
                     ),
                     started_at_ms=tool_started_ms,
                     completed_at_ms=tool_completed_ms,
@@ -4796,12 +4802,50 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return {"enablement": applied}
 
     async def handle_permission_profile_list(self, _params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        profiles = [
+        from backend.permissions.profiles import (
+            PermissionProfileResolutionError,
+            apply_network_toml_mitm,
+            extract_named_permission_profiles,
+            resolve_permission_profile_toml,
+        )
+
+        profiles: list[dict[str, Any]] = [
             {"id": "plan", "mode": "plan", "label": "Read-only plan mode"},
             {"id": "confirm", "mode": "confirm", "label": "Workspace write with approval"},
             {"id": "auto_edit", "mode": "auto_edit", "label": "Auto-approve edits"},
             {"id": "bypass", "mode": "bypass", "label": "Full access without confirmation"},
         ]
+        try:
+            stack = load_config_layer_stack()
+            effective = stack.effective_config()
+            named = extract_named_permission_profiles(effective.get("permissions"))
+            for profile_id in sorted(named):
+                try:
+                    resolved = resolve_permission_profile_toml(named, profile_id)
+                except PermissionProfileResolutionError:
+                    continue
+                if isinstance(resolved.get("network"), Mapping):
+                    try:
+                        resolved["network"] = apply_network_toml_mitm(resolved["network"])
+                    except PermissionProfileResolutionError:
+                        pass
+                entry: dict[str, Any] = {
+                    "id": profile_id,
+                    "label": str(resolved.get("description") or profile_id),
+                }
+                if isinstance(resolved.get("description"), str):
+                    entry["description"] = resolved["description"]
+                if isinstance(resolved.get("extends"), str):
+                    entry["extends"] = resolved["extends"]
+                if isinstance(resolved.get("mode"), str):
+                    entry["mode"] = resolved["mode"]
+                if isinstance(resolved.get("filesystem"), Mapping):
+                    entry["filesystem"] = copy.deepcopy(dict(resolved["filesystem"]))
+                if isinstance(resolved.get("network"), Mapping):
+                    entry["network"] = copy.deepcopy(dict(resolved["network"]))
+                profiles.append(entry)
+        except Exception:
+            pass
         return {"profiles": profiles}
 
     @staticmethod
@@ -9952,12 +9996,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 d_hint = ann.get("destructiveHint") if isinstance(ann, Mapping) and isinstance(ann.get("destructiveHint"), bool) else None
                 o_hint = ann.get("openWorldHint") if isinstance(ann, Mapping) and isinstance(ann.get("openWorldHint"), bool) else None
                 r_hint = ann.get("readOnlyHint") if isinstance(ann, Mapping) and isinstance(ann.get("readOnlyHint"), bool) else False
+                raw_link_id = meta.get("link_id") if "link_id" in meta else meta.get("linkId")
                 pol = evaluator.policy(
                     connector_id=cid,
                     tool_name=t_name,
                     destructive_hint=d_hint,
                     open_world_hint=o_hint,
                     tool_title=t_title,
+                    link_id=str(raw_link_id).strip() if isinstance(raw_link_id, str) and raw_link_id.strip() else None,
                 )
                 summaries.append({
                     "name": t_name,
@@ -11577,16 +11623,32 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "danger-full-access": "danger-full-access",
                 "danger_full_access": "danger-full-access",
             }
+            from backend.permissions.profiles import (
+                PermissionProfileResolutionError,
+                apply_network_toml_mitm,
+                extract_named_permission_profiles,
+                resolve_permission_profile_toml,
+            )
+
             named_profile: Mapping[str, Any] | None = None
             from_managed = False
-            for src_map, is_mgd in ((managed_permissions, True), (effective_permissions, False)):
-                cand = src_map.get(profile_id)
-                if not isinstance(cand, Mapping) and isinstance(src_map.get("profiles"), Mapping):
-                    cand = src_map["profiles"].get(profile_id)
-                if isinstance(cand, Mapping):
-                    named_profile = cand
-                    from_managed = is_mgd
-                    break
+            managed_profiles = extract_named_permission_profiles(managed_permissions)
+            effective_profiles = extract_named_permission_profiles(effective_permissions)
+            if profile_id in managed_profiles:
+                try:
+                    named_profile = resolve_permission_profile_toml(
+                        {**effective_profiles, **managed_profiles},
+                        profile_id,
+                    )
+                except PermissionProfileResolutionError as exc:
+                    raise JsonRpcError(INVALID_REQUEST, f"invalid permission profile: {exc}") from exc
+                from_managed = True
+            elif profile_id in effective_profiles:
+                try:
+                    named_profile = resolve_permission_profile_toml(effective_profiles, profile_id)
+                except PermissionProfileResolutionError as exc:
+                    raise JsonRpcError(INVALID_REQUEST, f"invalid permission profile: {exc}") from exc
+                from_managed = False
             if named_profile is not None:
                 if requirements.allow_managed_permission_rules_only is True and not from_managed:
                     raise JsonRpcError(
@@ -11605,7 +11667,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     effective_sandbox["filesystem"] = copy.deepcopy(dict(named_profile["filesystem"]))
                     effective_sandbox["enabled"] = True
                 if isinstance(named_profile.get("network"), Mapping):
-                    effective_permissions["network"] = copy.deepcopy(dict(named_profile["network"]))
+                    try:
+                        effective_permissions["network"] = apply_network_toml_mitm(named_profile["network"])
+                    except PermissionProfileResolutionError as exc:
+                        raise JsonRpcError(INVALID_REQUEST, f"invalid permission profile: {exc}") from exc
                     effective_sandbox["enabled"] = True
             elif profile_id.lower() in builtin_profiles:
                 resolved_sandbox_mode = builtin_profiles[profile_id.lower()]

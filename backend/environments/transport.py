@@ -262,10 +262,27 @@ async def open_transport(spec: EnvironmentSpec) -> StdioTransport | WebSocketTra
         except ValueError:
             return False
 
+    def _destination_url(destination: object) -> str:
+        if isinstance(destination, str):
+            return destination
+        dest_host = getattr(destination, "host", None)
+        dest_port = getattr(destination, "port", None)
+        dest_secure = getattr(destination, "secure", None)
+        if isinstance(dest_host, str) and dest_host and isinstance(dest_secure, bool):
+            scheme = "wss" if dest_secure else "ws"
+            formatted_host = f"[{dest_host}]" if ":" in dest_host and not dest_host.startswith("[") else dest_host
+            resource_name = str(getattr(destination, "resource_name", "") or "")
+            if resource_name and not resource_name.startswith("/"):
+                resource_name = "/" + resource_name
+            default_port = 443 if dest_secure else 80
+            port_part = f":{dest_port}" if isinstance(dest_port, int) and dest_port != default_port else ""
+            return f"{scheme}://{formatted_host}{port_part}{resource_name}"
+        return str(destination)
+
     def _resolve_proxy(destination: object) -> str | None:
         if _is_loopback_destination(destination):
             return None
-        return provider_proxy_url_for_base_url(str(destination)) or None
+        return provider_proxy_url_for_base_url(_destination_url(destination)) or None
 
     policy = application_network_policy()
     ws_kwargs: dict[str, object] = {

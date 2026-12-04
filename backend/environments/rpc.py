@@ -11,19 +11,43 @@ from .errors import ExecutorClosed, ExecutorDisconnected, ExecutorProtocolError,
 from .transport import MAX_MESSAGE_BYTES, TransportCloseReceipt
 
 MAX_IN_FLIGHT_CALLS = 1024
+MAX_IN_FLIGHT_SERVER_CALLS = 256
 MAX_JSON_NODES = 256 * 1024
 STREAM_NOTIFICATION_METHODS = {"process/output", "process/exited", "process/closed", "http/request/bodyDelta"}
+NETWORK_POLICY_REQUEST_METHOD = "network/policyRequest"
+NETWORK_POLICY_DENIAL_REASON = "not_allowed"
+FS_WATCH_MISSING_METHOD = "fs/watchMissing"
+FS_MISSING_CHANGED_METHOD = "fs/missingChanged"
 logger = logging.getLogger(__name__)
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ExecutorProtocolError(f"exec-server JSON-RPC object contains duplicate key: {key!r}")
+        obj[key] = value
+    return obj
+
+
+def _is_valid_inbound_request_id(value: Any, *, integer_only: bool = False) -> bool:
+    if type(value) is int:
+        return value >= 0
+    if not integer_only and isinstance(value, str):
+        return bool(value) and len(value) <= 256
+    return False
 
 
 class RpcConnection:
     def __init__(self, transport, *, on_notification: Callable[[str, dict], None],
                  on_disconnect: Callable[[RpcConnection, Exception], None],
-                 inbound_request: Callable[[str, Any], Awaitable[Any]] | None = None):
+                 inbound_request: Callable[[str, Any], Awaitable[Any]] | None = None,
+                 require_integer_inbound_ids: bool = False):
         self.transport = transport
         self.on_notification = on_notification
         self.on_disconnect = on_disconnect
         self.inbound_request = inbound_request
+        self.require_integer_inbound_ids = require_integer_inbound_ids
         self.pending: dict[int, asyncio.Future] = {}
         self.cleanup_request_ids: set[int] = set()
         self.next_id = 1
@@ -31,6 +55,9 @@ class RpcConnection:
         self.failure: Exception | None = None
         self.closed = False
         self.inbound_tasks: set[asyncio.Task] = set()
+        self.active_inbound_ids: set[int | str] = set()
+        self._watch_id = 0
+        self._missing_watch_future: asyncio.Future[None] | None = None
         self.reader = asyncio.create_task(self._read(), name="executor-rpc-reader")
         self.close_task: asyncio.Task[TransportCloseReceipt] | None = None
 
@@ -65,6 +92,40 @@ class RpcConnection:
     async def notify(self, method: str, params: Any) -> None:
         await self.send({"method": method, "params": params})
 
+    async def watch_missing(
+        self,
+        missing: list[str],
+        present: str | None = None,
+    ) -> asyncio.Future[None] | None:
+        """Install one connection-scoped `fs/watchMissing` watcher (Codex `rpc.rs:554-580`)."""
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[None] = loop.create_future()
+        previous = self._missing_watch_future
+        if previous is not None and not previous.done():
+            previous.cancel()
+        self._watch_id += 1
+        watch_id = self._watch_id
+        self._missing_watch_future = future
+        response = await self.request(
+            FS_WATCH_MISSING_METHOD,
+            {"watchId": watch_id, "missing": list(missing), "present": present},
+        )
+        if not isinstance(response, dict) or not isinstance(response.get("watching"), bool):
+            if self._missing_watch_future is future:
+                self._missing_watch_future = None
+            raise ExecutorProtocolError("fs/watchMissing returned an invalid response")
+        if response["watching"]:
+            return future
+        if self._missing_watch_future is future:
+            self._missing_watch_future = None
+        return None
+
+    def _clear_missing_watch(self) -> None:
+        future = self._missing_watch_future
+        self._missing_watch_future = None
+        if future is not None and not future.done():
+            future.cancel()
+
     def abort_pending(self, reason: Exception) -> None:
         # Retire ordinary waiters before host teardown. The reader/transport
         # remains available for the original resource cleanup requests.
@@ -73,29 +134,33 @@ class RpcConnection:
                 future.set_exception(reason)
 
     async def _handle_request(self, message: dict) -> None:
+        request_id = message["id"]
         try:
-            if self.inbound_request is None:
-                raise ExecutorRpcError(-32601, f"method not found: {message['method']}")
-            result = await self.inbound_request(message["method"], message.get("params"))
-        except ExecutorRpcError as error:
-            response = {"id": message["id"], "error": {"code": error.code, "message": str(error), "data": error.data}}
-        except asyncio.CancelledError:
-            if not self.connected:
-                logger.debug("Executor inbound request cancelled after connection closed: id=%r method=%s",
-                    message["id"], message["method"], exc_info=True)
-                raise
-            logger.warning("Executor inbound request cancelled: id=%r method=%s", message["id"], message["method"], exc_info=True)
-            response = {"id": message["id"], "error": {"code": -32603,
-                "message": "Executor inbound request was cancelled", "data": None}}
-        except Exception as error:
-            # Source rpc.rs::internal_error terminates the original request;
-            # keep the Python cause and owner in the log as well as the wire.
-            logger.exception("Executor inbound handler failed: id=%r method=%s", message["id"], message["method"])
-            response = {"id": message["id"], "error": {"code": -32603, "message": str(error), "data": None}}
-        else:
-            response = {"id": message["id"], "result": result}
-        if self.connected:
-            await self.send(response)
+            try:
+                if self.inbound_request is None:
+                    raise ExecutorRpcError(-32601, f"method not found: {message['method']}")
+                result = await self.inbound_request(message["method"], message.get("params"))
+            except ExecutorRpcError as error:
+                response = {"id": request_id, "error": {"code": error.code, "message": str(error), "data": error.data}}
+            except asyncio.CancelledError:
+                if not self.connected:
+                    logger.debug("Executor inbound request cancelled after connection closed: id=%r method=%s",
+                        request_id, message["method"], exc_info=True)
+                    raise
+                logger.warning("Executor inbound request cancelled: id=%r method=%s", request_id, message["method"], exc_info=True)
+                response = {"id": request_id, "error": {"code": -32603,
+                    "message": "Executor inbound request was cancelled", "data": None}}
+            except Exception as error:
+                # Source rpc.rs::internal_error terminates the original request;
+                # keep the Python cause and owner in the log as well as the wire.
+                logger.exception("Executor inbound handler failed: id=%r method=%s", request_id, message["method"])
+                response = {"id": request_id, "error": {"code": -32603, "message": str(error), "data": None}}
+            else:
+                response = {"id": request_id, "result": result}
+            if self.connected:
+                await self.send(response)
+        finally:
+            self.active_inbound_ids.discard(request_id)
 
     def _inbound_finished(self, task: asyncio.Task) -> None:
         self.inbound_tasks.discard(task)
@@ -110,7 +175,7 @@ class RpcConnection:
                 size = len(raw.encode("utf-8"))
                 if size > MAX_MESSAGE_BYTES:
                     raise ExecutorProtocolError("exec-server message exceeds 64 MiB")
-                message = json.loads(raw)
+                message = json.loads(raw, object_pairs_hook=_reject_duplicate_json_keys)
                 if not isinstance(message, dict):
                     raise ExecutorProtocolError("exec-server JSON-RPC message must be an object")
                 nodes, stack = 0, [message]
@@ -124,16 +189,53 @@ class RpcConnection:
                     elif isinstance(item, list):
                         stack.extend(item)
                 if "method" in message:
-                    limit = 2 * 1024 * 1024 if message["method"] in STREAM_NOTIFICATION_METHODS and "id" not in message else 8192
+                    method = message["method"]
+                    if not isinstance(method, str) or not method:
+                        raise ExecutorProtocolError("exec-server JSON-RPC method must be a non-empty string")
+                    limit = 2 * 1024 * 1024 if method in STREAM_NOTIFICATION_METHODS and "id" not in message else 8192
                     if size > limit:
                         raise ExecutorProtocolError("exec-server inbound request/notification exceeds Source limit")
                     if "id" in message:
+                        request_id = message["id"]
+                        if not _is_valid_inbound_request_id(request_id, integer_only=self.require_integer_inbound_ids):
+                            raise ExecutorProtocolError("exec-server sent an invalid request ID")
+                        if request_id in self.active_inbound_ids:
+                            raise ExecutorProtocolError("exec-server reused an in-flight request ID")
+                        if len(self.inbound_tasks) >= MAX_IN_FLIGHT_SERVER_CALLS:
+                            if method == NETWORK_POLICY_REQUEST_METHOD:
+                                await self.send({
+                                    "id": request_id,
+                                    "result": {"decision": {"type": "deny", "reason": NETWORK_POLICY_DENIAL_REASON}},
+                                })
+                            else:
+                                await self.send({
+                                    "id": request_id,
+                                    "error": {
+                                        "code": -32001,
+                                        "message": "exec-server inbound request concurrency limit reached",
+                                        "data": None,
+                                    },
+                                })
+                            continue
+                        self.active_inbound_ids.add(request_id)
                         task = asyncio.create_task(self._handle_request(message),
-                            name=f"executor-inbound-request:{message['method']}:{message['id']}")
+                            name=f"executor-inbound-request:{method}:{request_id}")
                         self.inbound_tasks.add(task)
                         task.add_done_callback(self._inbound_finished)
                     else:
-                        self.on_notification(message["method"], message.get("params", {}))
+                        if method == FS_MISSING_CHANGED_METHOD:
+                            params = message.get("params")
+                            watch_id = params.get("watchId") if isinstance(params, dict) else None
+                            if (
+                                self._missing_watch_future is not None
+                                and not self._missing_watch_future.done()
+                                and (not isinstance(watch_id, int) or isinstance(watch_id, bool) or watch_id == self._watch_id)
+                            ):
+                                future = self._missing_watch_future
+                                self._missing_watch_future = None
+                                future.set_result(None)
+                            continue
+                        self.on_notification(method, message.get("params", {}))
                 else:
                     future = self.pending.get(message["id"])
                     if future is None or future.done():
@@ -151,6 +253,7 @@ class RpcConnection:
                 else ExecutorDisconnected(str(error))
             )
             self.failure = failure
+            self._clear_missing_watch()
             for future in tuple(self.pending.values()):
                 if not future.done():
                     future.set_exception(failure)
@@ -158,6 +261,7 @@ class RpcConnection:
 
     async def _close(self) -> TransportCloseReceipt:
         self.closed = True
+        self._clear_missing_watch()
         failure = ExecutorClosed("exec-server connection closed by owner")
         for future in tuple(self.pending.values()):
             if not future.done():
@@ -165,6 +269,7 @@ class RpcConnection:
         for task in self.inbound_tasks:
             task.cancel()
         await asyncio.gather(*self.inbound_tasks, return_exceptions=True)
+        self.active_inbound_ids.clear()
         receipt = await self.transport.close()
         self.reader.cancel()
         await asyncio.gather(self.reader, return_exceptions=True)

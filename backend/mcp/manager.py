@@ -695,9 +695,15 @@ class MCPServerManager:
             ann = tool.annotations if isinstance(tool.annotations, Mapping) else {}
             destructive = ann.get("destructiveHint") if isinstance(ann.get("destructiveHint"), bool) else None
             open_world = ann.get("openWorldHint") if isinstance(ann.get("openWorldHint"), bool) else None
+            tool_title = (
+                ann.get("title")
+                if isinstance(ann.get("title"), str) and ann.get("title").strip()
+                else (tool.title if isinstance(getattr(tool, "title", None), str) else None)
+            )
             if evaluator.policy(
                 connector_id=connector_id,
                 tool_name=tool.name,
+                tool_title=tool_title,
                 destructive_hint=destructive,
                 open_world_hint=open_world,
             ).enabled:

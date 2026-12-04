@@ -2050,7 +2050,7 @@ class AppServerExtendedHandlersMixin:
             shell_path = ""
             shell_name = ""
         raw_cwd = str(info.get("cwd") or "") if isinstance(info, Mapping) else ""
-        if raw_cwd and not raw_cwd.startswith("file://"):
+        if raw_cwd and not raw_cwd.startswith("file://") and eid == "local":
             try:
                 raw_cwd = Path(raw_cwd).expanduser().resolve().as_uri()
             except Exception:

@@ -307,7 +307,13 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
     from backend.mcp.node_repl import SOURCE_PREFIX as NODE_COMPANION_SOURCE
     from backend.mcp.cua_repl import SOURCE_PREFIX as CUA_COMPANION_SOURCE, is_configured_cua
     from backend.mcp.cua_selection import select_cua_config
-    from backend.skills.environment_catalog import ExecutorCapabilityRoot, ExecutorSkillCatalog, discover_executor_roots
+    from backend.skills.environment_catalog import (
+        ExecutorCapabilityRoot,
+        ExecutorSkillCatalog,
+        discover_capabilities_v2,
+        discover_executor_roots,
+        discoveries_from_v2_response,
+    )
     from backend.skills.manager import SkillManager
 
     del session_source  # The owner supplies explicit isolation/subagent/product facts.
@@ -360,7 +366,34 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
             or cache[root.id].retryable or not high_level)
         discovered = await discover_executor_roots(missing)
         cache.update((entry.root.id, entry) for entry in discovered)
-        discoveries = tuple(cache[root.id] for root in selected)
+        v2_discoveries = []
+        for environment in ready:
+            if not environment.is_remote:
+                continue
+            peer_caps = (environment.peer_info.get("capabilities") or {}) if isinstance(environment.peer_info, dict) else {}
+            if not peer_caps.get("capabilityDiscoveryV2", False):
+                continue
+            try:
+                v2_response = await discover_capabilities_v2(
+                    environment.environment,
+                    cwd=environment.selection.cwd,
+                    sandbox=environment.permission_scope.sandbox_context() if restricted else None,
+                )
+                for entry in discoveries_from_v2_response(
+                    v2_response,
+                    environment=environment.environment,
+                    environment_id=environment.selection.environment_id,
+                    cwd=environment.selection.cwd,
+                    sandbox=environment.permission_scope.sandbox_context() if restricted else None,
+                    platform_os=environment.peer_info.get("platformOs"),
+                ):
+                    if entry.root.id not in roots:
+                        v2_discoveries.append(entry)
+            except (ExecutorError, OSError, TimeoutError) as error:
+                resolution_warnings.append(
+                    f"failed V2 capability discovery in {environment.selection.environment_id}: {error}"
+                )
+        discoveries = (*tuple(cache[root.id] for root in selected), *tuple(v2_discoveries))
         catalog = ExecutorSkillCatalog(discoveries, disabled_paths=disabled_skill_paths, restriction_product=restriction_product)
         skills.attach_executor_catalog(catalog)
         prepared.discoveries = discoveries
