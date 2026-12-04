@@ -161,6 +161,13 @@ async def maintain_local_chats(manager, *, auto_archive_after_days: int, compres
             resolved_attachment_store = get_attachment_store()
         except Exception:
             resolved_attachment_store = None
+    if resolved_artifact_store is None and use_default_stores:
+        try:
+            from backend.tools.artifacts import ArtifactStore
+
+            resolved_artifact_store = ArtifactStore()
+        except Exception:
+            resolved_artifact_store = None
     if resolved_attachment_store is not None and callable(getattr(resolved_attachment_store, "prune_unreferenced_drafts", None)):
         pruned_draft_attachments = await asyncio.to_thread(
             resolved_attachment_store.prune_unreferenced_drafts,

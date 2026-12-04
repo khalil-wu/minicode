@@ -1324,6 +1324,7 @@ def _approval_decision_to_minicode(
     response: Any,
     *,
     tool_name: str = "",
+    spec_args: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(response, dict):
         return {"action": "reject"}
@@ -1331,12 +1332,44 @@ def _approval_decision_to_minicode(
         return {"action": "approve", "answers": dict(response.get("answers") or {})}
     if method == "mcpServer/elicitation/request":
         action = str(response.get("action") or "").strip().lower()
-        if action == "accept":
-            result: dict[str, Any] = {"action": "approve"}
+        raw_meta_obj = (
+            response.get("_meta")
+            if isinstance(response.get("_meta"), Mapping)
+            else response.get("meta")
+            if isinstance(response.get("meta"), Mapping)
+            else None
+        )
+        raw_meta = copy.deepcopy(dict(raw_meta_obj)) if raw_meta_obj is not None else None
+        is_ask_user = bool((spec_args or {}).get("_ask_user_elicitation")) or tool_name in {
+            "request_plugin_install",
+            "create_worktree",
+            "ask_user",
+        }
+        if is_ask_user:
+            if action in {"accept", "approve"}:
+                normalized_action = "accept"
+            elif action == "cancel":
+                normalized_action = "cancel"
+            else:
+                normalized_action = "decline"
+            result: dict[str, Any] = {
+                "action": normalized_action,
+                "elicitation_action": normalized_action,
+            }
+            content = response.get("content")
+            if content is not None:
+                result["content"] = copy.deepcopy(content)
+            if raw_meta is not None:
+                result["_meta"] = raw_meta
+            return result
+        if action in {"accept", "approve"}:
+            result = {"action": "approve", "elicitation_action": "accept"}
             content = response.get("content")
             if content is not None:
                 result["content"] = content
-            meta = response.get("_meta") if isinstance(response.get("_meta"), Mapping) else {}
+            if raw_meta is not None:
+                result["_meta"] = raw_meta
+            meta = raw_meta or {}
             content_map = content if isinstance(content, Mapping) else {}
             remember_token = str(
                 meta.get("persist")
@@ -1371,8 +1404,18 @@ def _approval_decision_to_minicode(
                 result["remember_for_session"] = True
             return result
         if action == "cancel":
-            return {"action": "reject", "abort_turn": True}
-        return {"action": "reject"}
+            cancelled: dict[str, Any] = {
+                "action": "reject",
+                "elicitation_action": "cancel",
+                "abort_turn": True,
+            }
+            if raw_meta is not None:
+                cancelled["_meta"] = raw_meta
+            return cancelled
+        declined: dict[str, Any] = {"action": "reject", "elicitation_action": "decline"}
+        if raw_meta is not None:
+            declined["_meta"] = raw_meta
+        return declined
     if method == "item/permissions/requestApproval":
         perms = response.get("permissions")
         if isinstance(perms, dict) and perms:
@@ -1571,6 +1614,45 @@ def _minicode_approval_to_codex_request(
         if args.get("environment_id"):
             payload["environmentId"] = str(args["environment_id"])
         return "item/permissions/requestApproval", payload
+    if args.get("_ask_user_elicitation") or (
+        tool_name in {"request_plugin_install", "create_worktree", "ask_user"}
+        and ("schema" in args or "requested_schema" in args or args.get("mode") in {"form", "url"})
+    ):
+        mode = str(args.get("mode") or "form").strip().lower()
+        if mode not in {"form", "url"}:
+            mode = "form"
+        message = str(args.get("question") or args.get("message") or args.get("reason") or "").strip()
+        server_name = str(
+            args.get("serverName") or args.get("server_name") or args.get("mcp_server") or "minicode"
+        ).strip() or "minicode"
+        meta = copy.deepcopy(dict(args["_meta"])) if isinstance(args.get("_meta"), Mapping) else {}
+        if tool_name and "tool_name" not in meta:
+            meta["tool_name"] = tool_name
+        if "tool_call_id" not in meta:
+            meta["tool_call_id"] = request_id
+        payload = {
+            "threadId": thread_id,
+            "turnId": turn_id,
+            "serverName": server_name,
+            "mode": mode,
+            "message": message,
+            "_meta": meta,
+        }
+        if mode == "url":
+            payload["url"] = str(args.get("url") or "")
+            raw_elic_id = args.get("elicitation_id") or args.get("elicitationId")
+            if raw_elic_id:
+                payload["elicitationId"] = str(raw_elic_id)
+        else:
+            raw_schema = (
+                args.get("requested_schema")
+                if isinstance(args.get("requested_schema"), Mapping)
+                else args.get("schema")
+            )
+            if not isinstance(raw_schema, Mapping):
+                raw_schema = {"type": "object", "properties": {}}
+            payload["requestedSchema"] = copy.deepcopy(dict(raw_schema))
+        return "mcpServer/elicitation/request", payload
     if tool_name.startswith("mcp__") or args.get("mcp_server") or args.get("server_name"):
         server_name, leaf_tool = _parse_mcp_tool_identity(tool_name, args)
         reason = str(args.get("reason") or f"Allow MCP tool '{leaf_tool}' on server '{server_name}'?").strip()
@@ -2775,7 +2857,12 @@ async def run_thread_turn(
                 else:
                     try:
                         reply = req_task.result()
-                        decision = _approval_decision_to_minicode(method, reply, tool_name=spec[0])
+                        decision = _approval_decision_to_minicode(
+                            method,
+                            reply,
+                            tool_name=spec[0],
+                            spec_args=spec[1],
+                        )
                     except asyncio.CancelledError:
                         raise
                     except Exception:
@@ -3261,13 +3348,29 @@ async def run_thread_turn(
             req_id = str(data.get("tool_call_id") or data.get("request_id") or data.get("item_id") or data.get("id") or fallback_item_id)
             if not req_id:
                 return
-            tname = "request_user_input" if event_type == "request_user_input" else str(data.get("tool_name") or data.get("name") or "run_command")
+            tname = (
+                "request_user_input"
+                if event_type == "request_user_input"
+                else str(
+                    data.get("tool_name")
+                    or data.get("name")
+                    or ("ask_user" if event_type == "ask_user" else "run_command")
+                )
+            )
             raw_args = data.get("args")
             merged_spec = dict(raw_args) if isinstance(raw_args, dict) and raw_args else dict(data)
             for key in (
                 "display_command",
                 "cwd",
+                "workspace_root",
                 "reason",
+                "question",
+                "message",
+                "mode",
+                "schema",
+                "url",
+                "elicitation_id",
+                "elicitationId",
                 "request_digest",
                 "proposed_execpolicy_amendment",
                 "proposed_network_policy_amendments",
@@ -3306,6 +3409,10 @@ async def run_thread_turn(
                         merged_spec[key] = data[key]
                 elif not merged_spec.get(key):
                     merged_spec[key] = data[key]
+            if event_type == "ask_user":
+                merged_spec["_ask_user_elicitation"] = True
+                if isinstance(data.get("schema"), Mapping) and not isinstance(merged_spec.get("requested_schema"), Mapping):
+                    merged_spec["requested_schema"] = copy.deepcopy(dict(data["schema"]))
             if "command" in data and data["command"] is not None and "command" not in merged_spec:
                 merged_spec["command"] = data["command"]
             approval_specs[req_id] = (tname, merged_spec)
@@ -3400,7 +3507,7 @@ async def run_thread_turn(
         async def _on_runtime_emit(event_type: str, event_data: Mapping[str, Any]) -> None:
             if not isinstance(event_data, Mapping):
                 return
-            if event_type in {"approval_request", "request_user_input"}:
+            if event_type in {"approval_request", "request_user_input", "ask_user"}:
                 _record_approval_spec(event_type, event_data)
                 return
             if event_type == "turn.plan.updated":
@@ -3480,7 +3587,7 @@ async def run_thread_turn(
                     except Exception:
                         pass
 
-                if etype in {"approval_request", "request_user_input"}:
+                if etype in {"approval_request", "request_user_input", "ask_user"}:
                     _record_approval_spec(etype, data, fallback_item_id=item_id)
                 elif etype in {"agent_message.started", "item.started", "item.completed"}:
                     await _handle_runtime_item_event(etype, data)

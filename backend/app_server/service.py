@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     resource = None  # type: ignore[assignment]
 import shlex
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -85,6 +86,7 @@ from .turn_bridge import (
     build_restored_context_builder,
     build_v2_tool_item,
     normalize_dynamic_tools,
+    normalize_sandbox_policy,
     resolve_model_override_params,
     resolve_thread_instruction_overrides,
     resolve_thread_policy,
@@ -2622,9 +2624,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._owns_skill_roots = False
         self._fs_watches: dict[str, tuple[Any, Path, Path | None]] = {}
         self._fuzzy_sessions: dict[str, list[Path]] = {}
-        self._exec_processes: dict[str, dict[str, Any]] = {}
+        self._exec_processes: dict[tuple[int, str], dict[str, Any]] = {}
         self._spawned_processes: dict[str, dict[str, Any]] = {}
         self._spawned_tasks: set[asyncio.Task[Any]] = set()
+        self._import_tasks: set[asyncio.Task[Any]] = set()
         self._sessions: set[JsonRpcSession] = set()
         self._thread_subscribers: dict[str, set[JsonRpcSession]] = {}
         self._thread_status_cache: dict[str, dict[str, Any]] = {}
@@ -3489,6 +3492,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
     def unbind(self, session: JsonRpcSession) -> None:
         """Detach a disconnected client session without closing shared server state."""
         self._sessions.discard(session)
+        session_key = id(session)
+        for proc_key in [k for k in self._exec_processes if k[0] == session_key]:
+            entry = self._exec_processes.pop(proc_key, None)
+            if entry is not None:
+                self._terminate_exec_entry(entry)
+                self._close_exec_entry_fds(entry)
         for tid in list(self._thread_subscribers):
             subscribers = self._thread_subscribers.get(tid)
             if subscribers is not None:
@@ -3677,6 +3686,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
             await asyncio.gather(*spawned_tasks, return_exceptions=True)
         self._spawned_tasks.clear()
         self._spawned_processes.clear()
+        import_tasks = list(self._import_tasks)
+        for t in import_tasks:
+            if not t.done():
+                t.cancel()
+        if import_tasks:
+            await asyncio.gather(*import_tasks, return_exceptions=True)
+        self._import_tasks.clear()
         await self._save_persisted_queues_async()
         self._queued_messages.clear()
         self._elicitation_counts.clear()
@@ -3826,21 +3842,248 @@ class AppServerService(AppServerExtendedHandlersMixin):
         ]
         return {"profiles": profiles}
 
-    async def handle_hooks_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        cwd = Path(params.get("cwd") or self.default_workspace)
-        stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=cwd)
-        snap = await to_thread_cancel_safe(
-            discover_hook_snapshot,
-            config_stack=stack,
-            workspace_root=cwd,
-            workspace_trusted=True,
-        )
-        return {
-            "hooks": [
-                {"event": getattr(entry, "event", ""), "matcher": getattr(entry, "matcher", ""), "source": getattr(entry, "source", "")}
-                for entry in getattr(snap, "executable_entries", ())
-            ]
+    @staticmethod
+    def _hook_event_name_v2(raw_event: Any) -> str:
+        token = str(getattr(raw_event, "value", raw_event) or "").strip()
+        if not token:
+            return ""
+        parts = [p for p in token.replace("-", "_").split("_") if p]
+        if not parts:
+            return token
+        return parts[0].lower() + "".join(p[:1].upper() + p[1:].lower() for p in parts[1:])
+
+    @staticmethod
+    def _hook_source_v2(raw_source: Any) -> str:
+        token = str(getattr(raw_source, "value", raw_source) or "unknown").strip().lower()
+        mapping = {
+            "system": "system",
+            "user": "user",
+            "project": "project",
+            "mdm": "mdm",
+            "session_flags": "sessionFlags",
+            "plugin": "plugin",
+            "managed_requirements": "cloudRequirements",
+            "policy": "cloudManagedConfig",
+            "enterprise_managed": "cloudManagedConfig",
+            "legacy_managed_config_file": "legacyManagedConfigFile",
+            "legacy_managed_config_mdm": "legacyManagedConfigMdm",
+            "unknown": "unknown",
         }
+        return mapping.get(token, "unknown")
+
+    @staticmethod
+    def _hook_trust_status_v2(raw_trust: Any) -> str:
+        token = str(getattr(raw_trust, "value", raw_trust) or "untrusted").strip().lower()
+        if token in {"managed", "untrusted", "trusted", "modified"}:
+            return token
+        return "untrusted"
+
+    @classmethod
+    def _serialize_hook_metadata(
+        cls,
+        entry: Any,
+        *,
+        disabled_reason: str = "",
+        environment_id: str | None = None,
+    ) -> dict[str, Any]:
+        from backend.hooks.runners import _entry_timeout_seconds
+
+        raw_htype = str(getattr(entry, "handler_type", "command") or "command").strip().lower()
+        raw_timeout = getattr(entry, "timeout_seconds", None)
+        if raw_timeout is not None:
+            timeout_sec = max(0, int(round(float(raw_timeout))))
+        else:
+            try:
+                timeout_sec = max(0, int(round(float(_entry_timeout_seconds(entry, getattr(entry, "event", ""))))))
+            except Exception:
+                timeout_sec = 600
+        is_managed = bool(getattr(entry, "is_managed", False))
+        effective_enabled = bool(getattr(entry, "enabled", True)) and (not disabled_reason or is_managed)
+        metadata: dict[str, Any] = {
+            "key": str(getattr(entry, "key", "") or ""),
+            "eventName": cls._hook_event_name_v2(getattr(entry, "event", "")),
+        }
+        if raw_htype in {"mcp_tool", "mcptool"}:
+            metadata["handlerType"] = "mcpTool"
+            metadata["server"] = str(getattr(entry, "server", "") or "")
+            metadata["tool"] = str(getattr(entry, "tool", "") or "")
+        elif raw_htype == "prompt":
+            metadata["handlerType"] = "prompt"
+        elif raw_htype == "agent":
+            metadata["handlerType"] = "agent"
+        elif raw_htype == "http":
+            metadata["handlerType"] = "http"
+            metadata["url"] = str(getattr(entry, "url", "") or "")
+        else:
+            metadata["handlerType"] = "command"
+            metadata["command"] = str(getattr(entry, "command", "") or "")
+            metadata["async"] = bool(getattr(entry, "run_async", False))
+        matcher = getattr(entry, "matcher", None)
+        status_message = getattr(entry, "status_message", None)
+        plugin_id = getattr(entry, "plugin_id", None)
+        resolved_env_id = environment_id or getattr(entry, "environment_id", None) or None
+        metadata.update({
+            "matcher": str(matcher) if matcher is not None else None,
+            "timeoutSec": timeout_sec,
+            "statusMessage": str(status_message) if status_message else None,
+            "additionalContextLimit": getattr(entry, "additional_context_limit", None),
+            "sourcePath": str(getattr(entry, "source_path", "") or ""),
+            "source": cls._hook_source_v2(getattr(entry, "source", "unknown")),
+            "pluginId": str(plugin_id) if plugin_id else None,
+            "environmentId": str(resolved_env_id) if resolved_env_id else None,
+            "displayOrder": int(getattr(entry, "display_order", 0) or 0),
+            "enabled": effective_enabled,
+            "isManaged": is_managed,
+            "currentHash": str(getattr(entry, "current_hash", "") or ""),
+            "trustStatus": cls._hook_trust_status_v2(getattr(entry, "trust_status", "untrusted")),
+        })
+        return metadata
+
+    def _collect_hooks_list_entry(
+        self,
+        cwd: Path,
+        *,
+        thread_runtime: Any | None = None,
+    ) -> dict[str, Any]:
+        from backend.workspace.trust import is_workspace_trusted
+
+        try:
+            trusted = bool(is_workspace_trusted(cwd))
+            stack = load_config_layer_stack(cwd=cwd)
+            snap = discover_hook_snapshot(
+                config_stack=stack,
+                workspace_root=cwd,
+                workspace_trusted=trusted,
+            )
+        except Exception as exc:
+            return {
+                "cwd": str(cwd),
+                "hooks": [],
+                "warnings": [],
+                "errors": [{"path": str(cwd), "message": str(exc)}],
+            }
+        disabled_reason = str(getattr(snap, "disabled_reason", "") or "")
+        hooks_out: list[dict[str, Any]] = [
+            self._serialize_hook_metadata(entry, disabled_reason=disabled_reason)
+            for entry in getattr(snap, "entries", ())
+        ]
+        # When querying a loaded thread, also include hooks bound to its active environments.
+        thread_envs = getattr(thread_runtime, "thread_environments", None) if thread_runtime is not None else None
+        if thread_envs is not None:
+            from backend.hooks.models import HookDefinition, HookSource, HookTrustStatus, normalized_hook_hash
+
+            attached = getattr(thread_envs, "attached", None)
+            env_items = list(attached.values()) if isinstance(attached, Mapping) else []
+            next_order = len(hooks_out)
+            for env_obj in env_items:
+                env_cfg = getattr(env_obj, "config", None)
+                env_hooks = getattr(env_cfg, "environment_hooks", None)
+                if not isinstance(env_hooks, Mapping) or not env_hooks:
+                    continue
+                sel = getattr(env_obj, "selection", None)
+                env_id = str(getattr(sel, "environment_id", "") or "") or None
+                for raw_event, groups in env_hooks.items():
+                    if not isinstance(groups, list):
+                        continue
+                    for group_idx, group in enumerate(groups):
+                        if not isinstance(group, Mapping):
+                            continue
+                        matcher = group.get("matcher")
+                        handlers = group.get("hooks") if isinstance(group.get("hooks"), list) else []
+                        for handler_idx, h in enumerate(handlers):
+                            if not isinstance(h, Mapping):
+                                continue
+                            h_type = str(h.get("type") or "command").strip().lower()
+                            cmd = str(h.get("command") or "").strip()
+                            srv = str(h.get("server") or "").strip()
+                            tl = str(h.get("tool") or "").strip()
+                            if h_type == "command" and not cmd:
+                                continue
+                            if h_type == "mcp_tool" and (not srv or not tl):
+                                continue
+                            h_hash = normalized_hook_hash(
+                                event=str(raw_event),
+                                matcher=str(matcher) if matcher is not None else None,
+                                handler=h,
+                            )
+                            defn = HookDefinition(
+                                key=f"environment:{env_id or 'default'}:{raw_event}:{group_idx}:{handler_idx}",
+                                event=str(raw_event),
+                                handler_type=h_type,
+                                matcher=str(matcher) if matcher is not None else None,
+                                source_path=f"<environment:{env_id or 'default'}>",
+                                source=HookSource.MANAGED_REQUIREMENTS,
+                                display_order=next_order,
+                                command=cmd,
+                                server=srv,
+                                tool=tl,
+                                run_async=bool(h.get("async", False)),
+                                status_message=str(h.get("statusMessage") or h.get("status_message") or ""),
+                                is_managed=True,
+                                enabled=True,
+                                current_hash=h_hash,
+                                trust_status=HookTrustStatus.MANAGED,
+                            )
+                            hooks_out.append(
+                                self._serialize_hook_metadata(defn, environment_id=env_id)
+                            )
+                            next_order += 1
+        return {
+            "cwd": str(cwd),
+            "hooks": hooks_out,
+            "warnings": [str(w) for w in getattr(snap, "warnings", ())],
+            "errors": [
+                {"path": str(getattr(err, "path", "") or ""), "message": str(getattr(err, "message", "") or "")}
+                for err in getattr(snap, "errors", ())
+            ],
+        }
+
+    async def handle_hooks_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        raw_cwds = params.get("cwds")
+        parsed_cwds: list[Path] = []
+        if raw_cwds is not None:
+            if not isinstance(raw_cwds, list) or not all(isinstance(item, str) and item.strip() for item in raw_cwds):
+                raise JsonRpcError(INVALID_PARAMS, "cwds must be an array of non-empty path strings")
+            parsed_cwds = [Path(item.strip()).expanduser().resolve() for item in raw_cwds]
+
+        raw_thread_id = params.get("threadId")
+        thread_id: str | None = None
+        if raw_thread_id is not None:
+            if not isinstance(raw_thread_id, str) or not raw_thread_id.strip():
+                raise JsonRpcError(INVALID_REQUEST, "invalid thread id: threadId must be a non-empty string")
+            thread_id = raw_thread_id.strip()
+
+        if thread_id is not None and parsed_cwds:
+            raise JsonRpcError(INVALID_REQUEST, "specify either threadId or cwds")
+
+        if thread_id is not None:
+            try:
+                record = await to_thread_cancel_safe(self.repository.get_conversation, thread_id)
+            except ValueError as exc:
+                raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
+            if record is None:
+                raise JsonRpcError(INVALID_REQUEST, f"thread not found: {thread_id}")
+            thread_cwd = Path(record.workspace_root or self.default_workspace).expanduser().resolve()
+            thread_runtime = self._thread_runtimes.get((self._store_id(), thread_id))
+            entry = await to_thread_cancel_safe(
+                self._collect_hooks_list_entry,
+                thread_cwd,
+                thread_runtime=thread_runtime,
+            )
+            return {"data": [entry]}
+
+        if not parsed_cwds:
+            raw_legacy_cwd = params.get("cwd")
+            if isinstance(raw_legacy_cwd, str) and raw_legacy_cwd.strip():
+                parsed_cwds = [Path(raw_legacy_cwd.strip()).expanduser().resolve()]
+            else:
+                parsed_cwds = [self.default_workspace.resolve()]
+
+        entries: list[dict[str, Any]] = []
+        for cwd in parsed_cwds:
+            entry = await to_thread_cancel_safe(self._collect_hooks_list_entry, cwd)
+            entries.append(entry)
+        return {"data": entries}
 
     @staticmethod
     def _config_layer_source_payload(source: Any) -> dict[str, Any]:
@@ -8728,6 +8971,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         entry["terminated"] = True
         proc = entry.get("process")
         if proc is not None and proc.returncode is None:
+            if os.name == "posix" and getattr(proc, "pid", None):
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    return
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
             try:
                 proc.terminate()
             except ProcessLookupError:
@@ -8753,6 +9002,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 os.close(master_fd)
             except OSError:
                 pass
+        pty_queue = entry.get("pty_queue")
+        if isinstance(pty_queue, asyncio.Queue):
+            try:
+                pty_queue.put_nowait(None)
+            except Exception:
+                pass
         slave_fd = entry.get("slave_fd")
         if isinstance(slave_fd, int):
             entry["slave_fd"] = None
@@ -8775,22 +9030,309 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return rows, cols
 
     @staticmethod
-    def _merge_process_env(raw_env: Any) -> dict[str, str] | None:
-        if raw_env is None:
-            return None
-        if not isinstance(raw_env, Mapping):
+    def _merge_process_env(
+        raw_env: Any,
+        *,
+        base_env: Mapping[str, str] | None = None,
+        shell_environment_policy: Any = None,
+    ) -> dict[str, str]:
+        from backend.runtime_env import _scrub_non_inheritable_env, shell_subprocess_env
+
+        if raw_env is not None and not isinstance(raw_env, Mapping):
             raise JsonRpcError(INVALID_PARAMS, "env must be an object mapping strings to string or null")
-        exec_env = dict(os.environ)
-        for k, v in raw_env.items():
-            if not isinstance(k, str):
-                raise JsonRpcError(INVALID_PARAMS, "env keys must be strings")
-            if v is None:
-                exec_env.pop(k, None)
-            elif isinstance(v, str):
-                exec_env[k] = v
-            else:
-                raise JsonRpcError(INVALID_PARAMS, f"env[{k}] must be a string or null")
+        if base_env is not None:
+            exec_env = dict(base_env)
+        elif shell_environment_policy is not None:
+            exec_env = shell_subprocess_env(shell_environment_policy, None)
+        else:
+            exec_env = dict(os.environ)
+        if raw_env is not None:
+            for k, v in raw_env.items():
+                if not isinstance(k, str):
+                    raise JsonRpcError(INVALID_PARAMS, "env keys must be strings")
+                if v is None:
+                    exec_env.pop(k, None)
+                elif isinstance(v, str):
+                    exec_env[k] = v
+                else:
+                    raise JsonRpcError(INVALID_PARAMS, f"env[{k}] must be a string or null")
+        _scrub_non_inheritable_env(exec_env)
         return exec_env
+
+    @staticmethod
+    def _resolve_command_exec_sandbox_policy(
+        run_cwd: Path,
+        *,
+        raw_sandbox_policy: Any,
+        raw_permission_profile: Any,
+    ) -> tuple[Any, Any]:
+        """Compile Codex-parity SandboxPolicy for `command/exec` (never naked by default)."""
+        from backend.sandbox.policy import (
+            FileSystemAccessMode,
+            FileSystemPath,
+            FileSystemSandboxEntry,
+            SandboxEnforcement,
+            _absolute_path,
+            sandbox_policy_from_config_snapshot,
+        )
+        from backend.security.sensitive_files import application_state_roots
+
+        stack = load_config_layer_stack(cwd=run_cwd)
+        effective_config = stack.effective_config()
+        policy_config = stack.policy_config() or {}
+        requirements = stack.requirements
+        allowed_modes = requirements.value_for("allowed_sandbox_modes", ())
+        if not isinstance(allowed_modes, list):
+            allowed_modes = ()
+
+        effective_sandbox = (
+            dict(effective_config.get("sandbox"))
+            if isinstance(effective_config.get("sandbox"), Mapping)
+            else {}
+        )
+        effective_permissions = (
+            dict(effective_config.get("permissions"))
+            if isinstance(effective_config.get("permissions"), Mapping)
+            else {}
+        )
+        effective_workspace_write = (
+            dict(effective_config.get("sandbox_workspace_write"))
+            if isinstance(effective_config.get("sandbox_workspace_write"), Mapping)
+            else {}
+        )
+        managed_sandbox = (
+            dict(policy_config.get("sandbox"))
+            if isinstance(policy_config.get("sandbox"), Mapping)
+            else {}
+        )
+        managed_permissions = (
+            dict(policy_config.get("permissions"))
+            if isinstance(policy_config.get("permissions"), Mapping)
+            else {}
+        )
+        managed_sandbox_snapshot = dict(managed_sandbox)
+        for key, value in requirements.sandbox_settings.items():
+            if isinstance(value, Mapping) and isinstance(managed_sandbox_snapshot.get(key), Mapping):
+                managed_sandbox_snapshot[key] = {
+                    **dict(managed_sandbox_snapshot[key]),
+                    **dict(value),
+                }
+            else:
+                managed_sandbox_snapshot[key] = value
+
+        read_only_network_access = False
+        resolved_sandbox_mode = str(effective_config.get("sandbox_mode") or "workspace-write").strip().lower()
+        if resolved_sandbox_mode not in {"read-only", "workspace-write", "danger-full-access", "external-sandbox"}:
+            resolved_sandbox_mode = "workspace-write"
+
+        if raw_permission_profile is not None:
+            if not isinstance(raw_permission_profile, str) or not raw_permission_profile.strip():
+                raise JsonRpcError(INVALID_REQUEST, "invalid permission profile: must be a non-empty string")
+            profile_id = raw_permission_profile.strip()
+            allowed_profiles = requirements.value_for("allowed_permission_profiles")
+            if isinstance(allowed_profiles, list) and profile_id not in allowed_profiles:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid permission profile: Configured value for `permission_profile` is disallowed ({profile_id})",
+                )
+            disallowed_profiles = requirements.value_for("disallowed_permission_profiles")
+            if isinstance(disallowed_profiles, list) and profile_id in disallowed_profiles:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid permission profile: Configured value for `permission_profile` is disallowed ({profile_id})",
+                )
+            builtin_profiles = {
+                "plan": "read-only",
+                "read-only": "read-only",
+                "read_only": "read-only",
+                "confirm": "workspace-write",
+                "auto_edit": "workspace-write",
+                "auto-edit": "workspace-write",
+                "workspace-write": "workspace-write",
+                "workspace_write": "workspace-write",
+                "bypass": "danger-full-access",
+                "danger-full-access": "danger-full-access",
+                "danger_full_access": "danger-full-access",
+            }
+            named_profile: Mapping[str, Any] | None = None
+            from_managed = False
+            for src_map, is_mgd in ((managed_permissions, True), (effective_permissions, False)):
+                cand = src_map.get(profile_id)
+                if not isinstance(cand, Mapping) and isinstance(src_map.get("profiles"), Mapping):
+                    cand = src_map["profiles"].get(profile_id)
+                if isinstance(cand, Mapping):
+                    named_profile = cand
+                    from_managed = is_mgd
+                    break
+            if named_profile is not None:
+                if requirements.allow_managed_permission_rules_only is True and not from_managed:
+                    raise JsonRpcError(
+                        INVALID_REQUEST,
+                        f"invalid permission profile: Configured value for `permission_profile` is disallowed ({profile_id})",
+                    )
+                prof_mode = str(named_profile.get("sandbox_mode") or named_profile.get("sandboxMode") or "").strip().lower()
+                if prof_mode:
+                    try:
+                        resolved_sandbox_mode, _ = normalize_sandbox_policy(prof_mode)
+                    except ValueError as exc:
+                        raise JsonRpcError(INVALID_REQUEST, f"invalid permission profile: {exc}") from exc
+                elif str(named_profile.get("mode") or "").strip().lower() in builtin_profiles:
+                    resolved_sandbox_mode = builtin_profiles[str(named_profile["mode"]).strip().lower()]
+                if isinstance(named_profile.get("filesystem"), Mapping):
+                    effective_sandbox["filesystem"] = copy.deepcopy(dict(named_profile["filesystem"]))
+                    effective_sandbox["enabled"] = True
+                if isinstance(named_profile.get("network"), Mapping):
+                    effective_permissions["network"] = copy.deepcopy(dict(named_profile["network"]))
+                    effective_sandbox["enabled"] = True
+            elif profile_id.lower() in builtin_profiles:
+                resolved_sandbox_mode = builtin_profiles[profile_id.lower()]
+            else:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid permission profile: unknown permission profile '{profile_id}'",
+                )
+            if allowed_modes and resolved_sandbox_mode not in allowed_modes:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid permission profile: Configured value for `permission_profile` is disallowed (sandbox mode '{resolved_sandbox_mode}' not in {allowed_modes})",
+                )
+        elif raw_sandbox_policy is not None:
+            try:
+                normalized_mode, structured = normalize_sandbox_policy(raw_sandbox_policy)
+            except ValueError as exc:
+                raise JsonRpcError(INVALID_REQUEST, f"invalid sandbox policy: {exc}") from exc
+            resolved_sandbox_mode = normalized_mode or "workspace-write"
+            if allowed_modes and resolved_sandbox_mode not in allowed_modes:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid sandbox policy: sandbox mode '{resolved_sandbox_mode}' is disallowed by managed requirements",
+                )
+            if isinstance(structured, Mapping):
+                if "writable_roots" in structured and isinstance(structured["writable_roots"], (list, tuple)):
+                    merged_roots = [
+                        str(r).strip()
+                        for r in (effective_workspace_write.get("writable_roots") or ())
+                        if isinstance(r, str) and r.strip()
+                    ]
+                    for root in structured["writable_roots"]:
+                        if isinstance(root, str) and root.strip() and root.strip() not in merged_roots:
+                            merged_roots.append(root.strip())
+                    effective_workspace_write["writable_roots"] = merged_roots
+                if isinstance(structured.get("exclude_tmpdir_env_var"), bool):
+                    effective_workspace_write["exclude_tmpdir_env_var"] = structured["exclude_tmpdir_env_var"]
+                if isinstance(structured.get("exclude_slash_tmp"), bool):
+                    effective_workspace_write["exclude_slash_tmp"] = structured["exclude_slash_tmp"]
+                if structured.get("read_only_access") is not None:
+                    effective_sandbox["read_only_access"] = copy.deepcopy(structured["read_only_access"])
+                if structured.get("network_access") is not None:
+                    net_val = structured["network_access"]
+                    if resolved_sandbox_mode == "workspace-write":
+                        effective_workspace_write["network_access"] = (
+                            bool(net_val) if isinstance(net_val, bool) else str(net_val).strip().lower() == "enabled"
+                        )
+                    elif resolved_sandbox_mode == "external-sandbox":
+                        effective_sandbox["network_access"] = net_val
+                    elif resolved_sandbox_mode == "read-only":
+                        read_only_network_access = (
+                            bool(net_val) if isinstance(net_val, bool) else str(net_val).strip().lower() == "enabled"
+                        )
+
+        policy = sandbox_policy_from_config_snapshot(
+            run_cwd,
+            sandbox_mode=resolved_sandbox_mode,
+            sandbox_settings=effective_sandbox,
+            managed_sandbox_settings=managed_sandbox_snapshot,
+            permission_settings=effective_permissions,
+            managed_permission_settings=managed_permissions,
+            workspace_write_settings=effective_workspace_write,
+            filesystem_constraints={},
+            requirements_deny_read=requirements.filesystem_deny_read,
+            requirements_network=requirements.network_constraints,
+            allowed_sandbox_modes=allowed_modes,
+            shell_environment_policy=effective_config.get("shell_environment_policy"),
+            read_only_network_access=read_only_network_access,
+        )
+        profile = policy.permission_profile
+        if profile is not None and profile.enforcement is SandboxEnforcement.MANAGED:
+            state_roots = tuple(dict.fromkeys(application_state_roots()))
+            entries = [
+                entry for entry in profile.file_system.entries
+                if not (
+                    entry.access is FileSystemAccessMode.WRITE
+                    and entry.path.kind == "path"
+                    and any(_absolute_path(entry.path.value).is_relative_to(root) for root in state_roots)
+                )
+            ]
+            entries.extend(
+                FileSystemSandboxEntry(FileSystemPath.path(root), FileSystemAccessMode.READ)
+                for root in state_roots
+            )
+            policy = replace(
+                policy,
+                permission_profile=replace(
+                    profile,
+                    file_system=replace(profile.file_system, entries=tuple(entries)),
+                ),
+            )
+        return policy, stack
+
+    async def _maybe_start_command_exec_network_lease(
+        self,
+        *,
+        config_stack: Any,
+        sandbox_policy: Any,
+        exec_env: dict[str, str],
+        process_id: str,
+    ) -> tuple[Any | None, Any | None]:
+        """Start managed network proxy lease when network constraints are configured and native runtime is available."""
+        from backend.network.native import NativeNetworkRuntime
+        from backend.network.policy import capture_thread_network_policy
+        from backend.permissions.environment_scope import executor_permission_profile
+
+        draft = capture_thread_network_policy(config_stack)
+        if draft.controller is None and draft.requirements is None:
+            return None, None
+        runtime = None
+        owned_runtime = None
+        if self._environment_manager is not None and callable(getattr(self._environment_manager, "network_runtime", None)):
+            runtime = self._environment_manager.network_runtime()
+        else:
+            candidate = NativeNetworkRuntime()
+            if not candidate.binary.is_file():
+                return None, None
+            runtime = candidate
+            owned_runtime = candidate
+        platform_os = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
+        policy_payload = {
+            "controller": copy.deepcopy(draft.controller),
+            "requirements": copy.deepcopy(draft.requirements),
+            "environmentPolicy": None,
+            "permissionProfile": executor_permission_profile(sandbox_policy.permission_profile),
+            "platformOs": platform_os,
+            "windowsSandbox": "none",
+            "execPolicySources": [],
+        }
+        try:
+            inspected = await runtime.inspect(policy_payload)
+            if not inspected.get("enabled"):
+                if owned_runtime is not None:
+                    await owned_runtime.aclose()
+                return None, None
+            lease = await runtime.prepare_local(
+                policy_payload,
+                exec_env,
+                environment_id="command-exec",
+                execution_id=f"cmdexec-{uuid.uuid4().hex[:12]}",
+                attribution_token=process_id,
+            )
+            return lease, owned_runtime
+        except Exception as exc:
+            if owned_runtime is not None:
+                try:
+                    await owned_runtime.aclose()
+                except Exception:
+                    pass
+            raise JsonRpcError(INTERNAL_ERROR, f"failed to start managed network proxy: {exc}") from exc
 
     @staticmethod
     def _validate_command_argv(raw_cmd: Any) -> list[str]:
@@ -8813,8 +9355,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         tty: bool,
         tty_size: tuple[int, int] | None,
         stream_stdin: bool,
+        pass_fds: tuple[int, ...] = (),
     ) -> asyncio.Queue[bytes | None] | None:
         loop = entry["loop"]
+        extra_kwargs: dict[str, Any] = {}
+        if pass_fds and os.name == "posix":
+            extra_kwargs["pass_fds"] = pass_fds
         if tty:
             assert pty is not None
             master_fd, slave_fd = pty.openpty()
@@ -8825,6 +9371,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             os.set_blocking(master_fd, False)
 
             pty_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+            entry["pty_queue"] = pty_queue
 
             def _on_pty_readable() -> None:
                 fd_now = entry.get("master_fd")
@@ -8860,6 +9407,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 stdout=slave_fd,
                 stderr=slave_fd,
                 start_new_session=True,
+                **extra_kwargs,
             )
             entry["process"] = proc
             os.close(slave_fd)
@@ -8873,6 +9421,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             stdin=asyncio.subprocess.PIPE if stream_stdin else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=(os.name == "posix"),
+            **extra_kwargs,
         )
         entry["process"] = proc
         return None
@@ -8939,7 +9489,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 exit_code = 124
             else:
                 exit_code = proc.returncode if proc.returncode is not None else 0
-            await pump_task
+            if entry.get("master_fd") is None:
+                pty_queue.put_nowait(None)
+            try:
+                await asyncio.wait_for(pump_task, timeout=1.0)
+            except asyncio.TimeoutError:
+                pump_task.cancel()
+                await asyncio.gather(pump_task, return_exceptions=True)
             return {
                 "exitCode": exit_code,
                 "stdout": "",
@@ -9085,7 +9641,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
         params: dict[str, Any],
         session: JsonRpcSession,
     ) -> dict[str, Any]:
+        from backend.sandbox.runner import SandboxRunner, SandboxUnavailableError
+
         command = self._validate_command_argv(params.get("command"))
+        raw_sandbox_policy = params.get("sandboxPolicy")
+        raw_permission_profile = params.get("permissionProfile")
+        if raw_sandbox_policy is not None and raw_permission_profile is not None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "`permissionProfile` cannot be combined with `sandboxPolicy`",
+            )
 
         tty = params.get("tty", False)
         if not isinstance(tty, bool):
@@ -9110,7 +9675,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
             process_id = f"exec-{uuid.uuid4().hex[:12]}"
 
-        if process_id in self._exec_processes:
+        proc_key = (id(session), process_id)
+        if proc_key in self._exec_processes:
             raise JsonRpcError(INVALID_PARAMS, f"processId already active: {process_id}")
 
         raw_cap = params.get("outputBytesCap")
@@ -9135,8 +9701,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if raw_timeout is not None and disable_timeout:
             raise JsonRpcError(INVALID_PARAMS, "timeoutMs cannot be combined with disableTimeout")
         if raw_timeout is not None:
-            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout <= 0:
-                raise JsonRpcError(INVALID_PARAMS, "timeoutMs must be a positive integer")
+            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout < 0:
+                raise JsonRpcError(INVALID_PARAMS, f"command/exec timeoutMs must be non-negative, got {raw_timeout}")
             timeout_seconds: float | None = raw_timeout / 1000.0
         elif disable_timeout:
             timeout_seconds = None
@@ -9157,15 +9723,77 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if raw_cwd is not None:
             if not isinstance(raw_cwd, str) or not raw_cwd.strip():
                 raise JsonRpcError(INVALID_PARAMS, "cwd must be a non-empty string")
-            run_cwd = Path(raw_cwd.strip()).expanduser().resolve()
+            candidate_cwd = Path(raw_cwd.strip()).expanduser()
+            run_cwd = (candidate_cwd if candidate_cwd.is_absolute() else (self.default_workspace / candidate_cwd)).resolve()
             if not run_cwd.is_dir():
                 raise JsonRpcError(INVALID_PARAMS, f"cwd directory does not exist: {raw_cwd}")
         else:
-            run_cwd = self.default_workspace
+            run_cwd = self.default_workspace.resolve()
 
-        exec_env = self._merge_process_env(params.get("env"))
+        sandbox_policy, config_stack = await to_thread_cancel_safe(
+            self._resolve_command_exec_sandbox_policy,
+            run_cwd,
+            raw_sandbox_policy=raw_sandbox_policy,
+            raw_permission_profile=raw_permission_profile,
+        )
+        exec_env = self._merge_process_env(
+            params.get("env"),
+            shell_environment_policy=sandbox_policy.shell_environment_policy,
+        )
+        network_lease, owned_network_runtime = await self._maybe_start_command_exec_network_lease(
+            config_stack=config_stack,
+            sandbox_policy=sandbox_policy,
+            exec_env=exec_env,
+            process_id=process_id,
+        )
+        if network_lease is not None:
+            exec_env = self._merge_process_env(None, base_env=network_lease.env)
+            sandbox_policy = replace(
+                sandbox_policy,
+                captured_env=exec_env,
+                enforce_managed_network=True,
+                managed_network=network_lease.sandbox_context,
+                network_proxy_restricting_sid=network_lease.restricting_sid,
+            )
+        else:
+            sandbox_policy = replace(sandbox_policy, captured_env=exec_env)
+
+        runner = SandboxRunner(sandbox_policy)
+        host_cmd = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
+        try:
+            wrapped, _capability = await to_thread_cancel_safe(
+                runner.prepare_command,
+                host_cmd,
+                cwd=run_cwd,
+                host_command=host_cmd,
+                argv=command,
+                tty=tty,
+            )
+        except SandboxUnavailableError as exc:
+            if network_lease is not None:
+                await network_lease.aclose()
+            if owned_network_runtime is not None:
+                await owned_network_runtime.aclose()
+            raise JsonRpcError(INTERNAL_ERROR, f"sandbox unavailable for command/exec: {exc}") from exc
+
+        if isinstance(wrapped, list):
+            launch_argv = list(wrapped)
+        elif os.name == "nt":
+            launch_argv = ["cmd.exe", "/c", str(wrapped)]
+        else:
+            launch_argv = ["sh", "-c", str(wrapped)]
+        launch_env = runner._build_env()
+        pass_fds = (
+            tuple(runner._bubblewrap_mount_targets.preserved_fds)
+            if getattr(runner, "_bubblewrap_mount_targets", None) is not None
+            else ()
+        )
+
         entry: dict[str, Any] = {
             "process_id": process_id,
+            "session_key": id(session),
+            "cwd": str(run_cwd),
+            "startedAtMs": int(time.time() * 1000),
             "tty": tty,
             "stream_stdin": stream_stdin,
             "stream_output": stream_output,
@@ -9176,17 +9804,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "slave_fd": None,
             "loop": asyncio.get_running_loop(),
         }
-        self._exec_processes[process_id] = entry
+        self._exec_processes[proc_key] = entry
 
         try:
             pty_queue = await self._start_managed_process(
                 entry,
-                command=command,
+                command=launch_argv,
                 run_cwd=run_cwd,
-                exec_env=exec_env,
+                exec_env=launch_env,
                 tty=tty,
                 tty_size=tty_size,
                 stream_stdin=stream_stdin,
+                pass_fds=pass_fds,
             )
             outcome = await self._collect_managed_process_output(
                 entry,
@@ -9207,19 +9836,45 @@ class AppServerService(AppServerExtendedHandlersMixin):
         except OSError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
         finally:
+            proc = entry.get("process")
+            if proc is not None and proc.returncode is None:
+                self._terminate_exec_entry(entry)
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                        await proc.wait()
+                    except Exception:
+                        pass
             self._close_exec_entry_fds(entry)
-            self._exec_processes.pop(process_id, None)
+            if self._exec_processes.get(proc_key) is entry:
+                self._exec_processes.pop(proc_key, None)
+            try:
+                await runner.cleanup()
+            except Exception:
+                pass
+            if network_lease is not None:
+                try:
+                    await network_lease.aclose()
+                except Exception:
+                    pass
+            if owned_network_runtime is not None:
+                try:
+                    await owned_network_runtime.aclose()
+                except Exception:
+                    pass
 
     async def handle_command_exec_write(
         self,
         params: dict[str, Any],
-        _session: JsonRpcSession,
+        session: JsonRpcSession,
     ) -> dict[str, Any]:
         pid = str(params.get("processId") or "").strip()
         if not pid:
             raise JsonRpcError(INVALID_PARAMS, "processId is required")
         return await self._write_process_stdin_entry(
-            self._exec_processes.get(pid),
+            self._exec_processes.get((id(session), pid)),
             missing_msg=f"Active command/exec process not found: {pid}",
             params=params,
         )
@@ -9227,13 +9882,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_command_exec_resize(
         self,
         params: dict[str, Any],
-        _session: JsonRpcSession,
+        session: JsonRpcSession,
     ) -> dict[str, Any]:
         pid = str(params.get("processId") or "").strip()
         if not pid:
             raise JsonRpcError(INVALID_PARAMS, "processId is required")
         return self._resize_process_pty_entry(
-            self._exec_processes.get(pid),
+            self._exec_processes.get((id(session), pid)),
             missing_msg=f"Active command/exec process not found: {pid}",
             raw_size=params.get("size"),
         )
@@ -9241,12 +9896,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_command_exec_terminate(
         self,
         params: dict[str, Any],
-        _session: JsonRpcSession,
+        session: JsonRpcSession,
     ) -> dict[str, Any]:
         pid = str(params.get("processId") or "").strip()
         if not pid:
             raise JsonRpcError(INVALID_PARAMS, "processId is required")
-        entry = self._exec_processes.get(pid)
+        entry = self._exec_processes.get((id(session), pid))
         if entry is None:
             raise JsonRpcError(INVALID_PARAMS, f"Active command/exec process not found: {pid}")
         self._terminate_exec_entry(entry)
@@ -10137,16 +10792,21 @@ class AppServerService(AppServerExtendedHandlersMixin):
         )
         return {"threadId": tid, "active": is_active, "session": session_info}
 
-    def _find_live_session_entry(self, params: Mapping[str, Any]) -> tuple[str, dict[str, Any], str]:
+    def _find_live_session_entry(
+        self,
+        params: Mapping[str, Any],
+        session: JsonRpcSession | None = None,
+    ) -> tuple[str, dict[str, Any], str]:
         sid = str(params.get("sessionId") or "").strip()
         if not sid:
             raise JsonRpcError(INVALID_PARAMS, "sessionId is required")
         entry = self._spawned_processes.get(sid)
         if entry is not None:
             return sid, entry, "spawned"
-        entry = self._exec_processes.get(sid)
-        if entry is not None:
-            return sid, entry, "exec"
+        if session is not None:
+            entry = self._exec_processes.get((id(session), sid))
+            if entry is not None:
+                return sid, entry, "exec"
         raise JsonRpcError(INVALID_PARAMS, f"Active live session not found: {sid}")
 
     @staticmethod
@@ -10164,12 +10824,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "startedAtMs": entry.get("startedAtMs"),
         }
 
-    async def handle_interactive_live_sessions_list(self, _params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+    async def handle_interactive_live_sessions_list(self, _params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         sessions: list[dict[str, Any]] = []
         for sid, entry in self._spawned_processes.items():
             sessions.append(self._serialize_live_session(sid, entry, "spawned"))
-        for sid, entry in self._exec_processes.items():
-            sessions.append(self._serialize_live_session(sid, entry, "exec"))
+        sess_key = id(session)
+        for (owner_key, pid), entry in self._exec_processes.items():
+            if owner_key == sess_key:
+                sessions.append(self._serialize_live_session(pid, entry, "exec"))
         return {"sessions": sessions}
 
     async def handle_interactive_live_sessions_create(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
@@ -10216,8 +10878,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "running": True,
         }
 
-    async def handle_interactive_live_sessions_write(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        sid, entry, _ = self._find_live_session_entry(params)
+    async def handle_interactive_live_sessions_write(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        sid, entry, _ = self._find_live_session_entry(params, session)
         delta_b64 = params.get("deltaBase64")
         if delta_b64 is None and params.get("dataBase64") is not None:
             delta_b64 = params.get("dataBase64")
@@ -10236,21 +10898,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
             params=forwarded,
         )
 
-    async def handle_interactive_live_sessions_resize(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        sid, entry, _ = self._find_live_session_entry(params)
+    async def handle_interactive_live_sessions_resize(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        sid, entry, _ = self._find_live_session_entry(params, session)
         return self._resize_process_pty_entry(
             entry,
             missing_msg=f"Active live session not found: {sid}",
             raw_size=params.get("size"),
         )
 
-    async def handle_interactive_live_sessions_terminate(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        sid, entry, kind = self._find_live_session_entry(params)
+    async def handle_interactive_live_sessions_terminate(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        sid, entry, kind = self._find_live_session_entry(params, session)
         self._terminate_exec_entry(entry)
         if kind == "spawned":
             if self._spawned_processes.get(sid) is entry:
                 self._spawned_processes.pop(sid, None)
         else:
-            if self._exec_processes.get(sid) is entry:
-                self._exec_processes.pop(sid, None)
+            proc_key = (id(session), sid)
+            if self._exec_processes.get(proc_key) is entry:
+                self._exec_processes.pop(proc_key, None)
         return {"sessionId": sid, "terminated": True}

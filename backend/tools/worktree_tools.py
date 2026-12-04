@@ -104,7 +104,8 @@ async def _approve_worktree_creation(context: ToolExecutionContext | None, args:
             result = await approval_task
             content = result.get("content")
             answer = content.get("preference") if isinstance(content, dict) else None
-            if result.get("action") != "accept" or answer not in {"once", "always", "dirty", "never"}:
+            action = str(result.get("elicitation_action") or result.get("action") or "").strip().lower()
+            if action not in {"accept", "approve"} or answer not in {"once", "always", "dirty", "never"}:
                 answer = "dismiss"
             if answer == "dismiss":
                 answer = await to_thread_cancel_safe(subscription.answer, answer)
