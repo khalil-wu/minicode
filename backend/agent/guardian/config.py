@@ -32,20 +32,100 @@ class ReviewModel:
         return info.comp_hash if info is not None and info.id == self.model else None
 
 
+def _model_supported_in_api(model: Any) -> bool:
+    if getattr(model, "supported_in_api", None) is False:
+        return False
+    extra = getattr(model, "extra", None)
+    if isinstance(extra, dict) and extra.get("supported_in_api") is False:
+        return False
+    return True
+
+
+def _model_origin_allowed(model: Any) -> bool:
+    extra = getattr(model, "extra", None)
+    origin = getattr(model, "origin", None)
+    if origin is None and isinstance(extra, dict):
+        origin = extra.get("origin")
+    if origin is None:
+        return True
+    return str(origin).strip().lower() in {"provider", "explicit_config", "explicit", "catalog"}
+
+
+def _model_priority(model: Any) -> int:
+    prio = getattr(model, "priority", None)
+    if prio is None:
+        extra = getattr(model, "extra", None)
+        if isinstance(extra, dict):
+            prio = extra.get("priority")
+    return int(prio) if isinstance(prio, (int, float)) and not isinstance(prio, bool) else 1_000_000
+
+
+def _resolve_override_model_info(parent: Any, model_id: str) -> Any | None:
+    runtime = getattr(parent, "model_runtime", None)
+    if runtime is not None:
+        for method_name in ("get_model_info", "get_model"):
+            getter = getattr(runtime, method_name, None)
+            if callable(getter):
+                try:
+                    found = getter(parent.provider, model_id)
+                except TypeError:
+                    try:
+                        found = getter(model_id)
+                    except Exception:
+                        found = None
+                except Exception:
+                    found = None
+                if found is not None:
+                    return found
+    from backend.llm.model_catalog import responses_model_catalog_entry
+    from backend.llm.provider_contracts import ModelDefinition
+
+    entry = responses_model_catalog_entry(model_id)
+    if entry is not None:
+        return ModelDefinition(
+            provider=getattr(parent, "provider", "openai"),
+            id=model_id,
+            name=model_id,
+            api="openai-responses",
+            base_url=getattr(getattr(getattr(parent, "config", None), "llm", None), "base_url", "") or "",
+            reasoning=bool(entry.reasoning_effort_levels),
+            context_window=entry.context_window,
+            max_context_window=entry.max_context_window,
+            reasoning_effort_levels=entry.reasoning_effort_levels,
+            default_reasoning_effort=entry.default_reasoning_effort,
+            default_reasoning_summary=entry.default_reasoning_summary,
+        )
+    return None
+
+
 def select_review_model(parent, available_models: tuple[Any, ...], *, default_review_model_id: str = "codex-auto-review") -> ReviewModel:
     info = parent.model_info
     extra = info.extra if info is not None else {}
-    override = extra.get("auto_review_model_override")
+    raw_override = extra.get("auto_review_model_override")
+    override = raw_override.strip() if isinstance(raw_override, str) and raw_override.strip() else None
     preferred = override if override is not None else default_review_model_id
-    selected = next((model for model in available_models if model.id == preferred), None)
-    contains = any(model.id == default_review_model_id for model in available_models)
+    eligible_models = tuple(
+        model for model in available_models if _model_supported_in_api(model) and _model_origin_allowed(model)
+    )
+    matching = [model for model in eligible_models if model.id == preferred]
+    selected = min(matching, key=_model_priority) if matching else None
+    contains = any(model.id == default_review_model_id for model in eligible_models)
     if selected is not None:
         levels = model_thinking_levels(selected)
         effort = "low" if "low" in levels else selected.default_reasoning_effort
         return ReviewModel(preferred, effort, selected, default_review_model_id, contains, override is not None)
+    if override is not None:
+        override_info = _resolve_override_model_info(parent, override)
+        levels = model_thinking_levels(override_info) if override_info is not None else ()
+        effort = (
+            "low"
+            if "low" in levels
+            else (override_info.default_reasoning_effort if override_info is not None and override_info.default_reasoning_effort else "low")
+        )
+        return ReviewModel(override, effort, override_info, default_review_model_id, contains, True)
     levels = model_thinking_levels(info, parent.llm)
     effort = "low" if "low" in levels else parent.thinking_level or (info.default_reasoning_effort if info is not None else "")
-    return ReviewModel(override if override is not None else parent.model, effort, info, default_review_model_id, contains, override is not None)
+    return ReviewModel(parent.model, effort, info, default_review_model_id, contains, False)
 
 
 def review_model_for_execution(parent) -> ReviewModel:
@@ -61,7 +141,9 @@ def review_model_for_execution(parent) -> ReviewModel:
 
 def reviewer_permission_profile(profile: PermissionProfile) -> PermissionProfile:
     if profile.enforcement is SandboxEnforcement.EXTERNAL:
-        raise ValueError("Guardian requires an executor-managed read-only sandbox")
+        # Match Codex `guardian-reviewer/src/settings.rs:58-65`: degrade
+        # external sandboxes to External { network: Restricted } rather than crashing.
+        return PermissionProfile.external(network=NetworkSandboxPolicy.RESTRICTED)
     if profile.file_system.kind is FileSystemSandboxKind.UNRESTRICTED:
         entries = (FileSystemSandboxEntry(FileSystemPath.special(FileSystemSpecialPath.ROOT), FileSystemAccessMode.READ),)
     else:
@@ -114,18 +196,49 @@ def parent_has_full_access(context):
 
 def build_reviewer_config(parent: AppConfig, review_model: ReviewModel) -> AppConfig:
     flags = dict(parent.feature_flags.flags)
-    for feature in ("collab", "multi_agent_v2", "guardianv2", "token_budget", "context_management", "codex_hooks", "apps", "plugins", "web_search_request", "web_search_cached", "request_permissions_tool"):
+    stack = parent.config_layer_stack
+    requirements = getattr(stack, "requirements", None) if stack is not None else None
+    feature_reqs = getattr(requirements, "feature_requirements", None) or {}
+    keep_apps = parent.feature_flags.enabled("guardian_conversation_history_tools", False)
+    features_to_disable = [
+        "collab",
+        "multi_agent_v2",
+        "guardianv2",
+        "token_budget",
+        "context_management",
+        "codex_hooks",
+        "plugins",
+        "memories",
+        "web_search_request",
+        "web_search_cached",
+        "request_permissions_tool",
+    ]
+    if not keep_apps:
+        features_to_disable.append("apps")
+    for feature in features_to_disable:
+        if feature_reqs.get(feature) is True:
+            continue
         flags[feature] = False
     request_policy = resolve_model_request_policy(parent, model=review_model.model, definition=review_model.model_info)
     request_policy = replace(request_policy, final_output_json_schema=GUARDIAN_OUTPUT_SCHEMA, final_output_json_schema_strict=False)
     settings = replace(parent.agent, max_turn_seconds=90, turn_error_budget=1, stream_max_attempts=1,
         stream_connection_retries_enabled=False)
     parent_window = parent.context_window_config or ContextWindowConfig()
-    reviewer_window = ContextWindowConfig(model_context_window=parent_window.model_context_window,
-        model_auto_compact_token_limit=parent_window.model_auto_compact_token_limit,
-        model_auto_compact_token_limit_scope=parent_window.model_auto_compact_token_limit_scope)
+    same_model = review_model.model == parent.llm.model
+    reviewer_window = ContextWindowConfig(
+        model_context_window=parent_window.model_context_window if same_model else None,
+        model_auto_compact_token_limit=parent_window.model_auto_compact_token_limit if same_model else None,
+        model_auto_compact_token_limit_scope=parent_window.model_auto_compact_token_limit_scope,
+    )
+    isolated_memories = replace(
+        parent.memories,
+        generate_memories=False,
+        use_memories=False,
+        dedicated_tools=False,
+    )
     return replace(parent, llm=replace(parent.llm, model=review_model.model, reasoning_effort=review_model.reasoning_effort,
         comp_hash=review_model.compaction_hash),
         agent=settings, feature_flags=FeatureFlags(flags), model_request_policy=request_policy,
         token_budget_startup_config=None, context_window_config=reviewer_window,
+        memories=isolated_memories, developer_instructions=None, notify=(),
         permissions=PermissionSettings(auto_allow=[], require_confirm=[], require_diff_review=[], always_deny=[], path_allowlist=[], path_denylist=[]))

@@ -567,13 +567,21 @@ class RunCommandTool(BaseTool):
         from backend.permissions.grants import normalize_permission_profile, intersect_permission_profiles
         requested_mode = args.get("sandbox_permissions", "use_default")
         requested_profile = args.get("additional_permissions")
-        wanted = (normalize_permission_profile(requested_profile, cwd=cwd_path, workspace_roots=roots)
-            if requested_profile is not None else None)
+        wanted = (normalize_permission_profile(
+            requested_profile, cwd=cwd_path, workspace_roots=roots,
+            user_home_uri=policy.scope.user_home_uri if environment is not None else None,
+        ) if requested_profile is not None else None)
         granted = current_granted_permissions(captured_context)
         preapproved = (wanted is not None and granted is not None and intersect_permission_profiles(granted, wanted,
             cwd=cwd_path, workspace_roots=roots,
-            **({"temporary_directories": tuple(ExecutorPath.parse(path) for path in policy.scope.temporary_directory_uris or ())}
-                if environment is not None else {})) == wanted)
+            **({
+                "temporary_directories": (
+                    None
+                    if policy.scope.temporary_directory_uris is None
+                    else tuple(ExecutorPath.parse(path, platform_os=policy.scope.platform_os) for path in policy.scope.temporary_directory_uris)
+                ),
+                "user_home_uri": policy.scope.user_home_uri,
+            } if environment is not None else {})) == wanted)
         sandbox_permissions = "use_default" if requested_mode == "with_additional_permissions" and preapproved else requested_mode
         if sandbox_permissions != "use_default" and not preapproved and rejected_approval_reason(permission, "sandbox_approval") is not None:
             raise ValueError(f"approval policy is {permission.approval_policy}; reject command — you cannot ask for escalated permissions if the approval policy is {permission.approval_policy}")

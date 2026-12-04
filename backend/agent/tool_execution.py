@@ -1585,19 +1585,26 @@ async def _apply_pre_tool_hook_owned(
                     content=f"Tool blocked by hook: {pre.message}", is_error=True
                 )
             if isinstance(pre.updated_input, dict):
+                updated_input = dict(pre.updated_input)
                 for field, environment in tool_ctx.named_turn_environments.items():
                     expected = environment.selection.environment_id
-                    if field in pre.updated_input and pre.updated_input[field] != expected:
+                    if field in updated_input and updated_input[field] != expected:
                         return ToolResult(f"PreToolUse hook cannot change the tool environment ({field})", is_error=True)
-                    pre.updated_input[field] = expected
+                    updated_input[field] = expected
+                if not tool_ctx.named_turn_environments and tool_ctx.turn_environment is not None:
+                    expected_env_id = tool_ctx.turn_environment.selection.environment_id
+                    if "environment_id" in updated_input and updated_input["environment_id"] != expected_env_id:
+                        return ToolResult("PreToolUse hook cannot change the tool environment (environment_id)", is_error=True)
+                    if "environment_id" in tc.arguments and "environment_id" not in updated_input:
+                        updated_input["environment_id"] = expected_env_id
                 if tc.name == "run_command":
-                    if "command" in pre.updated_input:
-                        tc.arguments = {**tc.arguments, "command": pre.updated_input["command"]}
+                    if "command" in updated_input:
+                        tc.arguments = {**tc.arguments, "command": updated_input["command"]}
                 elif tc.name == "apply_patch":
-                    if "command" in pre.updated_input:
-                        tc.arguments = {**tc.arguments, "patch": pre.updated_input["command"]}
+                    if "command" in updated_input:
+                        tc.arguments = {**tc.arguments, "patch": updated_input["command"]}
                 else:
-                    tc.arguments = dict(pre.updated_input)
+                    tc.arguments = updated_input
         except Exception as exc:
             # Pre-tool hooks run inside the call try: a crashing hook
             # yields an error tool_result and the tool does NOT run. The
