@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, AtSign, LoaderCircle, MessageCirclePlus, Plus, Square, X } from "../lib/icons";
+import { ArrowUp, AtSign, LoaderCircle, MessageCirclePlus, Plus, Search, Square, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { programmaticScrollBehavior } from "../stores/shared-helpers";
 import {
@@ -37,6 +37,8 @@ import {
 } from "../lib/runtime-commands";
 import { SelectMenu } from "../components/SelectMenu";
 import { ChatTurn } from "../chat/components/ChatTurn";
+import { ChatSearch, type ChatSearchHandle } from "../chat/ChatSearch";
+import { TranscriptSearchContext } from "../chat/TranscriptSearchContext";
 import { OrdinaryVisualizationSurface } from "../chat/visualizations/OrdinaryVisualizationSurface";
 import { projectMessagesToTurns } from "../chat/chatSurfaceState";
 import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
@@ -178,6 +180,12 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const [serverReady, setServerReady] = useState(() => isSideChatCreatedOnServer(id));
   const [creationError, setCreationError] = useState("");
   const [creationAttempt, setCreationAttempt] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef<ChatSearchHandle>(null);
+
+  useEffect(() => {
+    setSearchOpen(false);
+  }, [id]);
 
   const cleanupServerConversation = () => {
     if (isSideChatClosing(id)) return;
@@ -726,9 +734,28 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   if (!thread) return null;
 
   return (
-    <div ref={setPanelEl} className="side-chat-panel chat-pane" data-conversation-id={id} onKeyDown={(event) => {
+    <div ref={setPanelEl} className="side-chat-panel chat-pane" data-conversation-id={id} data-search-active={searchOpen || undefined} onKeyDown={(event) => {
+      if (
+        (event.ctrlKey || event.metaKey)
+        && !event.shiftKey
+        && !event.altKey
+        && event.key.toLowerCase() === "f"
+        && !event.nativeEvent.isComposing
+        && event.keyCode !== 229
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (searchOpen) searchRef.current?.focusAndSelect();
+        else setSearchOpen(true);
+        return;
+      }
       if (hasPendingApproval || event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.stopPropagation();
+      if (searchOpen) {
+        event.preventDefault();
+        setSearchOpen(false);
+        return;
+      }
       if (menuState !== null) {
         event.preventDefault();
         setMenuState(null);
@@ -744,6 +771,16 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         stop();
       }
     }}>
+      {searchOpen && (
+        <ChatSearch
+          ref={searchRef}
+          containerRef={listRef}
+          conversationId={id}
+          visible={active}
+          enableTargetScopes={false}
+          onClose={() => setSearchOpen(false)}
+        />
+      )}
       {isContextExpired && (
         <div
           role="status"
@@ -792,6 +829,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
           }}
           onLoadCapture={followLatest}
         >
+          <TranscriptSearchContext.Provider value={searchOpen}>
           <OrdinaryVisualizationSurface id={`side-chat:${id}`} threadId={id} active={active}>
           {thread.messages.length === 0 ? (
             <div className="side-chat-empty">
@@ -815,6 +853,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
             })
           )}
           </OrdinaryVisualizationSurface>
+          </TranscriptSearchContext.Provider>
         </div>
         <ScrollToBottomButton
           show={showScrollButton && thread.messages.length > 0}
@@ -915,6 +954,21 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
               setDraft(id, next); refreshComposerMenu(next, { start: next.length, end: next.length });
               setSelectionRequest({ start: next.length, end: next.length });
             }}><AtSign size={15} /></button>
+            {thread.messages.length > 0 && (
+              <button
+                type="button"
+                className="composer-attach-btn"
+                aria-label={tr("在对话中搜索")}
+                title={tr("在对话中搜索")}
+                aria-pressed={searchOpen}
+                onClick={() => {
+                  if (searchOpen) setSearchOpen(false);
+                  else setSearchOpen(true);
+                }}
+              >
+                <Search size={15} />
+              </button>
+            )}
             {!isConnected || !serverReady ? (
               <span className="side-chat-send-hint" title={sendShortcut === "enter" ? tr("Enter 发送 · Shift Enter 换行") : sendShortcut === "cmdIfMultiline" ? tr("单行按 Enter 发送，多行按 Ctrl/Cmd + Enter 发送") : tr("Ctrl Enter 发送")}>
                 {!isConnected ? tr("正在连接…") : tr("正在准备对话…")}

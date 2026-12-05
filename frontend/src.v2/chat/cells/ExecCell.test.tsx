@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -275,4 +275,44 @@ it("keeps Codex Hc2f 14x14 disclosure and 10px inset focus/hover trigger rules o
   expect(cellsCss).toContain(".exec-cell-header-button:enabled:hover");
   expect(cellsCss).toContain("--exec-summary-color: var(--text-primary)");
   expect(cellsCss).toContain(".exec-cell-status-badge {");
+});
+
+it("W11UI-08: displays lazy output loading placeholder and inline retry recovery on failure", async () => {
+  let rejectFirst!: (err: Error) => void;
+  let resolveSecond!: (text: string) => void;
+  const loader = vi.fn()
+    .mockImplementationOnce(() => new Promise<string>((_res, rej) => { rejectFirst = rej; }))
+    .mockImplementationOnce(() => new Promise<string>((res) => { resolveSecond = res; }));
+
+  const view = render(
+    <ExecCell
+      conversationId="conv-exec-lazy"
+      onLoadFullOutput={loader}
+      cell={{
+        kind: "exec",
+        id: "exec-lazy-1",
+        command: "cat big.log",
+        status: "success",
+        exitCode: 0,
+        stdoutPreview: ["preview line 1"],
+        stderrPreview: [],
+        collapsed: false,
+        createdAt: 1,
+        outputArtifact: { artifactId: "art-big-log", kind: "text", mediaType: "text/plain" },
+      }}
+    />,
+  );
+
+  fireEvent.click(view.getByTestId("exec-load-full-output"));
+  expect(view.getByTestId("exec-output-loading")).toBeTruthy();
+
+  await act(async () => { rejectFirst(new Error("timeout reading log")); });
+  expect(view.getByTestId("exec-output-error").textContent).toContain("timeout reading log");
+
+  fireEvent.click(view.getByTestId("exec-output-retry"));
+  expect(view.getByTestId("exec-output-loading")).toBeTruthy();
+
+  await act(async () => { resolveSecond("full recovered output line 999"); });
+  expect(view.queryByTestId("exec-output-error")).toBeNull();
+  expect(view.container.textContent).toContain("full recovered output line 999");
 });

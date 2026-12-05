@@ -1155,13 +1155,47 @@ function buildTurn(
     ? isTurnLocallyInterrupted(assistantMessage.turnId, assistantMessage.id)
     : undefined;
 
+  const baseUserCell = userCell(userMessage);
+  let projectedUserCell = baseUserCell;
+  if (baseUserCell) {
+    const promptHookCell = committedCells.find((cell): cell is ActivityCellState =>
+      cell.kind === "activity"
+      && Boolean(cell.activityKind === "hook" || cell.hook)
+      && (
+        /user[_\s-]?prompt[_\s-]?submit|prompt[_\s-]?submit/i.test(`${cell.hook?.eventName || ""} ${cell.hook?.title || ""} ${cell.title || ""}`)
+        || cell.hook?.outcome === "blocked"
+      ),
+    );
+    if (promptHookCell) {
+      const hookOutcome = promptHookCell.hook?.outcome;
+      const hookBlocked = hookOutcome === "blocked"
+        || /\b(block|blocked|deny|denied|prevented)\b/i.test(`${promptHookCell.hook?.summary || ""} ${promptHookCell.hook?.reason || ""}`);
+      const feedbackParts = [
+        promptHookCell.hook?.reason,
+        ...(promptHookCell.hook?.outputs ?? [])
+          .filter((entry) => entry.kind === "feedback" || entry.kind === "stop_reason" || entry.kind === "message" || entry.kind === "error")
+          .map((entry) => entry.text),
+        promptHookCell.hook?.summary,
+      ].map((part) => String(part || "").trim()).filter(Boolean);
+      const hookFeedback = feedbackParts[0];
+      if (hookBlocked || hookFeedback) {
+        projectedUserCell = {
+          ...baseUserCell,
+          hookBlocked,
+          hookFeedback,
+          hookSource: promptHookCell.hook?.source || promptHookCell.hook?.sourceLevel,
+        };
+      }
+    }
+  }
+
   const turn: ChatTurnState = {
     asyncMessages: blocks.filter((block): block is Extract<ContentBlock, { type: "text" }> => block.type === "text" && block.delivery === "async" && block.status === "completed"),
     id: assistantMessage.id,
     resourceKey: {},
     toolPage: assistantMessage.toolPage,
     turnId: assistantMessage.turnId,
-    userCell: userCell(userMessage),
+    userCell: projectedUserCell,
     committedCells: assistantMessage.toolPage?.remaining ? committedCells.filter((cell) => cell.kind !== "diff") : committedCells,
     activeCell,
     finalAnswerCell,

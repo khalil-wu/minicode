@@ -27,7 +27,7 @@ import { getCodeBlockStyle, useMarkdownCodeBlockWordWrap, codeBlockLanguageLabel
 import { promptFileReference, type PromptPathReference } from "./prompt-file-reference";
 import { CodeBlockContent } from "./CodeBlockContent";
 import { CreatedThreadCard } from "./CreatedThreadCard";
-import { MarkdownAudio } from "./MarkdownAudio";
+import { MarkdownAudio, MarkdownVideo } from "./MarkdownAudio";
 import CodeThemeHighlighter from "./CodeThemeHighlighter";
 import { useMeasuredMarkdownBlock } from "./useMeasuredMarkdownBlock";
 import rehypeKatex from "rehype-katex";
@@ -56,11 +56,12 @@ import { apiBase, authHeaders, fetchWithTimeout, workspaceRawResourceUrlWithToke
 import { workspaceRequestOwner } from "../../protocol/workspace-owner";
 import { workspaceRequestPath } from "../../protocol/workspace-request-path";
 import { conversationBrowserRawUrl, fetchConversationBrowserOriginal } from "../../protocol/conversation-browser";
-import { fileWorkspaceOwner, workspaceFileAbsolutePath } from "../../protocol/file-workspace";
+import { fileWorkspaceOwner, readFileWorkspaceOriginal, workspaceFileAbsolutePath } from "../../protocol/file-workspace";
 import type { WorkspaceFileOwner } from "../../stores/types";
-import { isDesktop, openPath, revealPath } from "../../desktop/runtime";
+import { desktop, isDesktop, openPath, revealPath, runtime, type DesktopPreferenceTargets, type FileOpenTargetId } from "../../desktop/runtime";
+import { FileOpenTargetIcon } from "../../components/FileOpenTargetIcon";
 import { useContextMenu } from "../../components/useContextMenu";
-import { ContextMenu } from "../../components/ContextMenu";
+import { ContextMenu, type ContextMenuItem } from "../../components/ContextMenu";
 import { ChevronRightCompact, MoreHorizontal } from "../../lib/codex-source-icons";
 import { saveBlobFile } from "../../lib/save-blob";
 import { copyText } from "../../lib/clipboard";
@@ -623,6 +624,9 @@ const isInlineImageDataUrl = (url: string): boolean =>
 
 const isInlineAudioDataUrl = (url: string): boolean =>
   /^data:audio\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/i.test(url.trim());
+
+const isInlineVideoDataUrl = (url: string): boolean =>
+  /^data:video\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/i.test(url.trim());
 
 const isSafeSvgReference = (value: string): boolean => {
   const trimmed = value.trim();
@@ -2046,6 +2050,7 @@ const MermaidBlock = ({ chart, resolvedTheme, isCodeFenceOpen = false, allowWide
   const ref = useRef<HTMLDivElement>(null), optionsRef = useRef<HTMLButtonElement>(null), expandRef = useRef<HTMLButtonElement>(null);
   const [outcome, setOutcome] = useState<{ source: string; svg: string | null; background: string } | null>(null);
   const [menu, setMenu] = useState(false), [preview, setPreview] = useState<string | null>(null);
+  const [showSource, setShowSource] = useState(false);
   const source = chart.trim();
   const settled = !isCodeFenceOpen && outcome?.source === source;
   const svg = settled ? outcome.svg : null;
@@ -2065,6 +2070,7 @@ const MermaidBlock = ({ chart, resolvedTheme, isCodeFenceOpen = false, allowWide
     setOutcome(null);
     setPreview(null);
     setMenu(false);
+    setShowSource(false);
     if (!isCodeFenceOpen) {
       const native = resolveOrdinaryVisualizationAppearance({ variant: resolvedTheme, colors, selection: appearance, textScale, pointerCursors });
       const variables = nativeVisualizationStyleVariables(native.appearance, { variant: "inline" });
@@ -2098,9 +2104,19 @@ const MermaidBlock = ({ chart, resolvedTheme, isCodeFenceOpen = false, allowWide
       {!settled ? isCodeFenceOpen
         ? <div className="md-mermaid-streaming" data-mermaid-streaming role="status">{t("正在加载图表")}</div>
         : <div className="md-mermaid-skeleton" aria-hidden="true" />
-        : svg ? <div className="md-mermaid-svg" dangerouslySetInnerHTML={{ __html: displayedSvg }} />
+        : svg
+          ? showSource
+            ? <>
+                <div className="md-mermaid-source-bar" data-testid="md-mermaid-source-bar" data-markdown-copy="exclude">
+                  <button type="button" className="md-mermaid-source-toggle" onClick={() => setShowSource(false)}>
+                    {t("mermaid.showDiagram")}
+                  </button>
+                </div>
+                <CodeBlockFrame text={chart} language="mermaid"><PlainCodeBlock text={chart} /></CodeBlockFrame>
+              </>
+            : <div className="md-mermaid-svg" dangerouslySetInnerHTML={{ __html: displayedSvg }} />
           : <CodeBlockFrame text={chart} language="mermaid"><PlainCodeBlock text={chart} /></CodeBlockFrame>}
-      {settled && <div className="md-mermaid-controls" data-markdown-copy="exclude" data-visible={Boolean(menu || preview) || undefined}
+      {settled && Boolean(svg) && !showSource && <div className="md-mermaid-controls" data-markdown-copy="exclude" data-visible={Boolean(menu || preview) || undefined}
         onPointerDown={event => event.stopPropagation()}>
         <Tip content={t("图表选项")} delayDuration={250}><button ref={optionsRef} type="button" className="md-mermaid-action"
           aria-label={t("图表选项")} aria-haspopup="menu" aria-expanded={menu} data-state={menu ? "open" : "closed"}
@@ -2113,6 +2129,7 @@ const MermaidBlock = ({ chart, resolvedTheme, isCodeFenceOpen = false, allowWide
     </div>
     {menu && optionsRef.current && <ContextMenu anchor={optionsRef.current} returnFocusTo={optionsRef.current} position={{ x: 0, y: 0 }} side="bottom" align="end" focusFirst
       ariaLabel={t("图表选项")} className="md-mermaid-menu" style={{ minWidth: 160 }} onClose={() => setMenu(false)} items={[
+        { label: t("mermaid.showSource"), icon: <ResourceCodeIcon size={16} />, onClick: () => { setShowSource(true); } },
         { label: t("复制为代码"), icon: <LatexShowSourceIcon />, onClick: () => { void copyText(chart, t("代码")); } },
         { label: t("下载图像"), icon: <ImageViewDownloadIcon size={16} />, onClick: () => { void download(ref.current?.querySelector(".md-mermaid-svg > svg") ?? null); } },
       ]} />}
@@ -2534,6 +2551,55 @@ function knownFileTarget<T extends FileTarget>(target: T | null, scope: MessageR
   return matches.size === 1 ? { ...target, path: [...matches.values()][0] } : requireKnown ? null : target;
 }
 
+let cachedChipOpenTargetsApi: unknown = null;
+let cachedChipOpenTargets: DesktopPreferenceTargets | null = null;
+let cachedChipOpenTargetsPromise: Promise<DesktopPreferenceTargets | null> | null = null;
+
+function useChipOpenTargets(): DesktopPreferenceTargets["fileOpenTargets"] {
+  const api = desktop();
+  const canQuery = Boolean(api && !runtime()?.remoteHost && typeof api.preferences?.getTargets === "function");
+  const [targets, setTargets] = useState<DesktopPreferenceTargets | null>(() => (
+    canQuery && cachedChipOpenTargetsApi === api ? cachedChipOpenTargets : null
+  ));
+  useEffect(() => {
+    if (!canQuery || !api) {
+      setTargets(null);
+      return;
+    }
+    let active = true;
+    if (cachedChipOpenTargetsApi !== api) {
+      cachedChipOpenTargetsApi = api;
+      cachedChipOpenTargets = null;
+      cachedChipOpenTargetsPromise = api.preferences.getTargets()
+        .then((value) => {
+          if (cachedChipOpenTargetsApi === api) cachedChipOpenTargets = value;
+          return value;
+        })
+        .catch(() => null);
+    }
+    if (cachedChipOpenTargets) {
+      setTargets(cachedChipOpenTargets);
+    } else {
+      void cachedChipOpenTargetsPromise?.then((value) => {
+        if (active && value) setTargets(value);
+      });
+    }
+    return () => { active = false; };
+  }, [api, canQuery]);
+  if (!canQuery || !targets) return [];
+  return targets.fileOpenTargets.filter((item) => !item.hidden && item.id !== "minicode" && item.kind !== "fileManager");
+}
+
+async function readChipFileBlob(
+  targetPath: string,
+  workingDirectory: string,
+  conversationId?: string,
+  fileOwner?: WorkspaceFileOwner,
+): Promise<Blob> {
+  const owner = fileOwner ?? fileWorkspaceOwner(useAppStore.getState(), conversationId ?? null, workingDirectory || undefined);
+  return await readFileWorkspaceOriginal(owner, targetPath);
+}
+
 const FileReferenceChip = ({ target, children, workspaceRoot, conversationId, fileOwner, openFileLinksInSidePanel, tooltipText, presentation = "link" }: { target: EditorTarget; children: React.ReactNode; tooltipText?: string; presentation?: "link" | "code" } & MessageResourceScope) => {
   const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.workingDirectory);
@@ -2544,6 +2610,7 @@ const FileReferenceChip = ({ target, children, workspaceRoot, conversationId, fi
   const { fileName, meta, separator } = splitFileLabelMeta(name);
   const titlePath = absoluteReferencePath(target.path, workingDirectory, conversationId, fileOwner);
   const extension = fileExtensionFromPath(target.path) || fileExtensionFromPath(label);
+  const externalTargets = useChipOpenTargets();
   const openInEditor = () => {
     if (openFileLinksInSidePanel || fileOwner || workingDirectory && !workspacePathsEqual(workingDirectory, useAppStore.getState().workingDirectory)) {
       openWorkspaceFilePreview({ ...target, name: fileName, ...filePreviewScope(workingDirectory, conversationId, fileOwner) });
@@ -2563,21 +2630,71 @@ const FileReferenceChip = ({ target, children, workspaceRoot, conversationId, fi
       target.line, openInEditor, { column: target.column });
     else openInEditor();
   };
-  const { onContextMenu, menu } = useContextMenu(() => [
-    {
-      label: t(opensInPreview ? "预览文件" : "在编辑器中打开"),
-      onClick: openInEditor,
-      disabled: workspaceRoot === "",
-    },
-    // OS shell actions have no meaning in browser mode; offering them there
-    // produced a menu entry that did nothing at all.
-    ...(isDesktop() && workspaceRoot !== "" ? [
-      { label: t("使用默认应用打开"), onClick: () => { void openPath(titlePath); } },
-      { label: t("在资源管理器中显示"), onClick: () => { void revealPath(titlePath); } },
-    ] : []),
-    { label: "", separator: true },
-    { label: t("复制路径"), onClick: () => { void copyText(titlePath, t("路径")); } },
-  ]);
+  const openWithTarget = async (targetId: FileOpenTargetId) => {
+    const cwd = fileOwner?.executionCwd ?? workingDirectory;
+    try {
+      await desktop()?.openPreferredPath(titlePath, target.line, {
+        targetId,
+        workspaceRoot: cwd,
+        persistPreferredTargetPath: cwd,
+        column: target.column,
+      });
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    }
+  };
+  const saveFileAs = async () => {
+    try {
+      const blob = await readChipFileBlob(target.path, workingDirectory, conversationId, fileOwner);
+      await saveBlobFile(blob, fileName || target.path.split(/[\\/]/).pop() || "file");
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : t("保存副本失败"), "error");
+    }
+  };
+  const copyFileContents = async () => {
+    try {
+      const blob = await readChipFileBlob(target.path, workingDirectory, conversationId, fileOwner);
+      await copyText(await blob.text(), t("文件内容"), t("文件内容已复制。"));
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    }
+  };
+  const { onContextMenu, menu } = useContextMenu(() => {
+    const items: ContextMenuItem[] = [
+      {
+        label: t(opensInPreview ? "预览文件" : "在编辑器中打开"),
+        onClick: openInEditor,
+        disabled: workspaceRoot === "",
+      },
+    ];
+    if (isDesktop() && workspaceRoot !== "") {
+      if (externalTargets.length > 0) {
+        items.push({
+          label: t("fileChip.openWith"),
+          submenu: externalTargets.map((item) => ({
+            label: item.label,
+            icon: <FileOpenTargetIcon target={item} />,
+            onClick: () => { void openWithTarget(item.id); },
+          })),
+        });
+      }
+      items.push(
+        { label: t("使用默认应用打开"), onClick: () => { void openPath(titlePath); } },
+        { label: t("在资源管理器中显示"), onClick: () => { void revealPath(titlePath); } },
+      );
+    }
+    if (workspaceRoot !== "") {
+      items.push(
+        { label: t("另存为…"), onClick: () => { void saveFileAs(); } },
+        { label: t("fileChip.copyContents"), onClick: () => { void copyFileContents(); } },
+      );
+    }
+    items.push(
+      { label: "", separator: true },
+      { label: t("复制路径"), onClick: () => { void copyText(titlePath, t("路径")); } },
+    );
+    return items;
+  });
 
   return (
     <span className="md-file-reference-wrap relative inline" onContextMenu={onContextMenu}>
@@ -2619,31 +2736,71 @@ const GenericFileReferenceChip = ({ target, children, workspaceRoot, conversatio
   const titlePath = absoluteReferencePath(target.path, workingDirectory, conversationId, fileOwner);
   const previewInsideWorkspace = pathWithinWorkspace(titlePath, workingDirectory || "");
   const extension = fileExtensionFromPath(target.path) || fileExtensionFromPath(label);
+  const externalTargets = useChipOpenTargets();
+  const openInApp = () => {
+    if (previewInsideWorkspace) openWorkspaceFilePreview({ ...target, name, ...filePreviewScope(workingDirectory, conversationId, fileOwner) });
+    else void openPath(titlePath);
+  };
   const openFile = (event: FileReferenceGesture) => {
-    const openInApp = () => {
-      if (previewInsideWorkspace) openWorkspaceFilePreview({ ...target, name, ...filePreviewScope(workingDirectory, conversationId, fileOwner) });
-      else void openPath(titlePath);
-    };
     const openPreferred = () => { void openPreferredFile(titlePath, fileOwner?.executionCwd ?? workingDirectory, undefined, openInApp); };
     if (openFileLinksInSidePanel && previewInsideWorkspace) openWorkspaceFileLink({ ...target, name,
       ...filePreviewScope(workingDirectory, conversationId, fileOwner) }, event, openInApp);
     else if (isDesktop()) openPreferred();
     else openInApp();
   };
-  const { onContextMenu, menu } = useContextMenu(() => [
-    {
-      label: t("在编辑器中打开（仅文本文件）"),
-      disabled: true,
-    },
-    // OS shell actions have no meaning in browser mode; offering them there
-    // produced a menu entry that did nothing at all.
-    ...(isDesktop() && workspaceRoot !== "" ? [
-      { label: t("使用默认应用打开"), onClick: () => { void openPath(titlePath); } },
-      { label: t("在资源管理器中显示"), onClick: () => { void revealPath(titlePath); } },
-    ] : []),
-    { label: "", separator: true },
-    { label: t("复制路径"), onClick: () => { void copyText(titlePath, t("路径")); } },
-  ]);
+  const openWithTarget = async (targetId: FileOpenTargetId) => {
+    const cwd = fileOwner?.executionCwd ?? workingDirectory;
+    try {
+      await desktop()?.openPreferredPath(titlePath, undefined, {
+        targetId,
+        workspaceRoot: cwd,
+        persistPreferredTargetPath: cwd,
+      });
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    }
+  };
+  const saveFileAs = async () => {
+    try {
+      const blob = await readChipFileBlob(target.path, workingDirectory, conversationId, fileOwner);
+      await saveBlobFile(blob, name || target.path.split(/[\\/]/).pop() || "file");
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : t("保存副本失败"), "error");
+    }
+  };
+  const { onContextMenu, menu } = useContextMenu(() => {
+    const items: ContextMenuItem[] = [
+      {
+        label: t(previewInsideWorkspace ? "预览文件" : "打开"),
+        onClick: openInApp,
+        disabled: workspaceRoot === "",
+      },
+    ];
+    if (isDesktop() && workspaceRoot !== "") {
+      if (externalTargets.length > 0) {
+        items.push({
+          label: t("fileChip.openWith"),
+          submenu: externalTargets.map((item) => ({
+            label: item.label,
+            icon: <FileOpenTargetIcon target={item} />,
+            onClick: () => { void openWithTarget(item.id); },
+          })),
+        });
+      }
+      items.push(
+        { label: t("使用默认应用打开"), onClick: () => { void openPath(titlePath); } },
+        { label: t("在资源管理器中显示"), onClick: () => { void revealPath(titlePath); } },
+      );
+    }
+    if (workspaceRoot !== "") {
+      items.push({ label: t("另存为…"), onClick: () => { void saveFileAs(); } });
+    }
+    items.push(
+      { label: "", separator: true },
+      { label: t("复制路径"), onClick: () => { void copyText(titlePath, t("路径")); } },
+    );
+    return items;
+  });
 
   return (
     <span className="md-file-reference-wrap relative inline" onContextMenu={onContextMenu}>
@@ -2679,13 +2836,29 @@ const FolderReferenceChip = ({ target, children, workspaceRoot, tooltipText }: {
   const label = textFromReactNode(children) || target.path;
   const { name } = displayPathParts(label.replace(/[\\/]+$/, ""));
   const titlePath = absoluteReferencePath(target.path, workingDirectory);
+  const revealInTree = () => useAppStore.getState().requestFileTreeReveal(workspaceRoot === undefined ? target.path : titlePath, "folder");
+  const { onContextMenu, menu } = useContextMenu(() => [
+    {
+      label: t("fileChip.revealInTree"),
+      onClick: revealInTree,
+      disabled: workspaceRoot === "",
+    },
+    ...(isDesktop() && workspaceRoot !== "" ? [
+      { label: t("在资源管理器中显示"), onClick: () => { void revealPath(titlePath); } },
+    ] : []),
+    { label: "", separator: true },
+    { label: t("复制路径"), onClick: () => { void copyText(titlePath, t("路径")); } },
+  ]);
 
   return (
-    <InlineFileReference filename={`${target.path}/`} extension="folder" label={label} folder disabled={workspaceRoot === ""}
-      title={tooltipText ?? t("在文件树中显示 {path}", { path: titlePath })}
-      onOpen={() => useAppStore.getState().requestFileTreeReveal(workspaceRoot === undefined ? target.path : titlePath, "folder")}>
-      <span className="md-file-chip-name">{name}</span>
-    </InlineFileReference>
+    <span className="md-file-reference-wrap relative inline" onContextMenu={onContextMenu}>
+      <InlineFileReference filename={`${target.path}/`} extension="folder" label={label} folder disabled={workspaceRoot === ""}
+        title={tooltipText ?? t("在文件树中显示 {path}", { path: titlePath })}
+        onOpen={revealInTree}>
+        <span className="md-file-chip-name">{name}</span>
+      </InlineFileReference>
+      {menu}
+    </span>
   );
 };
 
@@ -3191,22 +3364,35 @@ const MarkdownMedia = ({ allowPlayableMedia = true, ...props }: React.ImgHTMLAtt
     return { scopeId, conversationId: fileConversationId ?? null, executionCwd, browserRoot, environmentId };
   }, [scopeId, fileConversationId, executionCwd, browserRoot, environmentId]);
   const rawSrc = typeof props.src === "string" ? props.src : "";
-  // SqqO.sJ classifies playable MIME only for data media or absolute paths.
+  // SqqO.sJ classifies playable audio MIME only for data media or absolute paths.
   // In particular, an ordinary HTTPS .mp3 remains in the image/consent path.
   const dataAudio = isInlineAudioDataUrl(rawSrc);
+  const dataVideo = isInlineVideoDataUrl(rawSrc);
   const absolutePath = windowsAbsolutePathPattern.test(rawSrc) || (rawSrc.startsWith("/") && !rawSrc.startsWith("//"));
-  const audioMedia = dataAudio || absolutePath && mediaTypeForPath(rawSrc).startsWith("audio/");
+  const mediaMime = mediaTypeForPath(rawSrc);
+  const audioMedia = dataAudio || (absolutePath && mediaMime.startsWith("audio/"));
+  const remoteVideo = !dataVideo && isPreviewableHttpUrl(rawSrc) && mediaMime.startsWith("video/");
+  const localVideo = !dataVideo && !remoteVideo && (absolutePath || isWorkspaceRelativeEditorPath(rawSrc)) && mediaMime.startsWith("video/");
+  const videoMedia = dataVideo || localVideo || remoteVideo;
   const owner = props.conversationId ?? props.fileOwner?.conversationId ?? fallbackOwner;
   // Signed URLs include an expiry second. Preserve the resource through locale
   // and theme renders, while renewing authorization when its scope changes.
-  const local = useMemo(() => !audioMedia || dataAudio || !allowPlayableMedia ? null
+  const needsLocalMedia = (audioMedia && !dataAudio) || localVideo;
+  const local = useMemo(() => !needsLocalMedia || !allowPlayableMedia ? null
     : localImageWithinWorkspace(rawSrc, workingDirectory, props.conversationId, fileOwner, props.documentDirectory),
-  [audioMedia, dataAudio, allowPlayableMedia, rawSrc, workingDirectory, props.conversationId, fileOwner,
+  [needsLocalMedia, allowPlayableMedia, rawSrc, workingDirectory, props.conversationId, fileOwner,
     props.documentDirectory, owner, sessionId, isConnected]);
-  if (!audioMedia) return <MarkdownImage {...props} />;
-  const src = allowPlayableMedia ? dataAudio ? rawSrc : local?.src : undefined;
+  if (!audioMedia && !videoMedia) return <MarkdownImage {...props} />;
+  const src = allowPlayableMedia
+    ? (dataAudio || dataVideo || remoteVideo ? rawSrc : local?.src)
+    : undefined;
   const key = JSON.stringify([owner, workingDirectory, props.turnId, props.sourceThreadId, fileOwner,
     props.documentDirectory, sessionId, isConnected, allowPlayableMedia, src || rawSrc]);
+  if (videoMedia) {
+    return <MarkdownVideo key={key} sourcePath={rawSrc} src={src || undefined}
+      loadOriginal={local?.src ? () => loadLocalAudioOriginal(local.src) : undefined}
+      label={props.alt || t("markdownVideo.defaultLabel")} title={props.title} />;
+  }
   return <MarkdownAudio key={key} sourcePath={rawSrc} src={src || undefined}
     loadOriginal={local?.src ? () => loadLocalAudioOriginal(local.src) : undefined}
     label={props.alt || t("音频")} title={props.title} />;
@@ -3808,10 +3994,19 @@ const rehypePlugins: MarkdownRehypePlugins = [
 ];
 
 const markdownUrlTransform = (url: string, key: string, scope: MessageResourceScope) => {
-  if (key === "src" && artifactIdFromReference(url)) return url;
-  if (key === "src" && isInlineAudioDataUrl(url)) return url;
-  if (url.startsWith("minicode-file-ref:") || url.startsWith("minicode-local-file:") || isInlineImageDataUrl(url) || isExplicitLocalImageUrl(url)) return url;
-  const fileTarget = workspaceFileTargetFromHref(url, scope.workspaceRoot, scope.documentDirectory);
+  if (key === "src" && (
+    artifactIdFromReference(url)
+    || isInlineAudioDataUrl(url)
+    || isInlineVideoDataUrl(url)
+    || isInlineImageDataUrl(url)
+    || isExplicitLocalImageUrl(url)
+  )) return url;
+  if (url.startsWith("minicode-file-ref:") || url.startsWith("minicode-local-file:")) return url;
+  const fileTarget = workspaceFileTargetFromHref(url, scope.workspaceRoot, scope.documentDirectory)
+    ?? (url.startsWith("file://")
+      ? (workspacePathFromHref(url, { workspaceRoot: scope.workspaceRoot, documentDirectory: scope.documentDirectory }) ? { path: url } : null)
+      : workspaceGenericFileTargetFromHref(url, scope.workspaceRoot, scope.documentDirectory))
+    ?? workspaceFolderTargetFromHref(url, scope.workspaceRoot, scope.documentDirectory);
   // A basename followed by :line is a file location, not a URL protocol.
   return fileTarget ? url : defaultUrlTransform(url);
 };
@@ -4028,11 +4223,102 @@ StableMarkdown.displayName = "StableMarkdown";
 
 export const MarkdownRenderer = memo(StreamingMarkdownView);
 
+export interface MarkdownFrontmatterEntry {
+  key: string;
+  value: string;
+}
+
+/** Parse leading YAML frontmatter (`---\n...\n---`) into display entries and remaining Markdown body. */
+export function parseMarkdownFrontmatter(content: string): {
+  entries: MarkdownFrontmatterEntry[];
+  body: string;
+} | null {
+  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
+  if (!match) return null;
+  const rawBlock = match[1];
+  const lines = rawBlock.split(/\r?\n/);
+  const entries: MarkdownFrontmatterEntry[] = [];
+  let current: MarkdownFrontmatterEntry | null = null;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const keyValue = /^([A-Za-z0-9_.-]+)[ \t]*:[ \t]*(.*)$/.exec(rawLine);
+    if (keyValue) {
+      const value = keyValue[2].trim().replace(/^(['"])(.*)\1$/, "$2");
+      current = { key: keyValue[1], value };
+      entries.push(current);
+      continue;
+    }
+    if (current && /^[ \t]+/.test(rawLine)) {
+      const item = trimmed.replace(/^-\s*/, "").replace(/^(['"])(.*)\1$/, "$2");
+      current.value = current.value ? `${current.value}, ${item}` : item;
+      continue;
+    }
+    // Non-YAML prose inside `--- ... ---` is a horizontal rule section, not frontmatter.
+    return null;
+  }
+  if (entries.length === 0) return null;
+  return { entries, body: content.slice(match[0].length) };
+}
+
+const MarkdownFrontmatterCard = memo(({ entries }: { entries: MarkdownFrontmatterEntry[] }) => {
+  const { t } = useI18n();
+  return (
+    <details className="md-frontmatter-card" data-testid="md-frontmatter-card" data-markdown-copy="exclude">
+      <summary className="md-frontmatter-summary">
+        <span>{t("markdownMetadata.title")}</span>
+        <span className="md-frontmatter-count">{t("markdownMetadata.fieldCount", { count: entries.length })}</span>
+      </summary>
+      <dl className="md-frontmatter-list">
+        {entries.map((entry, idx) => (
+          <div key={`${entry.key}-${idx}`} style={{ display: "contents" }}>
+            <dt>{entry.key}</dt>
+            <dd>{entry.value || "—"}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  );
+});
+MarkdownFrontmatterCard.displayName = "MarkdownFrontmatterCard";
+
+const EMPTY_VISUALIZATION_REFERENCES: PreparedVisualizationMarkdown["references"] = new Map();
+
+function serializeHastStructure(node: MarkdownHtmlNode): string {
+  const parts: string[] = [node.type];
+  if (node.tagName) parts.push(`<${node.tagName}>`);
+  if (node.value) parts.push(JSON.stringify(node.value));
+  if (node.properties) {
+    const keys = Object.keys(node.properties).sort();
+    for (const key of keys) {
+      parts.push(`${key}=${JSON.stringify(node.properties[key])}`);
+    }
+  }
+  if (node.children?.length) {
+    parts.push("[");
+    for (const child of node.children) parts.push(serializeHastStructure(child));
+    parts.push("]");
+  }
+  return parts.join("|");
+}
+
+function sameStringArray(a: string[] | undefined, b: string[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 const MarkdownPiece = memo(({ part, scopeId, resolved, plugins, openFence = -1, streamingTail = false,
-  renderInlineVisualizations, allowVisualizationInteractions = false, allowWideBlocks = false, direction = "auto", document }: {
+  renderInlineVisualizations, allowVisualizationInteractions = false, allowWideBlocks = false, direction = "auto",
+  parsedTree, documentReferences, documentSource }: {
   part: MarkdownPart; scopeId: string; resolved: ResolvedTheme; plugins: MarkdownRemarkPlugins; openFence?: number; streamingTail?: boolean;
   renderInlineVisualizations?: OrdinaryVisualizationRenderer; allowVisualizationInteractions?: boolean; allowWideBlocks?: boolean; direction?: "auto" | "ltr" | "rtl";
-  document?: MarkdownDocument;
+  parsedTree?: MarkdownHtmlNode;
+  documentReferences?: PreparedVisualizationMarkdown["references"];
+  documentSource?: string;
 }) => {
   const resources = useContext(MarkdownResourceContext);
   const headingId = useMemo(() => createMarkdownHeadingIdAssigner(`${scopeId}-p${part.start}`), [scopeId, part.start]);
@@ -4050,11 +4336,13 @@ const MarkdownPiece = memo(({ part, scopeId, resolved, plugins, openFence = -1, 
     const text = newline < 0 ? "" : part.content.slice(newline + 1).replace(/\n$/, "");
     return { text, language };
   }, [part, openFence]);
-  const visualization = useMemo(() => document ? { content: document.source, references: document.references } : prepareOrdinaryVisualizationMarkdown(
-    fence ? part.content : normalizeMarkdownSource(part.content), {
-      original: part.content, enabled: Boolean(renderInlineVisualizations) && !fence,
-      isStreaming: streamingTail, partStart: part.start,
-    }), [part.content, part.start, fence, renderInlineVisualizations, streamingTail, document]);
+  const visualization = useMemo(() => parsedTree
+    ? { content: documentSource ?? part.content, references: documentReferences ?? EMPTY_VISUALIZATION_REFERENCES }
+    : prepareOrdinaryVisualizationMarkdown(
+      fence ? part.content : normalizeMarkdownSource(part.content), {
+        original: part.content, enabled: Boolean(renderInlineVisualizations) && !fence,
+        isStreaming: streamingTail, partStart: part.start,
+      }), [part.content, part.start, fence, renderInlineVisualizations, streamingTail, parsedTree, documentSource, documentReferences]);
   const renderContext = useMemo(() => ({ resolvedTheme: resolved, scopeId, headingId, streamingTail,
     source: visualization.content, allowWideBlocks, direction }), [resolved, scopeId, headingId, streamingTail, visualization.content, allowWideBlocks, direction]);
   const piecePlugins = useMemo<MarkdownRemarkPlugins>(() => visualization.references.size
@@ -4070,30 +4358,36 @@ const MarkdownPiece = memo(({ part, scopeId, resolved, plugins, openFence = -1, 
       owner={{ displayThreadId: resources.conversationId, turnId: resources.turnId, sourceThreadId: resources.sourceThreadId }}
       isStreaming={streamingTail} allowInteractions={allowVisualizationInteractions}>
       <StableMarkdown content={visualization.content} components={markdownComponents} plugins={piecePlugins}
-        visualizationReferences={visualization.references} parsedTree={part.start === -1 ? document?.footer : document?.parts.get(part.start)} />
+        visualizationReferences={visualization.references} parsedTree={parsedTree} />
     </OrdinaryVisualizationScope>
   </MarkdownRenderContext.Provider>;
 });
 
 function StreamingMarkdownView({ content, isStreaming, citations, workspaceRoot, documentDirectory, conversationId, turnId, sourceThreadId,
   renderInlineVisualizations, allowVisualizationInteractions, knownFilePaths, fileOwner, openFileLinksInSidePanel, allowWideBlocks = false, allowPlayableMedia = true, allowBracketMath = true, serializedParagraphs = false, direction = "auto" }: Props) {
-  content = withoutCodeCommentDirectives(content);
+  const sanitizedContent = withoutCodeCommentDirectives(content);
+  const frontmatter = useMemo(() => parseMarkdownFrontmatter(sanitizedContent), [sanitizedContent]);
+  const bodyContent = frontmatter ? frontmatter.body : sanitizedContent;
   const resolved = useResolvedTheme();
   const rawId = useId();
   const scopeId = useMemo(() => `md-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`, [rawId]);
   const partition = useRef(new StreamingMarkdownPartition());
   const initiallySettled = useRef(!isStreaming);
   const view = useMemo(() => initiallySettled.current
-    ? { parts: [], tail: { start: 0, content }, openFence: -1, wholeDocument: true }
-    : partition.current.push(content), [content]);
+    ? { parts: [], tail: { start: 0, content: bodyContent }, openFence: -1, wholeDocument: true }
+    : partition.current.push(bodyContent), [bodyContent]);
   // Large semantic blocks remain whole; defer their parsing so input and
   // process updates can paint first. Settlement always consumes exact text.
   const deferredTail = useDeferredValue(view.tail);
   const tail = isStreaming && view.tail.content.length > 8192 && deferredTail.start === view.tail.start ? deferredTail : view.tail;
   const partitionTail = view.wholeDocument && "partitionTail" in view ? view.partitionTail : tail;
-  const pathsKey = JSON.stringify(knownFilePaths);
+  const stablePathsRef = useRef<string[] | undefined>(knownFilePaths);
+  if (!sameStringArray(stablePathsRef.current, knownFilePaths)) {
+    stablePathsRef.current = knownFilePaths ? [...knownFilePaths] : undefined;
+  }
+  const stableKnownFilePaths = stablePathsRef.current;
   const resources = useMemo(() => ({ workspaceRoot, documentDirectory, conversationId, turnId, sourceThreadId, fileOwner, openFileLinksInSidePanel, allowPlayableMedia,
-    knownFilePaths: pathsKey ? JSON.parse(pathsKey) : undefined }), [workspaceRoot, documentDirectory, conversationId, turnId, sourceThreadId, fileOwner, openFileLinksInSidePanel, allowPlayableMedia, pathsKey]);
+    knownFilePaths: stableKnownFilePaths }), [workspaceRoot, documentDirectory, conversationId, turnId, sourceThreadId, fileOwner, openFileLinksInSidePanel, allowPlayableMedia, stableKnownFilePaths]);
   const boundCitationIndexes = useMemo(() => new Set(
     (citations ?? []).flatMap((citation, index) => citation.source || citation.url ? [index + 1] : []),
   ), [citations]);
@@ -4109,25 +4403,85 @@ function StreamingMarkdownView({ content, isStreaming, citations, workspaceRoot,
     }
     return serializedParagraphs ? [...resolvedPlugins, remarkSerializedParagraphBlankLines as MarkdownRemarkPlugins[number]] : resolvedPlugins;
   }, [baseRemarkPlugins, boundCitationIndexes, resources, serializedParagraphs, smartPunctuation]);
-  const document = useMemo(() => view.wholeDocument && !initiallySettled.current
+  const rawDocument = useMemo(() => view.wholeDocument && !initiallySettled.current
     ? prepareMarkdownDocument(tail.content, [...view.parts, partitionTail].filter(part => part.content.trim()), plugins,
       scopeId, Boolean(renderInlineVisualizations), Boolean(isStreaming)) : undefined,
   [view.wholeDocument, tail.content, view.parts, view.parts.length, partitionTail, plugins, scopeId, renderInlineVisualizations, isStreaming]);
+  // Preserve object identity of unchanged committed part HAST roots across
+  // whole-document re-parses so memoized committed blocks never re-reconcile.
+  const stablePartTreesRef = useRef<{
+    cacheKey: unknown[];
+    entries: Map<number, { sig: string; tree: MarkdownHtmlNode }>;
+  }>({ cacheKey: [], entries: new Map() });
+  const stableDocument = useMemo(() => {
+    if (!rawDocument) {
+      stablePartTreesRef.current.entries.clear();
+      return undefined;
+    }
+    const nextCacheKey = [scopeId, plugins, renderInlineVisualizations];
+    const prevKey = stablePartTreesRef.current.cacheKey;
+    if (prevKey.length !== nextCacheKey.length || prevKey.some((item, i) => item !== nextCacheKey[i])) {
+      stablePartTreesRef.current.entries.clear();
+      stablePartTreesRef.current.cacheKey = nextCacheKey;
+    }
+    const stableParts = new Map<number, MarkdownHtmlNode>();
+    for (const [start, tree] of rawDocument.parts.entries()) {
+      const sig = serializeHastStructure(tree);
+      const cached = stablePartTreesRef.current.entries.get(start);
+      if (cached && cached.sig === sig) {
+        stableParts.set(start, cached.tree);
+      } else {
+        stablePartTreesRef.current.entries.set(start, { sig, tree });
+        stableParts.set(start, tree);
+      }
+    }
+    const footerSig = serializeHastStructure(rawDocument.footer);
+    const cachedFooter = stablePartTreesRef.current.entries.get(-1);
+    const stableFooter = cachedFooter && cachedFooter.sig === footerSig
+      ? cachedFooter.tree
+      : (() => {
+          stablePartTreesRef.current.entries.set(-1, { sig: footerSig, tree: rawDocument.footer });
+          return rawDocument.footer;
+        })();
+    return {
+      source: rawDocument.source,
+      references: rawDocument.references.size ? rawDocument.references : EMPTY_VISUALIZATION_REFERENCES,
+      parts: stableParts,
+      footer: stableFooter,
+    };
+  }, [rawDocument, scopeId, plugins, renderInlineVisualizations]);
+  const documentReferences = stableDocument?.references.size ? stableDocument.references : undefined;
+  const documentSource = stableDocument?.references.size ? stableDocument.source : undefined;
   const footer = useMemo<MarkdownPart>(() => ({ start: -1, content: "" }), []);
   // Completed blocks and the mutable tail share one keyed child list. Moving
   // a finished block under another component remounted its measured DOM.
-  const committed = useMemo(() => view.parts.map(part =>
-    <MarkdownPiece key={part.start} part={part} scopeId={scopeId} resolved={resolved} plugins={plugins}
-      renderInlineVisualizations={renderInlineVisualizations} allowVisualizationInteractions={allowVisualizationInteractions} allowWideBlocks={allowWideBlocks} direction={direction} document={document} />),
-  [view.parts, view.parts.length, scopeId, resolved, plugins, renderInlineVisualizations, allowVisualizationInteractions, allowWideBlocks, direction, document]);
+  const committed = view.parts.map((part) => (
+    <MarkdownPiece
+      key={part.start}
+      part={part}
+      scopeId={scopeId}
+      resolved={resolved}
+      plugins={plugins}
+      renderInlineVisualizations={renderInlineVisualizations}
+      allowVisualizationInteractions={allowVisualizationInteractions}
+      allowWideBlocks={allowWideBlocks}
+      direction={direction}
+      parsedTree={stableDocument?.parts.get(part.start)}
+      documentReferences={documentReferences}
+      documentSource={documentSource}
+    />
+  ));
   const galleryOwnerKey = resources.conversationId ?? resources.sourceThreadId ?? "";
   return <MarkdownResourceContext.Provider value={resources}><MarkdownImageGalleryProvider ownerKey={galleryOwnerKey}><div key={galleryOwnerKey} id={scopeId} dir={direction} className="md-body"
     data-serialized-paragraphs={serializedParagraphs ? "true" : undefined}>
+    {frontmatter && <MarkdownFrontmatterCard entries={frontmatter.entries} />}
     {[...committed, partitionTail.content.trim() && <MarkdownPiece key={partitionTail.start} part={partitionTail} openFence={isStreaming ? view.openFence : -1}
       streamingTail={Boolean(isStreaming)} scopeId={scopeId} resolved={resolved} plugins={plugins}
-      renderInlineVisualizations={renderInlineVisualizations} allowVisualizationInteractions={allowVisualizationInteractions} allowWideBlocks={allowWideBlocks} direction={direction} document={document} />,
-    Boolean(document?.footer.children?.length) && <MarkdownPiece key="document-footer" part={footer} scopeId={scopeId} resolved={resolved}
-      plugins={plugins} allowWideBlocks={allowWideBlocks} direction={direction} document={document} />]}
+      renderInlineVisualizations={renderInlineVisualizations} allowVisualizationInteractions={allowVisualizationInteractions} allowWideBlocks={allowWideBlocks} direction={direction}
+      parsedTree={stableDocument?.parts.get(partitionTail.start)} documentReferences={documentReferences} documentSource={documentSource} />,
+    Boolean(stableDocument?.footer.children?.length) && <MarkdownPiece key="document-footer" part={footer} scopeId={scopeId} resolved={resolved}
+      plugins={plugins} allowWideBlocks={allowWideBlocks} direction={direction} parsedTree={stableDocument?.footer}
+      documentReferences={documentReferences} documentSource={documentSource} />]}
   </div></MarkdownImageGalleryProvider></MarkdownResourceContext.Provider>;
 }
 

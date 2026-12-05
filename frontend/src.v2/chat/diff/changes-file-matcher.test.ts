@@ -53,4 +53,10 @@ describe("Source Changes file matcher", () => {
     expect(score("a".repeat(99))).toBe(0);
     expect(rankChangedFilePaths(["x/a.ts", "x/a.ts", "b.ts"], "a.ts")).toEqual(["x/a.ts", "x/a.ts"]);
   });
+
+  it("W7FE2-09: normalizes Windows backslash paths when matching changed files", () => {
+    const score = createChangedFileMatcher("src/app.ts");
+    expect(score("src\\app.ts")).toBeGreaterThan(0);
+    expect(rankChangedFilePaths(["src\\app.ts", "other\\foo.ts"], "src/app")).toEqual(["src\\app.ts"]);
+  });
 });

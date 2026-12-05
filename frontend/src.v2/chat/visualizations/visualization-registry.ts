@@ -40,6 +40,8 @@ export class OrdinaryVisualizationRegistry {
   private listeners = new Set<() => void>();
   private ids: readonly string[] = [];
   private prefetchRequested = false;
+  private fullscreenRequest: { sandboxId: string; sequence: number } | null = null;
+  private fullscreenSequence = 0;
 
   constructor(private createId = () => `codex-inline-visualization-${visualizationScopeHash(crypto.randomUUID())}`) {}
 
@@ -50,6 +52,23 @@ export class OrdinaryVisualizationRegistry {
   };
   get = (sandboxId: string) => this.records.get(sandboxId) ?? null;
   getHeight = (sandboxId: string) => this.heights.get(sandboxId) ?? null;
+  getFullscreenRequest = () => this.fullscreenRequest;
+  requestFullscreen(sandboxId: string | null) {
+    this.fullscreenSequence += 1;
+    this.fullscreenRequest = sandboxId ? { sandboxId, sequence: this.fullscreenSequence } : null;
+    this.notify();
+  }
+  listSiblings(sandboxId: string): string[] {
+    const current = this.records.get(sandboxId);
+    if (!current) return [];
+    return this.ids.filter(id => {
+      const candidate = this.records.get(id);
+      return candidate !== undefined
+        && candidate.fragment !== null
+        && candidate.surfaceId === current.surfaceId
+        && candidate.owner.displayThreadId === current.owner.displayThreadId;
+    });
+  }
   isSurfaceActive = (sandboxId: string) => {
     const record = this.get(sandboxId);
     return record !== null && record.owner.displayThreadId === this.surfaceThreads.get(record.surfaceId);

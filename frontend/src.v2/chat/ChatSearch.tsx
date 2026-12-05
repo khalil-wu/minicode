@@ -1,12 +1,209 @@
 import { useI18n } from "../i18n";
-import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, Search, X } from "../lib/icons";
+import { ArrowDown, ArrowUp, LoaderCircle, Search, X } from "../lib/icons";
+import { desktop } from "../desktop/runtime";
+import { getWebSocket } from "../hooks/useWebSocket";
 import { usePanelVisible } from "../shell/panelVisibility";
 import { useAppStore } from "../stores";
+import { browserOwnerId, readBrowserWorkbench } from "../stores/browser-workbench";
 import { programmaticScrollBehavior } from "../stores/shared-helpers";
+import type { ChatMessage } from "../stores/types";
+import { loadCompleteConversationMessages } from "./conversationHistory";
 import { loadEarlierConversationMessages, loadEarlierToolItems } from "./historyPagination";
+import { revealConversationMessage } from "./revealConversationMessage";
 import "./ChatSearch.css";
+
+export const MAX_DOM_SEARCH_MATCHES = 250;
+export const MAX_HISTORY_SEARCH_OCCURRENCES = 250;
+
+export type FindTargetScope = "chat" | "diff" | "file" | "browser";
+
+export interface ThreadSearchOccurrence {
+  turnId: string;
+  itemId?: string;
+  messageId: string;
+  snippet: string;
+  snippetMatchRange?: { start: number; end: number };
+  turnCursor?: string;
+}
+
+export interface ThreadSearchOccurrencesResult {
+  occurrences: ThreadSearchOccurrence[];
+  nextCursor: string | null;
+  capped: boolean;
+}
+
+export type ThreadSearchOccurrencesRpc = (
+  method: "thread/searchOccurrences",
+  params: {
+    threadId: string;
+    searchTerm: string;
+    caseSensitive?: boolean;
+    limit?: number;
+    cursor?: string;
+  },
+) => Promise<{
+  data?: Array<{
+    turnId?: string;
+    itemId?: string;
+    messageId?: string;
+    snippet?: string;
+    snippetMatchRange?: { start: number; end: number };
+    turnCursor?: string;
+  }>;
+  nextCursor?: string | null;
+}>;
+
+const buildSnippetAroundMatch = (text: string, index: number, matchLength: number): { snippet: string; snippetMatchRange: { start: number; end: number } } => {
+  const radius = 36;
+  const start = Math.max(0, index - radius);
+  const end = Math.min(text.length, index + matchLength + radius);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < text.length ? "…" : "";
+  const raw = text.slice(start, end).replace(/\s+/g, " ");
+  const normalizedPrefixLength = text.slice(start, index).replace(/\s+/g, " ").length;
+  const normalizedMatchLength = text.slice(index, index + matchLength).replace(/\s+/g, " ").length;
+  return {
+    snippet: `${prefix}${raw}${suffix}`,
+    snippetMatchRange: {
+      start: prefix.length + normalizedPrefixLength,
+      end: prefix.length + normalizedPrefixLength + normalizedMatchLength,
+    },
+  };
+};
+
+const extractMessageSearchTexts = (message: ChatMessage): Array<{ itemId?: string; text: string }> => {
+  const entries: Array<{ itemId?: string; text: string }> = [];
+  if (message.content?.trim()) {
+    entries.push({ itemId: message.id, text: message.content });
+  }
+  for (const block of message.blocks ?? []) {
+    if (block.type === "text" && block.content?.trim() && block.content !== message.content) {
+      entries.push({ itemId: block.itemId, text: block.content });
+    } else if (block.type === "thinking" && block.content?.trim()) {
+      entries.push({ itemId: block.item_id, text: block.content });
+    } else if (block.type === "tool_call") {
+      const rec = block.record;
+      const parts = [
+        rec.name,
+        rec.summary,
+        rec.displaySummary,
+        rec.outputPreview,
+        rec.contentPreview,
+        rec.userSummary,
+        rec.developerDetail,
+      ].filter((value): value is string => typeof value === "string" && value.trim().length > 0);
+      if (parts.length > 0) {
+        entries.push({ itemId: rec.id, text: parts.join("\n") });
+      }
+    }
+  }
+  return entries;
+};
+
+export async function searchThreadOccurrences(options: {
+  conversationId: string;
+  query: string;
+  limit?: number;
+  cursor?: string;
+  signal?: AbortSignal;
+  rpc?: ThreadSearchOccurrencesRpc;
+  loadedMessageIds?: ReadonlySet<string>;
+  unloadedToolMessageIds?: ReadonlySet<string>;
+}): Promise<ThreadSearchOccurrencesResult> {
+  const {
+    conversationId,
+    query,
+    limit = MAX_HISTORY_SEARCH_OCCURRENCES,
+    cursor,
+    signal,
+    rpc,
+    loadedMessageIds,
+    unloadedToolMessageIds,
+  } = options;
+  const trimmed = query.trim();
+  if (!conversationId || !trimmed) {
+    return { occurrences: [], nextCursor: null, capped: false };
+  }
+  signal?.throwIfAborted();
+
+  const desktopBridge = desktop() as unknown as { appServer?: { request?: ThreadSearchOccurrencesRpc } } | undefined;
+  const invokeRpc = rpc ?? desktopBridge?.appServer?.request;
+  if (typeof invokeRpc === "function") {
+    const response = await invokeRpc("thread/searchOccurrences", {
+      threadId: conversationId,
+      searchTerm: trimmed,
+      limit,
+      ...(cursor ? { cursor } : {}),
+    });
+    signal?.throwIfAborted();
+    const rawItems = Array.isArray(response?.data) ? response.data : [];
+    const occurrences: ThreadSearchOccurrence[] = rawItems.slice(0, limit).map((item, idx) => ({
+      turnId: String(item.turnId || item.messageId || `turn-${idx}`),
+      itemId: item.itemId ? String(item.itemId) : undefined,
+      messageId: String(item.messageId || item.turnId || ""),
+      snippet: String(item.snippet || "").trim(),
+      snippetMatchRange: item.snippetMatchRange,
+      turnCursor: item.turnCursor,
+    })).filter((item) => Boolean(item.messageId && item.snippet));
+    const nextCursor = typeof response?.nextCursor === "string" && response.nextCursor.trim() ? response.nextCursor : null;
+    return {
+      occurrences,
+      nextCursor,
+      capped: Boolean(nextCursor || rawItems.length >= limit),
+    };
+  }
+
+  const sessionId = getWebSocket()?.sessionId?.trim() || "";
+  if (!sessionId) {
+    return { occurrences: [], nextCursor: null, capped: false };
+  }
+  const state = useAppStore.getState();
+  const historyPage = state.conversationHistoryPages[conversationId];
+  const messages = state.conversationId === conversationId
+    ? state.messages
+    : (state.conversationMessages[conversationId] ?? []);
+  const conversation = state.conversations.find((item) => item.id === conversationId);
+  const complete = await loadCompleteConversationMessages({
+    id: conversationId,
+    sessionId,
+    messages,
+    historyPage,
+    messageCount: conversation?.messageCount,
+  }, { signal });
+  signal?.throwIfAborted();
+
+  const pattern = new RegExp(trimmed.replace(/[.*+?^\u0024{}()|[\]\\]/g, "\\$&"), "giu");
+  const occurrences: ThreadSearchOccurrence[] = [];
+  let capped = false;
+  for (const message of complete) {
+    const isUnloadedMessage = loadedMessageIds ? !loadedMessageIds.has(message.id) : false;
+    const hasUnloadedTools = unloadedToolMessageIds ? unloadedToolMessageIds.has(message.id) : false;
+    if (loadedMessageIds && !isUnloadedMessage && !hasUnloadedTools) continue;
+    for (const entry of extractMessageSearchTexts(message)) {
+      pattern.lastIndex = 0;
+      for (const match of entry.text.matchAll(pattern)) {
+        if (occurrences.length >= limit) {
+          capped = true;
+          break;
+        }
+        const start = match.index ?? 0;
+        const { snippet, snippetMatchRange } = buildSnippetAroundMatch(entry.text, start, match[0].length);
+        occurrences.push({
+          turnId: message.id,
+          itemId: entry.itemId,
+          messageId: message.id,
+          snippet,
+          snippetMatchRange,
+        });
+      }
+      if (capped) break;
+    }
+    if (capped) break;
+  }
+  return { occurrences, nextCursor: null, capped };
+}
 
 type SearchSpan = { node: Text; start: number; end: number };
 type SearchTextStream = { root: Node; text: string; spans: SearchSpan[]; previousBlock: Element | null };
@@ -140,27 +337,59 @@ interface ChatSearchProps {
   onCompositionChange?: (composing: boolean) => void;
   visible?: boolean;
   initialQuery?: string;
+  /** Override owning conversation id (`null` disables thread history search, e.g. subagent detail). */
+  conversationId?: string | null;
+  /** Show unified Chat / Diff / File / Browser scope pills when right-pane panels are open. */
+  enableTargetScopes?: boolean;
+  /** Optional explicit `thread/searchOccurrences` RPC override (defaults to desktop AppServer RPC or persisted history scan). */
+  searchOccurrencesRpc?: ThreadSearchOccurrencesRpc;
 }
 
 export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function ChatSearch(
-  { onClose, containerRef, onCompositionChange, visible = true, initialQuery },
+  {
+    onClose,
+    containerRef,
+    onCompositionChange,
+    visible = true,
+    initialQuery,
+    conversationId: propConversationId,
+    enableTargetScopes = true,
+    searchOccurrencesRpc,
+  },
   ref,
 ) {
   const { t: tr } = useI18n();
   const inputId = useId();
   const panelVisible = usePanelVisible();
   const isShown = visible && panelVisible;
-  const conversationId = useAppStore((state) => state.conversationId);
+  const storeConversationId = useAppStore((state) => state.conversationId);
+  const conversationId = propConversationId !== undefined ? propConversationId : storeConversationId;
+  const rightStackTab = useAppStore((state) => state.rightStackTab);
+  const diffReview = useAppStore((state) => state.diffReview);
+  const workspaceFileTabs = useAppStore((state) => state.workspaceFileTabs);
+  const activeConversationDraftId = useAppStore((state) => state.activeConversationDraftId);
+  const conversationDrafts = useAppStore((state) => state.conversationDrafts);
+  const loadedMessages = useAppStore((state) => (
+    conversationId && state.conversationId === conversationId
+      ? state.messages
+      : (conversationId ? (state.conversationMessages[conversationId] ?? []) : [])
+  ));
   const historyPage = useAppStore((state) => conversationId ? state.conversationHistoryPages[conversationId] : undefined);
   const unloadedToolMessageId = useAppStore((state) => (
-    isShown
+    isShown && conversationId && state.conversationId === conversationId
       ? state.messages.find((message) => (message.toolPage?.remaining ?? 0) > 0)?.id
       : undefined
   ));
   const [loadingTools, setLoadingTools] = useState(false);
   const [query, setQuery] = useState(() => initialQuery ?? "");
   const [matchCount, setMatchCount] = useState(0);
+  const [capped, setCapped] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [targetScope, setTargetScope] = useState<FindTargetScope>("chat");
+  const [historySearching, setHistorySearching] = useState(false);
+  const [historyMatches, setHistoryMatches] = useState<ThreadSearchOccurrence[]>([]);
+  const [historyMatchesCapped, setHistoryMatchesCapped] = useState(false);
+  const [historySearchError, setHistorySearchError] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const highlightRecordsRef = useRef<HighlightRecord[]>([]);
   const matchGroupsRef = useRef<HTMLElement[][]>([]);
@@ -169,6 +398,89 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
   const composingRef = useRef(false);
   const observerRef = useRef<MutationObserver | null>(null);
   const temporarilyOpenedDetailsRef = useRef<Set<HTMLDetailsElement>>(new Set());
+
+  const openRightFileTab = useMemo(() => {
+    if (rightStackTab.startsWith("file:")) {
+      const id = rightStackTab.slice(5);
+      const activeTab = workspaceFileTabs.find((tab) => tab.id === id && tab.open);
+      if (activeTab) return activeTab;
+    }
+    return workspaceFileTabs.find((tab) => tab.open && tab.pane === "right");
+  }, [rightStackTab, workspaceFileTabs]);
+
+  const availableScopes = useMemo<FindTargetScope[]>(() => {
+    if (!enableTargetScopes) return ["chat"];
+    const scopes: FindTargetScope[] = ["chat"];
+    const hasDiffScope = Boolean(
+      rightStackTab === "diff"
+      || diffReview
+      || (typeof document !== "undefined" && document.querySelector(".mc-diff-panel")),
+    );
+    if (hasDiffScope) scopes.push("diff");
+    const hasFileScope = Boolean(
+      openRightFileTab
+      || rightStackTab.startsWith("file:")
+      || (typeof document !== "undefined" && document.querySelector(".mc-file-viewer")),
+    );
+    if (hasFileScope) scopes.push("file");
+    const owner = browserOwnerId({
+      conversationId: storeConversationId,
+      activeConversationDraftId,
+      conversationDrafts,
+    });
+    const browserSnapshot = owner ? readBrowserWorkbench(owner) : null;
+    const hasBrowserScope = Boolean(
+      rightStackTab === "browser"
+      || (browserSnapshot?.tabs.length ?? 0) > 0
+      || (typeof document !== "undefined" && document.querySelector(".browser-panel, [data-panel-kind='browser']")),
+    );
+    if (hasBrowserScope) scopes.push("browser");
+    return scopes;
+  }, [
+    enableTargetScopes,
+    rightStackTab,
+    diffReview,
+    openRightFileTab,
+    storeConversationId,
+    activeConversationDraftId,
+    conversationDrafts,
+  ]);
+
+  useEffect(() => {
+    if (!availableScopes.includes(targetScope)) {
+      setTargetScope("chat");
+    }
+  }, [availableScopes, targetScope]);
+
+  const resolveActiveSearchContainer = useCallback((): HTMLElement | null => {
+    if (targetScope === "chat") return containerRef.current;
+    if (typeof document === "undefined") return null;
+    if (targetScope === "diff") return document.querySelector<HTMLElement>(".mc-diff-panel");
+    if (targetScope === "file") return document.querySelector<HTMLElement>(".mc-file-viewer");
+    return null;
+  }, [containerRef, targetScope]);
+
+  const handleSelectScope = useCallback((nextScope: FindTargetScope) => {
+    setTargetScope(nextScope);
+    const store = useAppStore.getState();
+    if (nextScope === "diff") {
+      store.setRightPanelOpen(true);
+      store.setRightStackTab("diff");
+      return;
+    }
+    if (nextScope === "file") {
+      store.setRightPanelOpen(true);
+      const targetTab = openRightFileTab ? `file:${openRightFileTab.id}` as const : (rightStackTab.startsWith("file:") ? rightStackTab : null);
+      if (targetTab) store.setRightStackTab(targetTab);
+      window.dispatchEvent(new CustomEvent("file-viewer:find", { detail: { query } }));
+      return;
+    }
+    if (nextScope === "browser") {
+      store.setRightPanelOpen(true);
+      store.setRightStackTab("browser");
+      window.dispatchEvent(new CustomEvent("browser:find", { detail: { query } }));
+    }
+  }, [openRightFileTab, rightStackTab, query]);
 
   const restoreOpenedDetails = useCallback(() => {
     for (const detail of temporarilyOpenedDetailsRef.current) {
@@ -234,7 +546,8 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
 
     const firstMark = marks[0];
     // Expand any closed ancestor <details> containing this hit so mark and scroll are visible.
-    for (const ancestor of walkAncestorsToContainer(firstMark, containerRef.current)) {
+    const activeContainer = resolveActiveSearchContainer();
+    for (const ancestor of walkAncestorsToContainer(firstMark, activeContainer)) {
       if (ancestor instanceof HTMLDetailsElement && !ancestor.open) {
         ancestor.open = true;
         temporarilyOpenedDetailsRef.current.add(ancestor);
@@ -250,7 +563,7 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
     }
     currentIndexRef.current = index + 1;
     setCurrentIndex(index + 1);
-  }, [containerRef]);
+  }, [resolveActiveSearchContainer]);
 
   const collectMatches = useCallback(
     (text: string, resetSelection = true) => {
@@ -258,14 +571,16 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
       clearHighlights();
       if (resetSelection) restoreOpenedDetails();
 
-      if (!text || !containerRef.current) {
+      const targetContainer = resolveActiveSearchContainer();
+      if (!text || !targetContainer) {
         currentIndexRef.current = 0;
         setMatchCount(0);
+        setCapped(false);
         setCurrentIndex(0);
         return [];
       }
 
-      const { streams, roots } = searchTextStreams(containerRef.current);
+      const { streams, roots } = searchTextStreams(targetContainer);
       // Case folding can change UTF-16 length (for example İ). Regex matches
       // retain original offsets, which are the offsets DOM nodes require.
       const pattern = new RegExp(text.replace(/[.*+?^\u0024{}()|[\]\\]/g, "\\$&"), "giu");
@@ -274,6 +589,7 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
       const nodeSlices = new Map<Text, NodeSlice[]>();
       const nodeOrder: Text[] = [];
       const matchGroups: HTMLElement[][] = [];
+      let isCapped = false;
 
       for (const { text: combined, spans } of streams) {
         let spanIndex = 0;
@@ -287,6 +603,10 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
           const endSpan = spans[endSpanIndex];
 
           if (startSpan && endSpan && start >= startSpan.start && end > endSpan.start) {
+            if (matchGroups.length >= MAX_DOM_SEARCH_MATCHES) {
+              isCapped = true;
+              break;
+            }
             const matchIndex = matchGroups.length;
             matchGroups.push([]);
             for (let idx = spanIndex; idx <= endSpanIndex; idx += 1) {
@@ -305,6 +625,7 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
           }
           spanIndex = endSpanIndex;
         }
+        if (isCapped) break;
       }
 
       const records: HighlightRecord[] = [];
@@ -429,6 +750,7 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
       highlightRecordsRef.current = records;
       matchGroupsRef.current = matchGroups;
       setMatchCount(matchGroups.length);
+      setCapped(isCapped);
 
       if (matchGroups.length > 0) {
         const nextIndex = resetSelection
@@ -441,14 +763,14 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
       }
       return roots;
     },
-    [clearHighlights, containerRef, restoreOpenedDetails, selectMatch],
+    [clearHighlights, resolveActiveSearchContainer, restoreOpenedDetails, selectMatch],
   );
 
   // Synchronous layout effect cleanup ensures highlights are restored before
   // React tears down the search bar or switches conversations.
   useLayoutEffect(() => {
     const roots = collectMatches(query);
-    if (!containerRef.current || !query) {
+    if (!resolveActiveSearchContainer() || !query) {
       return () => {
         observerRef.current?.disconnect();
         observerRef.current = null;
@@ -480,7 +802,70 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
       clearHighlights();
       restoreOpenedDetails();
     };
-  }, [query, collectMatches, clearHighlights, restoreOpenedDetails, containerRef]);
+  }, [query, targetScope, collectMatches, clearHighlights, restoreOpenedDetails, resolveActiveSearchContainer]);
+
+  // Search unloaded persisted history via `thread/searchOccurrences` RPC (when available)
+  // or paginated history endpoints so earlier hits can be hydrated on demand without
+  // forcing full-history eager loading.
+  const hasMoreScope = Boolean(targetScope === "chat" && conversationId && (historyPage?.hasMore || unloadedToolMessageId));
+  useEffect(() => {
+    const trimmed = query.trim();
+    const canSearchHistory = Boolean(
+      isShown
+      && targetScope === "chat"
+      && conversationId
+      && trimmed
+      && (hasMoreScope || typeof searchOccurrencesRpc === "function" || typeof (desktop() as unknown as { appServer?: { request?: unknown } } | undefined)?.appServer?.request === "function"),
+    );
+    if (!canSearchHistory) {
+      setHistorySearching(false);
+      setHistoryMatches([]);
+      setHistoryMatchesCapped(false);
+      setHistorySearchError("");
+      return;
+    }
+
+    const controller = new AbortController();
+    const loadedMessageIds = new Set(loadedMessages.map((msg) => msg.id));
+    const unloadedToolIds = new Set(
+      loadedMessages.filter((msg) => (msg.toolPage?.remaining ?? 0) > 0).map((msg) => msg.id),
+    );
+    const timer = window.setTimeout(() => {
+      setHistorySearching(true);
+      setHistorySearchError("");
+      void searchThreadOccurrences({
+        conversationId: conversationId!,
+        query: trimmed,
+        limit: MAX_HISTORY_SEARCH_OCCURRENCES,
+        signal: controller.signal,
+        rpc: searchOccurrencesRpc,
+        loadedMessageIds: hasMoreScope ? loadedMessageIds : undefined,
+        unloadedToolMessageIds: hasMoreScope ? unloadedToolIds : undefined,
+      })
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          const unloadedOnly = result.occurrences.filter(
+            (item) => !loadedMessageIds.has(item.messageId) || unloadedToolIds.has(item.messageId),
+          );
+          setHistoryMatches(unloadedOnly);
+          setHistoryMatchesCapped(result.capped);
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          setHistoryMatches([]);
+          setHistoryMatchesCapped(false);
+          setHistorySearchError(error instanceof Error ? error.message : String(error));
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setHistorySearching(false);
+        });
+    }, 150);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isShown, targetScope, conversationId, query, hasMoreScope, loadedMessages, searchOccurrencesRpc]);
 
   const findNext = useCallback(
     (backwards = false) => {
@@ -527,12 +912,28 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
   };
 
   const hasQuery = query.length > 0;
-  const hasMoreScope = Boolean(historyPage?.hasMore || unloadedToolMessageId);
   const statusText = !hasQuery
     ? ""
-    : matchCount > 0
-      ? tr("{active} 个结果，共 {matches} 个结果", { active: currentIndex, matches: matchCount })
-      : tr("0 个结果");
+    : targetScope === "browser"
+      ? tr("chatSearch.scopeBrowserHint")
+      : matchCount > 0
+        ? capped
+          ? tr("chatSearch.resultsCapped", { active: currentIndex, matches: matchCount })
+          : tr("{active} 个结果，共 {matches} 个结果", { active: currentIndex, matches: matchCount })
+        : tr("0 个结果");
+
+  const scopeLabel = (scope: FindTargetScope): string => {
+    switch (scope) {
+      case "chat":
+        return tr("chatSearch.scopeChat");
+      case "diff":
+        return tr("chatSearch.scopeDiff");
+      case "file":
+        return tr("chatSearch.scopeFile");
+      case "browser":
+        return tr("chatSearch.scopeBrowser");
+    }
+  };
 
   const surface = (
     <div className="chat-search-portal" hidden={!isShown || undefined}>
@@ -541,7 +942,26 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
         aria-label={tr("在对话中搜索")}
         className="chat-pane-search chat-search-surface"
         data-content-search-bar="true"
+        data-search-scope={targetScope}
+        data-has-scopes={availableScopes.length > 1 ? "true" : undefined}
       >
+        {availableScopes.length > 1 && (
+          <div className="chat-search-target-tabs" role="tablist" aria-label={tr("chatSearch.scopeSelector")}>
+            {availableScopes.map((scope) => (
+              <button
+                key={scope}
+                type="button"
+                role="tab"
+                aria-selected={targetScope === scope}
+                data-search-scope-pill={scope}
+                className="chat-search-target-pill"
+                onClick={() => handleSelectScope(scope)}
+              >
+                {scopeLabel(scope)}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="chat-search-input-row">
           <Search size={16} aria-hidden="true" className="chat-search-icon" />
           <label className="sr-only" htmlFor={inputId}>
@@ -554,7 +974,13 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
             autoFocus
             value={query}
             onChange={(e) => {
-              setQuery(e.target.value);
+              const nextValue = e.target.value;
+              setQuery(nextValue);
+              if (targetScope === "file") {
+                window.dispatchEvent(new CustomEvent("file-viewer:find", { detail: { query: nextValue, focus: false } }));
+              } else if (targetScope === "browser") {
+                window.dispatchEvent(new CustomEvent("browser:find", { detail: { query: nextValue, focus: false } }));
+              }
             }}
             onCompositionStart={() => {
               composingRef.current = true;
@@ -610,9 +1036,49 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
           </div>
         </div>
 
-        <span className="chat-search-status-row" data-visible={hasQuery ? "true" : "false"}>
+        <span
+          className="chat-search-status-row"
+          data-visible={hasQuery ? "true" : "false"}
+          data-capped={capped ? "true" : undefined}
+        >
           {statusText}
         </span>
+
+        {targetScope === "chat" && hasQuery && (historySearching || historyMatches.length > 0 || historySearchError) && (
+          <div className="chat-search-history-results" data-testid="chat-search-history-results">
+            <div className="chat-search-history-header">
+              {historySearching ? (
+                <span className="chat-search-history-status">
+                  <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />
+                  {tr("chatSearch.searchingHistory")}
+                </span>
+              ) : historySearchError ? (
+                <span className="chat-search-history-error" role="alert">{historySearchError}</span>
+              ) : (
+                <span className="chat-search-history-status">
+                  {historyMatchesCapped
+                    ? tr("chatSearch.historyMatchesCapped", { count: historyMatches.length })
+                    : tr("chatSearch.historyMatches", { count: historyMatches.length })}
+                </span>
+              )}
+            </div>
+            {historyMatches.length > 0 && conversationId && (
+              <div className="chat-search-history-list" role="list">
+                {historyMatches.slice(0, 8).map((hit, idx) => (
+                  <button
+                    key={`${hit.messageId}-${hit.itemId ?? idx}-${idx}`}
+                    type="button"
+                    role="listitem"
+                    className="chat-search-history-hit"
+                    onClick={() => revealConversationMessage(conversationId, hit.messageId)}
+                  >
+                    <span className="chat-search-history-snippet">{hit.snippet}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {hasMoreScope && (
           <div className="chat-search-scope">

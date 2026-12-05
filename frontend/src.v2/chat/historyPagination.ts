@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { ApiError, apiBase, authHeaders, fetchWithTimeout, errorMessageFromResponseText } from "../protocol/api";
 import type { ConversationRecordPayload } from "../protocol/conversation-types";
 import { sendClientCommand } from "../protocol/ws-outbox";
@@ -8,6 +9,47 @@ import { hydrateMessages, normalizeContentBlocks } from "./transcriptHydration";
 import type { ToolHistoryPage } from "../stores/types";
 import { hasValidHistoricalTurnDiffMetadata } from "../protocol/server-event-validation";
 
+const historyPaginationErrors = new Map<string, string>();
+const historyPaginationErrorListeners = new Set<() => void>();
+
+function notifyHistoryPaginationErrorListeners(): void {
+  for (const listener of historyPaginationErrorListeners) listener();
+}
+
+export function getHistoryPaginationError(conversationId: string | null | undefined): string {
+  return conversationId ? (historyPaginationErrors.get(conversationId) ?? "") : "";
+}
+
+function setHistoryPaginationError(conversationId: string, message: string): void {
+  if (!conversationId) return;
+  if (historyPaginationErrors.get(conversationId) === message) return;
+  historyPaginationErrors.set(conversationId, message);
+  notifyHistoryPaginationErrorListeners();
+}
+
+export function clearHistoryPaginationError(conversationId: string | null | undefined): void {
+  if (!conversationId || !historyPaginationErrors.has(conversationId)) return;
+  historyPaginationErrors.delete(conversationId);
+  notifyHistoryPaginationErrorListeners();
+}
+
+export function resetHistoryPaginationErrorsForTests(): void {
+  if (historyPaginationErrors.size === 0) return;
+  historyPaginationErrors.clear();
+  notifyHistoryPaginationErrorListeners();
+}
+
+export function useHistoryPaginationError(conversationId: string | null | undefined): string {
+  return useSyncExternalStore(
+    (listener) => {
+      historyPaginationErrorListeners.add(listener);
+      return () => { historyPaginationErrorListeners.delete(listener); };
+    },
+    () => getHistoryPaginationError(conversationId),
+    () => "",
+  );
+}
+
 export async function loadEarlierConversationMessages(
   conversationId: string,
   beforePrepend?: () => void,
@@ -15,6 +57,7 @@ export async function loadEarlierConversationMessages(
   const state = useAppStore.getState();
   const page = state.conversationHistoryPages[conversationId];
   if (!page?.hasMore || page.loading) return;
+  clearHistoryPaginationError(conversationId);
   const pending = { ...page, loading: true };
   useAppStore.setState({ conversationHistoryPages: { ...state.conversationHistoryPages, [conversationId]: pending } });
   const url = new URL(`${apiBase()}/api/conversations/${encodeURIComponent(conversationId)}/messages`);
@@ -31,9 +74,12 @@ export async function loadEarlierConversationMessages(
     if (current.conversationHistoryPages[conversationId] !== pending) return;
     useAppStore.setState({ conversationHistoryPages: { ...current.conversationHistoryPages, [conversationId]: { ...page, loading: false } } });
     if (error instanceof ApiError && error.status === 409 && current.conversationId === conversationId) {
+      clearHistoryPaginationError(conversationId);
       sendClientCommand({ type: "conversation.switch", conversation_id: conversationId });
     } else {
-      pushToast(error instanceof Error ? error.message : "无法加载更早的消息", "error");
+      const errorMessage = error instanceof Error ? error.message : "无法加载更早的消息";
+      setHistoryPaginationError(conversationId, errorMessage);
+      pushToast(errorMessage, "error");
     }
     return;
   }
@@ -41,6 +87,7 @@ export async function loadEarlierConversationMessages(
   // A fresh snapshot or cache eviction owns a new cursor; an older fetch must
   // not prepend history from before that boundary.
   if (current.conversationHistoryPages[conversationId] !== pending) return;
+  clearHistoryPaginationError(conversationId);
   const canonical = hydrateMessages(payload.transcript);
   const canonicalUsers = new Map(canonical.filter(message => message.role === "user").map(message => [message.id, message]));
   const messages = current.getVisibleMessages(conversationId).map(message => canonicalUsers.get(message.id) ?? message);

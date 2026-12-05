@@ -402,6 +402,7 @@ describe("ordinary frame runtime state projection", () => {
     expect(failedSnap.ready).toBe(false);
     expect(canReloadVisualizationFailure(failedSnap.error)).toBe(true);
     f.ready.resolve();
+    f.ready.resolve();
     f.finished.resolve();
     await running;
   });
@@ -495,6 +496,41 @@ describe("ordinary frame runtime state projection", () => {
     f.controller.confirmation.confirm("Raced follow-up");
     await expect(racedPromise).rejects.toThrow("Follow-up interactions are unavailable");
     expect(initialSender).not.toHaveBeenCalled();
+    f.ready.resolve();
+    f.finished.resolve();
+    await running;
+  });
+
+  it("W11UI-05: records and dismisses runtime warnings, tracks design tweaks with toggles/apply, and lists sibling frames", async () => {
+    const sender = vi.fn(async () => ({ ok: true as const }));
+    const f = fixture();
+    f.controller.update({ ...f.options, sender, allowInteractions: true });
+    const running = f.controller.start();
+    await flush();
+
+    // Non-fatal warning via host handler
+    f.controller.reportRuntimeWarning("Chart axis truncated", "details stack");
+    expect(f.controller.getSnapshot().runtimeWarnings).toHaveLength(1);
+    expect(f.controller.getSnapshot().runtimeWarnings[0].message).toBe("Chart axis truncated");
+    f.controller.dismissRuntimeWarning(f.controller.getSnapshot().runtimeWarnings[0].id);
+    expect(f.controller.getSnapshot().runtimeWarnings).toHaveLength(0);
+
+    // Design tweaks record, toggle, and apply
+    f.controller.recordDesignTweaks([{ id: "t1", label: "Increase padding", after: "16px" }, { id: "t2", label: "Dark header" }]);
+    expect(f.controller.getSnapshot().designTweaks).toHaveLength(2);
+    f.controller.toggleDesignTweak("t2");
+    expect(f.controller.getSnapshot().designTweaks.find((item) => item.id === "t2")?.enabled).toBe(false);
+    await f.controller.applyDesignTweaks();
+    expect(sender).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: expect.stringContaining("Increase padding"),
+      }),
+      expect.any(AbortSignal),
+    );
+    expect((sender.mock.calls[0]?.[0] as { prompt: string }).prompt).not.toContain("Dark header");
+    expect(f.controller.getSnapshot().designTweaks).toHaveLength(0);
+
+    f.ready.resolve();
     f.finished.resolve();
     await running;
   });

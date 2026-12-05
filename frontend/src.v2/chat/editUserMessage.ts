@@ -9,6 +9,7 @@ import { composerAttachmentToTransportAndRef } from "../composer/uploads";
 import { getChatSendBlockReason, sendChatMessage } from "./sendChatMessage";
 import { replaceAuthoredUserMessage, userMessageAttachmentsForTransport } from "./userMessageInput";
 import type { LocalUserMessageFormat } from "./localUserMessageFormats";
+import { isPlanImplementationMessage } from "./PlanImplementationPrompt";
 
 const pendingUserMessageEdits = new Map<string, Promise<boolean>>();
 const pendingEditListeners = new Set<() => void>();
@@ -51,7 +52,7 @@ export function editableUserMessage(
   const latest = messages.filter(message => message.role === "user" && !message.queueState && !message.asyncRequestId).at(-1);
   if (!latest || latest.id !== messageId || latest.deliveryStatus === "sending"
     || latest.messageSource?.kind === "codex_delegation" || latest.messageSource?.kind === "scheduled_task"
-    || latest.content.startsWith("PLEASE IMPLEMENT THIS PLAN:\n")) return;
+    || isPlanImplementationMessage(latest.content)) return;
   const streaming = conversationId === state.conversationId ? state.isStreaming
     : state.sideChats[conversationId]?.isStreaming ?? state.conversationStreaming[conversationId];
   if (streaming || messages.some(message => message.turnId === turnId && (message.isStreaming || message.isThinkingStreaming))) return;

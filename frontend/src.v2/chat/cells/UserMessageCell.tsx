@@ -1,5 +1,5 @@
 import { useI18n } from "../../i18n";
-import { Clock3, Folder, X } from "../../lib/icons";
+import { Clock3, Folder, ShieldAlert, X } from "../../lib/icons";
 import { useCallback, useContext, useMemo, useRef, useState } from "react";
 import type { UserMessageCellState } from "./cellTypes";
 import {
@@ -24,7 +24,9 @@ import { UserMessageText, type UserMessageTextHandle } from "./UserMessageText";
 import { ReplyActionIcon } from "../../components/ReplyActionIcon";
 import { copyContent } from "../../lib/clipboard";
 import { normalizePromptClipboardText } from "../../lib/markdown-clipboard";
+import { openSettings } from "../../lib/settings-navigation";
 import { editableUserMessage, submitEditedUserMessage } from "../editUserMessage";
+import { isPlanImplementationMessage } from "../PlanImplementationPrompt";
 import { TranscriptReadingContext, useTranscriptReadingPreference } from "../transcriptReadingState";
 import { UserMessageEditor, type UserMessageEditDraft } from "./UserMessageEditor";
 import { currentSettingsHost } from "../../protocol/settings-host";
@@ -120,8 +122,8 @@ export function UserMessageCell({
     if (!editableUserMessage(useAppStore.getState(), ownerConversationId, cell.id, turnId)) return;
     if (editDraftRef.current === null) changeEditDraft({ message: cell.content.trim(), format: messageFormat! });
   }, [cell.content, cell.id, ownerConversationId, turnId, messageFormat, changeEditDraft]);
-  const submitEdit = useCallback(async (draft: UserMessageEditDraft) => {
-    await submitEditedUserMessage({
+  const submitEdit = useCallback(async (draft: UserMessageEditDraft): Promise<boolean> => {
+    return await submitEditedUserMessage({
       conversationId: ownerConversationId,
       messageId: cell.id,
       turnId: turnId!,
@@ -174,13 +176,15 @@ export function UserMessageCell({
 
   const textParts = useMemo(() => composerReferenceTextParts(cell.content, (cell.contextRefs ?? []).filter((reference): reference is InlineComposerReference =>
     reference.kind !== "diff_comment" && reference.kind !== "browser_annotation")), [cell.content, cell.contextRefs]);
-  const displayContent = textParts.some(part => typeof part !== "string") ? textParts.filter(part => typeof part === "string").join("").trim() : cell.content;
+  const rawDisplayContent = textParts.some(part => typeof part !== "string") ? textParts.filter(part => typeof part === "string").join("").trim() : cell.content;
+  const isPlanImplementation = isPlanImplementationMessage(rawDisplayContent);
+  const displayContent = isPlanImplementation ? tr("是的，执行这个计划") : rawDisplayContent;
   const visibleContent = displayContent.trim();
   const ordinaryRefs = cell.contextRefs?.filter(ref => ref.kind !== "diff_comment") ?? [];
   const diffComments = cell.contextRefs?.flatMap(ref => ref.kind === "diff_comment" ? [ref.comment] : []) ?? [];
-  const imageAttachments = cell.attachments?.filter(attachment => attachment.type.startsWith("image/") && (attachment.artifactId || attachment.dataUrl)) ?? [];
-  const fileAttachments = cell.attachments?.flatMap((attachment, index) => !attachment.type.startsWith("image/") && (attachment.artifactId || attachment.dataUrl) ? [{ attachment, index }] : []) ?? [];
-  const unavailableAttachments = cell.attachments?.flatMap((attachment, index) => !attachment.artifactId && !attachment.dataUrl ? [{ attachment, index }] : []) ?? [];
+  const imageAttachments = cell.attachments?.filter(attachment => !attachment.unavailable && attachment.type.startsWith("image/") && (attachment.artifactId || attachment.dataUrl)) ?? [];
+  const fileAttachments = cell.attachments?.flatMap((attachment, index) => !attachment.unavailable && !attachment.type.startsWith("image/") && (attachment.artifactId || attachment.dataUrl) ? [{ attachment, index }] : []) ?? [];
+  const unavailableAttachments = cell.attachments?.flatMap((attachment, index) => attachment.unavailable || (!attachment.artifactId && !attachment.dataUrl) ? [{ attachment, index }] : []) ?? [];
 
   if (formatPending) return null;
 
@@ -240,12 +244,25 @@ export function UserMessageCell({
               <span>{contextReferenceLabel(ref)}</span>
             </button>
           ))}
-          {unavailableAttachments.map(({ attachment, index }) => (
-            <button key={attachmentKey(attachment, index)} type="button" tabIndex={-1} className="user-cell-attachment-chip" data-composer-attachment-pill>
-              {userAttachmentFileIcon(attachment.name, { size: 14, className: "user-cell-attachment-file-icon" }, attachment.type)}
-              <span>{attachment.name}</span>
-            </button>
-          ))}
+          {unavailableAttachments.map(({ attachment, index }) => {
+            const unavailableLabel = tr("userMessage.unavailableAttachment", { fileName: attachment.name });
+            return (
+              <button
+                key={attachmentKey(attachment, index)}
+                type="button"
+                disabled
+                aria-disabled="true"
+                data-unavailable="true"
+                title={unavailableLabel}
+                className="user-cell-attachment-chip user-cell-attachment-chip-unavailable"
+                data-composer-attachment-pill
+                style={{ opacity: 0.58, cursor: "not-allowed" }}
+              >
+                {userAttachmentFileIcon(attachment.name, { size: 14, className: "user-cell-attachment-file-icon" }, attachment.type)}
+                <span>{unavailableLabel}</span>
+              </button>
+            );
+          })}
           </div>
         </div>
       )}
@@ -281,6 +298,47 @@ export function UserMessageCell({
             </div>
           ) : null}
         </div>
+        {(cell.hookBlocked || cell.hookFeedback) && (
+          <div
+            className="user-cell-hook-status"
+            data-testid="user-message-hook-status"
+            data-hook-blocked={cell.hookBlocked ? "true" : undefined}
+            role={cell.hookBlocked ? "alert" : "status"}
+            style={{
+              marginTop: "6px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              padding: "6px 10px",
+              borderRadius: "8px",
+              border: "1px solid var(--border-subtle)",
+              background: "var(--surface-elevated)",
+              fontSize: "var(--text-xs)",
+              color: cell.hookBlocked ? "var(--text-danger, var(--text-primary))" : "var(--text-secondary)",
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
+              <ShieldAlert size={13} aria-hidden="true" />
+              <span style={{ fontWeight: 500 }}>
+                {cell.hookBlocked ? tr("userMessage.hookBlocked") : tr("userMessage.hookFeedback")}
+              </span>
+              {cell.hookFeedback && (
+                <span style={{ color: "var(--text-muted)", overflowWrap: "anywhere" }}>{cell.hookFeedback}</span>
+              )}
+            </span>
+            <button
+              type="button"
+              className="mc-dialog-btn"
+              data-variant="ghost"
+              data-testid="user-message-open-hooks"
+              style={{ padding: "2px 8px", fontSize: "var(--text-xs)", flexShrink: 0 }}
+              onClick={() => openSettings("hooks")}
+            >
+              {tr("userMessage.openHooksSettings")}
+            </button>
+          </div>
+        )}
       </div>}
       {!isTranscriptMode && !editing && <div className="user-cell-actions">
         {visibleContent && <button type="button" onClick={copied ? undefined : copy} title={copied ? tr("已复制") : tr("复制消息")} aria-label={copied ? tr("已复制") : tr("复制消息")} className="cell-action-btn">

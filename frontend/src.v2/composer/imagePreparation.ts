@@ -23,13 +23,19 @@ const fileFromBlob = (source: File, blob: Blob, mediaType: string): File => (
   })
 );
 
+const isAvifImageFile = (file: File): boolean => (
+  file.type.toLowerCase() === "image/avif" || /\.avif$/i.test(file.name)
+);
+
 export const prepareNativeImageFile = async (file: File): Promise<File> => {
-  if (!file.type.startsWith("image/")) return file;
+  const isAvif = isAvifImageFile(file);
+  if (!file.type.startsWith("image/") && !isAvif) return file;
   if (file.size > MAX_IMAGE_SOURCE_BYTES) {
     throw new Error("图片超过 20 MB，无法处理；请先缩小图片。");
   }
   if (typeof createImageBitmap !== "function") {
-    if (file.size <= MAX_NATIVE_IMAGE_BYTES) return file;
+    if (!isAvif && file.size <= MAX_NATIVE_IMAGE_BYTES) return file;
+    if (isAvif) throw new Error("当前环境无法将 AVIF 图片转换为 PNG；请改用 PNG、JPEG、GIF 或 WebP。");
     throw new Error("图片超过 3.75 MB，当前环境无法自动压缩；请先缩小图片。");
   }
 
@@ -37,7 +43,7 @@ export const prepareNativeImageFile = async (file: File): Promise<File> => {
   try {
     bitmap = await createImageBitmap(file);
   } catch {
-    if (file.size <= MAX_NATIVE_IMAGE_BYTES) return file;
+    if (!isAvif && file.size <= MAX_NATIVE_IMAGE_BYTES) return file;
     throw new Error("无法读取并压缩这张图片；请改用 PNG、JPEG、GIF 或 WebP。");
   }
 
@@ -47,7 +53,7 @@ export const prepareNativeImageFile = async (file: File): Promise<File> => {
       MAX_NATIVE_IMAGE_WIDTH / bitmap.width,
       MAX_NATIVE_IMAGE_HEIGHT / bitmap.height,
     );
-    if (initialScale === 1 && file.size <= MAX_NATIVE_IMAGE_BYTES) return file;
+    if (!isAvif && initialScale === 1 && file.size <= MAX_NATIVE_IMAGE_BYTES) return file;
 
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d");
@@ -55,7 +61,7 @@ export const prepareNativeImageFile = async (file: File): Promise<File> => {
 
     let width = Math.max(1, Math.round(bitmap.width * initialScale));
     let height = Math.max(1, Math.round(bitmap.height * initialScale));
-    const originalIsPng = file.type === "image/png";
+    const preferPng = file.type === "image/png" || isAvif;
 
     for (let attempt = 0; attempt < 8; attempt += 1) {
       canvas.width = width;
@@ -63,7 +69,7 @@ export const prepareNativeImageFile = async (file: File): Promise<File> => {
       context.clearRect(0, 0, width, height);
       context.drawImage(bitmap, 0, 0, width, height);
 
-      if (originalIsPng && attempt === 0) {
+      if (preferPng && attempt === 0) {
         const png = await canvasBlob(canvas, "image/png");
         if (png && png.size <= MAX_NATIVE_IMAGE_BYTES) return fileFromBlob(file, png, "image/png");
       }

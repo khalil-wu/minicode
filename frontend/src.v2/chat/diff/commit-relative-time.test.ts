@@ -15,3 +15,8 @@ it("uses calendar dates after twenty-four hours rather than rounding an elapsed 
   expect(compactCommitTime(new Date(2026, 9, 15, 23, 30).toISOString(), now, "en-US")).toBe("2d");
   expect(compactCommitTime(new Date(2026, 9, 16, 23, 30).toISOString(), now, "en-US")).toBe("23h");
 });
+
+it("W7FE2-09: returns empty string for invalid or non-finite timestamps", () => {
+  expect(compactCommitTime("not-a-date", new Date("2026-10-17T12:00:00Z"), "en-US")).toBe("");
+  expect(compactCommitTime("2026-10-17T12:00:00Z", new Date(Number.NaN), "en-US")).toBe("");
+});

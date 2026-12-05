@@ -6,7 +6,8 @@ import { composerTokenAtSelection, type ComposerSelection } from "../../composer
 import type { RichComposerDocument } from "../../composer/rich-composer-document";
 import { cancelIsolatedUpload, uploadIsolatedFiles } from "../../composer/uploads";
 import { useI18n } from "../../i18n";
-import { X } from "../../lib/icons";
+import { Copy, X } from "../../lib/icons";
+import { copyText } from "../../lib/clipboard";
 import { workspaceFilePathsEqual } from "../../lib/workspace-path";
 import { pushToast } from "../../overlays/ToastContainer";
 import { useAppStore } from "../../stores";
@@ -43,7 +44,7 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
   allowEmptyMessage: boolean;
   onDraftChange(draft: UserMessageEditDraft): void;
   onCancel(): void;
-  onSubmit(draft: UserMessageEditDraft): Promise<void>;
+  onSubmit(draft: UserMessageEditDraft): Promise<boolean | void>;
 }) {
   const { t, locale } = useI18n();
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
@@ -51,6 +52,8 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
   const sendShortcut = useAppStore(state => state.sendShortcut);
   const workingDirectory = useAppStore(state => workspaceRoot ?? state.workingDirectory);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const [copiedEdited, setCopiedEdited] = useState(false);
   const [menuKind, setMenuKind] = useState<"mention" | "skill" | null>(null);
   const [menuFilter, setMenuFilter] = useState("");
   const [referenceInsertion, setReferenceInsertion] = useState<ComposerReferenceInsertion | undefined>(undefined);
@@ -254,13 +257,28 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
       return;
     }
     closeMenu();
+    setSubmitError("");
     setSubmitting(true);
     try {
-      await onSubmit(latest);
+      const outcome = await onSubmit(latest);
+      if (outcome === false) {
+        setSubmitError(t("userMessage.editFailed"));
+      }
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
+      const message = error instanceof Error && error.message ? error.message : t("userMessage.editFailed");
+      setSubmitError(message);
+      pushToast(message, "error");
     } finally {
       setSubmitting(false);
+    }
+  };
+  const copyEditedMessage = async () => {
+    const text = draftRef.current.message;
+    if (!text.trim()) return;
+    const ok = await copyText(text, t("userMessage.copyEditedLabel"));
+    if (ok) {
+      setCopiedEdited(true);
+      window.setTimeout(() => setCopiedEdited(false), 1800);
     }
   };
   const keyDown = (event: KeyboardEvent) => {
@@ -355,6 +373,40 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
           onKeyDown={keyDown} onPaste={handlePaste} onDrop={handleDrop}
           onCompositionChange={value => { composing.current = value; }} />
       </div>
+      {submitError && (
+        <div
+          role="alert"
+          data-testid="user-message-edit-error"
+          style={{
+            margin: "0 12px 8px",
+            padding: "6px 10px",
+            borderRadius: "8px",
+            border: "1px solid var(--border-subtle)",
+            background: "var(--surface-elevated)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "8px",
+            fontSize: "var(--text-xs)",
+            color: "var(--text-danger, var(--text-primary))",
+          }}
+        >
+          <span>{submitError}</span>
+          {draft.message.trim().length > 0 && (
+            <button
+              type="button"
+              className="mc-dialog-btn"
+              data-variant="ghost"
+              data-testid="copy-edited-message-btn"
+              style={{ padding: "2px 8px", fontSize: "var(--text-xs)", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+              onClick={() => void copyEditedMessage()}
+            >
+              <Copy size={12} aria-hidden="true" />
+              <span>{copiedEdited ? t("userMessage.copyEditedSuccess") : t("userMessage.copyEditedLabel")}</span>
+            </button>
+          )}
+        </div>
+      )}
       <div className="user-cell-editor-actions">
         <button type="button" className="user-cell-editor-button user-cell-editor-cancel" disabled={isSubmitting}
           onClick={() => { if (!isSubmitting) cancelEdit(); }}>{t("取消")}</button>

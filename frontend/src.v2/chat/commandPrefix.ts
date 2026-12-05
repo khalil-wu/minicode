@@ -10,7 +10,9 @@ const UNSAFE_WRAPPERS = new Set([
   "setsid", "command", "builtin",
 ]);
 
-const hasUnquotedShellControl = (command: string): boolean => {
+const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+const hasUnsafeShellControl = (command: string): boolean => {
   let quote = "";
   let escaped = false;
   for (let index = 0; index < command.length; index += 1) {
@@ -27,7 +29,12 @@ const hasUnquotedShellControl = (command: string): boolean => {
       quote = quote === char ? "" : quote || char;
       continue;
     }
-    if (quote) continue;
+    if (quote === "'") continue;
+    if (quote === '"') {
+      // Double quotes still allow command substitution (`...` and $(...)).
+      if (char === "`" || (char === "$" && command[index + 1] === "(")) return true;
+      continue;
+    }
     if (";|&`\n<>".includes(char)) return true;
     if (char === "$" && command[index + 1] === "(") return true;
   }
@@ -41,12 +48,17 @@ const hasUnquotedShellControl = (command: string): boolean => {
  */
 export const deriveCommandPrefix = (command: string): string => {
   const trimmed = String(command || "").trim().replace(/^\$\s*/, "");
-  if (hasUnquotedShellControl(trimmed)) return "";
+  if (hasUnsafeShellControl(trimmed)) return "";
   const tokens = trimmed.split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return "";
-  const bin = tokens[0];
+  let commandIndex = 0;
+  while (commandIndex < tokens.length && ENV_ASSIGNMENT_RE.test(tokens[commandIndex])) {
+    commandIndex += 1;
+  }
+  const commandTokens = tokens.slice(commandIndex);
+  if (commandTokens.length === 0) return "";
+  const bin = commandTokens[0];
   const baseBin = bin.replace(/^['"]|['"]$/g, "").split(/[\\/]/).pop()?.toLowerCase() ?? "";
   if (UNSAFE_WRAPPERS.has(baseBin)) return "";
-  if (tokens.length >= 2 && TWO_TOKEN_BINS.has(bin)) return `${bin} ${tokens[1]}`;
+  if (commandTokens.length >= 2 && TWO_TOKEN_BINS.has(baseBin)) return `${bin} ${commandTokens[1]}`;
   return bin;
 };

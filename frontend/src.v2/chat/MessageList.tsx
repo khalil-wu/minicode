@@ -14,8 +14,13 @@ import {
   projectMessagesToTurns,
   projectRecentMessagesToTurns,
 } from "./chatSurfaceState";
+import { LoaderCircle } from "../lib/icons";
 import { SafeBoundary } from "../shell/ChunkErrorBoundary";
-import { loadEarlierConversationMessages } from "./historyPagination";
+import {
+  clearHistoryPaginationError,
+  loadEarlierConversationMessages,
+  useHistoryPaginationError,
+} from "./historyPagination";
 import { hasVisibleActiveConversation } from "./activeConversation";
 import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
 import type { ChatTurnState } from "./cells/cellTypes";
@@ -1214,12 +1219,25 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     setIsFollowing(false);
   }, [cancelBottomScroll, conversationId]);
 
-  const revealEarlierHistory = useCallback(() => {
+  const historyError = useHistoryPaginationError(conversationId);
+  const historyErrorRef = useRef(historyError);
+  historyErrorRef.current = historyError;
+
+  useEffect(() => {
+    if (!conversationId || !historyPage?.hasMore) {
+      if (conversationId) clearHistoryPaginationError(conversationId);
+    }
+  }, [conversationId, historyPage?.beforeMessageId, historyPage?.hasMore]);
+
+  const revealEarlierHistory = useCallback((options?: { manual?: boolean }) => {
     if (followPausedRef.current) return;
     if (hiddenTurnCount > 0) {
       captureHistoryScroll();
       setShowAllHistory(true);
     } else if (conversationId && historyPage?.hasMore && !historyPage.loading) {
+      // Stop top-scroll/wheel request storms after a paging failure until the user explicitly retries.
+      if (!options?.manual && historyErrorRef.current) return;
+      if (options?.manual) clearHistoryPaginationError(conversationId);
       void loadEarlierConversationMessages(conversationId, () => {
         if (useAppStore.getState().conversationId !== conversationId) return;
         captureHistoryScroll();
@@ -1474,6 +1492,75 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
             <EmptyState />
           ) : (
             <>
+            {!previewConversationId && conversationId && (historyError || historyPage?.loading || historyPage?.hasMore) && (
+              <div
+                className="message-list-history-controls"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  padding: "6px 12px",
+                  flex: "0 0 auto",
+                }}
+              >
+                {historyError ? (
+                  <div
+                    role="alert"
+                    data-testid="history-load-error"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      padding: "6px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid var(--border-subtle)",
+                      background: "var(--surface-elevated)",
+                      fontSize: "var(--text-xs)",
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    <span>{tr("historyPagination.loadFailed")}</span>
+                    <button
+                      type="button"
+                      className="mc-dialog-btn"
+                      data-variant="ghost"
+                      data-testid="history-load-retry"
+                      style={{ padding: "2px 8px", fontSize: "var(--text-xs)" }}
+                      onClick={() => revealEarlierHistory({ manual: true })}
+                    >
+                      {tr("重试")}
+                    </button>
+                  </div>
+                ) : historyPage?.loading ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="history-load-loading"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      fontSize: "var(--text-xs)",
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+                    <span>{tr("historyPagination.loadingEarlier")}</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="mc-dialog-btn"
+                    data-variant="ghost"
+                    data-testid="history-load-earlier"
+                    style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }}
+                    onClick={() => revealEarlierHistory({ manual: true })}
+                  >
+                    {tr("historyPagination.loadEarlier")}
+                  </button>
+                )}
+              </div>
+            )}
             {shouldVirtualize ? (
               <div
                 ref={virtualListRef}

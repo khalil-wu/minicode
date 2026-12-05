@@ -264,8 +264,18 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       setGoToLineOpen(true);
       queueMicrotask(() => goToLineInputRef.current?.focus());
     };
+    const onExternalFind = (event: Event) => {
+      const detail = (event as CustomEvent<{ query?: string; focus?: boolean }>).detail;
+      if (typeof detail?.query === "string") setQuery(detail.query);
+      setFind(true);
+      if (detail?.focus !== false) setFindFocusNonce((value) => value + 1);
+    };
+    window.addEventListener("file-viewer:find", onExternalFind);
     window.addEventListener("file-viewer:goto-line", onGoToLine);
-    return () => window.removeEventListener("file-viewer:goto-line", onGoToLine);
+    return () => {
+      window.removeEventListener("file-viewer:find", onExternalFind);
+      window.removeEventListener("file-viewer:goto-line", onGoToLine);
+    };
   }, [active]);
   const delimitedType = useMemo(() => isDelimitedTableFile(tab.path), [tab.path]);
   const [renderCsvTable, setRenderCsvTable] = useState(Boolean(isDelimitedTableFile(tab.path)));

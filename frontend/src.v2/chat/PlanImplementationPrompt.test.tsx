@@ -262,4 +262,17 @@ describe("Codex Wr completed-plan request", () => {
     expect(modeCommands()[0]).toMatchObject({ type: "conversation.agent_mode.set", agent_mode: "build" });
     await reply(modeCommands()[0]);
   });
+
+  it("W7FE2-04: surfaces dismiss error cleanly and resets responding lock on rejection", async () => {
+    const view = renderPrompt();
+    const form = view.container.querySelector("form")!;
+    fireEvent.keyDown(form, { key: "Escape", isComposing: false });
+    await waitFor(() => expect(modeCommands()).toHaveLength(1));
+    await act(async () => {
+      await reply(modeCommands()[0], false);
+    });
+    await waitFor(() => expect(view.getByRole("alert").textContent).toBeTruthy());
+    // Dismiss button remains interactive (responding reset via finally).
+    expect((view.getByRole("button", { name: "取消" }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });

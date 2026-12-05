@@ -123,3 +123,20 @@ it("removes permanently deleted ids immediately, prevents in-flight resurrection
   expect(view.result.current.results.some(r => r.conversation.id === "page-3-ok")).toBe(true);
   expect(view.result.current.hasMore).toBe(false);
 });
+
+it("W7FE4-05: clamps oversized queries to 512 chars and blocks search when disconnected", async () => {
+  const { MAX_CONVERSATION_SEARCH_QUERY_LENGTH } = await import("./useConversationSearch");
+  search.mockResolvedValue({ data: [], next_cursor: null });
+  const oversized = "x".repeat(MAX_CONVERSATION_SEARCH_QUERY_LENGTH + 40);
+  renderHook(() => useConversationSearch({ enabled: true, query: oversized }));
+  await tick();
+  expect(search).toHaveBeenCalledTimes(1);
+  expect((search.mock.calls[0][0] as { query: string }).query.length).toBe(MAX_CONVERSATION_SEARCH_QUERY_LENGTH);
+
+  search.mockClear();
+  useAppStore.setState({ isConnected: false });
+  const disconnected = renderHook(() => useConversationSearch({ enabled: true, query: "offline-check" }));
+  await tick();
+  expect(search).not.toHaveBeenCalled();
+  expect(disconnected.result.current.error).toBeTruthy();
+});

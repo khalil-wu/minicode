@@ -39,6 +39,7 @@ export interface VisualizationHostContext {
   heightMeasured: (height: number, width: number | null) => void;
   documentReady: () => void;
   reportError: (error: unknown) => void;
+  reportWarning?: (warning: unknown) => void;
   requestDisplayMode: (mode: "inline" | "fullscreen") => { mode: "inline" | "fullscreen" };
   openExternal: (href: string) => void;
   download: (blob: Blob, name: string) => Promise<void>;
@@ -69,7 +70,20 @@ export function createVisualizationHostHandlers(context: VisualizationHostContex
         if (!result.success) return unavailable();
         measuredByDocument = true; context.heightMeasured(result.data.height, result.data.width); return {};
       }
-      if (name === "__codex_inline_visualization_error__") { context.reportError(arguments_); return {}; }
+      if (name === "__codex_inline_visualization_error__") {
+        if (arguments_ && typeof arguments_ === "object"
+          && ((arguments_ as { severity?: unknown }).severity === "warning"
+            || (arguments_ as { fatal?: unknown }).fatal === false)) {
+          context.reportWarning?.(arguments_);
+        } else {
+          context.reportError(arguments_);
+        }
+        return {};
+      }
+      if (name === "__codex_inline_visualization_warning__") {
+        context.reportWarning?.(arguments_);
+        return {};
+      }
       if (name === "__codex_inline_visualization_download__") {
         const result = downloadPayload.safeParse(arguments_);
         if (!interact() || !result.success || result.data.capability !== context.downloadCapability

@@ -12,6 +12,7 @@ import {
 } from "../lib/shortcut-context";
 import { useAppStore } from "../stores";
 import { adjacentNavigationItem, groupNavigationItems, hasNavigationGutter, findNavigationMessage, keyboardNavigationTarget, keepNavigationMarkerVisible, navigationScrollBehavior, type NavigationGroup, type ThreadNavigationItem } from "./thread-navigation";
+import { isPlanImplementationMessage } from "./PlanImplementationPrompt";
 import "./thread-navigation.css";
 
 const THREAD_NAV_BLOCKED_TARGET_SELECTOR =
@@ -89,10 +90,15 @@ interface TopicCluster {
   itemIds: string[];
 }
 
-function buildTopicClusters(items: ThreadNavigationItem[]): TopicCluster[] {
+function formatNavigationItemLabel(item: ThreadNavigationItem, implementPlanLabel: string): string {
+  const raw = item.getLabel();
+  return isPlanImplementationMessage(raw) ? implementPlanLabel : raw;
+}
+
+function buildTopicClusters(items: ThreadNavigationItem[], implementPlanLabel: string): TopicCluster[] {
   const clusters = new Map<string, TopicCluster>();
   for (const item of items) {
-    const raw = (item.getLabel() || "").replace(/\s+/g, " ").trim();
+    const raw = (formatNavigationItemLabel(item, implementPlanLabel) || "").replace(/\s+/g, " ").trim();
     if (!raw) continue;
     const cleaned = raw.replace(/^[#*\-\d.\s]+/, "").trim();
     const keySource = cleaned.split(/[。！？!?.\n:：]/)[0]?.trim() || cleaned;
@@ -205,7 +211,8 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   const suppressClickRef = useRef(false);
   const clickResetRef = useRef<number | null>(null);
   const itemIdsKey = items.map(item => item.id).join("\0");
-  const topicClusters = useMemo(() => buildTopicClusters(items), [items]);
+  const implementPlanLabel = t("是的，执行这个计划");
+  const topicClusters = useMemo(() => buildTopicClusters(items, implementPlanLabel), [items, implementPlanLabel]);
   const bookmarkedCount = useMemo(() => items.filter((item) => item.isBookmarked).length, [items]);
   const activeTopic = topicClusters.find((cluster) => cluster.key === selectedTopicKey) ?? null;
   const filteredRailItems = useMemo(() => {
@@ -552,7 +559,7 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
                     }}
                   >
                     <span className="thread-topic-rail-turn-idx">#{turnNumber}</span>
-                    <span className="thread-topic-rail-turn-text">{item.getLabel() || t("（无内容）")}</span>
+                    <span className="thread-topic-rail-turn-text">{formatNavigationItemLabel(item, implementPlanLabel) || t("（无内容）")}</span>
                   </button>
                   {onBookmarkChange && (
                     <button
@@ -579,11 +586,12 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
 
 function NavigationPreview({ item, onBookmarkChange }: Pick<Props, "onBookmarkChange"> & { item: ThreadNavigationItem }) {
   const { t } = useI18n();
+  const implementPlanLabel = t("是的，执行这个计划");
   const preview = useMemo(() => item.getPreview(), [item]);
   if (item.previewState === "loading") return <div role="status" className="thread-navigation-loading">{t("正在加载预览")}</div>;
   return <>
     <div className="thread-navigation-preview-title">
-      <span>{item.previewState === "unavailable" ? t("预览不可用") : item.getLabel() || t("（无内容）")}</span>
+      <span>{item.previewState === "unavailable" ? t("预览不可用") : formatNavigationItemLabel(item, implementPlanLabel) || t("（无内容）")}</span>
       {onBookmarkChange && <button type="button" disabled={item.bookmarkId === null && !item.isBookmarked}
         aria-label={item.isBookmarked ? t("移除书签") : t("为此轮添加书签")} aria-pressed={item.isBookmarked === true}
         onClick={event => { event.stopPropagation(); onBookmarkChange(item, !item.isBookmarked); }}>

@@ -788,4 +788,51 @@ describe("loaded transcript search", () => {
     }
   });
 
+  it("FE8-05 & W11UI-08: caps DOM matches at 250+, queries thread/searchOccurrences for unloaded history, and switches unified panel scopes", async () => {
+    const { MAX_DOM_SEARCH_MATCHES } = await import("./ChatSearch");
+    const containerRef = createRef<HTMLDivElement>();
+    const repeated = Array.from({ length: MAX_DOM_SEARCH_MATCHES + 30 }, () => "needle").join(" ");
+    const rpc = vi.fn(async () => ({
+      data: [{ turnId: "older-turn-1", itemId: "older-item-1", messageId: "older-msg-1", snippet: "earlier historic needle match" }],
+      nextCursor: null,
+    }));
+    act(() => {
+      useAppStore.setState({
+        rightStackTab: "diff",
+        conversationHistoryPages: { A: { beforeMessageId: "old-cursor", hasMore: true, loading: false } },
+      });
+    });
+
+    const view = render(
+      <>
+        <ChatSearch containerRef={containerRef} onClose={() => {}} searchOccurrencesRpc={rpc} />
+        <main ref={containerRef}><p>{repeated}</p></main>
+        <div className="mc-diff-panel"><p>diff-only-token</p></div>
+      </>,
+    );
+
+    // 1. Capped match count at 250+
+    fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "needle" } });
+    expect(searchMarks(containerRef.current!).length).toBe(MAX_DOM_SEARCH_MATCHES);
+    expect(document.querySelector(".chat-search-status-row")?.getAttribute("data-capped")).toBe("true");
+    expect(document.querySelector(".chat-search-status-row")?.textContent).toContain(`${MAX_DOM_SEARCH_MATCHES}+`);
+
+    // 2. Backend thread/searchOccurrences surfaces unloaded history hit and jumps via revealConversationMessage
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith("thread/searchOccurrences", expect.objectContaining({
+      threadId: "A",
+      searchTerm: "needle",
+      limit: 250,
+    })));
+    const historyHit = await waitFor(() => view.getByText("earlier historic needle match"));
+    fireEvent.click(historyHit);
+    expect(useAppStore.getState().messageRevealTarget).toMatchObject({ conversationId: "A", messageId: "older-msg-1" });
+
+    // 3. Unified multi-target scope switcher switches to Diff panel and highlights inside .mc-diff-panel
+    const diffPill = document.querySelector<HTMLButtonElement>('[data-search-scope-pill="diff"]');
+    expect(diffPill).toBeTruthy();
+    fireEvent.click(diffPill!);
+    fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "diff-only-token" } });
+    expect(searchMarks(document.querySelector(".mc-diff-panel")!).length).toBe(1);
+  });
+
 });

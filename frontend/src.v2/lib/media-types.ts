@@ -21,14 +21,18 @@ const MEDIA_TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
   json: "application/json",
   jsx: "text/jsx",
   m4a: "audio/mp4",
+  m4v: "video/mp4",
   md: "text/markdown",
   mdx: "text/markdown",
   mid: "audio/midi",
   midi: "audio/midi",
+  mov: "video/quicktime",
   mp3: "audio/mpeg",
+  mp4: "video/mp4",
   mpga: "audio/mpeg",
   oga: "audio/ogg",
   ogg: "audio/ogg",
+  ogv: "video/ogg",
   opus: "audio/ogg",
   pdf: "application/pdf",
   png: "image/png",
@@ -40,6 +44,7 @@ const MEDIA_TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
   txt: "text/plain",
   wav: "audio/wave",
   weba: "audio/webm",
+  webm: "video/webm",
   webp: "image/webp",
   xml: "application/xml",
   yaml: "application/yaml",
@@ -76,6 +81,9 @@ export const mediaTypeForPath = (path: string): string =>
 
 export const isImagePath = (path: string): boolean =>
   mediaTypeForPath(path).startsWith("image/");
+
+export const isVideoPath = (path: string): boolean =>
+  mediaTypeForPath(path).startsWith("video/");
 
 export const isPdfPath = (path: string): boolean =>
   mediaTypeForPath(path) === "application/pdf";

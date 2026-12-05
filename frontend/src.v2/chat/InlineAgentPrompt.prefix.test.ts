@@ -30,4 +30,29 @@ describe("deriveCommandPrefix", () => {
     expect(deriveCommandPrefix("git status && rm -rf build")).toBe("");
     expect(deriveCommandPrefix('git status --pathspec-from-file="a&&b"')).toBe("git status");
   });
+
+  it("W7FE2-09 & W7FE5-03: rejects double-quoted command substitution, strips env wrappers, and handles non-blocking composer prompts", async () => {
+    const { deriveCommandPrefix: extractPrefix } = await import("./commandPrefix");
+    expect(extractPrefix('echo "$(whoami)"')).toBe("");
+    expect(extractPrefix('echo "`whoami`"')).toBe("");
+    expect(extractPrefix("FOO=1 sh -c 'rm -rf /'")).toBe("");
+    expect(extractPrefix("FOO=1 git status --short")).toBe("git status");
+
+    const { hasBlockingComposerPrompt } = await import("../lib/pending-prompts");
+    const baseState = {
+      conversationId: "c1",
+      pendingConversationSwitchId: null,
+      pendingApproval: null,
+      approvalQueue: [],
+      pendingDiffReview: null,
+      diffReviewQueue: [],
+      pendingAskUser: null,
+      askUserQueue: [],
+    };
+    expect(hasBlockingComposerPrompt({ ...baseState, pendingAskUser: { conversationId: "c1", requestUserInput: { isBlocking: false } } } as never)).toBe(false);
+    expect(hasBlockingComposerPrompt({ ...baseState, pendingAskUser: { conversationId: "c1", requestUserInput: { isBlocking: true } } } as never)).toBe(true);
+    expect(hasBlockingComposerPrompt({ ...baseState, pendingAskUser: { conversationId: "c1", requestUserInput: {} } } as never)).toBe(true);
+    expect(hasBlockingComposerPrompt({ ...baseState, pendingAskUser: { conversationId: "c1", elicitation: {} } } as never)).toBe(true);
+    expect(hasBlockingComposerPrompt({ ...baseState, pendingAskUser: { conversationId: "c1", planReview: {} } } as never)).toBe(true);
+  });
 });

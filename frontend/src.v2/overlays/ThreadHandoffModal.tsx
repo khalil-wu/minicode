@@ -162,10 +162,11 @@ function ThreadHandoffModalView({
     return () => { active = false; };
   }, [targetMode, selectedRemoteId]);
 
-  const checks = preflight.checks ?? [];
-  const hasDirtyBlock = !preflight.allowed
-    && checks.some((check) => check.code === "source.dirty" && check.severity === "blocking");
+  const checks = Array.isArray(preflight.checks) ? preflight.checks : [];
   const blockingChecks = checks.filter((check) => check.severity === "blocking");
+  const hasDirtyBlock = !preflight.allowed
+    && blockingChecks.length > 0
+    && blockingChecks.every((check) => check.code === "source.dirty");
   const warningChecks = checks.filter((check) => check.severity === "warning");
   const blockingClientGuards = clientGuards.filter((g) => g.severity === "blocking");
 
