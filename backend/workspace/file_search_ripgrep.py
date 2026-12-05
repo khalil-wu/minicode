@@ -13,9 +13,15 @@ from weakref import WeakKeyDictionary
 import anyio
 import httpx
 
+from backend.application_network import application_http_client
+
 from .file_content_search import FileSearchHost
 
 logger = logging.getLogger(__name__)
+
+REMOTE_COMMAND_TIMEOUT_SECONDS = 10.0
+REMOTE_COMMAND_OUTPUT_LIMIT = 4096
+RIPGREP_DOWNLOAD_TIMEOUT = httpx.Timeout(connect=15.0, read=30.0, write=15.0, pool=15.0)
 
 RIPGREP_RELEASE = "15.2.0"
 RIPGREP_RUNTIMES = {
@@ -86,7 +92,11 @@ class RemoteRipgrep:
         self.closed = False
 
     async def resolve(self, host: FileSearchHost, roots) -> str:
-        found = await host.command(["/bin/sh", "-c", _REMOTE_PATH_SEARCH, "sh", *(root.native for root in roots)])
+        found = await host.command(
+            ["/bin/sh", "-c", _REMOTE_PATH_SEARCH, "sh", *(root.native for root in roots)],
+            timeout=REMOTE_COMMAND_TIMEOUT_SECONDS,
+            output_limit=REMOTE_COMMAND_OUTPUT_LIMIT,
+        )
         if found.returncode == 0:
             return found.stdout.decode("utf-8").strip()
         if found.returncode == 1:
@@ -114,8 +124,19 @@ class RemoteRipgrep:
         # The app service owns preparation. A cancelled query does not cancel another query's installer.
         return await asyncio.shield(task)
 
-    async def _command(self, host, script, *args) -> str:
-        result = await host.command(["/bin/sh", "-c", f"set -eu; PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH; {script}", "sh", *args])
+    async def _command(
+        self,
+        host,
+        script,
+        *args,
+        timeout: float = REMOTE_COMMAND_TIMEOUT_SECONDS,
+        output_limit: int = REMOTE_COMMAND_OUTPUT_LIMIT,
+    ) -> str:
+        result = await host.command(
+            ["/bin/sh", "-c", f"set -eu; PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH; {script}", "sh", *args],
+            timeout=timeout,
+            output_limit=output_limit,
+        )
         if result.returncode != 0:
             raise OSError(result.stderr.decode("utf-8", errors="replace").strip()
                 or "Could not prepare file search on the connected machine")
@@ -123,7 +144,11 @@ class RemoteRipgrep:
 
     async def _download(self, url: str, runtime: dict) -> bytes:
         result = bytearray()
-        async with httpx.AsyncClient(follow_redirects=True, timeout=None) as client:
+        async with application_http_client(
+            url,
+            follow_redirects=True,
+            timeout=RIPGREP_DOWNLOAD_TIMEOUT,
+        ) as client:
             async with client.stream("GET", url) as response:
                 if not response.is_success:
                     raise OSError(f"Could not download file search ({response.status_code})")

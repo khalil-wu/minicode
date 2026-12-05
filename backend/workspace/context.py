@@ -97,7 +97,7 @@ class WorkspaceContext:
                     break
                 try:
                     stat = path.stat()
-                except FileNotFoundError:
+                except OSError:
                     continue
                 count += 1
                 total_size += stat.st_size
@@ -132,22 +132,29 @@ class WorkspaceContext:
         return "unknown"
 
     def _has_project_instructions(self) -> bool:
-        if any((self.root_path / name).is_file() for name in ("AGENTS.md", "AGENTS.override.md")):
-            return True
-        config_dir = self.root_path / ".minicode"
-        if any(
-            (config_dir / name).is_file()
-            for name in ("INSTRUCTIONS.md", "INSTRUCTIONS.local.md")
-        ):
-            return True
-        rules_dir = config_dir / "rules"
-        return rules_dir.is_dir() and any(path.is_file() for path in rules_dir.rglob("*.md"))
+        try:
+            if any((self.root_path / name).is_file() for name in ("AGENTS.md", "AGENTS.override.md")):
+                return True
+            config_dir = self.root_path / ".minicode"
+            if any(
+                (config_dir / name).is_file()
+                for name in ("INSTRUCTIONS.md", "INSTRUCTIONS.local.md")
+            ):
+                return True
+            rules_dir = config_dir / "rules"
+            return rules_dir.is_dir() and any(path.is_file() for path in rules_dir.rglob("*.md"))
+        except OSError:
+            return False
 
     def _load_gitignore(self) -> list[str]:
         gitignore_path = self.root_path / ".gitignore"
-        if not gitignore_path.is_file():
+        try:
+            if not gitignore_path.is_file():
+                return []
+            return gitignore_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("Failed to read .gitignore at %s: %s", gitignore_path, exc)
             return []
-        return gitignore_path.read_text(encoding="utf-8").splitlines()
 
     def get_project_summary(self) -> str:
         if self.metadata is None:

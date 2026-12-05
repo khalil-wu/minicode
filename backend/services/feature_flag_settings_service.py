@@ -42,7 +42,8 @@ def get_feature_flag_settings() -> dict[str, Any]:
     # runtime resolves; a user-file-only projection missed profile-v2 layers.
     from backend.config import load_config_layer_stack
 
-    effective = feature_flags_payload(load_config_layer_stack(cwd=None).effective_config(),
+    stack = load_config_layer_stack(cwd=None)
+    effective = feature_flags_payload(stack.effective_config(),
         managed_requirements=managed)
     flags: list[dict[str, Any]] = []
     for name in sorted(DEFAULT_FEATURE_FLAGS):
@@ -66,14 +67,12 @@ def get_feature_flag_settings() -> dict[str, Any]:
             continue
         env_name = feature_env_name(name)
         effective_item = effective.get(name, {})
-        source = (
-            "managed"
-            if name in managed
-            else "env"
-            if env_name in os.environ
-            else "settings"
-            if name in overrides
-            else "default"
+        source = _resolve_feature_source(
+            name,
+            stack=stack,
+            managed=managed,
+            overrides=overrides,
+            env_name=env_name,
         )
         flags.append({
             "name": name,
@@ -124,6 +123,12 @@ async def update_feature_flag_settings(
                     "Feature flag 'unified_exec' is stable and cannot be disabled by user settings.",
                     status_code=409,
                 )
+        else:
+            fallback_value = DEFAULT_FEATURE_FLAGS[name]
+            try:
+                requirements.ensure_feature_value(name, fallback_value)
+            except RequirementViolation as exc:
+                raise FeatureFlagSettingsError(str(exc), status_code=409) from exc
         normalized_updates[name] = value
 
     # Gate the live settings mutation before writing the user layer.  Managed
@@ -150,6 +155,45 @@ async def update_feature_flag_settings(
         **get_feature_flag_settings(),
         "_config": reload_application_config(load_config),
     }
+
+
+def _resolve_feature_source(
+    name: str,
+    *,
+    stack: Any,
+    managed: Mapping[str, Any],
+    overrides: Mapping[str, bool],
+    env_name: str,
+) -> str:
+    if name in managed:
+        return "managed"
+    if env_name in os.environ:
+        return "env"
+    layers = getattr(stack, "layers", ()) if stack is not None else ()
+    for layer in reversed(layers):
+        if getattr(layer, "disabled_reason", None):
+            continue
+        layer_cfg = getattr(layer, "config", None)
+        if not isinstance(layer_cfg, Mapping):
+            continue
+        if name not in _settings_overrides(layer_cfg):
+            continue
+        layer_source = getattr(layer, "source", None)
+        kind = str(getattr(layer_source, "kind", "") or "")
+        profile = str(getattr(layer_source, "profile", "") or "")
+        layer_file = str(getattr(layer_source, "file", "") or "")
+        if kind in {"mdm", "enterprise_managed", "legacy_managed_config_file", "legacy_managed_config_mdm", "policy"}:
+            return "managed"
+        if profile:
+            return "profile"
+        if kind == "user":
+            if not layer_file or Path(layer_file).name == "settings.json":
+                return "settings"
+            return "config"
+        return kind or "config"
+    if name in overrides:
+        return "settings"
+    return "default"
 
 
 def _settings_overrides(settings_data: Mapping[str, Any]) -> dict[str, bool]:

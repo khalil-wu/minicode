@@ -667,7 +667,7 @@ class WebSocketSession(
             permission_payload = {
                 **permission_payload,
                 "profile": "auto",
-                "sandbox_status": sandbox_status_for("auto"),
+                "sandbox_status": sandbox_status_for("auto", sandbox_mode=self.permission_context.sandbox_mode),
             }
         return {
             "session_id": self.session_id,

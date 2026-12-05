@@ -170,22 +170,39 @@ def test_auto_archive_distinguishes_future_cron_heartbeat_targets_and_actual_sch
     manager.unload_conversation_execution.assert_awaited_once_with(future.id, reason="conversation_archived")
 
 
-def test_unload_failure_retains_the_unarchived_chat_and_propagates_the_real_failure(tmp_path, monkeypatch):
+def test_unload_failure_retains_the_unarchived_chat_and_continues_remaining_candidates(tmp_path, monkeypatch):
+    from backend.ws.handlers import conversation as handlers
+
     repository = ConversationRepository(tmp_path / "conversations")
     original = old_chat(repository, "Do not archive an unreleased core")
+    sibling = old_chat(repository, "Still archive healthy sibling")
     session = SimpleNamespace(active_conversation_id="", conversation_repo=repository)
-    manager = SimpleNamespace(resource_sessions=lambda: [session], execution_contexts=SimpleNamespace(context_for=lambda _id: None),
-        unload_conversation_execution=AsyncMock(return_value=False))
+
+    async def unload(conversation_id, *, reason):
+        assert reason == "conversation_archived"
+        return conversation_id != original.id
+
+    manager = SimpleNamespace(
+        resource_sessions=lambda: [session],
+        execution_contexts=SimpleNamespace(context_for=lambda _id: None),
+        unload_conversation_execution=AsyncMock(side_effect=unload),
+    )
+    broadcast = AsyncMock()
     monkeypatch.setattr(maintenance, "_current_scheduler", lambda: None)
     monkeypatch.setattr(maintenance, "conversation_activity_blockers", lambda *_: {})
-    with pytest.raises(RuntimeError, match="执行环境尚未释放"):
-        asyncio.run(maintenance.maintain_local_chats(manager, repository=repository,
-            auto_archive_after_days=7, compress_local_history=False, now=NOW))
+    monkeypatch.setattr(handlers, "_broadcast_conversation_lists", broadcast)
+    monkeypatch.setattr(handlers, "_schedule_long_term_memory_forgetting", lambda *_: None)
+    result = asyncio.run(maintenance.maintain_local_chats(manager, repository=repository,
+        auto_archive_after_days=7, compress_local_history=False, now=NOW))
     retained = repository.get_conversation(original.id)
     assert not retained.archived
     assert retained.transcript == original.transcript
     assert retained.context_snapshot == original.context_snapshot
     assert conversation_query_guards().active_claim(original.id) is None
+    assert result["failed_archive_conversation_ids"] == [original.id]
+    assert result["archived_conversation_ids"] == [sibling.id]
+    assert repository.get_conversation(sibling.id).archived
+    broadcast.assert_awaited_once()
 
 
 def test_auto_archive_unloads_the_real_idle_core_and_notification_listener_without_purging_user_data(tmp_path, monkeypatch):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,6 +12,23 @@ from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.conversations.repository import ConversationRepository
 from backend.conversations.compression import is_history_path
 from backend.ws.conversation_activity import conversation_activity_blockers
+
+logger = logging.getLogger(__name__)
+
+
+def _parse_updated_at(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _current_scheduler():
@@ -43,11 +61,24 @@ def _conversation_busy(manager, sessions, conversation_id: str, scheduler) -> bo
 def archive_candidates(summaries, *, inactive_days: int, protected_ids: set[str], now: datetime) -> list[Any]:
     if inactive_days == 0:
         return []
-    cutoff = now - timedelta(days=inactive_days)
-    return sorted((chat for chat in summaries
-        if not chat.archived and not chat.pinned and not chat.has_unread_turn
-        and chat.id not in protected_ids and chat.thread_source not in {"unknown", "cloud_threads.create", "subagent"}
-        and datetime.fromisoformat(chat.updated_at) < cutoff), key=lambda chat: (chat.updated_at, chat.id))
+    reference_now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
+    cutoff = reference_now - timedelta(days=inactive_days)
+    eligible: list[tuple[datetime, str, Any]] = []
+    for chat in summaries:
+        if (
+            chat.archived
+            or chat.pinned
+            or chat.has_unread_turn
+            or chat.id in protected_ids
+            or chat.thread_source in {"unknown", "cloud_threads.create", "subagent"}
+        ):
+            continue
+        updated_at = _parse_updated_at(getattr(chat, "updated_at", None))
+        if updated_at is None or updated_at >= cutoff:
+            continue
+        eligible.append((updated_at, chat.id, chat))
+    eligible.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in eligible]
 
 
 def cold_history_files(repository, summaries, *, protected_ids: set[str], now: datetime) -> list[Path]:
@@ -97,8 +128,10 @@ async def maintain_local_chats(manager, *, auto_archive_after_days: int, compres
     protected_ids = {chat.id for chat in summaries
         if _conversation_busy(manager, sessions, chat.id, scheduler)}
     archived = []
+    failed_archive_ids = []
     candidates = archive_candidates(summaries, inactive_days=auto_archive_after_days,
-        protected_ids=protected_ids | _heartbeat_targets(scheduler), now=current_time) if sessions else []
+        protected_ids=protected_ids | _heartbeat_targets(scheduler), now=current_time)
+    unload_fn = getattr(manager, "unload_conversation_execution", None)
     for candidate in candidates:
         if len(archived) == 50:
             break
@@ -114,8 +147,10 @@ async def maintain_local_chats(manager, *, auto_archive_after_days: int, compres
             # The normal archive lifecycle unloads the real core. This removes
             # parent-notification subscriptions, code stores and environments;
             # durable notifications and queued user input remain intact.
-            if not await manager.unload_conversation_execution(candidate.id, reason="conversation_archived"):
-                raise RuntimeError(f"本地聊天 {candidate.id} 的执行环境尚未释放，自动归档未完成。")
+            if callable(unload_fn) and not await unload_fn(candidate.id, reason="conversation_archived"):
+                logger.warning("Failed to automatically archive local chat %s: execution environment not yet released", candidate.id)
+                failed_archive_ids.append(candidate.id)
+                continue
             if _conversation_busy(manager, sessions, candidate.id, scheduler) or candidate.id in _heartbeat_targets(scheduler):
                 continue
             # The store lock shares metadata publication with every real write.
@@ -140,6 +175,11 @@ async def maintain_local_chats(manager, *, auto_archive_after_days: int, compres
             archived.append(candidate.id)
             if sessions:
                 _schedule_long_term_memory_forgetting(sessions[0], updated)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Failed to automatically archive local chat %s: %s", candidate.id, exc)
+            failed_archive_ids.append(candidate.id)
         finally:
             conversation_query_guards().end(claim)
     if archived and sessions:
@@ -182,6 +222,7 @@ async def maintain_local_chats(manager, *, auto_archive_after_days: int, compres
             now=current_time.timestamp(),
             artifact_store=resolved_artifact_store,
         )
-    return {"archived_conversation_ids": archived, "compressed_files": compressed_files,
+    return {"archived_conversation_ids": archived, "failed_archive_conversation_ids": failed_archive_ids,
+        "compressed_files": compressed_files,
         "removed_history_temporaries": removed_history_temporaries,
         "pruned_draft_attachments": pruned_draft_attachments}
