@@ -1,5 +1,5 @@
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
-import { ArrowUp, Check, Folder, GitBranch, Globe, ListChecks, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, X, Zap } from "../lib/icons";
+import { ArrowUp, Check, Folder, GitBranch, Globe, ListChecks, ShieldAlert, SlidersHorizontal, StopFill, TerminalSquare, X, Zap } from "../lib/icons";
 import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { GitBranchSwitcherMode } from "../overlays/GitBranchSwitcherModal";
 
@@ -952,7 +952,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
              aria-label={tr("停止当前回复")}
             className="composer-stop-current-btn w-7 h-7 border-0 inline-flex items-center justify-center"
             style={{ padding: 0 }}
-            icon={<Square size={11} fill="currentColor" className="anim-icon-swap" />}
+            icon={<StopFill size={14} className="anim-icon-swap" />}
           />
         ) : null}
          <RealtimeComposerActions sendButton={<SendIconBtn sendState={sendState} isStopping={isStopping} onSend={onSend} disabledReason={disabledReason} />} />
@@ -1859,7 +1859,7 @@ const SendIconBtn = memo(({ sendState, isStopping, onSend, disabledReason }: { s
   return (
     <Button variant="ghost" onClick={onSend} disabled={disabled} loading={loading} aria-disabled={disabled || loading || undefined}
       title={disabledReason || label} aria-label={label} className="btn-send composer-send-btn w-7 h-7 border-0 inline-flex items-center justify-center" style={sendIconButtonStyle(sendState, disabled)}
-      icon={sendState === "stop" ? <Square size={11} fill="currentColor" className="anim-icon-swap" /> : <ArrowUp size={16} strokeWidth={1.8} className="anim-icon-swap" />} />
+      icon={sendState === "stop" ? <StopFill size={14} className="anim-icon-swap" /> : <ArrowUp size={16} strokeWidth={1.8} className="anim-icon-swap" />} />
   );
 });
 SendIconBtn.displayName = "SendIconBtn";

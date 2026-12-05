@@ -193,4 +193,53 @@ describe("AttachmentStrip", () => {
     expect(uploadMocks.cancelComposerUpload).toHaveBeenCalledWith("pasted-failed");
     expect(useAppStore.getState().attachments).toHaveLength(0);
   });
+
+  it("W10ICO-12 & W10UX-07: renders monochrome Codex file/folder icons and expands pasted_text chip back into composer text field", async () => {
+    const { buildPastedTextFile } = await import("./pastedText");
+    const longPastedText = "Alpha line\n".repeat(2500);
+    const pastedFile = buildPastedTextFile(longPastedText);
+    useAppStore.setState({
+      attachments: [
+        {
+          id: "pasted-expand-1",
+          name: pastedFile.name,
+          type: "text/plain",
+          size: pastedFile.size,
+          status: "ready",
+          inputSource: "pasted_text",
+          sourceCharCount: longPastedText.length,
+          localFile: pastedFile,
+        },
+        {
+          id: "folder-chip-1",
+          name: "docs",
+          type: "inode/directory",
+          size: 0,
+          status: "ready",
+          contextRef: { kind: "folder", name: "docs", path: "/workspace/docs" },
+        },
+      ],
+    });
+
+    const insertedTexts: string[] = [];
+    const onInsert = (event: Event) => {
+      const detail = (event as CustomEvent<{ text?: string }>).detail;
+      if (detail?.text) insertedTexts.push(detail.text);
+    };
+    window.addEventListener("composer:insert-text", onInsert);
+    try {
+      const { container } = render(<AttachmentStrip />);
+      // Monochrome Codex file icon & 20px Codex folder icon
+      expect(container.querySelector('svg[data-source-icon="document-text-light-16"]')).toBeTruthy();
+      expect(container.querySelector('svg[data-source-icon="folder-light-20"]')).toBeTruthy();
+
+      // Click "在输入框中展开编辑" to restore pasted text inline and remove chip
+      fireEvent.click(screen.getByRole("button", { name: `在输入框中展开编辑 ${pastedFile.name}` }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(insertedTexts).toEqual([longPastedText]);
+      expect(useAppStore.getState().attachments.some((a) => a.id === "pasted-expand-1")).toBe(false);
+    } finally {
+      window.removeEventListener("composer:insert-text", onInsert);
+    }
+  });
 });

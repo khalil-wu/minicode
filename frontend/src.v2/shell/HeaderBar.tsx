@@ -12,6 +12,8 @@ import {
   PictureInPicture2,
   Pin,
   Search,
+  SidebarHidden,
+  SidebarHiddenBadge,
   Square,
   Copy,
   SquarePen,
@@ -108,6 +110,13 @@ export const HeaderBar = ({
   }, tr);
   const projectName = workingDirectory.split(/[\\/]/).filter(Boolean).pop() || "MiniCode";
   const activeConversationId = useAppStore((state) => state.pendingConversationSwitchId || state.conversationId || null);
+  const hasUnreadSidebarActivity = useAppStore((state) =>
+    state.conversations.some((conversation) => (
+      conversation.id !== (state.pendingConversationSwitchId || state.conversationId)
+      && !conversation.archived
+      && (Boolean(conversation.hasUnreadTurn) || conversation.sessionStatus === "waiting")
+    )),
+  );
   const archivedPreviewTitle = useArchivedPreviewStore((state) => state.conversation?.title);
   const activeConversationTitle = useAppStore((state) =>
     state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.title);
@@ -236,13 +245,21 @@ export const HeaderBar = ({
       <div className="mc-header-start" style={nativeTitlebar ? { minWidth: leadingWidth } : undefined}>
         {leftPanelAvailable && (
           <IconButton
-            label={leftPanelOpen ? tr("收起左侧栏") : tr("打开左侧栏")}
+            label={leftPanelOpen
+              ? tr("收起左侧栏")
+              : hasUnreadSidebarActivity
+                ? (isEn ? "Open sidebar (unread activity)" : "打开左侧栏（有未读活动）")
+                : tr("打开左侧栏")}
             onClick={onToggleLeftPanel}
             active={leftPanelOpen}
             ariaControls={leftPanelControls}
             expanded={leftPanelOpen}
           >
-            <PanelLeft />
+            {leftPanelOpen
+              ? <PanelLeft size={16} />
+              : hasUnreadSidebarActivity
+                ? <SidebarHiddenBadge size={16} />
+                : <SidebarHidden size={16} />}
           </IconButton>
         )}
         {nativeTitlebar && leftPanelAvailable && !leftPanelOpen && !isCodeChrome && (

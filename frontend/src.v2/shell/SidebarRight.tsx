@@ -32,7 +32,7 @@ import { RIGHT_SIDEBAR_DEFAULT_WIDTH } from "../stores/shared-helpers";
 import { codeRightPanelDefaultWidth, rightPanelDefaultWidth, rightPanelMaximumWidth, rightPanelMinimumWidth, rightPanelWidthFromRatio } from "./right-panel-width";
 import type { RightStackTab } from "../stores/types";
 import { currentFileWorkspaceOwner, fileWorkspaceScope } from "../protocol/file-workspace";
-import { fileIcon } from "../lib/file-icons";
+import { chatFileIcon } from "../lib/chat-file-icons";
 import { workspaceFileTabMenuItems } from "./WorkspaceFileTabs";
 import { ContextMenu } from "../components/ContextMenu";
 import { PanelTabStrip } from "./PanelTabStrip";
@@ -370,7 +370,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     ...[...new Set([...openTabIds, activeTab])].filter((id): id is `sources:${string}` => id.startsWith("sources:"))
       .map(id => ({ id, label: tr("来源"), icon: <ThreadSummarySourceIcon icon="viewAll" size={16} /> })),
     ...workspaceFileTabs.filter(tab => tab.open && tab.pane === "right" && (tab.owner.scopeId === fileScope || rightStackTab === `file:${tab.id}`))
-      .map(tab => ({ id: `file:${tab.id}` as const, label: tab.title, icon: fileIcon(tab.path, { size: 16 }) })),
+      .map(tab => ({ id: `file:${tab.id}` as const, label: tab.title, icon: chatFileIcon(tab.path, { size: 16 }) })),
     ...automationEditors.filter(editor => editor.open && editor.owner.id === conversationId).map(editor => ({
       id: `automation:${editor.id}` as const, label: editor.title ?? editor.task?.name ?? editor.owner.title,
       icon: <span aria-hidden="true" style={{ display: "inline-block", width: 16, height: 16, background: "currentColor",

@@ -204,4 +204,54 @@ describe("composer drag lifecycle", () => {
       message_id: "stream-message",
     }, "interrupt", { silent: true });
   });
+
+  it("W10UX-07: distinguishes dragged thread and workspace file references with tri-state drop overlay and executes /chat /ide commands", async () => {
+    const { MINICODE_THREAD_DRAG_MIME, MINICODE_WORKSPACE_FILE_DRAG_MIME } = await import("./pastedText");
+    const { executeRuntimeSlashCommand } = await import("../lib/runtime-commands");
+    const { clearThreadReferences, getThreadReferences } = await import("../lib/thread-references");
+    clearThreadReferences("drop-owner");
+    const { input, composer } = renderComposer();
+
+    const threadTransfer = {
+      types: [MINICODE_THREAD_DRAG_MIME, "text/plain"],
+      files: [],
+      getData: (type: string) =>
+        type === MINICODE_THREAD_DRAG_MIME
+          ? JSON.stringify({ threadId: "conv-ref-1", title: "Auth Migration", workspaceRoot: "C:/drop-workspace" })
+          : "",
+    };
+    expect(fireEvent.dragOver(input, { dataTransfer: threadTransfer })).toBe(false);
+    expect(composer.getAttribute("data-drag-over")).toBe("true");
+    expect(composer.getAttribute("data-drag-kind")).toBe("thread");
+    expect(fireEvent.drop(composer, { dataTransfer: threadTransfer })).toBe(false);
+    expect(getThreadReferences("drop-owner")).toEqual([
+      expect.objectContaining({ threadId: "conv-ref-1", title: "Auth Migration" }),
+    ]);
+    clearThreadReferences("drop-owner");
+
+    const fileRefTransfer = {
+      types: [MINICODE_WORKSPACE_FILE_DRAG_MIME],
+      files: [],
+      getData: (type: string) =>
+        type === MINICODE_WORKSPACE_FILE_DRAG_MIME
+          ? JSON.stringify({ path: "src/index.ts", name: "index.ts", kind: "file" })
+          : "",
+    };
+    expect(fireEvent.dragOver(input, { dataTransfer: fileRefTransfer })).toBe(false);
+    expect(composer.getAttribute("data-drag-kind")).toBe("reference");
+    expect(fireEvent.drop(composer, { dataTransfer: fileRefTransfer })).toBe(false);
+    expect(useAppStore.getState().selectedMentions).toEqual([
+      expect.objectContaining({ path: "src/index.ts", name: "index.ts", kind: "file" }),
+    ]);
+
+    useAppStore.setState({ appMode: "code" });
+    const slashDeps = {
+      getState: () => useAppStore.getState(),
+      sendChatMessage: vi.fn(async () => true),
+    };
+    await expect(executeRuntimeSlashCommand("/chat", slashDeps)).resolves.toEqual({ sent: true, reset: "input" });
+    expect(useAppStore.getState().appMode).toBe("cowork");
+    await expect(executeRuntimeSlashCommand("/ide", slashDeps)).resolves.toEqual({ sent: true, reset: "input" });
+    expect(useAppStore.getState().appMode).toBe("code");
+  });
 });

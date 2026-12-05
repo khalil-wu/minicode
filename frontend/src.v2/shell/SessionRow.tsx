@@ -12,6 +12,7 @@ import { ThreadPullRequestBadge, type LinkedPullRequest } from "./ThreadPullRequ
 import { IconAction, ConversationMenu, threadMenuIcon } from "./sidebarComponents";
 import { canOpenThreadWindow, openThreadWindow, threadWindowModifier } from "./threadWindowActions";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
+import { MINICODE_THREAD_DRAG_MIME } from "../composer/pastedText";
 import {
   sessionRowStyle,
   sessionMainButtonStyle,
@@ -438,6 +439,18 @@ const SessionRowComponent = ({
       data-active={active || undefined}
       data-unread={c.hasUnreadTurn && !active || undefined}
       data-menu-open={menuOpen || undefined}
+      draggable={!renaming && !deleting}
+      onDragStart={event => {
+        if (renaming || deleting || !event.dataTransfer) return;
+        event.dataTransfer.effectAllowed = "copyMove";
+        event.dataTransfer.setData(MINICODE_THREAD_DRAG_MIME, JSON.stringify({
+          threadId: c.id,
+          title: c.title,
+          hostId: "local",
+          workspaceRoot: c.executionCwd || c.workspaceRoot,
+        }));
+        event.dataTransfer.setData("text/plain", `minicode://threads/${encodeURIComponent(c.id)}`);
+      }}
       onPointerEnter={scheduleHoverOpen}
       onPointerLeave={scheduleHoverClose}
       onMouseEnter={scheduleHoverOpen}

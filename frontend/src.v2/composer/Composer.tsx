@@ -23,7 +23,13 @@ import { QueuedMessageList } from "./QueuedMessageList";
 import { cancelQueuedMessageEdit, installQueuedEditRecovery } from "./queued-message-edit";
 import { cancelRetainedInputEdit, completeRetainedInputEdit, discardRetainedComposerInput, installRetainedInputEditRecovery, retainFailedComposerInput, retainPendingComposerInput } from "./retainedComposerInputs";
 import { appendPromptHistory, clearPromptHistory, readPromptHistory } from "./prompt-history";
-import { acceptAttachmentConversationOwner, deleteDraftUploadedAttachment, uploadComposerFiles } from "./uploads";
+import { uploadComposerFiles, acceptAttachmentConversationOwner, deleteDraftUploadedAttachment } from "./uploads";
+import {
+  detectComposerDragKind,
+  parseDraggedThreadPayload,
+  parseDraggedWorkspaceFilePayload,
+  type ComposerDragKind,
+} from "./pastedText";
 import { TurnPlanProgress } from "../chat/components/TurnPlanProgress";
 import { ComposerHooksReviewBanner } from "./ComposerHooksReviewBanner";
 import { MessageQuote } from "../chat/components/MessageQuote";
@@ -362,7 +368,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const [stoppingOwners, setStoppingOwners] = useState<ReadonlySet<string>>(() => new Set());
   const isStopping = isStreaming && stoppingOwners.has(conversationId || "");
   const [menuFilter, setMenuFilter] = useState("");
-  const [dragOver, setDragOver] = useState(false);
+  const [dragOverKind, setDragOverKind] = useState<ComposerDragKind | null>(null);
+  const dragOver = dragOverKind !== null;
   const [selectedSlashCommand, setSelectedSlashCommand] = useState<string | null>(null);
   const selectedSlashCommandRef = useRef(selectedSlashCommand);
   selectedSlashCommandRef.current = selectedSlashCommand;
@@ -484,7 +491,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
 
   useEffect(() => {
     if (!dragOver) return;
-    const clearDragOver = () => setDragOver(false);
+    const clearDragOver = () => setDragOverKind(null);
     const cancelDrag = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -1644,11 +1651,76 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     sendClientCommand({ type: "skills.list" });
   }, [minimal]);
 
+  useEffect(() => {
+    const onInsertText = (event: Event) => {
+      const detail = (event as CustomEvent<{ text?: string }>).detail;
+      const inserted = typeof detail?.text === "string" ? detail.text : "";
+      if (!inserted) return;
+      event.preventDefault();
+      const state = useAppStore.getState();
+      const current = state.draft;
+      const selection = inputSelectionRef.current;
+      const start = Math.max(0, Math.min(selection.start, current.length));
+      const end = Math.max(start, Math.min(selection.end, current.length));
+      const nextValue = `${current.slice(0, start)}${inserted}${current.slice(end)}`;
+      const nextCursor = start + inserted.length;
+      state.setDraft(nextValue);
+      inputSelectionRef.current = { start: nextCursor, end: nextCursor };
+      queueMicrotask(() => inputHandleRef.current?.focus({ preventScroll: true }));
+    };
+    window.addEventListener("composer:insert-text", onInsertText);
+    return () => window.removeEventListener("composer:insert-text", onInsertText);
+  }, []);
+
   const handleDrop = (e: React.DragEvent) => {
     if (hasPendingApproval || pendingConversationSwitchId) return;
+    const kind = detectComposerDragKind(e.dataTransfer);
+    if (!kind) return;
+    e.preventDefault();
+    if (kind === "thread") {
+      const dragged = parseDraggedThreadPayload(e.dataTransfer);
+      if (!dragged) return;
+      const added = addThreadReference(
+        threadRefOwnerKey,
+        {
+          threadId: dragged.threadId,
+          hostId: dragged.hostId || "local",
+          title: dragged.title || dragged.threadId,
+          workspaceRoot: dragged.workspaceRoot,
+          source: "drop",
+        },
+        conversationId,
+      );
+      if (added) {
+        pushToast(
+          locale === "en-US" ? `Referenced chat: ${dragged.title || dragged.threadId}` : `已引用聊天：${dragged.title || dragged.threadId}`,
+          "info",
+          1800,
+        );
+      }
+      return;
+    }
+    if (kind === "reference") {
+      const entries = parseDraggedWorkspaceFilePayload(e.dataTransfer);
+      if (!entries.length) return;
+      for (const entry of entries) {
+        addSelectedMention({
+          path: entry.path,
+          name: entry.name || entry.path,
+          kind: entry.kind ?? "file",
+        });
+      }
+      pushToast(
+        locale === "en-US"
+          ? `Added ${entries.length} reference${entries.length > 1 ? "s" : ""}`
+          : `已添加 ${entries.length} 项文件引用`,
+        "info",
+        1800,
+      );
+      return;
+    }
     const files = e.dataTransfer.files;
     if (!files.length) return;
-    e.preventDefault();
     uploadComposerFiles(Array.from(files));
   };
 
@@ -1706,20 +1778,22 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         ref={containerRef}
         onDragOver={(e) => {
           if (hasPendingApproval || pendingConversationSwitchId) return;
-          if (!e.dataTransfer.types.includes("Files")) return;
+          const kind = detectComposerDragKind(e.dataTransfer);
+          if (!kind) return;
           e.preventDefault();
-          setDragOver(true);
+          setDragOverKind(kind);
         }}
         onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOverKind(null);
         }}
-        onDropCapture={() => setDragOver(false)}
+        onDropCapture={() => setDragOverKind(null)}
         onDrop={handleDrop}
         className="composer-container relative mx-auto flex flex-col transition-[background_140ms_ease,border-color_300ms_ease,box-shadow_140ms_ease]"
         data-approval-replacement={hasPendingApproval || planImplementation ? "true" : "false"}
         data-command-mode={commandModeActive ? "true" : "false"}
         data-goal-mode={goalMode ? "true" : "false"}
         data-drag-over={dragOver ? "true" : "false"}
+        data-drag-kind={dragOverKind ?? undefined}
         data-empty={!draft.length && !hasComposerAttachments && !selectedSkills.length && !selectedMentions.length && !quotedMessage && !selectionQuotes.length && !activeGoal && !activeSlashCommand && !commentState.comments.length
           && !hasPendingPrompt && !goalMode ? "true" : "false"}
         data-layout-mode={codeLayout ? "code" : "cowork"}
@@ -1736,6 +1810,17 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           padding: codeLayout ? "0" : "8px 10px 10px",
         }}
       >
+      {dragOverKind && (
+        <div className="composer-drop-overlay" role="status" data-drop-kind={dragOverKind} aria-live="polite">
+          <span>
+            {dragOverKind === "thread"
+              ? (locale === "en-US" ? "Drop to reference chat" : "松开以引用聊天")
+              : dragOverKind === "reference"
+                ? (locale === "en-US" ? "Drop to add reference" : "松开以添加引用")
+                : (locale === "en-US" ? "Drop to attach" : "松开以附加文件")}
+          </span>
+        </div>
+      )}
       {!pendingConversationSwitchId && hasPendingPrompt && <Suspense fallback={null}><InlineAgentPrompt /></Suspense>}
       {!hasPendingPrompt && planImplementation && <PlanImplementationPrompt key={`${conversationId}:${planImplementation.messageId}`} owner={conversationId!} plan={planImplementation} />}
       <div className="composer-input-region" hidden={hasPendingApproval || Boolean(planImplementation)}>

@@ -1345,4 +1345,55 @@ describe("ChatContextCard", () => {
     expect(useSideChatMetaStore.getState().unreadIds["side-owned-1"]).toBeUndefined();
   });
 
+  it("W10UX-10: manages linked Pull Requests in ChatContextCard (attach, hide merged, detach with Undo)", async () => {
+    const prLinks = await import("../lib/conversation-pr-links");
+    const workspacePrs = await import("../protocol/workspace-prs");
+    prLinks.resetConversationPrLinksForTests();
+    const fetchPrsSpy = vi.spyOn(workspacePrs, "fetchWorkspacePullRequests").mockResolvedValue({
+      available: true,
+      eligible: true,
+      authenticated: true,
+      message: "",
+      items: [
+        { number: 108, title: "Merged cleanup", state: "MERGED", url: "https://github.com/org/repo/pull/108", headRefName: "cleanup", baseRefName: "main" },
+      ],
+    });
+    try {
+      prLinks.attachConversationPr("conv-active", {
+        number: 108,
+        title: "Merged cleanup",
+        state: "MERGED",
+        url: "https://github.com/org/repo/pull/108",
+      });
+      render(<ChatContextCard />);
+
+      const prSection = screen.getByTestId("context-card-pull-requests");
+      expect(prSection.textContent).toContain("#108 Merged cleanup");
+
+      // Attach existing PR manually via input
+      fireEvent.click(screen.getByRole("button", { name: "关联已有拉取请求" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "拉取请求编号或链接" }), {
+        target: { value: "https://github.com/org/repo/pull/42" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "关联" }));
+      expect(prSection.textContent).toContain("#42 PR #42");
+
+      // Toggle Hide merged PRs
+      fireEvent.click(screen.getByRole("button", { name: "隐藏已合并" }));
+      expect(prSection.textContent).not.toContain("#108 Merged cleanup");
+      expect(prSection.textContent).toContain("#42 PR #42");
+
+      // Detach PR #42 and restore via Undo
+      fireEvent.click(screen.getByRole("button", { name: "移除关联 PR #42" }));
+      expect(prSection.textContent).not.toContain("#42 PR #42");
+      const undoBar = screen.getByTestId("context-card-pr-undo");
+      expect(undoBar.textContent).toContain("#42");
+      fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+      expect(prSection.textContent).toContain("#42 PR #42");
+    } finally {
+      fetchPrsSpy.mockRestore();
+      prLinks.resetConversationPrLinksForTests();
+    }
+  });
+
 });

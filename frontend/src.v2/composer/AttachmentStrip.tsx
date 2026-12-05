@@ -1,9 +1,10 @@
 import { useI18n, type Translate } from "../i18n";
-import { Folder, LoaderCircle, RotateCcw, TriangleAlert, X } from "../lib/icons";
-import { fileIcon } from "../lib/file-icons";
+import { Folder, LoaderCircle, Pencil, RotateCcw, TriangleAlert, X } from "../lib/icons";
+import { chatFileIcon } from "../lib/chat-file-icons";
 import { useAppStore } from "../stores";
 import type { ComposerAttachment } from "../stores/types";
 import { cancelComposerUpload, retryComposerAttachment } from "./uploads";
+import { isPastedTextAttachment, readPastedTextContent } from "./pastedText";
 import { openAttachmentPreview, openLocalFilePreview } from "../chat/openAttachmentPreview";
 import { attachmentRawResourceUrlWithToken } from "../protocol/api";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -32,7 +33,7 @@ export const AttachmentStrip = ({ conversationId }: { conversationId?: string } 
           (a.dataUrl || a.artifactId) && a.type.startsWith("image/") ? (
             <ImageChip key={a.id} attachment={a} onRemove={() => remove(a)} />
           ) : (
-            <FileChip key={a.id} attachment={a} onRemove={() => remove(a)} />
+            <FileChip key={a.id} attachment={a} conversationId={conversationId} onRemove={() => remove(a)} />
           ),
         )}
       </div>
@@ -117,15 +118,16 @@ const ImageChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment
   );
 };
 
-const FileChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment; onRemove: () => void }) => {
-  const { t: tr } = useI18n();
+const FileChip = ({ attachment: a, conversationId, onRemove }: { attachment: ComposerAttachment; conversationId?: string; onRemove: () => void }) => {
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const folder = a.contextRef;
   if (folder) return (
     <FolderFileCountTip folderPath={folder.path}>
       <div className="composer-attachment-file" data-kind="folder">
         <button type="button" aria-label={a.name} className="composer-attachment-file-preview" disabled={!desktop()}
           onClick={() => openContextReference(folder)}>
-          <span className="composer-attachment-folder-icon"><Folder size={16} aria-hidden="true" /></span>
+          <span className="composer-attachment-folder-icon"><Folder size={20} aria-hidden="true" /></span>
           <span className="composer-attachment-folder-label">
             <span className="composer-attachment-name">{a.name}</span>
             <span className="composer-attachment-meta">{tr("文件夹")}</span>
@@ -139,6 +141,35 @@ const FileChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment;
   );
   const problem = a.error || (a.status === "error" ? tr("上传失败") : "");
   const canPreview = Boolean(a.artifactId || a.localFile || a.dataUrl);
+  const canRestorePastedText = isPastedTextAttachment(a) && Boolean(a.localFile);
+  const restorePastedTextToField = async () => {
+    const content = await readPastedTextContent(a);
+    if (content === null) return;
+    if (conversationId) {
+      useAppStore.setState((state) => {
+        const current = state.sideChats[conversationId];
+        if (!current) return state;
+        const prefix = current.draft && !current.draft.endsWith("\n") && !current.draft.endsWith(" ") ? `${current.draft}\n` : current.draft;
+        return {
+          sideChats: {
+            ...state.sideChats,
+            [conversationId]: { ...current, draft: `${prefix}${content}` },
+          },
+        };
+      });
+    } else {
+      const handled = !window.dispatchEvent(new CustomEvent("composer:insert-text", {
+        cancelable: true,
+        detail: { text: content },
+      }));
+      if (!handled) {
+        const current = useAppStore.getState().draft;
+        const prefix = current && !current.endsWith("\n") && !current.endsWith(" ") ? `${current}\n` : current;
+        useAppStore.getState().setDraft(`${prefix}${content}`);
+      }
+    }
+    onRemove();
+  };
 
   return (
     <div
@@ -159,7 +190,7 @@ const FileChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment;
       ) : problem ? (
         <TriangleAlert size={14} className="composer-attachment-problem-icon" aria-hidden="true" />
       ) : (
-        fileIcon(a.name, { size: 16, className: "composer-attachment-file-icon" })
+        chatFileIcon(a.name, { size: 16, className: "composer-attachment-file-icon" })
       )}
       <span className="composer-attachment-name">{a.name}</span>
       {a.status === "uploading" ? (
@@ -182,6 +213,20 @@ const FileChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment;
         </span>
       )}
       </button>
+      {canRestorePastedText ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            void restorePastedTextToField();
+          }}
+          aria-label={isEn ? `Show ${a.name} in text field` : `在输入框中展开编辑 ${a.name}`}
+          title={isEn ? "Show in text field" : "在输入框中展开编辑"}
+          className="composer-attachment-action"
+        >
+          <Pencil size={13} aria-hidden="true" />
+        </button>
+      ) : null}
       {a.status === "error" && (a.localFile || a.remoteSourcePath) ? (
         <button
           type="button"

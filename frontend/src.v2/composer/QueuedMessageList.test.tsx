@@ -247,4 +247,77 @@ describe("QueuedMessageList", () => {
     });
     expect(useAppStore.getState().draft).toBe("preserve draft");
   });
+
+  it("W10UX-06: renders paused banner with Resume, failed Retry, unconfirmed status, full preview modal, and first-Steer inline tip", async () => {
+    localStorage.removeItem("minicode.composer.followUpSteerTipDismissed");
+    localStorage.removeItem("minicode.composer.firstSteerTriggered");
+    useAppStore.setState({
+      followUpBehavior: "steer",
+      isConnected: true,
+      isStreaming: true,
+      messages: [
+        { id: "assistant-active", turnId: "turn-active", role: "assistant", content: "working", artifacts: [], timestamp: 1, isStreaming: true },
+        {
+          id: "user-paused",
+          role: "user",
+          content: "First paused queued message with full multi-line body\nLine two detail",
+          artifacts: [],
+          timestamp: 2,
+          queueState: "queued",
+          queuePosition: 1,
+          queuePaused: true,
+          queueMessageId: "assistant-paused",
+          attachmentRefs: [{ id: "att-q1", name: "spec.md", kind: "document", mediaType: "text/markdown", sizeBytes: 128 }],
+        },
+        {
+          id: "user-failed",
+          role: "user",
+          content: "Failed queued message",
+          artifacts: [],
+          timestamp: 3,
+          queueState: "queued",
+          queuePosition: 2,
+          queueMessageId: "assistant-failed",
+          deliveryStatus: "failed",
+          failureMessage: "Socket dropped",
+        },
+      ],
+    });
+
+    const { container } = render(<QueuedMessageList />);
+
+    // Monochrome Codex attachment icon in queued row (W10ICO-12)
+    expect(container.querySelector('svg[data-source-icon="document-text-light-16"]')).toBeTruthy();
+
+    // Paused queue banner + one-click Resume button
+    expect(screen.getByTestId("queued-paused-banner")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "恢复队列" }));
+    expect(sendClientCommand).toHaveBeenCalledWith({
+      type: "user_message.queue.start",
+      conversation_id: "conv-queue",
+      message_id: "assistant-paused",
+      user_message_id: "user-paused",
+    });
+
+    // Failed row exposes Retry button
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+
+    // Clicking message text opens full preview modal
+    fireEvent.click(screen.getByRole("button", { name: "预览第 1 条排队消息" }));
+    const dialog = screen.getByRole("dialog", { name: "排队消息全文预览" });
+    expect(dialog.textContent).toContain("Line two detail");
+    expect(dialog.textContent).toContain("spec.md");
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog", { name: "排队消息全文预览" })).toBeNull();
+
+    // Steering once shows first-Steer inline tip with "默认使用排队"
+    vi.mocked(sendClientCommand).mockReturnValueOnce(false);
+    fireEvent.click(screen.getAllByRole("button", { name: "引导" })[0]);
+    expect(screen.getByText("投递未确认")).toBeTruthy();
+    const tip = screen.getByTestId("follow-up-steer-tip");
+    expect(tip).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "默认使用排队" }));
+    expect(useAppStore.getState().followUpBehavior).toBe("queue");
+    expect(screen.queryByTestId("follow-up-steer-tip")).toBeNull();
+  });
 });

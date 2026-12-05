@@ -580,4 +580,25 @@ describe("resolveRuntimeSlashMenuSelection", () => {
       ],
     })).toEqual({ kind: "execute", commandLine: "/usage" });
   });
+
+  it("W10UX-07: merges frontend context slash commands (/local /worktree /project /chat /ide) without polluting empty backend catalog", async () => {
+    const { mergeFrontendContextSlashCommands } = await import("./runtime-commands");
+    expect(buildRuntimeSlashMenuItems([])).toEqual([]);
+    const merged = mergeFrontendContextSlashCommands([]);
+    expect(merged.map((cmd) => cmd.command)).toEqual(
+      expect.arrayContaining(["local", "worktree", "project", "chat", "ide"]),
+    );
+    expect(resolveRuntimeSlashMenuSelection("/chat", { slashCommands: merged })).toEqual({
+      kind: "execute",
+      commandLine: "/chat",
+    });
+    expect(resolveRuntimeSlashMenuSelection("/ide", { slashCommands: merged })).toEqual({
+      kind: "execute",
+      commandLine: "/ide",
+    });
+    expect(resolveRuntimeSlashMenuSelection("/worktree", { slashCommands: merged })).toEqual({
+      kind: "execute",
+      commandLine: "/worktree",
+    });
+  });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { LoaderCircle, Mic, RotateCcw, Square, X } from "../lib/icons";
+import { LoaderCircle, Mic, RotateCcw, StopFill, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
 import { dictationController } from "./dictation-controller";
@@ -72,7 +72,7 @@ export function VoiceInput() {
       else if (phase === "recording") dictationController.stop();
       else if (phase !== "idle") dictationController.stop("cancelled");
       else void dictationController.start();
-    }}>{isRetryableError ? <RotateCcw size={16} /> : phase === "recording" ? <Square size={14} fill="currentColor" /> : phase !== "idle" ? <LoaderCircle size={16} className="animate-spin" /> : <Mic size={16} />}</button>
+    }}>{isRetryableError ? <RotateCcw size={16} /> : phase === "recording" ? <StopFill size={14} /> : phase !== "idle" ? <LoaderCircle size={16} className="animate-spin" /> : <Mic size={16} />}</button>
     {phase === "recording" && <button type="button" className="composer-voice-btn" aria-label={pick("放弃录音", "Discard recording")} title={pick("放弃录音", "Discard recording")} onClick={() => dictationController.stop("cancelled")}><X size={14} /></button>}
     {phase === "transcribe-error" && <button type="button" className="composer-voice-btn" aria-label={pick("关闭转写失败提示", "Dismiss transcription error")} title={pick("关闭转写失败提示", "Dismiss transcription error")} onClick={() => dictationController.dismissError()}><X size={14} /></button>}
   </div>;
