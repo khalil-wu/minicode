@@ -179,3 +179,25 @@
 - **去重 / 旧验收**：报告51 W8FE1-21 与 Gate150/150b 已把按钮入口作为完成项，12月4日总账1055标[x]；两个历史审计根 Markdown 中未找到针对 listWorkspaceTree/flattenWorkspaceTreeFiles 的根层与嵌套目录缺口续证。已完整读过 ChangesFileNavigation.test.tsx236行，现有测试均未传 workspaceRoot，也未驱动真实 all 模式和层级目录协议；本轮只读未运行。
 - **验收边界**：复用真实目录协议，保留目录节点并在展开时按目录读取；未变更的深层文件能浏览/打开，已变更路径仍与比较范围一致；加载、权限错误、取消和目录更新状态真实。原版 Changed/All 分区与独立review仅Changed的入口边界需按实际consumer复核，不能继续由翻译键猜界面。
 - **图片 / 动态边界**：当前为两端源码链证据，没有动态运行或配对截图；后端文件只读局部，不冒领其他域完整覆盖。
+
+
+## AUDIT261205-FE-014 · P2 · W10APP-14 重开子场景：PDF 缩略图静默止于第 120 页
+
+- **分类 / 状态**：既有 `AUDIT261204-W10APP-14` 普通 PDF 阅读缩略图的长文档验收未闭合；源码确认，未动态复现。不是另报“没有缩略图”，也不代表第121页后的正文无法阅读。
+- **触发**：打开超过120页的PDF，显示页面缩略图，尝试通过该栏找到第121页或后续章节。页码输入和正文滚动仍可使用，但侧栏没有对应页面、当前页标识或继续加载入口。
+- **原版真实调用链**：现装Codex Desktop26.1123 `webview.asar:webview/assets/async/135668.79e71c4713.js`（SHA-256 `9a2672e7df657a01a988f707a34ea05590ed7cab4e8aec17e72f4c679ab06e08`）字符 `65300–68800` 的实际PDF加载器验证d.numPages为正安全整数，原样设置numPages；`85800–88900` 的PdfPreviewPanel把totalPages:nV传给Z.w、renderThumbnail创建真正PDF页缩略图eQ。`89400–96100` 的oaDD消费者在打开后用Array.from({length:H})生成全部页面按钮和缩略图，并滚动当前页进可见范围，无120页边界。主页面也按真实nV渲染，不依赖任何自定义小文档限制。
+- **当前根因**：[PdfAttachmentPreview.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/PdfAttachmentPreview.tsx:18) 定义MAX_THUMBNAIL_PAGES=120；[331行](/Volumes/D/MiniCode/frontend/src.v2/panels/PdfAttachmentPreview.tsx:331) 把Array.from长度固定截为Math.min(pageCount,120)，后续页从未创建PdfThumbnailItem。侧栏没有分页/窗口移动/更多按钮或截断说明，因此无论滚动多久都到不了第121页缩略图。
+- **旧验收 / 去重**：报告61 W10APP-14规定可折叠多页缩略图，Gate170第146行称PDF缩略图真实可用，随后Gate174合流核销。当前[PdfAttachmentPreview.test.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/PdfAttachmentPreview.test.tsx:232)只测试5页夹具的开关与第5页跳转，不覆盖长文档。两个旧审计根Markdown检索MAX_THUMBNAIL、120页/第121页及缩略图截断未找到续证。完整测试已读，未运行。
+- **验收边界**：超过120页时所有实际页面均能由缩略图导航到达，当前页能在侧栏定位，加载和滚动性能采用与真实参考相容的按需渲染机制。不要仅删除上限后一次并发渲染全部页面冒充性能已验收。
+- **范围 / 图片**：本项确认普通PdfAttachmentPreview。DiffPdfPreview的60个数字按钮是另一入口，未把它与原版普通PDF缩略图消费者混算为已对照。没有动态截图，不宣称视觉或端到端验收完成。
+
+## AUDIT261205-FE-015 · P2 · FE8-05 重开子场景：历史搜索仅前 8 条可点击，查找导航和计数仍只包含已加载正文
+
+- **分类 / 状态**：既有 `AUDIT261204-FE8-05` 历史搜索真实消费者未完整闭合。源码确认，未动态复现；不是重复报告“没有 HTTP 端点”，也不要求原版自身未做的无限续页。
+- **触发**：一个关键词在尚未加载的历史中命中至少9处，当前已加载正文没有该词。服务已返回这些结果，界面显示历史命中总数，却只有前8项按钮；主查找栏仍显示0结果、上下项按钮禁用，Enter无法访问这些历史命中。可以手工加载更早历史或点击前面命中改变加载范围，但这不是按当前搜索结果直接导航。
+- **原版实际调用链**：现装Codex26.1123 `webview.asar:webview/assets/async/898327.ac6199d03c.js`（SHA-256 `f735e8661fd205bd44f9c021c61eeb91b6d9357ea7887771132baff819487127`）字符260300–265200的conversation persisted-search实际请求 `thread/searchOccurrences`，把返回data全部映射为带turnKey/unitId/matchIndex/turnCursor的matches并保留ordinal；按命中水合对应turn/item。`778273.0dc9993349.js`（SHA-256 `fd4b8703a447d25878d447dec7f7abcc53788b941ba6ddd31fdb9fc6f14bf67e`）字符3200–7900的iaTG把持久历史matches与已加载matches按id合并，ensureVisible使用具体matchId；随后UuVq注册conversationSource。`400187.2ef54b8a93.js`（SHA-256 `90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55`）字符4971580–4982000的TwSq以result.matches.length循环上下项并调用source.ensureVisible。真实FindBar `544865.8e895b9f1d.js`（SHA-256 `1380728628c6dc8a833d4f0864eddfefb896144c1c818231f13d0a8ecae0d111`）字符15300–18100把Enter/上下按钮接到TwSq.iz/Xl/LD，计数同样读取统一result.totalMatches。
+- **当前根因**：[ChatSearch.tsx](/Volumes/D/MiniCode/frontend/src.v2/chat/ChatSearch.tsx:873)确实调用生产HTTP搜索并保存未加载命中，但[1122行](/Volumes/D/MiniCode/frontend/src.v2/chat/ChatSearch.tsx:1122)固定 `historyMatches.slice(0,8)`，没有同结果列表的后续入口。919–942的effectiveMatchCount和findNext始终只用DOM matchCount/currentIndex；1076/1086按这个0值禁用导航。历史命中数量仅在另一个标题显示，不进入查找导航。
+- **定位子边界**：1128–1132只传messageId/turnId/itemId给[revealConversationMessage.ts](/Volumes/D/MiniCode/frontend/src.v2/chat/revealConversationMessage.ts:57)，没有matchIndex、匹配范围或查询定位；同一item中的不同历史命中会传相同locator。完整reveal实现仅沿现有历史cursor加载到该消息，不会选中指定第几次出现。此处是同一搜索结果导航链的证据，未额外重复计功能项。
+- **去重与旧验收**：旧12/04总账FE8-05已[x]，Gate149c核验了真实HTTP与limit<=200，现有[ChatSearch.history.test.tsx](/Volumes/D/MiniCode/frontend/src.v2/chat/ChatSearch.history.test.tsx:791)及838后的用例均只返回单个历史命中，断言可点击和message locator；没有验证9个历史命中或统一上下项导航。该982行测试已全文读取（一次输出截断处补读），未运行。
+- **纠正边界**：原版当前consumer本身仅请求limit250，把nextCursor作为isCapped，不续游标；也没有消费snippetMatchRange作列表高亮。因此不把本地未续cursor、纯文本snippet单独登记为1:1差异。此项与主审负责的后端UTF-16/raw Markdown/cursor契约差异分开。
+- **验收**：全部已返回且未超过实际上限的历史命中进入同一可导航结果集合；第9处等后续结果可直接定位，计数/上下项/Enter一致；同一item内不同命中能区分，异步水合完成后保持目标，不因重复DOM重算回到第一处。当前无截图或动态验收声明。

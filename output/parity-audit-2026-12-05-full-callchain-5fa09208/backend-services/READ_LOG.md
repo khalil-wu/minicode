@@ -47,3 +47,18 @@
 - 归档附件链：归档预览保持 archived 状态，普通用户气泡仍渲染附件；附件按钮实际调用 preview API，图片可走 owner-scoped raw。后端 `_session_attachment_payload` 将 archived 一律拒绝，正在以相同所有者 fixture 作归档前后对照；正式结论另记问题报告。
 - 真实参考26.1120：808229字符32000–33400/46935/69696、49792字符1049593起完整归档hydrate；728869的UVLr/a9/turn消费者；407859字符391866/403258及GL6x494257起，附件cA510520–513887完整读到workspaceFiles/openWorkspaceFile路径。现装26.1123对应548889/MNLB100000–102485、400187/hydrate1063587、407859用户附件404179–406679与cA507722起及FbaP118155–121755、13835/FbaP74356完整模块，均未以只读状态禁用读取。偏移是解码后字符，未运行参考Electron UI。
 - 以上22条coverage的哈希在登记时重新读取，均与开工清单相同；完整阅读由前一上下文的逐段工具输出完成。仅做哈希校验没有被当作新阅读。其他域新增问题仍需独立复核后进入主表。
+
+## 批次 06：会话持久化、恢复、检索与元数据发布
+
+- 全文读22个文件：conversations下import_export、message_sources、context_delta、compression、projection_log、transcript_projection、transcript_index、read_state、search、sidebar_order、turn_environment_state、__init__；services下session_restore_service、session_inspect_service、conversation_projection_service、conversation_search_service、conversation_directory_service、thread_metadata_service、thread_pull_request_service、workspace_history、runtime_control_service、command_target。具体长度/SHA见coverage；后三个被截断模块已重新完整输出后才计数。
+- 读到导入身份重建与owner资源共享/回滚、zstd单frame校验/原子发布、projection与checkpoint偏移、页游标和可见搜索、read receipt版本、session恢复游标/模型归属、PR原host执行及sidebar项目身份。这里只记录实际阅读；参考各分支还未全部对照，保留read-not-compared。
+- 真实参考全文 `thread-store/src/local/thread_history/search.rs`：持久lineage逐段扫描、pageSize+1提前停止、查询绑定游标、只查可见用户/partial/final正文、Markdown投影、lowercase到原始字符映射、UTF-16片段范围。另读app-server thread_processor3456–3524、协议thread1650–1705实际消费者。
+- 当前AppServer service139–162/198–219/1123–1268/7218–7310及ChatSearch1–155/845–919仅partial。发现Unicode匹配范围、查询游标身份和Markdown显示文本的差异，正用真实两个入口的内存样本核验；未完成前不混入确认问题。旧BE-THREAD-SEARCH-OCCURRENCES为后端对应项，前端FE8-05显示范围另由前端agent核对，避免重复计数。
+
+## 批次 07：搜索差距确认、会话模型与目录续读
+
+- 上批搜索探针已经执行：实际 conversation_search_occurrences_page 和 handle_thread_search_occurrences，两入口均复现 Unicode/UTF-16 范围错位、错误查询游标被接受、原始 Markdown 与可见正文不一致。登记 SVC005–007 为旧 BE-THREAD-SEARCH-OCCURRENCES 三个验收子项，其中误用旧游标须调用方触发，优先级 P3；当前 ChatSearch 不消费返回 range，不能声称已经看到该 UI 高亮错误。探针与 JSON 已留存。
+- 补齐全文 conversations/models.py:281–539、directory.py:276–653，与此前已读前半合并后为全文。目录中 FTS stale revision 同步、长/短查询分支、分页排序、section/attached/ephemeral 过滤、库存增量和侧栏顺序均已阅读，参考逐分支对照仍待完成。
+- 跨域只读全文 threadCatalogSync.ts:1–225、revealConversationMessage.ts:1–128、provider_text_projection.py:1–259，分别用于 DESK009、FE015、CORE009 独立复核。ChatSearch 追加845–960/1050–1140，仍 partial。其余大文件只读片段写在根 REVIEW_LOG，不虚增全文覆盖。
+- 根复核 FE015 读取现装898327字符260300–265200、778273字符3200–7900、400187字符4971580–4982000、544865字符15300–18100，实证原版整批搜索结果进入同一导航/水合。参考同样不续 cursor，且不消费 snippetMatchRange，因此未将这两点误报前端差距。
+- CORE009 的真实 SSE adapter/生产投影 probe 与 DESK010 完整生产模块内存 probe 已读后复跑；结果与保存记录一致，范围见根 REVIEW_LOG。没有启动真实 Agent、Windows 更新或参考 UI。

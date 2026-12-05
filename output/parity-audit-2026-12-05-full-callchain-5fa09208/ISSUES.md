@@ -6,7 +6,7 @@
 
 ## 已确认问题
 
-当前汇总 40 处已确认差距：13 项旧账本遗漏、1 项已登记功能漏掉的子场景、26 项旧 issue 的部分验收未闭合。后 27 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 40 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 2 项，P2 共 38 项；尚待对应验收闭合。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
+当前汇总 49 处已确认差距：16 项旧账本遗漏、1 项已登记功能漏掉的子场景、32 项旧 issue 的部分验收未闭合。后 33 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 49 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 2 项，P2 共 46 项，P3 共 1 项；尚待对应验收闭合。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
 
 | ID | 优先级 | 问题 | 证据报告 | 关联旧 issue | 状态 |
 | --- | --- | --- | --- | --- | --- |
@@ -50,6 +50,15 @@
 | AUDIT261205-FE-013 | P2 | Changes“全部文件”只读取根目录，未变更的嵌套文件无法浏览 | [前端](frontend/ISSUES.md) | W8FE1-21：实际目录读取子项重开 | 两端按层目录协议与树展开消费者源码确认 |
 | AUDIT261205-DESK-008 | P2 | XLSX/PPTX导出仅保留基础值/文字，丢失样式、图片、图表和布局 | [桌面](desktop/ISSUES.md) | W11SET-03：Office导出保真子项重开 | 生产serializer内存XML捕获；参考完整proto导出链 |
 | AUDIT261204-W8RS1-14（回合末压缩） | P2 | 回合末压缩阈值已计算却没有执行消费者，最终回答后不按配置压缩 | [后端核心](backend-core/ISSUES.md) | W8RS1-14：运行时阈值子项重开；W6BE1-06互参不双计 | 真实配置/状态/settlement/admission内存探针 |
+| AUDIT261205-SVC-005 | P2 | 历史搜索直接使用小写字符串的 Python 索引，非 BMP/大小写扩展字符使命中范围偏移 | [后端服务](backend-services/ISSUES.md) | BE-THREAD-SEARCH-OCCURRENCES：Unicode/UTF-16 范围子项重开 | 生产 REST 服务与 AppServer handler 内存探针；当前 UI 未消费该 range |
+| AUDIT261205-SVC-006 | P3 | 搜索游标未绑定查询，误用上一关键词的游标会跳过新查询前面的命中 | [后端服务](backend-services/ISSUES.md) | BE-THREAD-SEARCH-OCCURRENCES：游标查询身份子项重开 | 两个生产入口内存探针；须调用方复用旧 cursor 触发 |
+| AUDIT261205-SVC-007 | P2 | 历史搜索查原始 Markdown，跨格式可见词组漏查、隐藏链接地址误命中 | [后端服务](backend-services/ISSUES.md) | BE-THREAD-SEARCH-OCCURRENCES：可见正文投影子项重开 | 真实转换/查询链内存探针；参考 Markdown 可见投影 |
+| AUDIT261205-FE-014 | P2 | 普通 PDF 的缩略图静默止于第 120 页，后续页面无法从缩略图栏导航 | [前端](frontend/ISSUES.md) | W10APP-14：长 PDF 缩略图子项重开 | 两端真实页数与缩略图消费者源码确认 |
+| AUDIT261205-FE-015 | P2 | 历史搜索仅前 8 条可点击，上下项、Enter 和主计数未包含已返回历史命中 | [前端](frontend/ISSUES.md) | FE8-05：历史结果导航子项重开 | 两端搜索结果合并、水合、导航消费者源码确认 |
+| AUDIT261205-CORE-008 | P2 | 特定 Responses content_filter incomplete 直接失败，缺少参考的安全指导与有界继续机制 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；不同于网页来源隔离恢复 | 实际 SSE adapter + 策略/恢复 helper；无害本地 MockTransport |
+| AUDIT261205-CORE-009 | P2 | 两条已完成的无 phase 消息被合并成第一条，公开消息身份及最终答案选择错误 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；不同于 W5AG2-07 工具/commentary 子项 | 实际 SSE 与生产文本/答案投影；显式 phase 正控通过 |
+| AUDIT261205-DESK-009 | P2 | 删除的远程会话未从桌面 SQLite 缓存移除，下次冷启动再次出现在侧栏 | [桌面](desktop/ISSUES.md) | 原账本遗漏；仅陈旧缓存，不是后端内容恢复 | 真实 TS/SQLite 内存探针及参考删除通知方法对照 |
+| AUDIT261205-DESK-010 | P2 | Windows 更新备份遇到 EFS 错误时，日志回调引用未声明变量，流式回退未开始就失败 | [桌面](desktop/ISSUES.md) | W8DT1-13：EFS 回退实际消费者子项重开 | 完整生产模块内存探针及原版 helper 正控；未安装更新 |
 
 旧总账仍保留原状态；本表记录新证据与需要重新验收的具体范围，没有批量改写旧 `[x]` 或其他任务的修改。每项触发条件、影响、根因、参考版本/偏移、去重及验收边界见对应域报告。
 

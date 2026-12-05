@@ -105,6 +105,30 @@
 - 去重与验证缺口：报告68 W11SET-03明确要求xlsx/pptx读写/导出；110b只核XLSX公式仍可导出及PPTX ZIP/XML可解析/notes关系，并未验证图片/图表/样式/几何。前端责任方确认现有FE004/007未登记该导出serializer；两个历史审计目录相关关键词检索无同义条目，按旧W11SET03独立未闭合子项归档。
 - 图片：此轮没有真实Office渲染截图；以两端真实export入口、原版完整proto consumer和本地XML捕获为依据，不生成假参考图。
 
+## AUDIT261205-DESK-009 — 删除的远程会话仍留在桌面目录缓存，下次冷启动重新出现在侧栏
+
+- 状态：确认；P2；新增删除同步遗漏，关联旧`W8DT1-05`/`WORKER-01`的持久目录与冷启动水合。源码链和真实生产模块内存复现；未跑Electron端到端。
+- 触发：SSH/WSL远程窗口已有会话写入桌面SQLite目录；删除会话并收到成功的权威库存更新后，关闭并重开该远程窗口，服务端库存尚未到达或连接暂不可用。删除最后一个会话是最小触发；删除部分会话也没有删除同步。此处不声称后端会话内容被恢复。
+- MiniCode实际入口：`frontend/src.v2/desktop/DeferredDesktopEffects.tsx:12`启动`startThreadCatalogSync`；`stores/chat-slice.ts:1071–1079`发真实conversation.delete；`chat/sessionEvents.ts:1646–1810`把权威库存/removed_conversation_ids消费为新conversations并更新revision。`threadCatalogSync.ts:176–200`只upsert仍在列表的线程，权威空列表也被length===0守卫直接跳过；payload没有removed IDs。`desktop/preload.js:463–465`和`ipc-handlers.js:1245–1268`仅暴露upsert/list，没有删除消费者。
+- 持久层：`desktop/thread-catalog-worker.js:416–503`的upsert只INSERT/UPDATE，`:524–544`removeThread本身确能删除；但是全生产调用仅`:805`启动文件扫描消费本地manifest.deleted。`desktop/main.js:2533–2541`扫描hostId固定local，不能清理远程host缓存；前端消费者和主进程没有接入store.removeThread。
+- 重新显示：`threadCatalogSync.ts:90–119,126–148`在conversations为空且revision为0时，从sidebar.getInitialBootstrap或threadCatalog.list按hostId注入缓存；因此远程已删记录被重新放入侧栏。收到后端权威库存会再次纠正当前UI，但旧SQLite记录仍保留，下次冷启仍可能重现。影响限定侧栏缓存陈旧和误导的已删记录，不扩大成后端数据复活/真实搜索命中。
+- 原版参考：当前app.asar main chunk SHA`8cf69aecc1b09a8796ae3608ae5843594b2cce7bf2e3a9682527273f20774520`。实际构造`threadCatalogSyncManager`3576062、`eRY.attachSource`3410967起通过3413130订阅source；本地/远程appserver source `subscribeNotifications`3434967包含thread/deleted/archived。`eRN.applyNotification`3394189收到两类通知即调用`removeThreadFromCatalog`3396565，取消刷新并执行`store.applyAuthoritativeRemoval`，发布目录删除mutation；不等下一次本地磁盘扫描。offset均为Python Unicode字符。
+- 动态证据：`references/desk009-memory-probe.cjs`执行完整真实`threadCatalogSync.ts`（TypeScript仅转译）及完整`thread-catalog-worker.js`，SQLite真实`:memory:`；store订阅/runtime/native传输为内存替身。初始远程1条→权威空库存revision2→upsertCalls仍仅1次→catalog仍1条→新renderer冷启动hydrate返回1并重现deleted-thread。另执行原版未修改的实际applyNotification和removeThreadFromCatalog方法，store替身连接同一个内存engine，真实thread/deleted调用后0条。输出在`references/desk009-memory-result.json`。不建真实窗口、连接远程、读取用户数据或写磁盘数据库。
+- 去重：历史12/01、12/04及当前账本检索threadCatalogSync、catalog删除/冷启动已删缓存等；旧报告83只验证upsert/list/bootstrap已接线，76b只验证本地启动扫描可写库，均未覆盖删除增量。此项与全局搜索未消费native chatSearch（主审/前端另外核对）不同；不重复登记搜索或离线投影器缺失。
+- 修复边界：应消费真实删除/权威removed IDs或完整快照语义；不能把分页库存中未出现的线程一律删除。现有partial_inventory语义必须保留。
+- 图片：缓存删除是状态同步差异，本轮提供源码与内存快照，不伪造参考截图。
+
+## AUDIT261205-DESK-010 — Windows更新备份的EFS回退在日志回调处抛ReferenceError，尚未开始流式复制就失败
+
+- 状态：确认；P2；旧`AUDIT261204-W8DT1-13`的Windows EFS回退子项重开，不重开Mac搬移/Rosetta/深链续传。
+- 触发：Windows已打包应用下载更新后通过预检，需创建当前版本回滚备份；首次`fs.promises.cp`遇到`errno===6000`或`ERROR_ENCRYPTION_FAILED`，且没有可复用备份。普通成功复制不触发本缺陷。
+- 实际MiniCode链：`desktop/preload.js:620`→`ipc-handlers.js:2630`→`updater.install:1146–1194`→`executeInstallTransaction:1132–1143`→`createRollbackBackup:356–402`。`:392`向实际`copyDirectoryAllowDecryptedDestinationOnEncryptionFailure`传`logger:(...args)=>updaterState.logger?.(...args)`，但updaterState在整个模块从未声明；真实日志函数是顶层appendDesktopLog。`platform-resilience.js:147–155`识别EFS后先调用logger，因此ReferenceError先于创建AbortController/读取目录/流式管道，安装catch返回install_failed。
+- 原版参考：当前app.asar `.vite/build/early-bootstrap-904-7cf0df7d2b242d62.js`全文，SHA`2e5e79d050f1861dff8484d9aaf4057a8da43b3d165b9eda004fefdc9580cfae`；真实helper在Windows errno6000时记录日志后以60秒AbortController预算执行stream-copy，拒绝reparse points。当前main366433附近有真实插件资源复制消费者使用该helper。本条以helper行为和本地实际更新消费者为证，**不将原版插件安装消费者伪称为原版更新器回滚链**。
+- 动态证据：`references/desk010-memory-probe.cjs`执行完整真实updater+platform-resilience模块，模拟Windows平台和EFS复制错误，所有fs/stream/process依赖都是内存替身。结果ReferenceError `updaterState is not defined`，nativeCopy=1、readdir=0、pipeline=0。对照同一真实本地helper配有效logger，fallbackUsed=true且streamedFiles=1；运行原版904完整实际module同样streamedFiles=1，无错误。结果`references/desk010-memory-result.json`。不执行真实Windows/EFS操作、不安装更新、不写用户文件或目录。
+- 用户影响：原本可由已实现流式回退处理的EFS复制错误，被错误日志绑定变成安装失败；更新停留在可重试状态。没有证据称现有安装内容丢失或原有应用不可用。
+- 去重/旧门禁：12/04报告100第247/279行把EFS回退“已接入updater”列为对齐，主账W8DT1-13经100/100b打勾；旧条目包含泛化EFS能力，未检查此真实消费者logger。源码检索updaterState只有392行，不是可选注入或平台global。
+- 图片：错误发生于更新备份调用链，以可重复内存异常和两端真实helper为证，无伪造界面截图。
+
 ## 待核对队列
 
-主分配已全文读取62文件，仍需逐分支对照真实参考；继续其余 desktop 文件、测试与 bundled-skills/skills。尚未完成文件不得因本项确认而标记全量已审。
+主分配已全文读取82文件，仍需逐分支对照真实参考；继续其余 desktop 文件、测试与 bundled-skills/skills。尚未完成文件不得因本项确认而标记全量已审。

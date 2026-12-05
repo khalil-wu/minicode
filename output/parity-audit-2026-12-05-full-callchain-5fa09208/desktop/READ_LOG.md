@@ -95,3 +95,38 @@
 - 追到PiP frame/state replay和会话切换、voice原始claim/transfer/capture/窗口释放与backend stop HTTP/WS退路、听写native helper handshake与hold/toggle手势/权限/快捷键回滚、Quick Chat外部焦点恢复和草稿提交、托盘多平台菜单/用量/标题更新/电源阻止器。
 - 本批无新增确认问题。PiP跨会话无frame补值、helper异常终止恢复、WS命令receipt关联等只为待核候选，尚未完成原版参考/真实触发链/旧项去重，不据此立项。
 - 主审准备第三批提交，完成本批落档后冻结desktop审计写入；可继续只读并另记范围，等主审通知后补档。未修改产品/测试或Git。
+
+
+## 批次 10：宠物、应用工具管道、搜索和目录Store全文阅读
+
+- 主审第三批提交58559232后已解除desktop审计写入冻结；核对cwd/分支/HEAD/工作树/暂存区，产品WIP不动。补录冻结期间与之后真实显示范围。
+- 新全文13文件：pet-manager1–662、pet-window.js1–306、pet-action-bridge1–49、pet-preload1–17、pet-window.html1–3、pet-window.css1–37、presentation-slideshow-preload1–12、folder-file-count1–41、general-maintenance1–141、codex-app-pipe1–632、workspace-search-worker1–384、thread-catalog-store1–313、chat-search-worker1–459。主分配全文累计75文件；保持read-not-compared。首次聚合输出中pet-window尾部截断已独立补读；assigned-files输出截断不作任何源码阅读证明。
+- 新partial：thread-catalog-worker1–460，后半待读。搜索命中旧报告仅用于去重线索，不冒充参考审阅。
+- 新参考实际显示：26.1123 main字符580000–586500（h1宠物manager visibility/outside-click入口）、3937100–3938500（native PiP控件真实回调）、3950200–3951200（h1注册/偏好消费）；服务注册3697000–3700600、3703000–3706600复核。on-demand启用门禁、voice reservation、native PiP托管仍需各分支核对。
+- 本批未新增确认问题。继续thread-catalog-worker与搜索worker原版实际索引/打分/分页/取消消费者对照，然后剩余desktop/native/skills。不能将全文显示数当作功能对齐完成数。
+
+
+## 批次 11：目录engine全文与删除同步实证
+
+- 新全文主分配thread-catalog-worker1–907，累计76文件仍read-not-compared。跨域useConversationSearch、conversation-search、threadCatalogSync、DeferredDesktopEffects全文已显示；Spotlight1–120、chat-slice1050–1105、sessionEvents1646–1810、conversation-delete.test1–190局部，见coverage具体SHA。长grep意外命中JSON夹具并截断，没有把夹具或截断报告计作阅读。
+- DESK009确认：权威删除后桌面remote catalog没有remove同步，冷启动重新注入已删侧栏条目。执行完整TS sync与真实SQLite内存engine、原版实际通知/移除方法，结果与源码一致；探针及JSON留references。后端数据没有恢复，权威库存到达后UI可纠正，明确限定影响。
+- 原版实际显示main协调器3390561–3402561、source/attach3410967–3417000、3418800–3420800、3425600–3427700、3430000–3433800、3433900–3436000、3440000–3444200，真实注册3575600–3577400。其他cron读3568900–3571600、chatSearch注册3672400–3673350仅局部参考。
+- chat-search-worker当前参考SHA35237a7c07a3298b2a9aa0529fe2d3708e144c19a7f3175d981452e2920f1804，实际显示773000–780000、783500–790000、824000–829000；前两段主要包含Markdown/匹配运行库，不能当FTS索引实现证据。824000后区分本地host搜索和云端snippet。全局UI未消费native搜索已交主审/前端统一核实登记；native截断后打分疑点因UI可达性未成立不新增issue。
+- desktop其余模块/native/测试/skills仍待全文与反向行为核对，本轮未宣称完成。
+
+
+## 批次 12：可视化runtime、系统字体、更新和诊断全文阅读
+
+- 新全文主分配6文件：system-fonts1–296、visualization-sandbox/bootstrap.html1–11、bootstrap.js1–226、widget-runtime1–389、updater1–1252、crash-reporter1–768。主分配累计82文件，仍read-not-compared。跨域visualization-run1–69实际全文显示，不计desktop分配数。
+- DESK010确认：Windows EFS回退真实调用方updater传未声明updaterState日志回调，EFS条件下在任何流式复制开始前ReferenceError。完整两个生产模块和原版904 helper内存复现成功，证据留references；原版实际consumer是插件资源拷贝，未冒称为原版更新回滚consumer。
+- 新参考完整显示当前early-bootstrap-904-7cf0df7d2b242d62.js（包括sourceMappingURL，全文1567字节），main366433前450后1050实际资源复制consumer显示。旧报告100/100b及W8DT1-13用于去重与过早闭合核验。
+- 可视化候选仍待核：widget-runtime IPv6前缀未限IPv6会误拦fc/fd开头域，但现有ordinary CSP固定清单无此域，未确认实际触发不立项；ordinaryVisualizationCsp不含Tailwind域且includeDefaultDomains=false，已交frontend核原版普通分支，不依据旧报告单独判错。
+- 继续appshots、native入口、构建与skills等剩余清单及反向参考功能，未宣称全量完整。
+
+
+## 批次 13：构建配置、模板选择器及应用截图完整阅读
+
+- 新全文主分配6文件：package.json1–351、release-build.config.cjs1–31、native-open-file-extensions.json1–8、reasoning-effort-options.json1–4、artifact-template-picker-mcp.mjs1–625、appshots.js1–1006。前5文件及appshots1–835在前一上下文已逐段显示，appshots836–1006本批补齐；主分配累计88文件，仍read-not-compared。修正批次12 visualization-run记载行数为实际69，coverage原记录正确。
+- 追到发布include/asar unpacked配置、picker模板发现/提取/本地资源路径/stdio请求处理、Appshot原生helper和Windows截图桥/region快捷键注册/selection pending状态；当前没有新增确认问题。参考picker server.mjs/server.test.mjs已定位但尚未读，backend实际setup consumer需继续全文追踪，不以文件存在或搜索命中宣称已对照。
+- 主审已独立复核DESK009和DESK010生产消费/参考方法及内存探针；DESK010仍明确原版helper实际消费者为插件复制，未冒称原版更新回滚。
+- 本批只改desktop审计目录；未改产品/测试、未暂存/提交/切分支。完成本批后按主审要求冻结desktop审计写入，继续只读余下来源，待解冻再追加实际已读范围。尚未完成全量逐文件/反向参考覆盖。

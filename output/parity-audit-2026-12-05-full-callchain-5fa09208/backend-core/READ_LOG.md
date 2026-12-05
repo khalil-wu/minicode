@@ -90,3 +90,30 @@
 - 旧W8RS1-14仅回合末压缩阈值运行时子项续审；与W6BE1-06交叉引用不重复计数。参数解析和status已经完成，但最终回答后的settle只处理TokenBudget/可选后台启动，普通摘要阈值无人消费。实际配置+ContextBuilder+两个生产helper探针证实600/950达到50%回合末阈值却无压缩，已记录明确模拟边界。
 - 纠正首版探针fixture的公开compaction_count字段误用后通过；未把这个夹具错误当产品问题。未扩大成“所有异步compaction必错”，也未推翻旧字段/校验/owner已修项目。
 - 当前本域7净新CORE、8个旧ID特定子项续审。context/turn_bridge/compaction_v2 SHA再次核对与批9一致。主审准备第三批提交，本批落盘校验后暂停本域写入，只读继续；没有暂存、提交或改产品。
+
+
+## 批次 11：完整流式提供方调度、重试与 content-filter 指导
+
+- 第三批提交冻结期仅阅读。解冻后确认 HEAD `58559232b65870e34b9b216c06f082e94855f1fb`、原分支、暂存为空后补记；工作树产品修改只读。
+- 新全文读取15个provider调度辅助文件（runtime/failures/settlement/wait/activity/completion/response_recovery/control/event_dispatch/transport/error_event/attempt/follow_up/lifecycle，加policies/stream_retry），另error_withholding214行、loop_recovery160行、turn_recovery_runtime75行、llm/openai_errors54行。provider_event_projection667行、provider_protocol1154行、provider_text_projection259行尚未因这些调用者阅读而升级覆盖。
+- reference完整读responses_retry.rs211行、context/content_filter_guidance.rs32行；session/turn.rs新增1891–2340局部，protocol/error.rs440–521、codex-api/sse/responses.rs425–480及prompts/model_messages63–64/267–285仅局部。openai_adapter仅新读1325–1480、2904–2945、5425–5700；errors/context其他准确局部见coverage。
+- 新CORE-008：具体Responses content_filter协议类型缺少参考安全指导后继续回复分支。实际adapter+MockTransport、classifier/policy/withheld helper探针证实没有网页批时fatal/retry=false/recovery=false且没有developer指导；不模拟真实内容拒绝、不要求绕过政策、不把ContentPolicyViolation的终态算错。
+- ref unbounded connection retry的5→60秒和来源/AWS门控已与本地对应链对读，未因“无限重连”名称误报。ContentFilter与网站artifact来源旧项去重说明写入ISSUES。
+- 当前本域8净新CORE、8旧ID特定子项续审；全文件对齐未完成。当前context b4f51d9d…、openai_adapter2237a94e…、errors faa920be…已核SHA；全部探针与文档只在本域output。
+
+
+## 批次 12：原生assistant item完成边界与公开文本投影
+
+- 全文读取 provider_event_projection667行、provider_text_projection259行、provider_protocol1154行、stream_attempt687行、answer_commit_projection73行、final_answer_orchestrator160行。后者开头签名截断已单独补读1–65。全文阅读不代表所有JSON裁剪/遥测/metadata分支完成参考比较。
+- reference session/turn.rs新增2340–2410及2890–3843（try_run_sampling_request完整）逐段读取；连同此前的1891–2340仍不是整个3843行文件全文。stream_events_utils仅350–460、489–580。开始/完成/最终文本链实际比对。
+- 新CORE-009：独立已完成无phase message跨item合并，adapter原始A/B ID健在，生产projector/commit helper只剩A与A+B文本。显式final_answer phase正控保持两个item且最后答案B。探针保留实际SSE完成帧；不以随机chunk ID当真实消息、不冒称全Agent/UI/持久化复现。
+- W5AG2-07四旧子项未覆盖此触发条件，根与前端去重已沟通；旧项不重复重开。partial_answer phase虽精确检索缺处理，但本批尚未独立证明实际用户影响，未报告。
+- 产品只读，HEAD仍58559232；当前9净新CORE、8旧ID子项，未宣称全域覆盖。继续未读source/provider/AppServer大文件。
+
+
+## 批次 13：完整错误分类与答案接受、保留调用链
+
+- 全文补齐 errors.py927行；新增全文 answer_acceptance145行、answer_committer71行、answer_recovery195行。逐行阅读与对齐验证分开，覆盖标read-not-compared。
+- reference codex-api/sse/responses.rs现已连续阅读1–710行（全文件2104行，后续测试尚未读）；responses_error.rs149行全文。provider_stream_settlement210–305、error_event220–285、transport118–155及protocol/error480–512复核此前读取范围。
+- 新候选尚未计数：policy_capacity_unavailable无Retry-After的类型门控、非限流错误文案被当作Retry-After。需实际adapter到重试调度探针和旧LLM-01/已排除busy分支去重，不能因rg命中就开项。
+- 当前仍9净新CORE、8旧ID特定子项；产品只读，HEAD58559232。第四批提交前完成本小批落盘并冻结backend-core写入，后续阅读待解冻补记。

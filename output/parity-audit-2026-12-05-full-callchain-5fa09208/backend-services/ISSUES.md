@@ -52,6 +52,32 @@
 - **验收**：归档预览中仍能读取属于该会话/工作区的现有附件文本与原始字节；跨会话/工作区资源依旧拒绝；不需取消归档、不允许通过读取隐式修改历史；同时检查图片加载与文件点击的真实前后端路径。
 - **版本/验证边界**：当前服务文件SHA-256 `196de21aa119ca13d4e6488d42116139c9ce102e70ec17575f8c7dcf79d3072a`。参考548889 / 400187 / 407859 SHA分别为 `ead9971d8068ffd91d6cdc61c40dc6f010402597503287636a4a8f1bebde69d5`、`90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55`、`a2c6c6367ee0f83fb0634b1dae1769feff9693423909a6ae2067522a0163f31d`。参考偏移为Unicode字符；未运行参考UI，不附概念图冒充截图。
 
+## AUDIT261205-SVC-005 — 会话搜索使用错误的字符坐标，Unicode命中范围偏移
+
+- **状态/优先级**：P2；旧 `BE-THREAD-SEARCH-OCCURRENCES` 的精确匹配范围子项重开。真实REST服务函数和AppServer handler均已在内存复现；未启动传输层。
+- **触发/实际结果**：搜索 `😀 target` 中的target，两个入口都返回range 2–8，规范UTF-16应为3–9，现有范围指向` targe`。搜索 `İ target` 时，小写转换把İ扩为两个codepoint，两个入口返回3–9而应2–8，范围指向`arget`。后者即使没有Emoji也会错。
+- **参考真实链**：`app-server-protocol/src/protocol/v2/thread.rs:1674–1695` 明确UTF-16 code-unit范围；`thread_processor.rs:3456–3518`实际转交thread store结果。`thread-store/src/local/thread_history/search.rs:411–443`将lowercase匹配映回原始字符，`:447–484`再按 `encode_utf16().count()`生成片段偏移。
+- **本地根因**：`conversation_search_service.py:157–192`及`app_server/service.py:7251–7289`直接用lower后的Python索引截原文，又以Python len作为wire范围；没有大小写扩展映射或UTF-16转换。不是仅协议注释拼写差异。
+- **影响/边界**：消费规范range的客户端会高亮/定位错误字串，甚至得到越出片段长度的end。当前MiniCode ChatSearch只输出纯snippet、不消费该range，故不宣称已在该UI观察到错位高亮；问题针对真实协议及两个已公开入口。
+- **去重/验收**：12/01 backend-review第24行以dab66684核销旧项并声称“精确snippetMatchRange”，未覆盖非BMP及大小写扩展。补齐两种Unicode、片段截断及原字符映射，两个入口输出一致。共用 [search-occurrences-probe.py](search-occurrences-probe.py) / [search-occurrences-result.json](search-occurrences-result.json)；期望按实际参考源码推导，未运行Rust二进制。
+
+## AUDIT261205-SVC-006 — 搜索续页游标不绑定查询，新查询会静默跳过结果
+
+- **状态/优先级**：P3；旧 `BE-THREAD-SEARCH-OCCURRENCES` 的查询游标身份子项重开。触发需要调用方把先前查询的cursor用于新查询，不宣称当前ChatSearch存在这个调用行为。
+- **触发/动态结果**：同一消息`alpha beta alpha beta`，先以alpha/limit1取cursor，再以beta/limit1复用。REST和AppServer均接受并从第二个beta（17–21）开始，遗漏第一个（6–10）；全新beta查询能正确找到第一项。
+- **参考**：协议thread.rs:1666–1668规定同thread及search term；thread-store search.rs:33–39的SearchCursor持有search_term，`:282–301`实际校验，不匹配返回InvalidRequest；`:234–246`真实分页时保存该身份。
+- **本地根因**：`conversation_search_service.py:129–145,199–208`与`app_server/service.py:7235–7242,7294–7302`的cursor仅包含threadId/kind/offset；共用`service.py:203–219`只校验thread和kind。新的query/case_sensitive均未参与身份，旧offset被直接应用到不同结果集。
+- **去重/验收**：旧项的游标分页验收仅证明同查询续页，未包含查询隔离；复用旧功能，不新增一种搜索功能。验收应拒绝不属于当前查询条件的cursor，同查询正常续页；不要把原版首批UI不续页误报为本问题。证据共用上述生产探针，0网络/真实会话操作。
+
+## AUDIT261205-SVC-007 — 历史搜索检索Markdown原文，可见词组漏检并命中隐藏链接地址
+
+- **状态/优先级**：P2；旧 `BE-THREAD-SEARCH-OCCURRENCES` 的可见正文投影子项重开，关联FE8-05使用同REST结果，不重复登记入口缺失。
+- **触发/动态结果**：助手回复 `Hello **world**. [Link](https://fixture.invalid/hidden-token).`，屏幕上可见Hello world。两个生产入口搜索Hello world均返回0条；搜索只在链接地址中的hidden-token却各返回1条原始Markdown命中。尚未加载历史时，前端实际消费这组结果，用户可能无法找到显示的词组，或跳向没有可见关键词的消息。
+- **参考真实链**：thread-store search.rs:311–359仅从可见user及agent message取内容；`:361–397`以pulldown_cmark事件生成正文，保留强调内文字和链接标签、排除格式标记/链接目标，折叠空白；本文件前段真实query限制partial/final可见回答。此结论依据当前Rust执行路径，不把旧报告“也查工具记录”的概括当作参考行为。
+- **本地根因/消费者**：`app_server/service.py:139–162`的 `_extract_item_search_text`对agentMessage直接取raw text，无Markdown投影；REST service164–182和RPC7267–7275均实际调用。`ChatSearch.tsx:845–917`在未加载历史时请求同REST、`1122–1134`将snippet列为可点击命中；已加载DOM搜索基于渲染文本，二者语义因此不一致。工具/推理条目的搜索范围另需配合产品查找scope复核，本条不扩大到其全部结果。
+- **去重/验收**：旧BE-THREAD-SEARCH-OCCURRENCES以实现文字查找与分页核销，FE8-05以REST接线/水合核销；未核验Markdown可见投影。验收覆盖强调/链接/代码/换行，持久历史与实际可见正文语义一致，同时保留可回跳的turn/item身份。共用上述生产探针；没有启动真实桌面UI或外网URL。
+- **本批版本边界**：当前conversation_search_service SHA `0b25feeeca03a853f027449ac40f66c6250048acccbae126005230f3a4a5e574`，app_server/service SHA `6e564f8e17bc2caf46455626e050f88510cbda2b5fdfd9cc24e01c62ce9eeaf0`；完整原始结果含每个入口及自建文本，没有读取用户历史。
+
 ## 继续核对的范围
 
 - 文档解析与附件存储全文已读，上传入口、资源访问、原文重取、provider 原生附件及 Desktop UI 的参考链仍在比对，不能据此宣称这部分全对齐。

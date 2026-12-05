@@ -65,3 +65,23 @@
 - 最新coverage：frontend70路径（65 read-not-compared、1 compared、4 partial），backend-core56（42 read-not-compared、14 partial），backend-services54（47 read-not-compared、7 partial），desktop78（63 read-not-compared、15 partial）；跨域去重251路径。包含局部和跨域引用，不能称251个完整对齐；4921项全量审查继续进行。
 - 四域最新源码SHA、JSONL字段/状态/行范围、全部JSON解析与真实Markdown链接均通过。新增探针逐一读后复跑，结果和留存一致；随机chunk_id不作为行为断言。本文源码结论没有代替UI/Office/WASM端到端验证。
 - 三域短暂冻结审计写入用于稳定提交，期间继续只读后续文件；冻结后新增阅读不计入这个快照。仅暂存本审计目录指定文档、覆盖记录和探针；已有产品/旧账本/他人测试保持原状。不推送、不创建PR。
+
+## 第四批独立复核
+
+- SVC005–007：根全文读取本地 conversation_search_service 与真实 Rust thread-store/src/local/thread_history/search.rs:1–501，并核对两个生产入口、Markdown 可见提取、casefold 映射、UTF-16 wire 契约和同 query cursor 校验。真实 REST 服务函数与 AppServer handler 的内存探针都确认3处差距；不把未运行传输层写成 HTTP/RPC 端到端。当前 UI 未消费 range，误用游标也非当前 UI 已触发，分别注明协议边界与 P3 触发前提。
+- FE014：独立读 PdfAttachmentPreview 的120页常量及331行截断，对照现装135668字符65700–66400、86200–87000、93700–95000真实 numPages/totalPages/缩略图生成。只确认缩略图第121页以后不可达，正文及页码输入仍可访问后续页面。
+- FE015：独立读 ChatSearch845–960/1050–1140和 revealConversationMessage全文128行；现装898327字符260300–265200实际持久搜索、778273字符3200–7900结果合并/ensureVisible、400187字符4971580–4982000完整TwSq、544865字符15300–18100 FindBar。整批可导航结果与本地前8按钮/DOM-only计数是实际消费者差异。原版不续cursor且不消费snippetMatchRange的事实已保留，不能依据这两点另外报错。
+- CORE008：独立读 errors325–326、provider_stream_error_event242–247/406–414、loop_recovery81–88及参考 SSE451–462、error492–507、responses_retry68–87/155–178、完整content_filter_guidance。读后复跑真实adapter/策略/恢复内存探针：无害 Say hello、1本地请求、fatal=true/retry=false/recovery=false。参考指导要求不重现/不绕过拦截内容，按预算给出解释/允许替代或继续无关授权任务；其他政策拒绝仍为终态，不泛化成重试所有拒绝。
+- CORE009：独立读 provider_text_projection 全文259行、dispatcher125–180、stream_attempt135–280/390–445、final orchestrator45–90、answer_commit_projection全文以及turn_kernel350–380。参考turn3180–3465、stream_events_utils400–460/540–570在每条真实 OutputItemDone 关闭/持久化消息，选择最新非空答案。读后复跑probe：adapter完成A/B，当前无phase公开项只有A且正文拼接；显式final_answer正控公开A/B且答案为B。未运行完整Agent/UI/持久历史。
+- DESK009：独立读 threadCatalogSync全文225行、worker524–544、IPC1245–1268、main2533–2541；现装main字符3394189–3397350真实删除通知处理、3412950–3413650订阅与3575950–3576620注册。读后复跑真实TS/SQLite内存probe：权威删除后缓存仍1、冷启hydrate1；原版删除消费者同内存库降为0。只证明远程缓存陈旧，不声称后端内容恢复；不能把partial inventory中未出现的记录一律删除。
+- DESK010：独立读 updater350–410/1100–1205、platform-resilience1–190及全模块updaterState检索；完整原版904模块1567字符。读后复跑完整真实模块：Windows EFS fixture下ReferenceError发生于logger，nativeCopy1/readdir0/pipeline0；有效logger本地helper和原版helper均streamedFiles1。原版实际调用方是插件资源复制，不伪称原版更新回滚；本地既有EFS验收要求的实际消费者未闭合。未运行真实Windows/EFS、更新安装或用户目录写入。
+
+这些是已确认具体差距的独立复核；read-not-compared 文件的其他行为、尚未读取的文件及参考链继续待审。没有用只读片段或helper探针替代全量、真机、视觉验收。
+
+## 第四批提交前校验
+
+- 主表49处与四域问题逐条对应：16旧账本遗漏、1旧功能漏子场景、32旧项部分重开；2 P1、46 P2、1 P3。41个本次审计编号和8个直接复用的旧编号均唯一；审计编号不等于净新增功能。
+- 稳定快照最新coverage：frontend105个路径（99 read-not-compared、1 compared、5 partial）；backend-core86（71 read-not-compared、15 partial）；backend-services83（74 read-not-compared、9 partial）；desktop113（94 read-not-compared、19 partial）。跨域去重370个路径，含局部片段，不是370个文件已完整对齐。待审4921项清单仍远未完成。
+- 全部最新记录的SHA-256、必填字段、状态和行范围与当前源码一致；所有JSON解析通过，108个真实Markdown本地链接存在。首次正则链接扫描把代码里的正则表达式误当链接，排除inline/fenced code后全部通过，没有将检查器假阳性记为产品问题。
+- 本批新探针均先阅读再执行或复核前一上下文的已执行记录；CORE009/DESK010本次独立复跑结果相符，其他已通过探针不做无依据重复。仅审计文档、阅读记录和受控探针变更，未运行产品构建或宣称端到端验收。
+- 三域写入已短暂冻结用于精确暂存与提交，继续只读后续文件；新候选未计入这49处。已有产品源码、旧账本及其他任务测试不纳入本次提交；不推送、不创建PR。

@@ -100,3 +100,35 @@
 - FE013登记W8FE1-21部分重开：本地All只读根层/tree，目录children=[]被flatten丢弃，未变更嵌套文件不可达；会话/独立两个当前入口均受影响。测试未传workspaceRoot，不覆盖这个生产请求分支；全部只读未运行。
 - 本批主要是参考消费者与已读调用链复核，没有新增全读文件。局部跨域backend/service.py67–108、api.py340–389、executor_editor.py280–338只读。本批追加3条既有文件的新对照记录；覆盖统计为74记录/70唯一、66完整、4 partial，前端2166项中2096尚无记录。
 - 待核队列仍包括PDF长文档/缩略图、选区回跳owner、左侧旧版本LSP导航、制品图库重连分页与正文之外其余前端文件。主审另在复核FE010–012；本域只新增本域审计，不修改产品或运行Git写操作。
+
+
+## 批次 FE-10 · 预览生命周期、引用与 PDF 长文档
+
+- 主审第三批提交冻结期间仅阅读；58559232提交后解冻补录18个完整文件，读取时哈希保存在会话内，落档前逐个复算均未变化。新增GitDiffMediaPreview73、DiffPdfPreview.test198、GitDiffMediaPreview.test229、previewEvents283及测试558、openAttachmentPreview.test379、previewRequestScope.test61、archivedPreviewStore153、git-review-selection102及测试43、MessageQuote50、message-quote.css80、DiffHoverPreview110、preview-types212、conversationBrowserPreview.chain.test120、preview-server-actions87及测试109、openWebInBrowser290。
+- 全部新增文件仍read-not-compared，测试仅审设计和作用域边界，未执行。浏览器pending请求/后台页面、重放preview生命周期、归档只读加载、引用与hover入口已读，参考消费者全分支还未对齐。文件读取请求已有取消与owner机制不能替代另一路LSP的时序验收。
+- FE014确认原版PdfPreviewPanel→oaDD以真实numPages生成全页缩略图；本地硬截120页使长文档后半部分无法通过缩略图到达。仅重开W10APP14普通PDF子场景，不误报正文不可读，也未用普通PDF参考替代Diff60个数字按钮的参考。
+- 新完整记录18条并为PdfAttachmentPreview及测试补2条对照续证；当前94记录/88唯一：83 read-not-compared、1 compared、4 partial，即84完整阅读；2166清单仍2078项无记录。完整读过不等于参考对照全部完成。
+- 文件/PDF引用回跳仍只保存文件名/路径而未保存完整source owner的线索，正在核原版实际点击消费者与旧Gate83b验收，未先算新确认问题。PDF布局、Diff旧侧导航及制品重连分页仍待继续。
+- 本批仍只写本域审计；未修改产品、运行测试/构建、暂存/提交或切分支。
+
+## 批次 FE-11 · Diff 批注和批量评审状态
+
+- 完整读取 DiffAnnotations442、diff-comments104、diff-comment-storage230、diff-comment-lines131、其测试54、diff-comments.test77、diff-comment-storage.test182、conversation-pr-links281，共8个新全读文件。分段读取发生在压缩前，哈希在承接时采集，不将补录哈希冒充读取当时字节证明。
+- 所有新增仍read-not-compared，测试只读未运行。发现批量评审键只保存在内存、提交清键并聚焦composer，而comments提前全量进入composer的待核线索；需要原版真实调用方确认本地/PR场景后才能登记，当前未计确认issue。Composer仅关键词命中不计完整阅读。
+- 当前102记录/96唯一：91 read-not-compared、1 compared、4 partial；完整阅读92，2166清单中2070项尚无记录。完整读过不等于全部参考已对照。
+- 主审新增委托搜索调用链：接着全文读取ChatSearch、useConversationSearch、conversation-search与SpotlightPage，追现装搜索source及真实导航consumer。产品代码与Git写操作仍不触碰。
+
+## 批次 FE-12 · 历史搜索结果到查找栏导航
+
+- 新增完整阅读ChatSearch1178、useConversationSearch100、protocol/conversation-search45、SpotlightPage735、ChatSearch.history.test982、revealConversationMessage128，共6文件。测试输出曾在796–800截断，已重新读取790–805；所有测试只读未运行。
+- 真实参考追到conversation persisted-search → iaTG合并结果/具体命中ensureVisible → UuVq注册 → TwSq上下项/水合 → FindBar Enter/按钮/计数。FE015确认本地仅8条历史按钮、主导航只含DOM结果的旧FE8-05未闭环子场景。
+- 纠正初始候选：原版也仅首次limit250并把nextCursor当capped，且没用snippetMatchRange渲染列表；未续cursor或纯文本snippet不能据此报UI差异。后端UTF-16、Markdown、cursor query绑定由主审另审，不重复。
+- Spotlight真实入口仅当前REST/useConversationSearch，chats列表截30且未消费hasMore/loadMore/error/retry；尚需原版全局搜索实际consumer核实，暂未登记新确认。desktop提供worker参考路径/SHA和局部已读边界，多host合并与webview入口继续追。
+- 当前108记录/102唯一：97 read-not-compared、1 compared、4 partial；98完整，2166项中2064尚无记录。所有新全读保持read-not-compared，不能把单一已核分支当整文件完成。仅写本域output，无产品修改或测试/构建/Git写操作。
+
+## 批次 FE-13 · 全局搜索入口续查（提交冻结前小批次）
+
+- 完整读取ChatSearch.css、spotlight-store.ts；desktop/runtime.ts仅读1388–1460，标partial。既有全读App的236/255入口重新核对，确认独立Spotlight及全局overlay均挂真实SpotlightPage。
+- 全局搜索仍待原版剩余入口核验，未新增issue。已读原版app.asar chat-search-worker字符805900–815500，确认Lm按hosts生成多lane、Ll按host/thread键聚合；webview864字符43200–52500真实appServices.chatSearch.open/stream、loadMore、retry已追到，命令菜单caller继续只读。此处仅记录已读参考范围，不表示worker全部已审。
+- 当前111记录/105唯一：99 read-not-compared、1 compared、5 partial，100个完整阅读；2166项中2061尚无记录。确认前端问题15项均未修复，本批没有新增确认。
+- 收到主审第四批提交冻结后，到本小批次为止停止审计文件写入；继续阅读以会话内记录保存，主审解冻后再核SHA补档。产品代码、测试/构建、Git写操作保持只读。

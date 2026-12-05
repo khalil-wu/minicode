@@ -25,6 +25,10 @@
 
 - [ ] `[AUDIT261204-W8RS1-14]` [P2] 仅重开回合末压缩阈值运行时子项：配置与状态计算已有，但完成回复后的调用链不消费该阈值；互参 W6BE1-06，不重复计数。
 
+- [ ] `[AUDIT261205-CORE-008]` [P2] Responses content_filter 被当作终态，缺少参考的安全指导后继续回复分支；没有网页批可隔离时无法解释限制或继续无关授权任务。
+
+- [ ] `[AUDIT261205-CORE-009]` [P2] 两个独立且已完成的无phase Responses助手消息被合并到第一item，第二消息身份丢失，最终答案选择变为两条拼接。
+
 ## AUDIT261205-CORE-001
 
 **优先级校准**：P2。已确认特定多模态动态返回受损，尚未证明全局阻断；此前首稿 P1 缺少足够严重性证据，已纠正。
@@ -319,3 +323,53 @@
 **去重与此前核销边界**：旧报告 48/W8RS1-14 明确要求把此配置接到压缩触发器；报告 167 声称所有配置已绑定真实消费者，但当前只计算字段，没有执行它。W6BE1-06/报告 152 的字段、校验、工具 owner 修复不被本条推翻。报告 25 排除的只是 `phase="post_turn"` 与非 pre_turn 共用逻辑的表面差别，不曾核实参考独立的回合末前台压缩，不可作为本条的排除证据。
 
 **验收**：配置非零回合末阈值后，普通摘要模式在最终回答后按该阈值执行/采用压缩，阈值未达、待续输入、取消、关闭设置等分支保持参考行为；异步关闭仍有效，失败保留已完成回答，且不把 TokenBudget 重置改成摘要。
+
+
+## AUDIT261205-CORE-008
+
+**状态：真实 Responses SSE adapter + 分类/策略/恢复辅助函数探针确认；P2，待修复。**
+
+**触发条件**：普通 Responses 采样返回 `response.incomplete`，`incomplete_details.reason="content_filter"`，尚未提交工具效果，历史末尾没有可隔离的网页结果。这里是特定协议类型，不泛指所有内容政策拒绝；探针仅使用无害输入 `Say hello` 和本地合成帧，不请求真实服务产生拒绝。
+
+**参考期望**：`codex-api/src/sse/responses.rs:451–462` 将这个精确原因转为 `ApiError::ContentFilter`；`protocol/src/error.rs:492–507` 为其提供有界重试延迟。`core/src/responses_retry.rs:68–87` 在决定重试前写入 `ContentFilterGuidance`；`:155–178` 继续受既定重试预算约束。`core/src/context/content_filter_guidance.rs:12–30` 将其生成为 developer 消息；`prompts/src/model_messages.rs:63–64,277–283` 使用最长512字节的有效模型覆写或内置指导。
+
+内置指导明确要求：**不要重现或绕过被拦截的内容；解释限制、提供允许的替代方案，并继续其他无关的已授权工作。** 因此此路径不是无条件重发被拒内容。其他明确的 `ContentPolicyViolation` 等错误仍在 `protocol/src/error.rs:454–488` 属于不可重试终态，本条不要求改变它们。
+
+**当前行为与调用链**：
+
+1. `backend/llm/openai_adapter.py:5644–5658` 正确把该 incomplete 帧投为 ERROR，内容含 `reason: content_filter`。
+2. `backend/llm/errors.py:325–326`（显式类型路径另见258–259）将它定为 `fatal=True, retryable=False, error_type=blocked`；`backend/agent/provider_stream_error_event.py:242–247` 因此跳过普通重试，`DefaultStreamRetryPolicy` 也直接拒绝。
+3. `provider_stream_error_event.py:406–414` 虽进入 withheld recovery，但 `backend/agent/loop_recovery.py:81–88` 唯一策略是隔离最新网页批。`context.py:5273–5284` 若历史不是 assistant tool-call + 最新工具结果，返回0；恢复返回False，然后 `provider_stream_error_event.py:472–520` 走失败收尾。
+4. 后端生产源码和模型元数据精确检索 `content_filter_guidance` 为0；没有读模型指导、写developer或在受限预算内继续生成解释/允许替代的对应分支。
+
+**用户影响**：该特定服务端过滤事件会直接使普通对话失败，即使模型可按参考指导安全解释限制、提供允许替代或继续无关工作；是否恰好有末尾网页批不应成为通用协议恢复的前提。
+
+**探针**：`probe_content_filter_recovery.py/.json` 使用生产 `OpenAIAdapter.stream_chat` 经本地 HTTP MockTransport 解析真实 SSE 形状，再使用生产 `provider_error_details`、`DefaultStreamRetryPolicy` 和 `recover_withheld_error`。结果：1次本地fixture请求、fatal=true、retry=false、recovery=false，历史仅保留原用户消息，未加入developer指导。未运行完整 Agent turn 或真实provider，0外网请求；最终失败收尾由源码链证明。
+
+**去重**：旧报告26的排除项只证明 content_filter 不会误触发 emergency_compact，没有对照参考指导。旧 `B-WEB-ARTIFACT-CONTENT-FILTER-RECOVERY` 是 read_artifact 的 external_web_result 来源传播，使已有隔离路径识别网页；本条在无网页场景触发，不推翻其修复。12-01、12-04主表无相同指导/协议恢复项，因此新增CORE-008。
+
+**验收**：针对精确 ContentFilter 类型生成参考developer指导，采用有效模型覆写/内置安全文本，按请求预算继续到解释限制/允许替代/无关工作；预算耗尽与其他不可重试政策错误正确终止，不盲目重复原请求，也不复放已提交工具效果。
+
+
+## AUDIT261205-CORE-009
+
+**状态：真实Responses SSE adapter +生产文本/答案投影辅助函数、正控与负控确认；P2，待修复。**
+
+**触发条件**：普通非Plan模式，同一Responses响应依次发两个独立assistant message：A和B，每条都有 `output_item.added → output_text.delta → output_item.done`，两条都不提供可选phase；最后response.completed。不是逐chunk随机换ID，也不是同一message的多个content part。
+
+**参考期望**：`core/src/session/turn.rs:3379–3461` 分别开始每个OutputItemAdded的消息；`:3201–3340` 在OutputItemDone完成对应项。`core/src/stream_events_utils.rs:408–451` 不要求phase才发item完成，并逐项持久记录。`:546–561` 的最后助手消息文本选择逐项完成的非空文本，`session/turn.rs:3335–3337` 仅用最新非空项更新last_agent_message；本例两个公开项保留A/B，最后答案是B。
+
+**当前行为与调用链**：
+
+1. `backend/llm/openai_adapter.py:5182–5200,5308–5321` 仍正确生成各自ID的start及item_completed，输入协议未丢身份。
+2. `backend/agent/provider_stream_event_dispatch.py:152–162` 遇到item_completed只调用 `finish_provider_text_item` 并通知mailbox延后。`provider_text_projection.py:77–104` 只flush parser尾部，没关闭公开消息，也没有结束该项的无phase文本槽。`turn_kernel.py:364–372` 的observer只处理邮件延后，不提供缺失的消息完成/文本隔离。
+3. `backend/agent/stream_attempt.py:161–165` 全迭代只有一个 `_unphased_item`，下一条继续追加；`:238–265` 在前一公开项仍是pending时强制保留其ID。`provider_text_projection.py:36–38,56` 的provisional路径也沿用旧parser身份；即便真实item_completed已flush parser，公开pending状态仍存留。
+4. `final_answer_orchestrator.py:66–77` 在回复结束时仅一次accept_unphased_answer；`stream_attempt.py:421–430` 把合并后的槽选为最终文本。`answer_commit_projection.py:39–55` 只关闭仍活动的第一项，因此A、B文本粘在item A，item B从公开生命周期消失。
+
+**探针与对照**：`probe_unphased_message_items.py/.json` 使用实际adapter解析本地MockTransport SSE，再依照生产dispatcher的TEXT_CHUNK/item_completed/DONE分支调用实际文本和答案投影helper。无phase组的adapter完成ID是 `[message-A,message-B]`，公开start只有A，completed只有 `{id:A,text:"First answer.Second answer."}`，最终候选也是拼接文本。完全相同的显式 `phase=final_answer` 对照得到A/B两个独立公开项，最终候选只有 `Second answer.`。0外网、没有完整Agent turn/UI/数据库；并未声称已经做真机截图。首版探针把异步生成器直接传list.extend导致fixture TypeError，改为异步列表推导后两组通过，不作为产品缺陷。
+
+**根因/用户影响**：兼容未分类文本的provisional状态跨越了原生message完成边界，用户看到的消息分段、消息身份以及最终回复内容与Codex不同；明确最后答案不能再从原生两项正确选择。
+
+**去重**：W5AG2-07/报告26原四子项分别为多工具重复hidden assistant、参数裁剪、关闭live streaming的commentary完成丢失、后续commentary段落丢失。本条无需任何工具或关闭流式，而是两个原生无phase message的真实done边界；现有显式final item身份测试正控仍通过，不推翻已修四子项。前端本轮确认未报同一项，主审同意独立触发边界，不仅凭同文件合并旧ID。
+
+**验收**：原生message真实完成后结束其公开生命周期与文本槽；两个无phase message和显式phase正控都保留各自ID、正文及顺序，最终文本选择最新非空完成项；保留同一message多content part/transport delta、晚到phase与工具前置文字的既有正确行为。

@@ -1,0 +1,38 @@
+{
+  "mock_http_requests": 1,
+  "wire_reason": "content_filter",
+  "adapter_error": {
+    "content": "Incomplete response returned, reason: content_filter",
+    "raw": {
+      "provider": "openai_responses",
+      "model": "gpt-6.1-sol",
+      "event_type": "response.incomplete",
+      "finish_reason": "content_filter",
+      "output_items": [],
+      "safety": {
+        "redacted_prompt": true,
+        "has_encrypted_reasoning": false
+      }
+    }
+  },
+  "production_classification": {
+    "fatal": true,
+    "retryable": false,
+    "error_type": "blocked",
+    "provider_error_type": "content_filter"
+  },
+  "ordinary_retry_decision": {
+    "should_retry": false,
+    "delay_seconds": 0.2,
+    "max_attempts": 5
+  },
+  "production_withheld_recovery": false,
+  "history_after_recovery": [
+    {
+      "role": "user",
+      "content": "Say hello"
+    }
+  ],
+  "external_network_requests": 0,
+  "scope": "Real Responses stream_chat via MockTransport, provider_error_details, retry policy and withheld recovery; no complete Agent turn"
+}
