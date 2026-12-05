@@ -4241,9 +4241,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         for fuzzy_key in [k for k in self._fuzzy_sessions if k[0] == session_key]:
             fuzzy_entry = self._fuzzy_sessions.pop(fuzzy_key, None)
             if isinstance(fuzzy_entry, dict):
-                cancel_evt = fuzzy_entry.get("cancel")
-                if cancel_evt is not None:
-                    cancel_evt.set()
+                for evt_key in ("cancel", "query_cancel"):
+                    evt = fuzzy_entry.get(evt_key)
+                    if evt is not None:
+                        evt.set()
                 warm_task = fuzzy_entry.get("warm_task")
                 if warm_task is not None and not warm_task.done():
                     warm_task.cancel()
@@ -4621,9 +4622,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._fs_watches.clear()
         for fuzzy_entry in list(self._fuzzy_sessions.values()):
             if isinstance(fuzzy_entry, dict):
-                cancel_evt = fuzzy_entry.get("cancel")
-                if cancel_evt is not None:
-                    cancel_evt.set()
+                for evt_key in ("cancel", "query_cancel"):
+                    evt = fuzzy_entry.get(evt_key)
+                    if evt is not None:
+                        evt.set()
                 warm_task = fuzzy_entry.get("warm_task")
                 if warm_task is not None and not warm_task.done():
                     warm_task.cancel()

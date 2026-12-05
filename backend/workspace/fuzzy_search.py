@@ -84,7 +84,8 @@ def iter_search_paths(
     check_cancelled: Callable[[], None] | None = None,
 ) -> Iterator[tuple[Path, bool]]:
     """Walk searchable files and folders, pruning ignored and linked directories."""
-    initial_specs = _ancestor_gitignore_specs(root) if ignore_rules != "none" else ()
+    resolved_root = root.resolve()
+    initial_specs = _ancestor_gitignore_specs(resolved_root) if ignore_rules != "none" else ()
     pending: list[tuple[Path, tuple[tuple[Path, GitIgnoreSpec], ...]]] = [(root, initial_specs)]
     while pending:
         if check_cancelled is not None:
@@ -123,11 +124,20 @@ def iter_search_paths(
                     continue
 
                 ignored = False
+                resolved_path: Path | None = None
                 for base, spec in ignore_specs:
                     try:
                         relative = path.relative_to(base).as_posix() + ("/" if is_dir else "")
                     except ValueError:
-                        continue
+                        if resolved_path is None:
+                            try:
+                                resolved_path = resolved_root / path.relative_to(root)
+                            except ValueError:
+                                resolved_path = path.resolve()
+                        try:
+                            relative = resolved_path.relative_to(base).as_posix() + ("/" if is_dir else "")
+                        except ValueError:
+                            continue
                     decision = spec.check_file(relative).include
                     if decision is not None:
                         ignored = decision

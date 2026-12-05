@@ -554,8 +554,8 @@ def mcp_server_value(raw: dict) -> dict:
       `_unsupported_reason` instead of persisting literal `${TOKEN}` strings.
     """
     transport = raw.get("type", "stdio" if raw.get("command") else "http")
-    if transport in {"http", "streamable_http", "streamableHttp"}:
-        transport = "streamable-http"
+    if transport in {"http", "streamable-http", "streamable_http", "streamableHttp"}:
+        transport = "http"
     value: dict[str, Any] = {
         key: raw[key]
         for key in ("command", "args", "env", "url", "headers", "cwd", "enabled", "auto_start")
