@@ -137,7 +137,7 @@ export const SidebarLeft = ({
         {catalogQuery.length > 0 && <button type="button" className="mc-sidebar-catalog-search-clear" aria-label={tr("清除搜索")} onClick={() => { catalogSearchInput.current?.focus(); setCatalogQuery(""); }}><X size={16} aria-hidden="true" /></button>}
       </label>}
 
-      <nav hidden={skillsMarketplaceOpen} className="mc-sidebar-nav" aria-label={tr("工作区导航")} style={{ display: skillsMarketplaceOpen ? "none" : "grid", gap: 2, padding: "8px 2px 12px" }}>
+      <nav hidden={skillsMarketplaceOpen} className="mc-sidebar-nav" aria-label={tr("工作区导航")} style={skillsMarketplaceOpen ? { display: "none" } : { display: "grid" }}>
         <div className="mc-sidebar-primary-actions">
           <SidebarAction icon={<SquarePen />} label={tr("新聊天")} onClick={startSession} />
         </div>

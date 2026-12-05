@@ -79,12 +79,12 @@ const sourceAssets: Record<SourceAsset, { viewBox: string; paths: SourcePath[] }
       },
       {
         "d": "M3.63916 5.13882C3.63916 4.80745 3.90779 4.53882 4.23916 4.53882H6.84237C7.17374 4.53882 7.44237 4.80745 7.44237 5.13882V10.8606C7.44237 11.192 7.17374 11.4606 6.84237 11.4606H4.23916C3.90779 11.4606 3.63916 11.192 3.63916 10.8606V5.13882Z",
-        "fill": "#F84E63",
+        "fill": "var(--diff-removed-foreground)",
         "fillOpacity": 0.5
       },
       {
         "d": "M8.54834 5.13882C8.54834 4.80745 8.81697 4.53882 9.14834 4.53882H11.7608C12.0922 4.53882 12.3608 4.80745 12.3608 5.13882V10.8606C12.3608 11.192 12.0922 11.4606 11.7608 11.4606H9.14834C8.81697 11.4606 8.54834 11.192 8.54834 10.8606V5.13882Z",
-        "fill": "#36D958",
+        "fill": "var(--diff-added-foreground)",
         "fillOpacity": 0.5
       }
     ]
@@ -98,12 +98,12 @@ const sourceAssets: Record<SourceAsset, { viewBox: string; paths: SourcePath[] }
       },
       {
         "d": "M11.7613 4.53882C12.0927 4.53882 12.3613 4.80745 12.3613 5.13882L12.3613 6.95716C12.3613 7.28853 12.0927 7.55716 11.7613 7.55716L4.23965 7.55716C3.90828 7.55716 3.63965 7.28853 3.63965 6.95716L3.63965 5.13882C3.63965 4.80745 3.90828 4.53882 4.23965 4.53882L11.7613 4.53882Z",
-        "fill": "#F84E63",
+        "fill": "var(--diff-removed-foreground)",
         "fillOpacity": 0.5
       },
       {
         "d": "M11.7613 8.43481C12.0927 8.43481 12.3613 8.70344 12.3613 9.03481L12.3613 10.8605C12.3613 11.1919 12.0927 11.4605 11.7613 11.4605L4.23965 11.4605C3.90828 11.4605 3.63965 11.1919 3.63965 10.8605L3.63965 9.03481C3.63965 8.70344 3.90828 8.43481 4.23965 8.43481L11.7613 8.43481Z",
-        "fill": "#36D958",
+        "fill": "var(--diff-added-foreground)",
         "fillOpacity": 0.5
       }
     ]
@@ -130,25 +130,25 @@ function SourceIcon({ asset }: { asset: SourceAsset }) {
 function AutoIcon() {
   return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <path d="M13.4746 4.53296C13.4744 3.79234 12.8744 3.19238 12.1338 3.19214H3.86621C3.12559 3.19214 2.52564 3.79234 2.52539 4.53296V11.4666C2.52539 12.2074 3.12544 12.8081 3.86621 12.8083H12.1338C12.8746 12.8083 13.4746 12.2074 13.4746 11.4666V4.53296ZM14.5254 11.4666C14.5254 12.7873 13.4545 13.8579 12.1338 13.8582H3.86621C2.54554 13.8582 1.47461 12.7873 1.47461 11.4666V4.53296C1.47486 3.21244 2.54569 2.1416 3.86621 2.14136H12.1338C13.4543 2.1416 14.5251 3.21244 14.5254 4.53296V11.4666Z" fill="currentColor" />
-    <path d="M4.24 4.54H11.66L3.64 10.76V5.14C3.64 4.80863 3.90863 4.54 4.24 4.54Z" fill="#F84E63" fillOpacity="0.5" />
-    <path d="M12.36 5.24V10.86C12.36 11.1914 12.0914 11.46 11.76 11.46H4.34L12.36 5.24Z" fill="#36D958" fillOpacity="0.5" />
+    <path d="M4.24 4.54H11.66L3.64 10.76V5.14C3.64 4.80863 3.90863 4.54 4.24 4.54Z" fill="var(--diff-removed-foreground)" fillOpacity="0.5" />
+    <path d="M12.36 5.24V10.86C12.36 11.1914 12.0914 11.46 11.76 11.46H4.34L12.36 5.24Z" fill="var(--diff-added-foreground)" fillOpacity="0.5" />
   </svg>;
 }
 
 function ExpandIcon({ expanded }: { expanded: boolean }) {
-  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
     {expanded ? <>
       <path d="M13 9.50004L20 9.5M13 14.5L17 14.5M3.74009 16.5L6.24009 14L8.74009 16.5M8.74009 7.5L6.24009 10L3.74009 7.5" />
-      <path d="M6.23999 4V9M6.23999 15V20" strokeWidth="1.8" />
+      <path d="M6.23999 4V9M6.23999 15V20" />
     </> : <>
       <path d="M12.8 8L19.8 8M12.8 12L19.8 12.002M12.8 16L16.8 16M3.74022 7.50012L6.24022 5.00012L8.74022 7.50012M8.74022 16.5L6.24022 19L3.74022 16.5" />
-      <path d="M6.24013 6V18" strokeWidth="1.8" />
+      <path d="M6.24013 6V18" />
     </>}
   </svg>;
 }
 
 function WordDiffIcon() {
-  return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.1" aria-hidden="true">
+  return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <rect x="3" y="1.5" width="10" height="13" rx="2" /><path d="M5.5 5h5M8 2.5v5M5.5 11h5" />
   </svg>;
 }

@@ -2,10 +2,11 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import type { CSSProperties, KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { animate, motion, useMotionValue, useTransform } from "motion/react";
-import { ChevronRight, MessageCircle, Search } from "../../lib/icons";
+import { ChevronRight, ListFilter, MessageCircle, Search } from "../../lib/icons";
 import { chatFileIcon } from "../../lib/chat-file-icons";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores";
+import { listWorkspaceTree, type WorkspaceTreeNode } from "../../protocol/workspace";
 import { rankChangedFilePaths } from "./changes-file-matcher";
 import { buildChangedFilesTree, type ChangesFileEntry, type TreeNode } from "./changed-files-tree";
 import "./ChangesFileNavigation.css";
@@ -28,6 +29,11 @@ export interface ChangedFilesTreeProps {
   parentWidth: number;
   onSelect: (path: string) => void;
   onClose: () => void;
+  workspaceRoot?: string;
+  onOpenWorkspaceFile?: (path: string) => void;
+  filterGeneratedFiles?: boolean;
+  onToggleFilterGeneratedFiles?: () => void;
+  generatedHiddenCount?: number;
 }
 
 const pathParts = (path: string) => {
@@ -176,11 +182,42 @@ const MAX_TREE_RATIO = .6;
 const TREE_CLOSE_THRESHOLD = MIN_TREE_WIDTH * .5;
 const TREE_TRANSITION = { type: "spring" as const, duration: .5, bounce: .1 };
 
-export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSelect, onClose }: ChangedFilesTreeProps) {
-  const { t } = useI18n();
+function flattenWorkspaceTreeFiles(nodes: WorkspaceTreeNode[], acc: string[] = []): string[] {
+  for (const node of nodes) {
+    if (node.is_dir) {
+      if (node.children?.length) flattenWorkspaceTreeFiles(node.children, acc);
+    } else if (node.path) {
+      acc.push(node.path.replaceAll("\\", "/"));
+    }
+  }
+  return acc;
+}
+
+export function ChangedFilesTree({
+  open,
+  entries,
+  activePath,
+  parentWidth,
+  onSelect,
+  onClose,
+  workspaceRoot,
+  onOpenWorkspaceFile,
+  filterGeneratedFiles,
+  onToggleFilterGeneratedFiles,
+  generatedHiddenCount = 0,
+}: ChangedFilesTreeProps) {
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const pane = useRef<HTMLElement>(null);
   const tree = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
+  const [treeMode, setTreeMode] = useState<"changed" | "all">("changed");
+  const [allFilesState, setAllFilesState] = useState<{ root: string; paths: string[]; loading: boolean; error: string }>({
+    root: "",
+    paths: [],
+    loading: false,
+    error: "",
+  });
   const [width, setWidth] = useState(DEFAULT_TREE_WIDTH);
   const [resizing, setResizing] = useState(false);
   const [mounted, setMounted] = useState(open);
@@ -189,16 +226,67 @@ export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSel
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const resize = useRef<{ x: number; width: number; stop: () => void } | null>(null);
   const renderTree = mounted || open;
+  const effectiveTreeMode = workspaceRoot ? treeMode : "changed";
+
+  useEffect(() => {
+    if (!open || effectiveTreeMode !== "all" || !workspaceRoot) return;
+    if (allFilesState.root === workspaceRoot && allFilesState.paths.length > 0 && !allFilesState.error) return;
+    let cancelled = false;
+    setAllFilesState({ root: workspaceRoot, paths: [], loading: true, error: "" });
+    void listWorkspaceTree(workspaceRoot, ".")
+      .then((node) => {
+        if (cancelled) return;
+        const paths = node ? flattenWorkspaceTreeFiles(node.is_dir && node.children ? node.children : [node]) : [];
+        setAllFilesState({ root: workspaceRoot, paths, loading: false, error: "" });
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setAllFilesState({
+          root: workspaceRoot,
+          paths: [],
+          loading: false,
+          error: error instanceof Error ? error.message : (isEn ? "Failed to load workspace files" : "无法加载工作区文件"),
+        });
+      });
+    return () => { cancelled = true; };
+  }, [open, effectiveTreeMode, workspaceRoot, isEn]);
+
+  const entryByPath = useMemo(() => {
+    const map = new Map<string, ChangesFileEntry>();
+    if (!renderTree) return map;
+    for (const entry of entries) map.set(entry.path.replaceAll("\\", "/"), entry);
+    return map;
+  }, [renderTree, entries]);
+
+  const effectiveEntries = useMemo<readonly ChangesFileEntry[]>(() => {
+    if (effectiveTreeMode !== "all") return entries;
+    const seen = new Set<string>();
+    const combined: ChangesFileEntry[] = [];
+    for (const path of allFilesState.paths) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      combined.push(entryByPath.get(path) ?? { path });
+    }
+    for (const entry of entries) {
+      const normalized = entry.path.replaceAll("\\", "/");
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        combined.push(entry);
+      }
+    }
+    return combined;
+  }, [effectiveTreeMode, entries, allFilesState.paths, entryByPath]);
+
   const isFiltering = query.trim().length > 0;
   const effectiveCollapsed = useMemo<ReadonlySet<string>>(
     () => (isFiltering ? new Set<string>() : collapsed),
     [isFiltering, collapsed],
   );
-  const rankedPaths = useMemo(() => renderTree ? rankChangedFilePaths(entries.map(entry => entry.path), query) : [], [renderTree, entries, query]);
+  const rankedPaths = useMemo(() => renderTree ? rankChangedFilePaths(effectiveEntries.map(entry => entry.path), query) : [], [renderTree, effectiveEntries, query]);
   const matchingPaths = useMemo(() => new Set(rankedPaths), [rankedPaths]);
-  const nodes = useMemo(() => renderTree ? buildChangedFilesTree(entries, rankedPaths) : [], [renderTree, entries, rankedPaths]);
+  const nodes = useMemo(() => renderTree ? buildChangedFilesTree(effectiveEntries, rankedPaths) : [], [renderTree, effectiveEntries, rankedPaths]);
   const rows = useMemo(() => visibleTreeRows(nodes, effectiveCollapsed), [nodes, effectiveCollapsed]);
-  const selectedPath = !renderTree ? undefined : matchingPaths.has(activePath ?? "") ? activePath : entries.find(entry => matchingPaths.has(entry.path))?.path;
+  const selectedPath = !renderTree ? undefined : matchingPaths.has(activePath ?? "") ? activePath : effectiveEntries.find(entry => matchingPaths.has(entry.path))?.path;
   const focusKey = rows.some(row => row.node.key === focusedKey) ? focusedKey
     : rows.some(row => row.node.key === selectedPath) ? selectedPath : rows[0]?.node.key;
   const boundedWidth = Math.min(Math.max(width, MIN_TREE_WIDTH), Math.max(MIN_TREE_WIDTH, parentWidth * MAX_TREE_RATIO));
@@ -297,20 +385,76 @@ export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSel
       aria-orientation="vertical" aria-valuemin={MIN_TREE_WIDTH} aria-valuemax={maxWidth}
       aria-valuenow={boundedWidth} onPointerDown={startResize} onKeyDown={separatorKeyDown} />
     <div className="mc-changed-files-tree-content">
-      <div className="mc-changes-file-search">
-        <Search size={14} aria-hidden="true" />
-        <input aria-label={t("筛选文件")} placeholder={t("筛选文件")}
-          autoComplete="off" spellCheck={false} value={query} onChange={event => setQuery(event.target.value)} />
+      {workspaceRoot && (
+        <div className="mc-changes-tree-mode-bar" role="tablist" aria-label={isEn ? "File tree mode" : "文件树模式"}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveTreeMode === "changed"}
+            className="mc-changes-tree-mode-tab"
+            data-active={effectiveTreeMode === "changed" ? "true" : undefined}
+            onClick={() => setTreeMode("changed")}
+          >
+            {isEn ? "Changed files" : "已更改文件"}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveTreeMode === "all"}
+            className="mc-changes-tree-mode-tab"
+            data-active={effectiveTreeMode === "all" ? "true" : undefined}
+            onClick={() => setTreeMode("all")}
+          >
+            {isEn ? "All files" : "全部文件"}
+          </button>
+        </div>
+      )}
+      <div className="mc-changes-file-search-row">
+        <div className="mc-changes-file-search">
+          <Search size={14} aria-hidden="true" />
+          <input aria-label={t("筛选文件")} placeholder={t("筛选文件")}
+            autoComplete="off" spellCheck={false} value={query} onChange={event => setQuery(event.target.value)} />
+        </div>
+        {onToggleFilterGeneratedFiles && (
+          <button
+            type="button"
+            className={`mc-changes-tree-filter-btn${filterGeneratedFiles ? " is-active" : ""}`}
+            aria-label={isEn ? "Filter generated files" : "过滤自动生成文件"}
+            aria-pressed={Boolean(filterGeneratedFiles)}
+            title={
+              filterGeneratedFiles && generatedHiddenCount > 0
+                ? (isEn ? `Filter generated files (${generatedHiddenCount} hidden)` : `过滤自动生成文件（已隐藏 ${generatedHiddenCount} 个）`)
+                : (isEn ? "Filter generated files" : "过滤自动生成文件")
+            }
+            onClick={onToggleFilterGeneratedFiles}
+          >
+            <ListFilter size={13} aria-hidden="true" />
+          </button>
+        )}
       </div>
-      <div ref={tree} className="mc-changed-files-tree-rows" role="tree" aria-label={t("已更改文件")}>
-        {rows.length === 0 ? <div className="mc-changes-file-empty">{t("无匹配文件")}</div>
+      <div ref={tree} className="mc-changed-files-tree-rows" role="tree" aria-label={effectiveTreeMode === "all" ? (isEn ? "All files" : "全部文件") : t("已更改文件")}>
+        {effectiveTreeMode === "all" && allFilesState.loading ? (
+          <div className="mc-changes-file-empty">{isEn ? "Loading files…" : "正在加载文件…"}</div>
+        ) : effectiveTreeMode === "all" && allFilesState.error ? (
+          <div className="mc-changes-file-empty" role="alert">{allFilesState.error}</div>
+        ) : rows.length === 0 ? <div className="mc-changes-file-empty">{t("无匹配文件")}</div>
           : rows.map(row => <button type="button" key={row.node.key} data-key={row.node.key} role="treeitem"
             aria-label={row.node.kind === "file" ? row.node.entry.path : row.node.name}
             aria-level={row.depth} aria-expanded={row.node.kind === "directory" ? !effectiveCollapsed.has(row.node.key) : undefined}
             aria-selected={row.node.kind === "file" && row.node.entry.path === selectedPath}
             tabIndex={row.node.key === focusKey ? 0 : -1} style={{ paddingInlineStart: (row.depth - 1) * 14 + 4 }}
             onFocus={() => setFocusedKey(row.node.key)} onKeyDown={event => rowKeyDown(event, row)}
-            onClick={() => row.node.kind === "directory" ? toggle(row.node.key) : onSelect(row.node.entry.path)}>
+            onClick={() => {
+              if (row.node.kind === "directory") {
+                toggle(row.node.key);
+                return;
+              }
+              if (effectiveTreeMode === "all" && !entryByPath.has(row.node.entry.path.replaceAll("\\", "/")) && onOpenWorkspaceFile) {
+                onOpenWorkspaceFile(row.node.entry.path);
+              } else {
+                onSelect(row.node.entry.path);
+              }
+            }}>
             {row.node.kind === "directory"
               ? <ChevronRight size={12} className="mc-changes-directory-chevron" data-expanded={!effectiveCollapsed.has(row.node.key)} aria-hidden="true" />
               : <><span className="mc-changes-file-indent" />{chatFileIcon(row.node.name, { size: 16 })}</>}

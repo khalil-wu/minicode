@@ -72,6 +72,66 @@
 }
 .mc-changed-files-tree[data-open="false"] { pointer-events: none; overflow: hidden; }
 .mc-changed-files-tree-content { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; padding: 4px; overflow: hidden; }
+.mc-changes-tree-mode-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  margin-bottom: 4px;
+  padding: 2px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-soft, var(--surface-raised));
+}
+.mc-changes-tree-mode-tab {
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs, 4px);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.mc-changes-tree-mode-tab:hover { color: var(--text-primary); }
+.mc-changes-tree-mode-tab[data-active="true"] {
+  background: var(--surface-base);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.mc-changes-file-search-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 2px;
+}
+.mc-changes-file-search-row > .mc-changes-file-search {
+  flex: 1;
+  min-width: 0;
+  border-radius: var(--radius-xs, 4px);
+}
+.mc-changes-file-search-row > .mc-changes-file-search:focus-within {
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+}
+.mc-changes-tree-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs, 4px);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.mc-changes-tree-filter-btn:hover { background: var(--surface-hover); color: var(--text-primary); }
+.mc-changes-tree-filter-btn.is-active { background: var(--accent-soft); color: var(--accent-primary); }
 .mc-changed-files-tree-content > .mc-changes-file-search { margin: 0 0 1px; border-radius: 5px; }
 .mc-changed-files-tree-content > .mc-changes-file-search:focus-within { box-shadow: inset 0 0 0 1px var(--focus-ring); }
 .mc-changed-files-tree-resize { position: absolute; z-index: 2; top: 0; bottom: 0; left: -3px; width: 6px; cursor: col-resize; touch-action: none; }
@@ -111,3 +171,4 @@
 @media (prefers-reduced-motion: reduce) {
   html:not([data-reduced-motion="false"]) .mc-changes-directory-chevron { transition: none; }
 }
+html[data-reduced-motion="true"] .mc-changes-directory-chevron { transition: none; }

@@ -143,3 +143,13 @@
     scroll-behavior: auto !important;
   }
 }
+
+html[data-reduced-motion="true"] .rolling-number,
+html[data-reduced-motion="true"] .rolling-number-stack,
+html[data-reduced-motion="true"] .animate-spin,
+html[data-reduced-motion="true"] .animate-ping,
+html[data-reduced-motion="true"] .animate-pulse,
+html[data-reduced-motion="true"] .animate-bounce {
+  animation: none !important;
+  transition: none !important;
+}

@@ -17,11 +17,27 @@ export const isMcpToolSource = (value: unknown): value is McpToolSource => {
     && source.result_meta !== null && typeof source.result_meta === "object" && !Array.isArray(source.result_meta);
 };
 
+const webMcpCallSchema = z.object({
+  kind: z.enum(["listTools", "invokeTool"]),
+  name: z.string().min(1).optional(),
+  title: z.string().min(1).optional(),
+  readOnlyHint: z.boolean().optional(),
+  sourceHostname: z.string().min(1).optional(),
+  inputJson: z.string().optional(),
+  inputTruncated: z.boolean().optional(),
+  outputJson: z.string().optional(),
+  outputTruncated: z.boolean().optional(),
+});
+
+export type WebMcpCall = z.infer<typeof webMcpCallSchema>;
+
 const mcpToolSurfaceSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("browserUse"),
     backend: z.enum(["chrome", "iab", "dot", "cdp", "mcpapps"]),
     browserFamily: z.enum(["chrome", "edge", "brave", "opera", "vivaldi"]).optional(),
+    screenshot: z.object({ pageUrl: z.url({ protocol: /^https?$/ }).optional() }).optional(),
+    webMcpCalls: z.array(webMcpCallSchema).optional(),
   }),
   z.object({
     kind: z.literal("computerUse"),
@@ -39,6 +55,18 @@ export function mcpToolSurface(source: McpToolSource): McpToolSurface | null {
   if (source.server !== "node_repl" && source.server !== "cua_repl") return null;
   const parsed = mcpToolSurfaceSchema.safeParse(source.result_meta["codex/toolSurface"]);
   return parsed.success ? parsed.data : null;
+}
+
+/** Codex 26.1120 webMcpCalls trace projection for browser-use tool summary panels. */
+export function mcpWebMcpCalls(source: McpToolSource | undefined): WebMcpCall[] {
+  if (!source) return [];
+  const surface = mcpToolSurface(source);
+  if (surface?.kind !== "browserUse" || !Array.isArray(surface.webMcpCalls)) return [];
+  return surface.webMcpCalls;
+}
+
+export function getWebMcpCallsForSummaryPanel(source: McpToolSource | undefined): WebMcpCall[] {
+  return mcpWebMcpCalls(source);
 }
 
 const browserPageMetadataSchema = z.object({

@@ -43,6 +43,8 @@ export interface DiffFileContextMenuProps {
   path: string;
   workspaceRoot: string;
   deleted?: boolean;
+  untracked?: boolean;
+  onDeleteFile?: () => void;
   firstChangedLine?: number;
   preferences: DesktopPreferences | null;
   githubUrl?: string;
@@ -60,7 +62,7 @@ type MenuState = {
 };
 
 /** Current file actions, real selection and the registered annotation utility. */
-export function DiffFileContextMenu({ path, workspaceRoot, deleted = false, firstChangedLine = 1, preferences, githubUrl,
+export function DiffFileContextMenu({ path, workspaceRoot, deleted = false, untracked = false, onDeleteFile, firstChangedLine = 1, preferences, githubUrl,
   canOpenFile = true, onOpenFile, canRequestChanges = true, children }: DiffFileContextMenuProps) {
   const { t, locale } = useI18n();
   const requestChanges = useRef<RequestChanges>();
@@ -103,6 +105,12 @@ export function DiffFileContextMenu({ path, workspaceRoot, deleted = false, firs
     ...validPath && paths.relative !== undefined ? [{ label: zh ? "复制相对路径" : "Copy relative path",
       onClick: () => { void copyText(paths.relative!, t("路径")); } }] : [],
     { label: zh ? "切换自动换行" : "Toggle line wrap", onClick: () => setWrap(!wrap) },
+    ...(untracked && onDeleteFile && validPath && !deleted
+      ? [
+          { label: "", separator: true },
+          { label: zh ? "删除文件" : "Delete file", danger: true, onClick: onDeleteFile },
+        ]
+      : []),
   ];
 
   return <RequestChangesContext.Provider value={requestChanges}>

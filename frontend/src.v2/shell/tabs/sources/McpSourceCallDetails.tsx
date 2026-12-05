@@ -16,7 +16,7 @@ import {
 } from "../../../lib/conversation-resource-icons";
 import type { ToolCallRecord } from "../../../lib/tool-call-reducer";
 import { isTerminalToolCallStatus } from "../../../lib/tool-call-reducer";
-import { mcpCallErrorEvidence, mcpTranscriptResultDisplay } from "../../../chat/cells/mcp-call-presentation";
+import { mcpCallErrorEvidence, mcpCallWebMcpCalls, mcpTranscriptResultDisplay } from "../../../chat/cells/mcp-call-presentation";
 import { useAppStore } from "../../../stores";
 import "../SourcesTab.css";
 
@@ -193,21 +193,55 @@ function RawOutputDialog({ record, triggerRef, onClose }: {
 export function McpSourceCallDetails({ record, conversationId, variant = "sources" }: {
   record: ToolCallRecord; conversationId: string; variant?: "sources" | "transcript";
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const [rawOpen, setRawOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const { blocks, structuredJson } = record.mcpResult
     ? (variant === "transcript" ? mcpTranscriptResultDisplay : mcpSourceResultDisplay)(record.mcpResult)
     : { blocks: [], structuredJson: null };
+  const webMcpCalls = mcpCallWebMcpCalls(record);
   const errors = variant === "transcript" ? mcpCallErrorEvidence(record) : [];
   const completed = isTerminalToolCallStatus(record.status);
   const showRaw = variant === "sources" || completed || record.mcpResult !== undefined;
   const rawLabel = t("显示原始工具调用输出");
   return <div className="mc-conversation-source-mcp" data-call-id={record.id} data-result-variant={variant}>
+    {webMcpCalls.length > 0 && (
+      <div className="mc-conversation-source-webmcp" data-testid="webmcp-calls-summary">
+        <div className="mc-conversation-source-webmcp-heading" style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginBottom: 4 }}>
+          {isEn ? `WebMCP calls (${webMcpCalls.length})` : `WebMCP 调用 (${webMcpCalls.length})`}
+        </div>
+        {webMcpCalls.map((call, index) => (
+          <details key={`webmcp-${index}-${call.kind}-${call.name ?? ""}`} className="mc-conversation-source-webmcp-item" style={{ marginBottom: 4 }}>
+            <summary style={{ cursor: "pointer", fontSize: "var(--text-xs)", display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              <span>{call.kind === "listTools" ? (isEn ? "List tools" : "列出工具") : (call.title || call.name || (isEn ? "Invoke tool" : "调用工具"))}</span>
+              {call.sourceHostname && <span style={{ color: "var(--text-muted)" }}>· {call.sourceHostname}</span>}
+              {call.readOnlyHint && <span style={{ color: "var(--text-muted)" }}>({isEn ? "read-only" : "只读"})</span>}
+            </summary>
+            {call.inputJson && (
+              <div style={{ marginTop: 4 }}>
+                <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
+                  {isEn ? "Input" : "输入"}{call.inputTruncated ? (isEn ? " (truncated)" : "（已截断）") : ""}
+                </div>
+                <SourceCodeSnippet content={call.inputJson} language="json" />
+              </div>
+            )}
+            {call.outputJson && (
+              <div style={{ marginTop: 4 }}>
+                <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
+                  {isEn ? "Output" : "输出"}{call.outputTruncated ? (isEn ? " (truncated)" : "（已截断）") : ""}
+                </div>
+                <SourceCodeSnippet content={call.outputJson} language="json" />
+              </div>
+            )}
+          </details>
+        ))}
+      </div>
+    )}
     {blocks.length > 0 && <div className="mc-conversation-source-blocks">{blocks.map((block, index) =>
       <SourceContentBlock key={index} block={block} recordId={record.id} index={index} conversationId={conversationId} />)}</div>}
     {errors.map((error, index) => <SourceCodeSnippet key={index} content={error} language="plaintext" />)}
-    {blocks.length === 0 && structuredJson === null && errors.length === 0 && (variant === "sources" || completed)
+    {blocks.length === 0 && structuredJson === null && errors.length === 0 && webMcpCalls.length === 0 && (variant === "sources" || completed)
       && <p className="mc-conversation-source-empty">{t("工具未返回内容")}</p>}
     {structuredJson !== null && <SourceCodeSnippet content={structuredJson} language="json" />}
     {showRaw && <button type="button" className="mc-conversation-source-raw-trigger" aria-label={rawLabel} title={rawLabel} ref={triggerRef}

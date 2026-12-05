@@ -139,7 +139,6 @@ html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="
 }
 
 #root :where(
-  .mc-icon-button,
   .settings-icon-button:not(.plugin-marketplace-settings .settings-icon-button),
   .cell-action-btn
 ) {
@@ -230,8 +229,8 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 }
 
 .mc-sidebar-nav {
-  gap: 0 !important;
-  padding: 0 0 4px !important;
+  gap: 0;
+  padding: 0 0 4px;
 }
 
 .mc-sidebar-action {
@@ -643,16 +642,22 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 #root .chat-pane .composer-container,
 #root .workbench-home-composer .composer-container {
-  width: min(var(--mc-chat-width), calc(100% - 32px)) !important;
-  max-width: min(var(--mc-chat-width), calc(100% - 32px)) !important;
-  margin-inline: auto !important;
-  margin-top: 0 !important;
-  margin-bottom: 16px !important;
-  padding: 14px 8px 8px !important;
-  border: 0 !important;
-  border-radius: var(--radius-composer) !important;
-  background: var(--composer-background, var(--surface-base)) !important;
-  box-shadow: var(--composer-shadow) !important;
+  width: min(var(--mc-chat-width), calc(100% - 32px));
+  max-width: min(var(--mc-chat-width), calc(100% - 32px));
+  margin-inline: auto;
+  margin-top: 0;
+  margin-bottom: 16px;
+  padding: 14px 8px 8px;
+  border: 0;
+  border-radius: var(--radius-composer);
+  background: color-mix(in oklab, var(--composer-background, var(--surface-base)) 95%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--composer-shadow);
+}
+
+#root .chat-pane .composer-container[data-layout-mode="code"] {
+  width: var(--chat-code-composer-width);
+  max-width: var(--chat-code-composer-width);
 }
 
 #root .chat-pane .composer-container:has(.composer-attachment-strip),
@@ -730,7 +735,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border: 0 !important;
   background: transparent !important;
   color: var(--text-primary) !important;
-  caret-color: var(--brand-ember);
+  caret-color: var(--color-codex-editor-cursor, var(--text-primary));
   font-family: var(--font-prose) !important;
   font-size: var(--mc-font-reading) !important;
   font-weight: var(--font-ui-weight) !important;
@@ -864,29 +869,24 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .queued-message-menu,
 .mc-conversation-menu,
 .prompt-history-card {
-  border: 1px solid var(--border-subtle) !important;
-  background: var(--surface-raised) !important;
-  box-shadow: var(--shadow-medium) !important;
-}
-
-.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu, .mc-editor-menu-surface),
-.queued-message-menu,
-.mc-conversation-menu,
-.prompt-history-card {
-  border-radius: var(--radius-md) !important;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--menu-background-color, color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent));
+  backdrop-filter: var(--menu-backdrop-filter, blur(8px));
+  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
 }
 
 .mc-dropdown-menu:not(.composer-add-menu) :where(button, [role="option"]),
 .queued-message-menu button,
 .mc-conversation-menu [role="menuitem"] {
-  font-family: var(--font-ui) !important;
+  font-family: var(--font-ui);
   letter-spacing: 0;
 }
 
 .mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu, .mc-editor-menu-surface) :where(button, [role="option"]),
 .queued-message-menu button,
 .mc-conversation-menu [role="menuitem"] {
-  border-radius: var(--radius-sm) !important;
+  border-radius: var(--radius-md);
 }
 
 /* Shared desktop popup surface for menus and flyouts. */
@@ -934,12 +934,12 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .mc-dropdown-menu.composer-add-menu,
 .mc-dropdown-menu.composer-menu-list {
   padding: 4px;
-  border: 1px solid var(--codex-border-default);
+  border: 0;
   border-radius: var(--radius-lg);
-  background: var(--codex-surface-elevated-secondary);
+  background: var(--menu-background-color, color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent));
   color: var(--text-primary);
-  box-shadow: none;
-  backdrop-filter: none;
+  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
+  backdrop-filter: var(--menu-backdrop-filter, blur(8px));
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   font-weight: var(--font-ui-weight);
@@ -1061,14 +1061,14 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
   .skills-empty-state,
   .scheduler-editor
 ) {
-  border-radius: 16px !important;
-  border-color: var(--border-subtle) !important;
-  background: var(--surface-base) !important;
-  box-shadow: none !important;
+  border-radius: 16px;
+  border-color: var(--border-subtle);
+  background: var(--surface-base);
+  box-shadow: none;
   transition:
     background-color var(--transition-fast),
     border-color var(--transition-fast),
-    box-shadow var(--transition-fast) !important;
+    box-shadow var(--transition-fast);
 }
 
 .settings-center-main :where(
@@ -1407,13 +1407,28 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
   transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
-html[data-reduced-motion="true"] :where(:not(.mc-navigation-rail button)),
-html[data-reduced-motion="true"] :where(:not(.mc-navigation-rail button))::before,
-html[data-reduced-motion="true"] :where(:not(.mc-navigation-rail button))::after {
+html[data-reduced-motion="true"] *,
+html[data-reduced-motion="true"] *::before,
+html[data-reduced-motion="true"] *::after {
   scroll-behavior: auto !important;
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
+}
+
+html[data-reduced-motion="true"] :where(
+  .animate-spin,
+  .animate-pulse,
+  .animate-ping,
+  .animate-bounce,
+  .thinking-mini-dot,
+  .mc-select-trigger-loading,
+  .mc-account-spin,
+  .settings-spin,
+  .process-shimmer[data-sweeping] > .process-shimmer-sweep,
+  .process-shimmer[data-sweeping] > .process-shimmer-sweep > .process-shimmer-highlight
+) {
+  animation: none !important;
 }
 
 html[data-reduced-motion="true"]::view-transition,

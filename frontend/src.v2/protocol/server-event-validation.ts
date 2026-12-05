@@ -38,8 +38,10 @@ const REQUIRED_ROUTING_FIELDS: Partial<
     message_id: "string",
     id: "string",
     stage: "string",
+    phase: "string",
     status: "string",
     message: "string",
+    visibility: "string",
   },
   "runtime.span": {
     conversation_id: "string",
@@ -899,6 +901,7 @@ const hasValidControlRequest = (value: Record<string, unknown>): boolean => {
   const requestId = value.request_id;
   const request = value.request;
   if (!isNonEmptyString(requestId) || !isRecord(request)) return false;
+  const isUserInputSubtype = request.subtype === "request_user_input";
   for (const field of [
     "turn_id",
     "message_id",
@@ -906,7 +909,13 @@ const hasValidControlRequest = (value: Record<string, unknown>): boolean => {
     "permission_mode",
     "workspace_scope",
   ]) {
-    if (field in value && !isNonEmptyString(value[field])) return false;
+    if (field in value) {
+      const raw = value[field];
+      if (isUserInputSubtype && (raw === undefined || raw === null || raw === "")) {
+        continue;
+      }
+      if (!isNonEmptyString(raw)) return false;
+    }
   }
   if (
     ("timeout_seconds" in value && (
