@@ -47,13 +47,14 @@ const MEDIA_TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
 };
 
 const extensionForPath = (path: string): string => {
-  // Local filenames may contain # or ?. Resolve a literal filename suffix
-  // before interpreting those characters as URL query/fragment separators.
+  // Local filenames and parent directories may contain # or ?. Resolve a literal
+  // filename suffix before interpreting those characters as URL query/fragment separators.
   if (!/^[a-z][a-z\d+.-]*:\/\//i.test(path)) {
     const name = path.replace(/\\/g, "/").split("/").pop() || "";
     const separator = name.lastIndexOf(".");
     const extension = separator >= 0 ? name.slice(separator + 1).toLowerCase() : "";
     if (MEDIA_TYPE_BY_EXTENSION[extension]) return extension;
+    if (!/[?#]/.test(name)) return extension;
   }
   let cleanPath = String(path || "").split(/[?#]/, 1)[0];
   // Workspace paths can arrive from a transcript or resource URL with one
@@ -89,6 +90,14 @@ export const isNativePreviewMediaType = (mediaType: string): boolean => {
 
 export const isTextMediaType = (mediaType: string, name = ""): boolean => {
   const normalized = String(mediaType || "").split(";", 1)[0].trim().toLowerCase();
+  if (
+    normalized.startsWith("image/")
+    || normalized.startsWith("audio/")
+    || normalized.startsWith("video/")
+    || normalized === "application/pdf"
+  ) {
+    return false;
+  }
   return normalized.startsWith("text/")
     || /(?:json|xml|yaml|toml|javascript|typescript|sql)/i.test(normalized)
     || /\.(?:txt|md|mdx|json|csv|ya?ml|toml|xml|html?|css|scss|less|jsx?|mjs|cjs|tsx?|mts|cts|vue|py|java|kt|swift|rb|go|rs|c|cc|cpp|cs|h|hpp|sh|ps1|sql)$/i.test(name);

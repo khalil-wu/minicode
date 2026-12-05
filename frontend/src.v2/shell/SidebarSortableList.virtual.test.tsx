@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SidebarSortableList } from "./SidebarSortableList";
+import { ActivitySection } from "./SidebarShared";
 
 const identifiers = Array.from({ length: 120 }, (_, index) => `thread-${index}`);
 const reorder = vi.fn(async () => true);
@@ -78,4 +79,58 @@ it("retains menu, rename and focused rows while scrolling and reorders using the
   expect(reorder).toHaveBeenCalledExactlyOnceWith("thread-80", "thread-79", identifiers);
   expect(document.activeElement).toBe(later);
   expect(screen.queryByRole("button", { name: "thread-2", exact: true })).toBeNull();
+});
+
+it("W5FE2-07: ActivitySection collapses properly when items stream past previewCount after mount", () => {
+  const { rerender } = render(
+    <ActivitySection title="工具输出" previewCount={3}>
+      <div key="1">item-1</div>
+    </ActivitySection>,
+  );
+  expect(screen.getByText("item-1")).toBeTruthy();
+  expect(screen.queryByText(/再显示/)).toBeNull();
+
+  rerender(
+    <ActivitySection title="工具输出" previewCount={3}>
+      {[1, 2, 3, 4, 5, 6].map((n) => <div key={n}>{`item-${n}`}</div>)}
+    </ActivitySection>,
+  );
+  expect(screen.getByText("item-3")).toBeTruthy();
+  expect(screen.queryByText("item-4")).toBeNull();
+  const moreBtn = screen.getByRole("button", { name: "再显示 3 项" });
+  fireEvent.click(moreBtn);
+  expect(screen.getByText("item-6")).toBeTruthy();
+});
+
+it("W6FE2-17: SidebarSortableList tolerates missing scroll container and refreshes scrollMargin via ResizeObserver", () => {
+  const callbacks: Array<() => void> = [];
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(cb: ResizeObserverCallback) {
+      callbacks.push(() => cb([], this as unknown as ResizeObserver));
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  // Renders safely outside [data-sidebar-scroll] without throwing
+  const detached = render(
+    <SidebarSortableList identifiers={identifiers} scope="recent" ariaLabel="Detached Threads" virtualize
+      retainedIds={[]} renamingId={null} onDragStart={() => {}} onReorder={reorder}
+      renderOverlay={id => id}
+      renderRow={(id, binding) => <button ref={binding.dragActivatorRef}>{id}</button>} />,
+  );
+  expect(screen.getByRole("list", { name: "Detached Threads" })).toBeTruthy();
+  detached.unmount();
+
+  let topOffset = 120;
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function () {
+    const viewport = document.querySelector<HTMLElement>('[data-testid="viewport"]');
+    const top = this.dataset.sidebarSortList ? topOffset - (viewport?.scrollTop ?? 0) : 0;
+    return new DOMRect(0, top, 280, this.offsetHeight);
+  });
+  render(<Harness />);
+  const callsBefore = vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.calls.length;
+  topOffset = 240;
+  act(() => { callbacks.forEach(cb => cb()); });
+  expect(vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.calls.length).toBeGreaterThan(callsBefore);
 });

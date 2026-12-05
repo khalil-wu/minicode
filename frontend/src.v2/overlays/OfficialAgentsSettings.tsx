@@ -209,13 +209,15 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
   }, []);
 
   const pending = connections.some(connection => connection.operation?.status === "pending");
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
   useEffect(() => {
     if (!active || !pending) return;
     const timer = window.setInterval(() => {
-      if (!readOperation.current || readOperation.current.signal.aborted || !loading) void refresh();
+      if (!readOperation.current || readOperation.current.signal.aborted || !loadingRef.current) void refresh();
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [active, pending, loading, refresh]);
+  }, [active, pending, refresh]);
 
   useEffect(() => {
     if (pendingVerifications.current.size === 0) return;
@@ -282,8 +284,27 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     }
   }, [active, connections, openLoginUrl, tr]);
 
-  const operate = async (key: string, run: (signal: AbortSignal, current: () => boolean) => Promise<void>) => {
-    if (!activeRef.current || writeOperation.current) return;
+  const settleVerificationIfTerminal = useCallback((conn: OfficialAgentConnection) => {
+    if (!pendingVerifications.current.has(conn.id)) return;
+    if (conn.operation?.status === "pending") {
+      const tracker = pendingVerifications.current.get(conn.id);
+      if (tracker) tracker.seenPending = true;
+      return;
+    }
+    pendingVerifications.current.delete(conn.id);
+    setVerifyingIds(prev => {
+      if (!(conn.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[conn.id];
+      return next;
+    });
+    const summary = summarizeVerifyResult(conn, tr);
+    setFeedback(prev => ({ ...prev, [conn.id]: summary }));
+    pushToast(summary.text, summary.tone === "ok" ? "success" : summary.tone === "error" ? "error" : "warning");
+  }, [tr]);
+
+  const operate = async (key: string, run: (signal: AbortSignal, current: () => boolean) => Promise<void>): Promise<boolean> => {
+    if (!activeRef.current || writeOperation.current) return false;
     readOperation.current?.abort(); ++readVersion.current; setLoading(false);
     const operation = writeOperation.current = { id: Symbol(), controller: new AbortController() };
     const current = () => activeRef.current && writeOperation.current === operation && !operation.controller.signal.aborted;
@@ -304,6 +325,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     } finally {
       if (current()) { writeOperation.current = undefined; setBusy(null); }
     }
+    return true;
   };
 
   const saveConnection = (id: string, path: string, body?: unknown, method = "POST", clearDraft = false) =>
@@ -324,15 +346,29 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
           ? rows.map(row => row.id === result.connection.id ? result.connection : row) : [...rows, result.connection]);
         if (id === "add") setExpanded(rows => ({ ...rows, [result.connection.id]: true }));
         if (clearDraft) { setEditor(null); setDrafts(rows => { const next = { ...rows }; delete next[id]; return next; }); }
+        if (path.endsWith("/refresh")) {
+          settleVerificationIfTerminal(result.connection);
+        }
         notifyOfficialAgentsChanged();
       }
     });
 
   const verifyConnection = (connection: OfficialAgentConnection) => {
+    if (!activeRef.current || writeOperation.current) return;
     setFeedback(prev => { const next = { ...prev }; delete next[connection.id]; return next; });
     setVerifyingIds(prev => ({ ...prev, [connection.id]: true }));
     pendingVerifications.current.set(connection.id, { baselineOpId: connection.operation?.id, seenPending: false });
-    void saveConnection(connection.id, `/${encodeURIComponent(connection.id)}/refresh`);
+    void saveConnection(connection.id, `/${encodeURIComponent(connection.id)}/refresh`).then(started => {
+      if (!started) {
+        pendingVerifications.current.delete(connection.id);
+        setVerifyingIds(prev => {
+          if (!(connection.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[connection.id];
+          return next;
+        });
+      }
+    });
   };
 
   const handleRegistryInstalled = (installed: OfficialAgentConnection) => {
@@ -421,6 +457,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       );
       if (current()) {
         setConnections(rows => rows.map(row => row.id === refreshed.connection.id ? refreshed.connection : row));
+        settleVerificationIfTerminal(refreshed.connection);
         notifyOfficialAgentsChanged();
       }
     });
@@ -575,6 +612,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       const isExpanded = expanded[connection.id] === true;
       const panelId = `${detailsId}-${encodeURIComponent(connection.id)}`;
       const connectionError = operation?.status === "error" ? operation.message || connection.error || connection.auth.message : connection.error || (connection.auth.status === "error" ? connection.auth.message : "");
+      const requiresActionMessage = operation?.status === "requires_action" ? (operation.message || connection.auth.message || "") : "";
       const connectionFeedback = feedback[connection.id];
       const rawAccountIdentity = connection.auth.label && connection.auth.label !== connection.name ? connection.auth.label : "";
       const planLabel = connection.quota?.plan || connection.auth.plan;
@@ -804,6 +842,11 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
           </form>}
           {operation.type === "login" && <button type="button" className="settings-action-button" disabled={Boolean(busy)} onClick={() => void saveConnection(connection.id, `${endpoint}/login/${encodeURIComponent(operation.id)}/cancel`)}>{tr("取消登录")}</button>}
         </div>}
+        {!operationPending && !connectionError && requiresActionMessage && (
+          <div className="official-agent-operation official-agent-requires-action" role="status">
+            <p>{requiresActionMessage}</p>
+          </div>
+        )}
         {!operationPending && connectionError && <p className="official-agents-error" role="alert">{connectionError}</p>}
       </section>;
     })}</div>

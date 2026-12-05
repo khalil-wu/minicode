@@ -8,7 +8,7 @@ import { useSettingsHost } from "../hooks/useSettingsHost";
 import { commandResultSucceeded, sendClientCommandAwaitResult, LONG_COMMAND_RESULT_TIMEOUT_MS } from "../protocol/ws-outbox";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { SelectMenu } from "../components/SelectMenu";
-import { isDesktop, openManagedSettingsTarget } from "../desktop/runtime";
+import { desktop, isDesktop, openManagedSettingsTarget } from "../desktop/runtime";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { Check, LoaderCircle, X } from "../lib/icons";
 import { dismissToast, pushToast, ToastLoadingIndicator } from "./ToastContainer";
@@ -85,6 +85,8 @@ export function StorageTab({ active = true }: { active?: boolean }) {
   const [selected, setSelected] = useState(new Set<string>());
   const [visible, setVisible] = useState(50);
   const [busy, setBusy] = useState(false);
+  const [hostActionError, setHostActionError] = useState("");
+  const [openingHostWindow, setOpeningHostWindow] = useState(false);
   const reviewRef = useFocusTrap(reviewOpen && active, reviewButtonRef);
   const totalLabelId = useId();
   const reviewTitleId = useId();
@@ -103,6 +105,22 @@ export function StorageTab({ active = true }: { active?: boolean }) {
       .sort((left, right) => categoryOrder.indexOf(left.name) - categoryOrder.indexOf(right.name)),
   ];
   useEffect(() => {
+    usageRequest.current?.abort();
+    usageRequest.current = null;
+    reviewRequest.current?.abort();
+    reviewRequest.current = null;
+    setUsage(null);
+    setError("");
+    setHostActionError("");
+    setReviewOpen(false);
+    setConfirming(false);
+    setReview(null);
+    setReviewLoading(false);
+    setReviewError("");
+    setSelected(new Set());
+    setBusy(false);
+  }, [hostId]);
+  useEffect(() => {
     if (!active || hostMismatch) {
       usageRequest.current?.abort();
       setMeasuring(false);
@@ -116,7 +134,7 @@ export function StorageTab({ active = true }: { active?: boolean }) {
       return response.json() as Promise<Usage>;
     }).then(next => { if (!controller.signal.aborted) setUsage(next); }).catch(reason => { if (!controller.signal.aborted) setError(String(reason)); }).finally(() => { if (!controller.signal.aborted) setMeasuring(false); });
     return () => controller.abort();
-  }, [active, revision, hostMismatch]);
+  }, [active, revision, hostId, hostMismatch]);
   useEffect(() => {
     setReviewOpen(false); setConfirming(false); setReview(null); setReviewLoading(false); setReviewError("");
     return () => reviewRequest.current?.abort();
@@ -196,25 +214,47 @@ export function StorageTab({ active = true }: { active?: boolean }) {
     if (busy) return;
     if (confirming) setConfirming(false); else setReviewOpen(false);
   };
+  const canOpenSelectedHostWindow = selectedHost.kind !== "local" && typeof desktop()?.connections?.open === "function";
+  const openSelectedHostWindow = async () => {
+    const opener = desktop()?.connections?.open;
+    if (!opener || openingHostWindow) return;
+    setOpeningHostWindow(true);
+    setHostActionError("");
+    try {
+      await opener(selectedHost.id);
+    } catch (reason) {
+      setHostActionError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setOpeningHostWindow(false);
+    }
+  };
   if (hostMismatch) {
     return (
-      <div className="settings-host-scope-banner" role="status" data-testid="storage-host-mismatch-banner">
-        <span className="settings-host-scope-banner-copy">
-          <span className="settings-host-scope-dot" aria-hidden="true" />
-          <span>
-            {locale === "en-US"
-              ? `Device storage for ${selectedHost.displayName} can only be managed from a window connected to that host.`
-              : `${selectedHost.displayName} 的设备存储需要在连接到该主机的窗口中管理。`}
+      <div data-settings-host={hostId}>
+        <div className="settings-host-scope-banner" role="status" data-testid="storage-host-mismatch-banner">
+          <span className="settings-host-scope-banner-copy">
+            <span className="settings-host-scope-dot" aria-hidden="true" />
+            <span>
+              {locale === "en-US"
+                ? `Device storage for ${selectedHost.displayName} can only be managed from a window connected to that host.`
+                : `${selectedHost.displayName} 的设备存储需要在连接到该主机的窗口中管理。`}
+            </span>
           </span>
-        </span>
-        <button type="button" className="settings-action-button" onClick={() => selectHost(windowHost.id)}>
-          {locale === "en-US" ? `Switch to ${windowHost.displayName}` : `切换到${windowHost.kind === "local" ? "本地" : windowHost.displayName}`}
-        </button>
+          {canOpenSelectedHostWindow && (
+            <button type="button" className="settings-action-button" disabled={openingHostWindow} onClick={() => void openSelectedHostWindow()}>
+              {locale === "en-US" ? `Open ${selectedHost.displayName}` : `打开 ${selectedHost.displayName} 窗口`}
+            </button>
+          )}
+          <button type="button" className="settings-action-button" onClick={() => selectHost(windowHost.id)}>
+            {locale === "en-US" ? `Switch to ${windowHost.displayName}` : `切换到${windowHost.kind === "local" ? "本地" : windowHost.displayName}`}
+          </button>
+        </div>
+        {hostActionError && <p className="settings-storage-error" role="alert">{hostActionError}</p>}
       </div>
     );
   }
   return <>
-    <div className="settings-storage-page">
+    <div className="settings-storage-page" data-settings-host={hostId}>
     {selectedHost.kind !== "local" && (
       <div className="settings-host-scope-banner" role="status" data-testid="storage-remote-host-banner">
         <span className="settings-host-scope-banner-copy">

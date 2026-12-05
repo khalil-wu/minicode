@@ -170,6 +170,19 @@ export const isCodeShortcut = (action: ShortcutActionId): boolean => {
   return "codeOnly" in definition && definition.codeOnly;
 };
 
+/** Desktop-shell-only shortcuts that cannot be intercepted or performed in Web/browser mode. */
+export const DESKTOP_ONLY_SHORTCUT_ACTIONS = new Set<ShortcutActionId>([
+  "newWindow",
+  "quit",
+  "fullScreen",
+  "zoomIn",
+  "zoomOut",
+  "zoomReset",
+]);
+
+export const isDesktopOnlyShortcut = (action: ShortcutActionId): boolean =>
+  DESKTOP_ONLY_SHORTCUT_ACTIONS.has(action);
+
 const ELECTRON_KEYS: Record<string, string> = {
   Backquote: "`", Backslash: "\\", BracketLeft: "[", BracketRight: "]", Comma: ",", Equal: "=", Minus: "-",
   Semicolon: ";", Slash: "/", ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down",

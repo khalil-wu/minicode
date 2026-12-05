@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Info, Pin, SquarePen, Trash2 } from "../lib/
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
+import { desktop } from "../desktop/runtime";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 import { showConfirm } from "./DialogService";
@@ -15,7 +16,7 @@ import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import "./WorktreesTab.css";
 
 type CreationPreference = "ask" | "always" | "dirty" | "never";
-type RepositoryPreference = { repository: { host_id: "local"; common_dir: string; root: string }; preference: CreationPreference | null; cwd: string | null };
+type RepositoryPreference = { repository: { host_id: string; common_dir: string; root: string }; preference: CreationPreference | null; cwd: string | null };
 const creationLabels = { ask: "需要时询问", always: "始终允许", dirty: "工作区有未提交更改时允许", never: "从不创建" } as const;
 type Preferences = { default_creation_preference: CreationPreference; confirm_before_delete: boolean; worktree_root: string; default_worktree_root: string; auto_cleanup_enabled: boolean; keep_count: number; upstream_refresh_mode: "best-effort" | "never" };
 type ManagedWorktree = {
@@ -150,10 +151,31 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
   const busy = saving || removing;
   const [loading, setLoading] = useState(active);
   const [revision, setRevision] = useState(0);
+  const [hostActionError, setHostActionError] = useState("");
+  const [openingHostWindow, setOpeningHostWindow] = useState(false);
   const readOperation = useRef<AbortController>();
   const removalOperation = useRef<symbol>();
   const autoCleanupConfirmOperation = useRef<symbol>();
   const pendingFocusRef = useRef<PendingFocusAction | null>(null);
+  useEffect(() => {
+    readOperation.current?.abort();
+    readOperation.current = undefined;
+    removalOperation.current = undefined;
+    autoCleanupConfirmOperation.current = undefined;
+    pendingFocusRef.current = null;
+    setPreferences(null);
+    setRepositories([]);
+    setTrees([]);
+    setRoot(null);
+    setCount(null);
+    setError("");
+    setHostActionError("");
+    setSaving(false);
+    setRemoving(false);
+    setConfirmingAutoCleanupDisable(false);
+    setChatMenu(null);
+    setCollapsedRepoGroups(new Set());
+  }, [hostId]);
   useEffect(() => {
     setRemoving(false);
     setConfirmingAutoCleanupDisable(false);
@@ -191,7 +213,7 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
       if (readOperation.current === controller) readOperation.current = undefined;
     });
     return () => controller.abort();
-  }, [active, revision, hostMismatch]);
+  }, [active, revision, hostId, hostMismatch]);
   useEffect(() => {
     const pending = pendingFocusRef.current;
     if (!pending || removing) return;
@@ -468,27 +490,50 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     state.toggleSettings();
   };
 
+  const canOpenSelectedHostWindow = selectedHost.kind !== "local" && typeof desktop()?.connections?.open === "function";
+  const openSelectedHostWindow = async () => {
+    const opener = desktop()?.connections?.open;
+    if (!opener || openingHostWindow) return;
+    setOpeningHostWindow(true);
+    setHostActionError("");
+    try {
+      await opener(selectedHost.id);
+    } catch (reason) {
+      setHostActionError(describeError(reason));
+    } finally {
+      setOpeningHostWindow(false);
+    }
+  };
+
   if (hostMismatch) {
     return (
-      <div className="settings-host-scope-banner" role="status" data-testid="worktrees-host-mismatch-banner">
-        <span className="settings-host-scope-banner-copy">
-          <span className="settings-host-scope-dot" aria-hidden="true" />
-          <span>
-            {locale === "en-US"
-              ? `Worktrees for ${selectedHost.displayName} can only be managed from a window connected to that host.`
-              : `${selectedHost.displayName} 的工作树需要在连接到该主机的窗口中管理。`}
+      <div data-settings-host={hostId}>
+        <div className="settings-host-scope-banner" role="status" data-testid="worktrees-host-mismatch-banner">
+          <span className="settings-host-scope-banner-copy">
+            <span className="settings-host-scope-dot" aria-hidden="true" />
+            <span>
+              {locale === "en-US"
+                ? `Worktrees for ${selectedHost.displayName} can only be managed from a window connected to that host.`
+                : `${selectedHost.displayName} 的工作树需要在连接到该主机的窗口中管理。`}
+            </span>
           </span>
-        </span>
-        <button type="button" className="settings-action-button" onClick={() => selectHost(windowHost.id)}>
-          {locale === "en-US" ? `Switch to ${windowHost.displayName}` : `切换到${windowHost.kind === "local" ? "本地" : windowHost.displayName}`}
-        </button>
+          {canOpenSelectedHostWindow && (
+            <button type="button" className="settings-action-button" disabled={openingHostWindow} onClick={() => void openSelectedHostWindow()}>
+              {locale === "en-US" ? `Open ${selectedHost.displayName}` : `打开 ${selectedHost.displayName} 窗口`}
+            </button>
+          )}
+          <button type="button" className="settings-action-button" onClick={() => selectHost(windowHost.id)}>
+            {locale === "en-US" ? `Switch to ${windowHost.displayName}` : `切换到${windowHost.kind === "local" ? "本地" : windowHost.displayName}`}
+          </button>
+        </div>
+        {hostActionError && <p className="settings-worktrees-error" role="alert">{hostActionError}</p>}
       </div>
     );
   }
 
   return <>
     {selectedHost.kind !== "local" && (
-      <div className="settings-host-scope-banner" role="status" data-testid="worktrees-remote-host-banner">
+      <div className="settings-host-scope-banner" role="status" data-testid="worktrees-remote-host-banner" data-settings-host={hostId}>
         <span className="settings-host-scope-banner-copy">
           <span className="settings-host-scope-dot" aria-hidden="true" />
           <span>

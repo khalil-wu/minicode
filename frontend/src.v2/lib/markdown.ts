@@ -173,3 +173,41 @@ export const createMarkdownHeadingIdAssigner = (scopeId: string): MarkdownHeadin
 
   return assigner;
 };
+
+/**
+ * Apply typographic smart punctuation to natural-language prose text.
+ * Preserves URLs, CLI flags (e.g. `--verbose`), and identifier expressions.
+ */
+export const applySmartPunctuation = (value: string): string => {
+  if (!value || !/["'.<>!=+-]/.test(value)) return value;
+  const formatSegment = (segment: string): string => {
+    if (!segment) return segment;
+    let out = segment;
+    out = out.replace(/(?<!\.)\.\.\.(?!\.)/g, "\u2026");
+    out = out.replace(/(?<![\w<-])<->(?![\w>-])/g, "\u2194");
+    out = out.replace(/(?<![\w-])->(?![\w>-])/g, "\u2192");
+    out = out.replace(/(?<![\w<-])<-(?![\w-])/g, "\u2190");
+    out = out.replace(/(?<![\w=])=>(?![\w=>])/g, "\u21D2");
+    out = out.replace(/(^|\s)!=(?=\s|$)/g, "$1\u2260");
+    out = out.replace(/(^|\s)<=(?=\s|$)/g, "$1\u2264");
+    out = out.replace(/(^|\s)>=(?=\s|$)/g, "$1\u2265");
+    out = out.replace(/(^|\s)\+-(?=\s|\d|$)/g, "$1\u00B1");
+    out = out.replace(/(?<!-)---(?!-)/g, "\u2014");
+    out = out.replace(/(?<!-)--(?!-|[A-Za-z0-9])/g, "\u2014");
+    out = out.replace(/(^|[\s([{—–-])"(?=\S)/g, "$1\u201C");
+    out = out.replace(/"/g, "\u201D");
+    out = out.replace(/([\p{L}\p{N}])'([\p{L}\p{N}])/gu, "$1\u2019$2");
+    out = out.replace(/(^|[\s([{—–-\u201C])'(?=\S)/g, "$1\u2018");
+    out = out.replace(/'/g, "\u2019");
+    return out;
+  };
+  const urlPattern = /https?:\/\/[^\s<>()]+/gi;
+  let result = "";
+  let lastIndex = 0;
+  for (const match of value.matchAll(urlPattern)) {
+    const start = match.index ?? 0;
+    result += formatSegment(value.slice(lastIndex, start)) + match[0];
+    lastIndex = start + match[0].length;
+  }
+  return lastIndex === 0 ? formatSegment(value) : result + formatSegment(value.slice(lastIndex));
+};

@@ -132,6 +132,7 @@ export const useKeyboardShortcuts = () => {
           return;
         }
         if (match("openGeneralSettings")) { e.preventDefault(); openSettings("general"); return; }
+        if (s.settingsOpen && match("find")) { e.preventDefault(); window.dispatchEvent(new Event("find-in-thread")); return; }
         return;
       }
 
@@ -300,11 +301,30 @@ export const useKeyboardShortcuts = () => {
       if (match("sideChat")) { e.preventDefault(); s.toggleSideChat(); return; }
       if (match("saveFile")) { e.preventDefault(); window.dispatchEvent(new Event("editor:save")); return; }
       if (match("saveAllFiles")) { e.preventDefault(); window.dispatchEvent(new Event("editor:save-all")); return; }
-      if (match("closeEditor")) { e.preventDefault(); window.dispatchEvent(new Event("editor:close-tab")); return; }
+      if (match("closeEditor") && (editorFocused || !match("closeTab"))) { e.preventDefault(); window.dispatchEvent(new Event("editor:close-tab")); return; }
+      if (match("closeTab")) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("close-tab", { detail: { source: "keyboard" } }));
+        return;
+      }
       if (!completedAction && s.appMode === "code" && !isVisibleTerminalFocused(e.target)
         && matchesShortcut(e, "Mod+Shift+T") && !SHORTCUT_DEFINITIONS.some(shortcut => match(shortcut.id))) {
         if (s.reopenClosedEditorTab()) { e.preventDefault(); e.stopPropagation(); return; }
       }
+      if (match("newProject")) { e.preventDefault(); window.dispatchEvent(new Event("new-project")); return; }
+      if (match("openFolder")) { e.preventDefault(); window.dispatchEvent(new Event("open-import-modal")); return; }
+      if (match("bottomPanel")) { e.preventDefault(); window.dispatchEvent(new Event("toggle-bottom-panel")); return; }
+      if (match("pinnedSummary")) { e.preventDefault(); window.dispatchEvent(new Event("toggle-pinned-summary")); return; }
+      if (match("fileTree")) { e.preventDefault(); window.dispatchEvent(new Event("toggle-file-tree")); return; }
+      if (match("browserTab")) { e.preventDefault(); window.dispatchEvent(new Event("open-browser-tab")); return; }
+      if (match("find")) { e.preventDefault(); window.dispatchEvent(new Event("find-in-thread")); return; }
+      if (match("findNext")) { e.preventDefault(); window.dispatchEvent(new Event("find-next-in-thread")); return; }
+      if (match("findPrevious")) { e.preventDefault(); window.dispatchEvent(new Event("find-previous-in-thread")); return; }
+      if (match("navigateBack")) { e.preventDefault(); window.dispatchEvent(new Event("navigate-back")); return; }
+      if (match("navigateForward")) { e.preventDefault(); window.dispatchEvent(new Event("navigate-forward")); return; }
+      if (match("previousTab")) { e.preventDefault(); window.dispatchEvent(new Event("previous-tab")); return; }
+      if (match("nextTab")) { e.preventDefault(); window.dispatchEvent(new Event("next-tab")); return; }
+      if (match("previousConversation")) { e.preventDefault(); window.dispatchEvent(new Event("previous-thread")); return; }
       if (match("browserAddress")) { e.preventDefault(); focusBrowserAddressBar(); return; }
       const reverseConversation = !completedAction && s.shortcutBindings.nextConversation.some(binding =>
         matchesShiftedShortcutVariant(e, binding) && shortcutBindingAllowedInContext(e, binding));

@@ -40,7 +40,7 @@ it("installs only on click and reports the server connection without authenticat
   expect(mocks.fetch).toHaveBeenCalledTimes(2);
 });
 
-it("retires a hidden page's install result and preserves its authored search query", async () => {
+it("W5FE2-05: keeps in-flight install alive across accordion collapse, preserves search query, and aborts only on unmount", async () => {
   let finish!: (value: Response) => void;
   mocks.fetch.mockImplementation(async (_url, init) => init?.method === "POST"
     ? new Promise<Response>(resolve => { finish = resolve; }) : response({ agents: [agent] }));
@@ -49,11 +49,22 @@ it("retires a hidden page's install result and preserves its authored search que
   fireEvent.click(await screen.findByRole("button", { name: "安装", exact: true }));
   const signal = mocks.fetch.mock.calls.find(([, init]) => init?.method === "POST")![1].signal;
   view.rerender(<OfficialAgentRegistry active={false} onInstalled={installed} />);
-  expect(signal.aborted).toBe(true);
-  await act(async () => finish(response({ connection: { id: "late" } })));
-  expect(installed).not.toHaveBeenCalled();
+  expect(signal.aborted).toBe(false);
+  await act(async () => finish(response({ connection: { id: "installed-while-collapsed" } })));
+  expect(installed).toHaveBeenCalledExactlyOnceWith({ id: "installed-while-collapsed" });
   view.rerender(<OfficialAgentRegistry active onInstalled={installed} />);
   expect(screen.getByRole("searchbox")).toHaveProperty("value", "authored query");
+
+  // Unmounting aborts any newly started in-flight install
+  let finishSecond!: (value: Response) => void;
+  mocks.fetch.mockImplementation(async (_url, init) => init?.method === "POST"
+    ? new Promise<Response>(resolve => { finishSecond = resolve; }) : response({ agents: [agent] }));
+  fireEvent.click(await screen.findByRole("button", { name: "安装", exact: true }));
+  const secondSignal = mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST").at(-1)![1].signal;
+  view.unmount();
+  expect(secondSignal.aborted).toBe(true);
+  await act(async () => finishSecond(response({ connection: { id: "after-unmount" } })));
+  expect(installed).toHaveBeenCalledTimes(1);
 });
 
 it("keeps installation errors visible and permits an explicit retry", async () => {

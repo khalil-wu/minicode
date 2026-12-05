@@ -191,7 +191,7 @@ it("keeps a detached chat projectless in its row and body-search request", async
   useAppStore.setState({ conversations: [{ id: "none", title: "Standalone chat", archived: true, projectId: "", workspaceRoot: "C:/alpha", worktreePath: "C:/worktrees/one", updatedAt: "2026-10-23T03:38:00Z" }] });
   render(<ArchivedTab />);
   expect(screen.getByRole("heading", { name: "无项目" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "归档项目操作 无项目" })).toBeNull();
+  expect(screen.getByRole("button", { name: "归档项目操作 无项目" })).toBeTruthy();
   const date = screen.getByText(/^2026年10月23日，/);
   expect(date.getAttribute("datetime")).toBe("2026-10-23T03:38:00Z");
   expect(screen.getByText("Standalone chat").tagName).toBe("SPAN");
@@ -536,4 +536,34 @@ it("immediately removes deleted search rows without resurrecting from in-flight 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("SETTINGS-10: supports group-by toggle (Project / None), batch deleting the No Project group, and summary toast after bulk delete", async () => {
+  useAppStore.setState({
+    conversations: [
+      { id: "proj-1", title: "Alpha oldest", archived: true, workspaceRoot: "C:/alpha", updatedAt: "2026-10-01T08:00:00Z" },
+      { id: "none-1", title: "Detached newest", archived: true, projectId: "", updatedAt: "2026-10-09T08:00:00Z" },
+      { id: "none-2", title: "Detached middle", archived: true, projectId: "", updatedAt: "2026-10-05T08:00:00Z" },
+    ],
+  });
+  confirm.mockResolvedValue(true);
+  render(<ArchivedTab />);
+
+  // Switch grouping to None -> flat unified list ordered by updatedAt with project suffix
+  fireEvent.click(screen.getByRole("button", { name: "归档分组方式" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "不分组" }));
+  expect(screen.queryByRole("heading", { name: "alpha" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "无项目" })).toBeNull();
+  const flatTitles = screen.getAllByRole("button", { name: /预览已归档聊天/ }).map(el => el.textContent);
+  expect(flatTitles).toEqual(["Detached newest", "Detached middle", "Alpha oldest"]);
+  expect(screen.getByText(/ • alpha$/)).toBeTruthy();
+
+  // Switch back to Project grouping and batch-delete the No Project group -> emits count summary toast
+  fireEvent.click(screen.getByRole("button", { name: "归档分组方式" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "按项目" }));
+  fireEvent.click(screen.getByRole("button", { name: "归档项目操作 无项目" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "删除项目中的全部聊天" }));
+  await waitFor(() => expect(deleteCommand).toHaveBeenCalledTimes(2));
+  expect(deleteCommand.mock.calls.map(([cmd]) => cmd.conversation_id)).toEqual(["none-1", "none-2"]);
+  expect(toast).toHaveBeenCalledWith("已删除 2 个已归档聊天。", "success");
 });

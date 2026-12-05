@@ -93,6 +93,7 @@ import {
   workspaceFilePathComparisonKey,
 } from "../../lib/workspace-path";
 import {
+  applySmartPunctuation,
   assignMarkdownHeadingSlug,
   createMarkdownHeadingIdAssigner,
   decodeMarkdownFragment,
@@ -3752,6 +3753,33 @@ const remarkSerializedParagraphBlankLines = () => (tree: MarkdownNode, file?: { 
   tree.children = nextChildren;
 };
 
+const SMART_PUNCTUATION_SKIP_TYPES = new Set([
+  "code",
+  "inlineCode",
+  "html",
+  "math",
+  "inlineMath",
+  "definition",
+  "linkReference",
+  "yaml",
+  "toml",
+]);
+
+const remarkSmartPunctuation = () => (tree: MarkdownNode) => {
+  const visit = (node: MarkdownNode): void => {
+    if (!node || (node.type && SMART_PUNCTUATION_SKIP_TYPES.has(node.type))) return;
+    if (node.type === "text" && typeof node.value === "string") {
+      node.value = applySmartPunctuation(node.value);
+      return;
+    }
+    if (!node.children) return;
+    for (const child of node.children) {
+      visit(child);
+    }
+  };
+  visit(tree);
+};
+
 const remarkPlugins: MarkdownRemarkPlugins = [
   [remarkGfm, { singleTilde: false }],
   remarkDirective,
@@ -4069,14 +4097,18 @@ function StreamingMarkdownView({ content, isStreaming, citations, workspaceRoot,
   const boundCitationIndexes = useMemo(() => new Set(
     (citations ?? []).flatMap((citation, index) => citation.source || citation.url ? [index + 1] : []),
   ), [citations]);
+  const smartPunctuation = useAppStore((s) => s.workbenchPreferences.smartPunctuation);
   const baseRemarkPlugins = allowBracketMath ? remarkPlugins : remarkPluginsWithoutBracketMath;
   const plugins = useMemo<MarkdownRemarkPlugins>(() => {
     const fileRefs: MarkdownRemarkPlugins[number] = [linkifyBareFileReferences, resources];
-    const resolvedPlugins: MarkdownRemarkPlugins = boundCitationIndexes.size
+    let resolvedPlugins: MarkdownRemarkPlugins = boundCitationIndexes.size
       ? [...baseRemarkPlugins, fileRefs, [removeCitationMarkers, boundCitationIndexes]]
       : [...baseRemarkPlugins, fileRefs];
+    if (smartPunctuation) {
+      resolvedPlugins = [...resolvedPlugins, remarkSmartPunctuation as MarkdownRemarkPlugins[number]];
+    }
     return serializedParagraphs ? [...resolvedPlugins, remarkSerializedParagraphBlankLines as MarkdownRemarkPlugins[number]] : resolvedPlugins;
-  }, [baseRemarkPlugins, boundCitationIndexes, resources, serializedParagraphs]);
+  }, [baseRemarkPlugins, boundCitationIndexes, resources, serializedParagraphs, smartPunctuation]);
   const document = useMemo(() => view.wholeDocument && !initiallySettled.current
     ? prepareMarkdownDocument(tail.content, [...view.parts, partitionTail].filter(part => part.content.trim()), plugins,
       scopeId, Boolean(renderInlineVisualizations), Boolean(isStreaming)) : undefined,

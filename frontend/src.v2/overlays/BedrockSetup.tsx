@@ -86,8 +86,14 @@ export function BedrockSetup({ onBack, onSubmit, onComplete, onCheckGovCloud }: 
     switch (method) {
       case "profile": return submit({ method, profile: profile.trim(), region: region.trim() });
       case "environment": return submit({ method, region: region.trim() });
-      case "accessKeys": return submit({ method, accessKeyId, secretAccessKey, sessionToken: sessionToken.trim() ? sessionToken : null, region: region.trim() });
-      case "apiKey": return submit({ method, apiKey, region: region.trim() });
+      case "accessKeys": return submit({
+        method,
+        accessKeyId: accessKeyId.trim(),
+        secretAccessKey: secretAccessKey.trim(),
+        sessionToken: sessionToken.trim() || null,
+        region: region.trim(),
+      });
+      case "apiKey": return submit({ method, apiKey: apiKey.trim(), region: region.trim() });
     }
   };
   const continueDisabled = submitting || !region.trim() || (method === "profile" && !profile.trim())
@@ -100,9 +106,14 @@ export function BedrockSetup({ onBack, onSubmit, onComplete, onCheckGovCloud }: 
       <a href="https://learn.chatgpt.com/docs/enterprise/govcloud-configuration" onClick={event => {
         event.preventDefault(); void openExternal(event.currentTarget.href);
       }}>{t("应用配置和安全指引")}</a></p>
+    {error && <p role="alert">{error}</p>}
     {guidance === "unverified" && <button type="button" className="bedrock-setup-button" disabled={checkingGuidance} onClick={() => {
       setCheckingGuidance(true);
-      void onCheckGovCloud().then(result => { if (result) setGuidance(result); else onComplete(); }).finally(() => setCheckingGuidance(false));
+      setError(null);
+      void onCheckGovCloud()
+        .then(result => { if (result) setGuidance(result); else onComplete(); })
+        .catch(failure => { setError(failure instanceof Error ? failure.message : String(failure)); })
+        .finally(() => setCheckingGuidance(false));
     }}>{checkingGuidance && <LoaderCircle size={16} className="animate-spin" />}{t("再次检查")}</button>}
     <button type="button" className="bedrock-setup-button" data-primary="true" disabled={checkingGuidance} onClick={onComplete}>{t("知悉")}</button>
   </section></div>;

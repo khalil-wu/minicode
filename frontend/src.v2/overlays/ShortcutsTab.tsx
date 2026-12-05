@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { Search, X } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ShortcutsTab.css";
-import { DEFAULT_SHORTCUT_BINDINGS, SETTINGS_SHORTCUT_DEFINITIONS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { DEFAULT_SHORTCUT_BINDINGS, SETTINGS_SHORTCUT_DEFINITIONS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, hasNumberShortcutConflicts, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutDescription, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { useAppStore } from "../stores";
 import { shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
 import { showConfirm } from "./DialogService";
@@ -130,9 +130,10 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const showExternalPreference = showPreference(`${copy.external} ${copy.externalDescription} ${externalLabels[preferences?.externalBrowserLinkShortcut ?? "primary"]}`);
   const showReset = customized.length > 0 || isDesktop() && preferences !== null
     && (preferences.primaryNumberShortcutTarget !== "tabs" || preferences.externalBrowserLinkShortcut !== "primary");
+  const desktopEnv = isDesktop();
   const availableShortcuts = useMemo(() => SETTINGS_SHORTCUT_DEFINITIONS
-    .filter(shortcut => appMode === "code" || !isCodeShortcut(shortcut.id))
-    .map(shortcut => ({ ...shortcut, label: translateShortcutLabel(shortcut, tr, locale), description: translateShortcutDescription(shortcut, tr, locale) })), [appMode, tr, locale]);
+    .filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (desktopEnv || !isDesktopOnlyShortcut(shortcut.id)))
+    .map(shortcut => ({ ...shortcut, label: translateShortcutLabel(shortcut, tr, locale), description: translateShortcutDescription(shortcut, tr, locale) })), [appMode, desktopEnv, tr, locale]);
   const matchesLabel = (label: string, search: string) => label === search || label.startsWith(`${search} `);
   const shortcuts = availableShortcuts.filter(shortcut => !normalizedQuery || (byKeystrokes
     ? bindings[shortcut.id].some(binding => matchesLabel(formatShortcutForDisplay(binding), query.trim()))

@@ -85,12 +85,12 @@ export const normalizeSlashCommands = (commands: unknown): SlashCommand[] => {
     .filter((command) => command.enabled !== false)
     .map((command) => {
       const rawName = stringValue(command.name) || stringValue(command.command) || stringValue(command.label);
-      const commandName = stringValue(command.command) || rawName.replace(/^\//, "");
+      const commandName = (stringValue(command.command) || rawName).replace(/^\/+/, "");
       const label = stringValue(command.label) || (commandName ? `/${commandName}` : rawName);
       return {
         id: stringValue(command.id) || undefined,
         name: rawName || commandName || label,
-        command: commandName || rawName.replace(/^\//, ""),
+        command: commandName || rawName.replace(/^\/+/, ""),
         label,
         description: stringValue(command.description),
         type: commandType(command.type),

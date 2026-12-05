@@ -11,6 +11,7 @@ import {
   type WorkspaceGitWorktreeResponse,
 } from "../protocol/workspace";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { runWithGitBasedReviewBypass } from "../protocol/git-preferences";
 import { pushToast } from "../overlays/ToastContainer";
 import { branchDisplayName, workspaceDisplayName } from "../lib/workspace-display";
 import { normalizeWorkspaceRoot, workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
@@ -176,7 +177,7 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
     };
     const existing = pick();
     if (existing) return existing;
-    useAppStore.getState().requestGitChanges();
+    runWithGitBasedReviewBypass(() => useAppStore.getState().requestGitChanges());
     return new Promise<ReturnType<typeof pick>>((resolve) => {
       let settled = false;
       const finish = (snapshot: ReturnType<typeof pick>) => {

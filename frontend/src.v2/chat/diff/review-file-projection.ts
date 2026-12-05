@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { apiBase, authHeaders, fetchWithTimeout } from "../../protocol/api";
+import {
+  bindGitPreferencesEventListener,
+  isGitBasedReviewEnabled,
+  refreshGitBasedReviewPreference,
+  subscribeGitBasedReviewEnabled,
+} from "../../protocol/git-preferences";
 import { useAppStore } from "../../stores";
 import type { DiffReviewState, GitComparisonState, GitReviewRequest, GitReviewSelection, WorkspaceFileOwner } from "../../stores/types";
 import { buildReviewHistory, createReviewTranscriptSelector, type HistoryDiffTurn } from "../../lib/review-history";
@@ -33,49 +38,14 @@ export function reviewFileProjection(scope: ReviewScope, review: DiffReviewState
   return { files, searchFiles: files };
 }
 
-let gitBasedReviewEnabledState = true;
-let gitBasedReviewInflight: Promise<void> | null = null;
-const gitBasedReviewListeners = new Set<() => void>();
-let gitBasedReviewListenerBound = false;
-
-const notifyGitBasedReview = () => {
-  gitBasedReviewListeners.forEach((listener) => listener());
-};
-
-const refreshGitBasedReviewEnabled = () => {
-  if (typeof window === "undefined") return;
-  if (gitBasedReviewInflight) return;
-  gitBasedReviewInflight = fetchWithTimeout(new URL("/api/settings/git", apiBase()), { headers: authHeaders() })
-    .then(async (response) => {
-      if (!response?.ok) return;
-      const payload = await response.json() as { git_based_review?: unknown };
-      if (typeof payload?.git_based_review === "boolean" && payload.git_based_review !== gitBasedReviewEnabledState) {
-        gitBasedReviewEnabledState = payload.git_based_review;
-        notifyGitBasedReview();
-      }
-    })
-    .catch(() => {})
-    .finally(() => {
-      gitBasedReviewInflight = null;
-    });
-};
-
 export function useGitBasedReviewEnabled(): boolean {
   useEffect(() => {
-    if (!gitBasedReviewListenerBound && typeof window !== "undefined") {
-      gitBasedReviewListenerBound = true;
-      window.addEventListener("minicode-git-preferences-changed", () => {
-        refreshGitBasedReviewEnabled();
-      });
-    }
-    refreshGitBasedReviewEnabled();
+    bindGitPreferencesEventListener();
+    void refreshGitBasedReviewPreference();
   }, []);
   return useSyncExternalStore(
-    (listener) => {
-      gitBasedReviewListeners.add(listener);
-      return () => { gitBasedReviewListeners.delete(listener); };
-    },
-    () => gitBasedReviewEnabledState,
+    (listener) => subscribeGitBasedReviewEnabled(() => listener()),
+    () => isGitBasedReviewEnabled(),
     () => true,
   );
 }

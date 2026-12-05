@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
+import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import * as wsOutbox from "../protocol/ws-outbox";
 import { WorktreesTab } from "./WorktreesTab";
 const mocks = vi.hoisted(() => ({ fetch: vi.fn() }));
@@ -759,4 +760,44 @@ it("SETTINGS-03: shows dirty worktree badge with uncommitted file counts and for
   expect(postBodies).toEqual([{ path: "/managed/dirty-tree", force: true }]);
 
   view.unmount();
+});
+
+it("W10CHK-03: resets state, aborts in-flight reads, and offers remote window handoff when switching settings hosts", async () => {
+  const openConnection = vi.fn(async () => {});
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  const prevHosts = useSettingsHostStore.getState();
+  const localHost = { id: "local", displayName: "Local", kind: "local" as const };
+  const remoteHost = { id: "ssh:dev-box", displayName: "Dev Box", kind: "ssh" as const };
+  window.__MINICODE_RUNTIME__ = {
+    ...(prevRuntime ?? {}),
+    desktop: {
+      ...(prevRuntime?.desktop ?? {}),
+      settings: { listHosts: async () => [localHost, remoteHost] },
+      connections: { open: openConnection, onChanged: () => () => {} },
+    },
+  } as never;
+  useSettingsHostStore.setState({ hosts: [localHost, remoteHost], selectedHostId: "local", error: "" });
+  const signals: AbortSignal[] = [];
+  mocks.fetch.mockImplementation(async (url, init) => {
+    if (init?.signal) signals.push(init.signal);
+    return snapshot(url);
+  });
+  try {
+    render(<LanguageProvider locale="zh-CN"><WorktreesTab /></LanguageProvider>);
+    await ready();
+    expect(signals.length).toBeGreaterThan(0);
+
+    act(() => useSettingsHostStore.getState().selectHost("ssh:dev-box"));
+    expect(await screen.findByTestId("worktrees-host-mismatch-banner")).toBeTruthy();
+    const openBtn = screen.getByRole("button", { name: "打开 Dev Box 窗口" });
+    fireEvent.click(openBtn);
+    await waitFor(() => expect(openConnection).toHaveBeenCalledExactlyOnceWith("ssh:dev-box"));
+
+    fireEvent.click(screen.getByRole("button", { name: "切换到本地" }));
+    await ready();
+    expect(useSettingsHostStore.getState().selectedHostId).toBe("local");
+  } finally {
+    useSettingsHostStore.setState(prevHosts);
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
 });

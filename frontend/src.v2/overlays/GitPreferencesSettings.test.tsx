@@ -2,6 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { GitPreferencesSettings } from "./GitPreferencesSettings";
+import { useAppStore } from "../stores";
+import { isGitBasedReviewEnabled, runWithGitBasedReviewBypass, setGitBasedReviewEnabled } from "../protocol/git-preferences";
+import * as wsOutbox from "../protocol/ws-outbox";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -176,4 +179,59 @@ it("blocks invalid branch prefixes before PUT, surfaces an alert, and recovers c
   fireEvent.blur(prefix);
   await waitFor(() => expect(preferences.branch_prefix).toBe("feature/"));
   expect(fetchMock.mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(1);
+});
+
+it("W10CHK-07: disabling git_based_review stops background requestGitChanges polling, allows explicit bypass, and refreshes when re-enabled", async () => {
+  setGitBasedReviewEnabled(true);
+  let preferences = {
+    branch_prefix: "codex/", always_force_push: false, create_draft_pull_requests: true,
+    pull_request_merge_method: "merge", commit_instructions: "", pull_request_instructions: "",
+    review_delivery: "inline", git_based_review: true,
+  };
+  const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PUT") preferences = { ...preferences, ...JSON.parse(String(init.body)) };
+    return new Response(JSON.stringify(preferences));
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const sendSpy = vi.spyOn(wsOutbox, "sendClientCommand").mockReturnValue(true);
+  const prevState = {
+    conversationId: useAppStore.getState().conversationId,
+    workingDirectory: useAppStore.getState().workingDirectory,
+    pendingConversationSwitchId: useAppStore.getState().pendingConversationSwitchId,
+    pendingConversationCreateId: useAppStore.getState().pendingConversationCreateId,
+  };
+  useAppStore.setState({
+    conversationId: "conv-git-review",
+    workingDirectory: "/repo/demo",
+    pendingConversationSwitchId: null,
+    pendingConversationCreateId: null,
+  });
+  try {
+    render(<GitPreferencesSettings />);
+    const toggle = await screen.findByRole("switch", { name: "基于 Git 的变更审查" });
+    await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
+    expect(isGitBasedReviewEnabled()).toBe(true);
+
+    // Disable git_based_review -> background requestGitChanges must NOT send diff.git_* commands
+    fireEvent.click(toggle);
+    await waitFor(() => expect(isGitBasedReviewEnabled()).toBe(false));
+    sendSpy.mockClear();
+    useAppStore.getState().requestGitChanges();
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    // Explicit on-demand bypass (used by GitPanel) still dispatches
+    runWithGitBasedReviewBypass(() => useAppStore.getState().requestGitChanges());
+    expect(sendSpy).toHaveBeenCalledWith(expect.objectContaining({ type: "diff.git_working_tree" }), { silent: true });
+
+    // Re-enabling git_based_review automatically triggers a refresh
+    sendSpy.mockClear();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(isGitBasedReviewEnabled()).toBe(true));
+    expect(sendSpy).toHaveBeenCalledWith(expect.objectContaining({ type: "diff.git_working_tree" }), { silent: true });
+    expect(sendSpy).toHaveBeenCalledWith(expect.objectContaining({ type: "diff.git_staged" }), { silent: true });
+  } finally {
+    setGitBasedReviewEnabled(true);
+    useAppStore.setState(prevState);
+    sendSpy.mockRestore();
+  }
 });

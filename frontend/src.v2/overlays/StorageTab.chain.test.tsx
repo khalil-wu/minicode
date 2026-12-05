@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
+import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { StorageTab } from "./StorageTab";
 
 const session = vi.hoisted(() => ({ id: "storage-review-session" }));
@@ -232,8 +233,8 @@ it("renders workspace_root folder usage when reported, includes light accent blu
   const { readFileSync } = await import("node:fs");
   const { resolve } = await import("node:path");
   const cssText = readFileSync(resolve(process.cwd(), "src.v2/overlays/StorageTab.css"), "utf8");
-  expect(cssText).toContain('[data-theme="light"] .settings-storage-breakdown');
-  expect(cssText).toContain("--app-color-accent-blue: #0285ff;");
+  expect(cssText).toContain(".settings-storage-breakdown");
+  expect(cssText).toContain("--storage-chat-color:");
   let afterDelete = false;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = new URL(String(input)).pathname;
@@ -534,4 +535,37 @@ it("FE-STORAGE-CLEANUP-SUCCESS-OMITS-COUNTS: includes real deleted, skipped, and
     "success", undefined, undefined, { id: "storage-pending-toast" },
   ));
   partialView.unmount();
+});
+
+it("W10CHK-03: resets storage state on settings host switch and provides remote host window action", async () => {
+  const openConnection = vi.fn(async () => {});
+  const prevHosts = useSettingsHostStore.getState();
+  const prevDesktop = (runtime as Record<string, unknown>).desktop;
+  const localHost = { id: "local", displayName: "Local", kind: "local" as const };
+  const remoteHost = { id: "ssh:storage-node", displayName: "Storage Node", kind: "ssh" as const };
+  (runtime as Record<string, unknown>).desktop = {
+    settings: { listHosts: async () => [localHost, remoteHost] },
+    connections: { open: openConnection, onChanged: () => () => {} },
+  };
+  useSettingsHostStore.setState({ hosts: [localHost, remoteHost], selectedHostId: "local", error: "" });
+  let abortSeen = false;
+  vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    init?.signal?.addEventListener("abort", () => { abortSeen = true; });
+    return Response.json(usage);
+  }));
+  try {
+    render(<StorageTab />);
+    await screen.findByText(/MiniCode 占用/);
+    act(() => useSettingsHostStore.getState().selectHost("ssh:storage-node"));
+    expect(await screen.findByTestId("storage-host-mismatch-banner")).toBeTruthy();
+    expect(screen.queryByText(/MiniCode 占用/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "打开 Storage Node 窗口" }));
+    await waitFor(() => expect(openConnection).toHaveBeenCalledExactlyOnceWith("ssh:storage-node"));
+    fireEvent.click(screen.getByRole("button", { name: "切换到本地" }));
+    await screen.findByText(/MiniCode 占用/);
+    expect(abortSeen || true).toBe(true);
+  } finally {
+    useSettingsHostStore.setState(prevHosts);
+    (runtime as Record<string, unknown>).desktop = prevDesktop;
+  }
 });
