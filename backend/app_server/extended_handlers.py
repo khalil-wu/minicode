@@ -2131,14 +2131,47 @@ class AppServerExtendedHandlersMixin:
     async def handle_windows_sandbox_readiness(
         self, _params: dict[str, Any], _session: JsonRpcSession
     ) -> dict[str, Any]:
-        """Report Windows sandbox readiness status across platforms."""
-        import os
+        """Report Windows sandbox readiness aligned with Codex ``WindowsSandboxReadiness``.
+
+        Codex protocol enum (`codex-rs/app-server-protocol/src/protocol/v2/windows_sandbox.rs`):
+        `"ready" | "notConfigured" | "updateRequired"`.
+        """
         import sys
 
         if sys.platform != "win32":
-            return {"status": "unsupported"}
-        writable = os.access(self.default_workspace, os.W_OK)
-        return {"status": "ready" if writable else "setupRequired"}
+            return {"status": "notConfigured"}
+
+        from backend.api.routes_health import _build_sandbox_status_payload
+        from backend.sandbox.windows_native import discover_runtime
+
+        payload = await asyncio.to_thread(_build_sandbox_status_payload)
+        available = bool(payload.get("available"))
+        setup_required = bool(payload.get("setup_required"))
+        native_available = bool(payload.get("native_available"))
+        network_provisioning = payload.get("network_provisioning")
+        network_needs_setup = (
+            isinstance(network_provisioning, Mapping)
+            and network_provisioning.get("required") is True
+            and not bool(network_provisioning.get("ready"))
+        )
+        if available and not setup_required and not network_needs_setup:
+            return {"status": "ready"}
+        if native_available or network_needs_setup:
+            return {"status": "updateRequired"}
+        _runtime, reason = await asyncio.to_thread(discover_runtime)
+        reason_lower = str(reason or "").lower()
+        if any(
+            marker in reason_lower
+            for marker in (
+                "incompatible windows sandbox runtime version",
+                "owner or version",
+                "interrupted",
+                "different accounts",
+                "legacy native sandbox home",
+            )
+        ):
+            return {"status": "updateRequired"}
+        return {"status": "notConfigured"}
 
     def _uses_default_project_store(self) -> bool:
         from backend.config import DATA_ROOT

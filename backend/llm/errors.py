@@ -139,6 +139,7 @@ class ProviderErrorType(StrEnum):
     MODEL = "model"
     UNSUPPORTED_CAPABILITY = "unsupported_capability"
     RATE_LIMIT = "rate_limit"
+    FLEX_UNAVAILABLE = "flex_unavailable"
     BUSY = "busy"
     NETWORK = "network"
     APPLICATION_NETWORK = "application_network"
@@ -269,10 +270,34 @@ def classify_llm_error(message: str | BaseException | None) -> LLMErrorClassific
         )
     if "provider_error_type=rate_limit" in text:
         return LLMErrorClassification(fatal=False, retryable=True, error_type="api", provider_error_type="rate_limit")
+    if "provider_error_type=flex_unavailable" in text:
+        return LLMErrorClassification(fatal=True, retryable=False, error_type="api", provider_error_type="flex_unavailable")
     if "provider_error_type=busy" in text:
         return LLMErrorClassification(fatal=False, retryable=True, error_type="api", provider_error_type="busy")
     if "provider_error_type=network" in text:
         return LLMErrorClassification(fatal=False, retryable=True, error_type="api", provider_error_type="network")
+
+    if "flex_unavailable" in text:
+        return LLMErrorClassification(
+            fatal=True,
+            retryable=False,
+            error_type="api",
+            provider_error_type="flex_unavailable",
+        )
+    if "budget_reached" in text:
+        return LLMErrorClassification(
+            fatal=True,
+            retryable=False,
+            error_type="billing",
+            provider_error_type="billing",
+        )
+    if "websocket_connection_limit_reached" in text:
+        return LLMErrorClassification(
+            fatal=False,
+            retryable=True,
+            error_type="api",
+            provider_error_type="network",
+        )
 
     if _contains_any(text, _UNSUPPORTED_CAPABILITY_KEYWORDS):
         return LLMErrorClassification(
@@ -315,7 +340,7 @@ def classify_llm_error(message: str | BaseException | None) -> LLMErrorClassific
         return LLMErrorClassification(fatal=True, retryable=False, error_type="billing", provider_error_type="billing")
     if _contains_any(text, _BLOCKED_KEYWORDS):
         return LLMErrorClassification(fatal=True, retryable=False, error_type="blocked", provider_error_type="blocked")
-    if _contains_any(text, ("rate limit", "rate_limit", "too many requests")):
+    if _contains_any(text, ("rate limit", "rate_limit", "too many requests", "slow_down")):
         return LLMErrorClassification(fatal=False, retryable=True, error_type="api", provider_error_type="rate_limit")
     if _contains_any(
         text,
@@ -625,11 +650,13 @@ def _structured_provider_error_signal(
             return LLMErrorClassification(True, False, "provider_protocol", "protocol")
         if any(token in signal for token in ("invalid_api_key", "authentication_error", "unauthorized")):
             return LLMErrorClassification(True, False, "auth", "auth")
-        if any(token in signal for token in ("insufficient_quota", "quota_exceeded", "billing_error", "usage_limit_reached")):
+        if any(token in signal for token in ("flex_unavailable",)):
+            return LLMErrorClassification(True, False, "api", "flex_unavailable")
+        if any(token in signal for token in ("insufficient_quota", "quota_exceeded", "billing_error", "usage_limit_reached", "budget_reached")):
             return LLMErrorClassification(True, False, "billing", "billing")
-        if any(token in signal for token in ("rate_limit", "rate_limited", "too_many_requests")):
+        if any(token in signal for token in ("rate_limit", "rate_limited", "too_many_requests", "slow_down")):
             return LLMErrorClassification(False, True, "api", "rate_limit")
-        if any(token in signal for token in ("server_error", "internal_error", "service_unavailable")):
+        if any(token in signal for token in ("server_error", "internal_error", "service_unavailable", "websocket_connection_limit_reached")):
             return LLMErrorClassification(False, True, "api", "network")
         if any(token in signal for token in ("model_not_found", "invalid_model")):
             return LLMErrorClassification(True, False, "model", "model")

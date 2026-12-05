@@ -1345,12 +1345,21 @@ def _responses_error_details(
     if not message:
         message = fallback
     details["message"] = message
+    if "retry_after_seconds" not in details:
+        code_norm = str(details.get("code") or "").strip().lower()
+        if code_norm in {"rate_limit_exceeded", "slow_down"} or "try again in" in message.lower():
+            from backend.llm.errors import retry_after_from_message
+
+            stated = retry_after_from_message(message, default=None)
+            if stated is not None:
+                details["retry_after_seconds"] = stated
     return message, details
 
 
 _RESPONSES_TERMINAL_FAILURE_CODES = frozenset({
     "context_length_exceeded", "insufficient_quota", "credit_balance_exhausted",
     "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "usage_not_included",
+    "budget_reached", "flex_unavailable",
     "cyber_policy", "bio_policy", "misalignment_policy_violation", "invalid_prompt",
 })
 

@@ -17,23 +17,10 @@ from backend.services.codex_app_tools_service import (
 router = APIRouter()
 
 
-def _authorized_token(request: Request) -> bool:
-    expected = (os.environ.get("MINICODE_RUNTIME_TOKEN") or "").strip()
-    if not expected:
-        return True
-    header_token = (request.headers.get("x-minicode-token") or "").strip()
-    if header_token and hmac.compare_digest(header_token, expected):
-        return True
-    auth = (request.headers.get("authorization") or "").strip()
-    if auth.lower().startswith("bearer "):
-        provided = auth[7:].strip()
-        if provided and hmac.compare_digest(provided, expected):
-            return True
-    return False
-
-
 def _require_auth(request: Request) -> None:
-    if not _authorized_token(request):
+    from backend.api.auth import _is_runtime_authorized
+
+    if not _is_runtime_authorized(request):
         raise HTTPException(status_code=401, detail="Unauthorized codex_app bridge request")
 
 

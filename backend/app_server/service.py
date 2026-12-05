@@ -5205,6 +5205,30 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 }
                 for layer in stack.get_layers(include_disabled=True)
             ]
+        if stack.config_warnings or stack.deprecation_notices:
+            emitted = getattr(_session, "_emitted_config_diagnostics", None)
+            if emitted is None:
+                emitted = set()
+                setattr(_session, "_emitted_config_diagnostics", emitted)
+            if stack.fingerprint not in emitted:
+                emitted.add(stack.fingerprint)
+                for warning in stack.config_warnings:
+                    await _session.notify(
+                        "configWarning",
+                        {
+                            "summary": warning.get("summary", ""),
+                            "details": warning.get("details"),
+                            "path": warning.get("path"),
+                        },
+                    )
+                for notice in stack.deprecation_notices:
+                    await _session.notify(
+                        "deprecationNotice",
+                        {
+                            "summary": notice.get("summary", ""),
+                            "details": notice.get("details"),
+                        },
+                    )
         return {
             "config": dict(stack.effective_config()),
             "origins": origins_map,

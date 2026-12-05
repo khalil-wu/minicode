@@ -401,6 +401,24 @@ def _summarize_thread(summary: Any, *, host_id: str = "local") -> dict[str, Any]
     }
 
 
+def _safe_get_summary(repo, thread_id: str):
+    if not thread_id:
+        return None
+    try:
+        return repo.get_conversation_summary(thread_id)
+    except ValueError:
+        return None
+
+
+def _safe_get_conversation(repo, thread_id: str):
+    if not thread_id:
+        return None
+    try:
+        return repo.get_conversation(thread_id)
+    except ValueError:
+        return None
+
+
 def _verify_not_native_ancestor(repo, calling_thread_id: str, target_thread_id: str) -> None:
     """Walk the calling thread's native parent chain with cycle detection (Codex 49792 parity)."""
     if not calling_thread_id:
@@ -413,7 +431,7 @@ def _verify_not_native_ancestor(repo, calling_thread_id: str, target_thread_id: 
     visited: set[str] = {calling_thread_id}
     current_id: str | None = calling_thread_id
     while current_id:
-        summary = repo.get_conversation_summary(current_id)
+        summary = _safe_get_summary(repo, current_id)
         if summary is None:
             break
         parent_id = (
@@ -439,10 +457,10 @@ def _verify_not_native_ancestor(repo, calling_thread_id: str, target_thread_id: 
 
 
 def _is_thread_ephemeral(repo, thread_id: str) -> bool:
-    summary = repo.get_conversation_summary(thread_id)
+    summary = _safe_get_summary(repo, thread_id)
     if summary is not None and bool(getattr(summary, "ephemeral", False)):
         return True
-    record = repo.get_conversation(thread_id)
+    record = _safe_get_conversation(repo, thread_id)
     if record is None:
         return False
     if bool(getattr(record, "ephemeral", False)):
@@ -459,7 +477,7 @@ def _compute_thread_cursor(record: Any) -> str:
 
 
 def _compact_thread_snapshot(repo, thread_id: str, *, host_id: str = "local") -> dict[str, Any]:
-    record = repo.get_conversation(thread_id)
+    record = _safe_get_conversation(repo, thread_id)
     if record is None:
         return {
             "threadId": thread_id,
@@ -814,7 +832,7 @@ async def execute_codex_app_tool(
         title = str(args.get("title") or "").strip() or prompt[:60]
         workspace_root = str(args.get("workspaceRoot") or args.get("cwd") or "").strip()
         if not workspace_root and calling_thread_id:
-            caller_summary = repo.get_conversation_summary(calling_thread_id)
+            caller_summary = _safe_get_summary(repo, calling_thread_id)
             if caller_summary is not None:
                 workspace_root = str(getattr(caller_summary, "workspace_root", "") or "").strip()
         created = repo.create_conversation(
@@ -893,18 +911,23 @@ async def execute_codex_app_tool(
         target_id = str(args.get("threadId") or calling_thread_id or "").strip()
         if not target_id:
             raise AppToolError("handoff_thread requires threadId.", code="ERR_INVALID_ARGS")
-        record = repo.get_conversation(target_id)
+        record = _safe_get_conversation(repo, target_id)
         if record is None:
             raise AppToolError(f"Thread '{target_id}' not found.", code="ERR_THREAD_NOT_FOUND")
         handoff_id = f"hoff-{uuid4().hex[:10]}"
         target_mode = str(args.get("target") or "worktree").strip().lower()
-        existing_wt = str(args.get("existingWorktreePath") or "").strip() or None
-        branch_name = str(args.get("branchName") or "").strip() or None
+        existing_wt = str(args.get("existingWorktreePath") or "").strip()
+        branch_name = str(args.get("branchName") or "").strip()
         from backend.services.conversation_worktree_handoff_service import build_handoff_preflight
+        from backend.services.workspace_service import main_worktree_root as resolve_main_worktree_root
 
+        is_running = str(getattr(record, "status", "") or "").strip().lower() in {"running", "in_progress"}
         preflight = build_handoff_preflight(
             record,
             target=target_mode,
+            conversation_repo=repo,
+            main_worktree_root=resolve_main_worktree_root,
+            has_running_turn=is_running,
             branch_name=branch_name,
             existing_worktree_path=existing_wt,
         )
@@ -913,7 +936,7 @@ async def execute_codex_app_tool(
             "threadId": target_id,
             "target": target_mode,
             "destinationHostId": str(args.get("destinationHostId") or "local"),
-            "status": "ready" if preflight.get("can_handoff") else "blocked",
+            "status": "ready" if preflight.get("allowed") else "blocked",
             "preflight": preflight,
             "updatedAt": time.time(),
         }
@@ -933,7 +956,10 @@ async def execute_codex_app_tool(
         target_id = str(args.get("threadId") or "").strip()
         if not target_id:
             raise AppToolError("delete_thread requires threadId.", code="ERR_INVALID_ARGS")
-        deleted = bool(repo.delete_conversation(target_id))
+        try:
+            deleted = bool(repo.delete_conversation(target_id))
+        except ValueError:
+            deleted = False
         if not deleted:
             raise AppToolError(f"Thread '{target_id}' not found.", code="ERR_THREAD_NOT_FOUND")
         return {"deleted": True, "threadId": target_id}
@@ -946,7 +972,7 @@ async def execute_codex_app_tool(
         resolved_ws = Path(ws).expanduser().resolve()
         if not resolved_ws.is_dir():
             raise AppToolError(f"Project directory does not exist: {resolved_ws}", code="ERR_PROJECT_NOT_FOUND")
-        updated = repo.update_workspace_binding(target_id, str(resolved_ws))
+        updated = repo.update_workspace_binding(target_id, workspace_root=str(resolved_ws))
         if updated is None:
             raise AppToolError(f"Thread '{target_id}' not found.", code="ERR_THREAD_NOT_FOUND")
         return {"moved": True, "threadId": target_id, "workspaceRoot": str(resolved_ws)}
@@ -956,7 +982,7 @@ async def execute_codex_app_tool(
         title = str(args.get("title") or "").strip()
         if not target_id or not title:
             raise AppToolError("set_thread_title requires title and threadId.", code="ERR_INVALID_ARGS")
-        record = repo.get_conversation(target_id)
+        record = _safe_get_conversation(repo, target_id)
         if record is None:
             raise AppToolError(f"Thread '{target_id}' not found.", code="ERR_THREAD_NOT_FOUND")
         record.title = title[:200]
@@ -970,7 +996,7 @@ async def execute_codex_app_tool(
         archived = bool(args.get("archived"))
         if archived and calling_thread_id and target_id == calling_thread_id:
             raise AppToolError("set_thread_archived cannot archive the calling thread.", code="ERR_ARCHIVE_SELF")
-        record = repo.get_conversation(target_id)
+        record = _safe_get_conversation(repo, target_id)
         if record is None:
             raise AppToolError(f"Thread '{target_id}' not found.", code="ERR_THREAD_NOT_FOUND")
         record.archived = archived
@@ -982,7 +1008,7 @@ async def execute_codex_app_tool(
         if not target_id:
             raise AppToolError("set_thread_pinned requires threadId.", code="ERR_INVALID_ARGS")
         pinned = bool(args.get("pinned"))
-        record = repo.get_conversation(target_id)
+        record = _safe_get_conversation(repo, target_id)
         if record is None:
             raise AppToolError(f"Thread '{target_id}' not found.", code="ERR_THREAD_NOT_FOUND")
         record.pinned = pinned
@@ -1181,7 +1207,13 @@ async def execute_codex_app_tool(
         resolved_wt = Path(wt_path).expanduser().resolve()
         if not resolved_wt.is_dir():
             raise AppToolError(f"Worktree path does not exist: {resolved_wt}", code="ERR_NOT_FOUND")
-        repo.update_workspace_binding(target_id, str(resolved_wt))
+        updated = repo.update_workspace_binding(
+            target_id,
+            worktree_path=str(resolved_wt),
+            git_isolated=True,
+        )
+        if updated is None:
+            raise AppToolError(f"Thread '{target_id}' not found.", code="ERR_THREAD_NOT_FOUND")
         return {"attached": True, "threadId": target_id, "worktreePath": str(resolved_wt)}
 
     if name == "get_worktree_creation_status":
@@ -1292,15 +1324,48 @@ async def execute_codex_app_tool(
         patch = args.get("patch")
         if not isinstance(patch, Mapping):
             raise AppToolError("write_settings requires patch object.", code="ERR_INVALID_ARGS")
+        safe_ui_keys = frozenset({
+            "theme",
+            "appearance",
+            "language",
+            "locale",
+            "font_size",
+            "font_family",
+            "editor_font_size",
+            "terminal_font_size",
+            "compact_mode",
+            "sidebar_width",
+            "show_line_numbers",
+            "word_wrap",
+            "notifications",
+            "sound_effects",
+            "reduced_motion",
+            "density",
+            "ui_preferences",
+            "personalization",
+            "default_view",
+            "diff_view_mode",
+        })
+        forbidden_fragments = (
+            "api_key", "secret", "token", "password", "auth",
+            "permission", "sandbox", "hook", "mcp", "provider",
+            "plugin", "approval", "policy", "network", "exec", "command",
+        )
+        for raw_key in patch.keys():
+            key_str = str(raw_key).strip()
+            key_low = key_str.lower()
+            if key_low not in safe_ui_keys or any(frag in key_low for frag in forbidden_fragments):
+                raise AppToolError(
+                    f"Setting '{raw_key}' cannot be written via write_settings (restricted to safe UI preference keys).",
+                    code="ERR_FORBIDDEN_SETTING",
+                )
         settings_path = Path(SETTINGS_FILE)
         current = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
         for k, v in patch.items():
-            if any(s in str(k).lower() for s in ("api_key", "secret", "token", "password")):
-                raise AppToolError(f"Setting '{k}' cannot be written via write_settings.", code="ERR_FORBIDDEN_SETTING")
-            current[str(k)] = v
+            current[str(k).strip()] = v
         settings_path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(settings_path, json.dumps(current, ensure_ascii=False, indent=2) + "\n")
-        return {"updated": True, "keys": sorted(str(k) for k in patch.keys())}
+        return {"updated": True, "keys": sorted(str(k).strip() for k in patch.keys())}
 
     if name == "compile_latex_document":
         from backend.workspace.latex_compiler import compile_latex_file
