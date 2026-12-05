@@ -1797,4 +1797,42 @@ describe("FooterRow permission picker", () => {
       resetServiceTierStateForTests();
     }
   });
+
+  it("W15A-HOLD-01 consumers: exposes Custom permissions option when workbenchPreferences.showCustomPermissions is enabled and applies contextWindow override in UsageRing", async () => {
+    const { UsageRing } = await import("../shell/UsageRing");
+    useAppStore.getState().setWorkbenchPreferences({
+      showCustomPermissions: false,
+      agentContextWindowOverride: null,
+      agentAutoCompactLimitOverride: null,
+    });
+    try {
+      const view = render(<FooterRow sendState="idle" onSend={() => {}} />);
+      fireEvent.click(screen.getByRole("button", { name: "更改权限" }));
+      expect(screen.queryByRole("option", { name: /自定义权限/ })).toBeNull();
+
+      act(() => useAppStore.getState().setWorkbenchPreferences({ showCustomPermissions: true }));
+      const customOpt = screen.getByRole("option", { name: /自定义权限/ });
+      fireEvent.click(customOpt);
+      expect(useAppStore.getState().settingsOpen).toBe(true);
+      expect(useAppStore.getState().settingsTab).toBe("config");
+      view.unmount();
+
+      // UsageRing consumes agentContextWindowOverride (50000 / 100000 -> 50% instead of 50000 / 200000 -> 25%)
+      act(() => useAppStore.getState().setWorkbenchPreferences({
+        agentContextWindowOverride: 100_000,
+        agentAutoCompactLimitOverride: 40_000,
+      }));
+      const ringView = render(<UsageRing contextUsage={{ used: 50_000, limit: 200_000 }} />);
+      const indicator = ringView.getByRole("img", { name: /上下文占用：50%/ });
+      expect(indicator).toBeTruthy();
+      ringView.unmount();
+    } finally {
+      useAppStore.getState().setWorkbenchPreferences({
+        showCustomPermissions: false,
+        agentContextWindowOverride: null,
+        agentAutoCompactLimitOverride: null,
+      });
+      useAppStore.setState({ settingsOpen: false });
+    }
+  });
 });

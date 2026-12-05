@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
 import { CheckCircle2, CircleAlert, Info, TriangleAlert, X } from "../lib/icons";
+import { useI18n } from "../i18n";
 import { synchronizeVisibleSpin } from "../components/loading-animation";
 import { GoalLoadingIcon } from "../composer/goal-source-icons";
 
@@ -102,6 +103,8 @@ const TYPE_ICONS: Record<ToastItem["type"], React.ReactNode> = {
 };
 
 export const ToastContainer = ({ placement = "top" }: { placement?: "top" | "bottom" }) => {
+  const { t: tr, locale } = useI18n();
+  const dismissLabel = locale === "en-US" ? "Dismiss notification" : tr("关闭通知");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [exiting, setExiting] = useState<Set<string>>(new Set());
   const [hovered, setHovered] = useState<Set<string>>(new Set());
@@ -230,6 +233,8 @@ export const ToastContainer = ({ placement = "top" }: { placement?: "top" | "bot
           data-type={t.type}
           data-paused={isPaused ? "true" : undefined}
           role={t.type === "error" || t.type === "warning" ? "alert" : "status"}
+          aria-live={t.type === "error" || t.type === "warning" ? "assertive" : "polite"}
+          aria-atomic="true"
           style={{ "--toast-tone": TYPE_COLORS[t.type] } as React.CSSProperties}
           onMouseEnter={() => setToastHovered(t.id, true)}
           onMouseLeave={() => setToastHovered(t.id, false)}
@@ -242,7 +247,7 @@ export const ToastContainer = ({ placement = "top" }: { placement?: "top" | "bot
           {t.dismissible !== false && (
             <button
               type="button"
-              aria-label="关闭通知"
+              aria-label={dismissLabel}
               onClick={() => dismiss(t.id)}
               className="toast-dismiss"
             >

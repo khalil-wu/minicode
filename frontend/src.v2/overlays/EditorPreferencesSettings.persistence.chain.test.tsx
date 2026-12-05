@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { create } from "zustand";
 import * as monaco from "monaco-editor/editor/editor.api.js";
@@ -243,4 +243,24 @@ it("shows localized retry feedback when the real persistence boundary fails", ()
   expect(document.querySelector(".toast-message")?.textContent).toBe(message);
   expect(useAppStore.getState().workbenchPreferences).toBe(savedPreferences);
   assertProtectedState();
+});
+
+it("W7FE3-07: exposes 33+ snippet languages including wildcard (*) and trims snippet prefix on submit", async () => {
+  openSettings("en-US");
+  const details = document.querySelector(".settings-detail-block") as HTMLDetailsElement;
+  details.open = true;
+  const langBtn = within(details).getByRole("button", { name: /Snippet language|模板语言/ });
+  fireEvent.click(langBtn);
+  const options = await screen.findAllByRole("option");
+  expect(options.length).toBeGreaterThanOrEqual(33);
+  expect(options.some((opt) => /All languages \(\*\)/.test(opt.textContent || ""))).toBe(true);
+  expect(options.some((opt) => /rust/i.test(opt.textContent || ""))).toBe(true);
+  fireEvent.click(options.find((opt) => /All languages \(\*\)/.test(opt.textContent || ""))!);
+
+  fireEvent.change(within(details).getByRole("textbox", { name: /Snippet prefix|模板前缀/ }), { target: { value: "   mylog   " } });
+  fireEvent.change(within(details).getByRole("textbox", { name: /Snippet description|模板说明/ }), { target: { value: "  Debug log  " } });
+  fireEvent.change(within(details).getByRole("textbox", { name: /Snippet body|模板正文/ }), { target: { value: "console.log($1);" } });
+  fireEvent.click(within(details).getByRole("button", { name: /Add snippet|添加模板/ }));
+  const snippets = useAppStore.getState().workbenchPreferences.snippets;
+  expect(snippets.some((s) => s.prefix === "mylog" && s.description === "Debug log" && s.language === "*")).toBe(true);
 });

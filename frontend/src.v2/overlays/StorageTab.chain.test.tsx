@@ -596,3 +596,38 @@ it("W10CHK-03 / W10FW12B-01: loads remote host storage via settingsRequest, disc
     (runtime as Record<string, unknown>).desktop = prevDesktop;
   }
 });
+
+it("W11SET-11: renders Incomplete scan badge and remote cleanup version gate when cleanup is unsupported", async () => {
+  const prevHosts = useSettingsHostStore.getState();
+  const prevDesktop = (runtime as Record<string, unknown>).desktop;
+  const localHost = { id: "local", displayName: "Local", kind: "local" as const };
+  const remoteHost = { id: "ssh:old-node", displayName: "Old Node", kind: "ssh" as const };
+  try {
+    (runtime as Record<string, unknown>).desktop = {
+      settings: {
+        listHosts: async () => [localHost, remoteHost],
+        request: async () => ({
+          ...usage,
+          incomplete: true,
+          cleanup_supported: false,
+          categories: usage.categories.map((cat, idx) => (idx === 0 ? { ...cat, incomplete: true } : cat)),
+        }),
+      },
+      connections: {
+        open: vi.fn(),
+        onChanged: () => () => {},
+      },
+    };
+    useSettingsHostStore.setState({
+      hosts: [localHost, remoteHost],
+      selectedHostId: "ssh:old-node",
+      error: "",
+    });
+    render(<StorageTab active />);
+    expect(await screen.findByTestId("storage-incomplete-badge")).toBeTruthy();
+    expect(screen.getByTestId("storage-remote-cleanup-version-gate")).toBeTruthy();
+  } finally {
+    useSettingsHostStore.setState(prevHosts);
+    (runtime as Record<string, unknown>).desktop = prevDesktop;
+  }
+});

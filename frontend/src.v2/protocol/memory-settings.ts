@@ -6,5 +6,14 @@ export interface MemorySettingsPayload {
   feature_locked: boolean;
   locked_fields: string[];
 }
-export interface PersonalizationPayload { instructions: string; path: string; exists: boolean }
+export interface PersonalizationPayload {
+  instructions: string;
+  path: string;
+  exists: boolean;
+  hasOverride?: boolean;
+  has_override?: boolean;
+  override_active?: boolean;
+  overridePath?: string;
+  override_path?: string;
+}
 export type MemorySettingsUpdate = { enabled?: boolean; disable_on_external_context?: boolean };

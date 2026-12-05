@@ -40,7 +40,7 @@ function WeekdayPicker({ value, onChange }: { value: AutomationWeekday[]; onChan
   </div>;
 }
 
-export function AutomationFrequencySection({ draft, custom, onChange, onCustomChange, onRuleSave, afterScheduleRows, variant = "panel", timezoneLabel }: {
+export function AutomationFrequencySection({ draft, custom, onChange, onCustomChange, onRuleSave, afterScheduleRows, variant = "panel", timezoneLabel, endRepeatDate = "", onEndRepeatDateChange }: {
   draft: AutomationScheduleDraft;
   custom: CustomScheduleDraft | null;
   onChange: (draft: AutomationScheduleDraft) => void;
@@ -49,10 +49,15 @@ export function AutomationFrequencySection({ draft, custom, onChange, onCustomCh
   afterScheduleRows?: ReactNode;
   variant?: "panel" | "dialog";
   timezoneLabel?: string;
+  endRepeatDate?: string;
+  onEndRepeatDateChange?: (date: string) => void;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const [unit, setUnit] = useState<"minutes" | "hours">(() => Number(draft.intervalMinutes) % 60 === 0 ? "hours" : "minutes");
   const [ruleOpen, setRuleOpen] = useState(false);
+  const [endRepeatMode, setEndRepeatMode] = useState<"never" | "date">(() => (endRepeatDate ? "date" : "never"));
+  const effectiveEndMode = endRepeatDate ? "date" : endRepeatMode;
   const labels = weekdayLabels(tr);
   const monthLabels = [tr("一月"), tr("二月"), tr("三月"), tr("四月"), tr("五月"), tr("六月"), tr("七月"), tr("八月"), tr("九月"), tr("十月"), tr("十一月"), tr("十二月")];
   const update = (patch: Partial<AutomationScheduleDraft>) => onChange({ ...draft, ...patch });
@@ -107,6 +112,42 @@ export function AutomationFrequencySection({ draft, custom, onChange, onCustomCh
           : <div className="automation-detail-row"><span>{tr("开始时间")}</span><TimePicker value={custom.time} timezoneLabel={timezoneLabel} onChange={time => updateCustom({ time })} /></div>}
       </>}
     </>}
+    {onEndRepeatDateChange && (
+      <div className="automation-detail-row" data-testid="automation-end-repeat-row">
+        <span>{isEn ? "End repeat" : "结束重复"}</span>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <SelectMenu
+            className="automation-select"
+            value={effectiveEndMode}
+            ariaLabel={isEn ? "End repeat" : "结束重复"}
+            align="end"
+            onValueChange={(value) => {
+              const mode = value === "date" ? "date" : "never";
+              setEndRepeatMode(mode);
+              if (mode === "never") {
+                onEndRepeatDateChange("");
+              } else if (!endRepeatDate) {
+                const nextMonth = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+                onEndRepeatDateChange(nextMonth);
+              }
+            }}
+          >
+            <option value="never">{isEn ? "Never" : "从不结束"}</option>
+            <option value="date">{isEn ? "On date" : "按日期结束"}</option>
+          </SelectMenu>
+          {effectiveEndMode === "date" && (
+            <input
+              type="date"
+              data-testid="automation-end-repeat-date"
+              aria-label={isEn ? "End repeat date" : "重复截止日期"}
+              value={endRepeatDate}
+              onChange={(event) => onEndRepeatDateChange(event.target.value)}
+              style={{ fontSize: 12, padding: "4px 6px", borderRadius: 6, border: "1px solid var(--border-subtle)", background: "var(--surface-input)", color: "var(--text-primary)" }}
+            />
+          )}
+        </div>
+      </div>
+    )}
     {afterScheduleRows}
     {ruleOpen && <AutomationRuleDialog initialValue={draft.customRrule} onClose={() => setRuleOpen(false)} onSave={value => { onRuleSave(value); setRuleOpen(false); }} />}
   </section>;

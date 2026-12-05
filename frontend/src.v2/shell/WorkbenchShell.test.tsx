@@ -1029,4 +1029,32 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(img?.getAttribute("src")).not.toContain("apps/minicode.svg");
   });
 
+  it("UI13-11: ConnectionBanner renders manual Retry button in non-failed reconnecting state and ProjectDialog validates name length & exposes Remove project", async () => {
+    useAppStore.setState({
+      isConnected: false,
+      connectionPhase: "reconnecting",
+      reconnectAttempt: 2,
+      reconnectMaxAttempts: 5,
+      connectionError: null,
+    });
+    render(<WorkbenchShell />);
+    const retryBtn = await screen.findByTestId("connection-banner-retry");
+    expect(retryBtn).toBeTruthy();
+    fireEvent.click(retryBtn);
+
+    const { ProjectDialog } = await import("../overlays/ProjectDialog");
+    render(
+      <ProjectDialog
+        project={{ path: "/repo/demo", name: "Demo", lastOpened: "2026-12-05T00:00:00Z", sourceFolders: ["/repo/demo"] }}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("project-dialog-remove-btn")).toBeTruthy();
+    const nameInput = screen.getByRole("textbox", { name: "项目名称" });
+    fireEvent.change(nameInput, { target: { value: "x".repeat(85) } });
+    expect(screen.getByTestId("project-name-too-long")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "保存", exact: true })).toHaveProperty("disabled", true);
+  });
+
 });

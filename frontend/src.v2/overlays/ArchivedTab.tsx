@@ -18,6 +18,9 @@ import { useConversationDirectory } from "../hooks/useConversationDirectory";
 import { fetchConversationDirectory } from "../protocol/conversation-directory";
 import { toConversationMeta } from "../chat/sessionEvents";
 import { getWebSocket } from "../hooks/useWebSocket";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { RemoteHostMismatchCard } from "./settingsShared";
 import "./ArchivedTab.css";
 
 type ArchiveMenu = { anchor: HTMLButtonElement; kind: "filter" | "project" | "group"; project?: string };
@@ -25,7 +28,11 @@ const EMPTY_CONVERSATIONS: never[] = [];
 
 export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTMLElement | null; active?: boolean }) => {
   const { t, locale } = useI18n();
-  const conversations = useAppStore(state => active ? state.conversations : EMPTY_CONVERSATIONS);
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = hostId !== windowHost.id;
+  const effectiveActive = active && !hostMismatch;
+  const conversations = useAppStore(state => effectiveActive ? state.conversations : EMPTY_CONVERSATIONS);
   const workspaces = useAppStore(state => state.recentWorkspaces);
   const runtimeCapabilities = useAppStore(state => state.runtimeCapabilities);
   const pagedDirectory = useAppStore(state => state.conversationDirectory !== null);
@@ -42,7 +49,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
   const [sort, setSort] = useState<"updated" | "created" | "alphabetical">("updated");
   const [type, setType] = useState<"all" | "local">("all");
   const [groupBy, setGroupBy] = useState<"project" | "none">("project");
-  const directory = useConversationDirectory(active && pagedDirectory, { archived: true,
+  const directory = useConversationDirectory(effectiveActive && pagedDirectory, { archived: true,
     sort_key: sort === "created" ? "created_at" : "updated_at" }, sort === "alphabetical" || project !== null);
   const [menu, setMenu] = useState<ArchiveMenu | null>(null);
   const [projectMenu, setProjectMenu] = useState<HTMLButtonElement | null>(null);
@@ -61,7 +68,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
     deleteAbortRef.current?.abort();
     deleteAbortRef.current = null;
   }, []);
-  const bodySearch = useConversationSearch({ query, enabled: active && capabilityFeatureEnabled(runtimeCapabilities, "global_search", true),
+  const bodySearch = useConversationSearch({ query, enabled: effectiveActive && capabilityFeatureEnabled(runtimeCapabilities, "global_search", true),
     archived: true, project, sort });
   const searchEnd = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -232,6 +239,17 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
           ...(["updated", "created", "alphabetical"] as const).map(value => ({ label: value === "updated" ? t("更新时间") : value === "created" ? t("创建时间") : t("按字母排序"), checked: sort === value, onClick: () => setSort(value) })),
         ];
   const flatUnordered = project === null && groupBy === "none";
+  if (hostMismatch && selectedHost) {
+    return (
+      <RemoteHostMismatchCard
+        selectedHost={selectedHost}
+        windowHost={windowHost}
+        locale={locale}
+        sectionLabel={locale === "en-US" ? "archived threads" : "已归档聊天"}
+        onSelectHost={selectHost}
+      />
+    );
+  }
   return <section className="settings-archived-chats" aria-label={t("已归档聊天")}>
     {toolbarHost && active ? createPortal(deleteAll, toolbarHost) : <div className="settings-archive-delete-all">{deleteAll}</div>}
     <div className="settings-archive-toolbar">

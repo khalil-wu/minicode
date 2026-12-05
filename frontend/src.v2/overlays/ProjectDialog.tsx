@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Folder, FolderGit2, FolderPlus, Laptop, Server, ShieldAlert, Terminal, X } from "../lib/icons";
+import { ChevronDown, Folder, FolderGit2, FolderPlus, Laptop, Server, ShieldAlert, Terminal, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import {
@@ -15,14 +15,17 @@ import {
 import { ContextMenu } from "../components/ContextMenu";
 import { ProjectMarker } from "../components/ProjectMarker";
 import { promotePrimarySourceFolder, saveProject } from "../lib/project-registry";
+import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { workspaceDisplayName } from "../lib/workspace-display";
 import type { RecentWorkspaceProjection } from "../stores/types";
 import type { ProjectAppearance } from "../lib/project-appearance";
 import { showFolderTrustDialog } from "../workspace/FolderTrustDialog";
-import { showPrompt } from "./DialogService";
+import { showConfirm, showPrompt } from "./DialogService";
 import { pushToast } from "./ToastContainer";
 import { useAppStore } from "../stores";
 import "./ProjectDialog.css";
+
+const PROJECT_NAME_MAX_LENGTH = 80;
 
 export function ProjectDialogHost() {
   const target = useAppStore(state => state.projectEditTarget);
@@ -47,6 +50,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   const activeRemoteHost = runtime()?.remoteHost ?? null;
+  const preferredAgentEnv = useAppStore((state) => state.workbenchPreferences.agentEnvironment);
   const [creationMode, setCreationMode] = useState<CreationMode>("existing");
   const [initGitRepo, setInitGitRepo] = useState(true);
   const [name, setName] = useState(project?.name || "");
@@ -66,7 +70,15 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
     if (!api) return;
     let cancelled = false;
     void api.list().then((items) => {
-      if (!cancelled) setConnections(items);
+      if (cancelled) return;
+      setConnections(items);
+      if (!project && !activeRemoteHost && preferredAgentEnv === "wsl") {
+        const wslHost = items.find((item) => item.kind === "wsl" && item.status === "connected")
+          ?? items.find((item) => item.kind === "wsl");
+        if (wslHost) {
+          setSelectedHostId((prev) => (prev === "local" ? wslHost.id : prev));
+        }
+      }
     }).catch(() => {});
     const unsubscribe = api.onChanged?.((items) => {
       if (!cancelled) setConnections(items);
@@ -75,7 +87,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
       cancelled = true;
       unsubscribe?.();
     };
-  }, []);
+  }, [activeRemoteHost, preferredAgentEnv, project]);
 
   const selectedConnection = useMemo(
     () => connections.find((item) => item.id === selectedHostId) ?? null,
@@ -155,7 +167,18 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
     setFolders(current => promotePrimarySourceFolder(current, folder));
   };
 
+  const trimmedName = name.trim();
+  const nameTooLong = trimmedName.length > PROJECT_NAME_MAX_LENGTH;
+
   const save = async (overrideFolders?: string[]) => {
+    if (trimmedName.length > PROJECT_NAME_MAX_LENGTH) {
+      setError(
+        isEn
+          ? `Project name cannot be longer than ${PROJECT_NAME_MAX_LENGTH} characters.`
+          : `项目名称不能超过 ${PROJECT_NAME_MAX_LENGTH} 个字符。`,
+      );
+      return;
+    }
     setSaving(true);
     setError("");
     setUntrustedFolder(null);
@@ -163,7 +186,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
     try {
       await saveProject({
         ...(project ? { path: project.path } : {}),
-        name: name.trim(),
+        name: trimmedName,
         source_folders: effectiveFolders,
         appearance,
       });
@@ -175,6 +198,33 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
         const match = message.match(/:\s*(.+)$/);
         setUntrustedFolder(match?.[1]?.trim() || effectiveFolders[0]);
       }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeProject = async () => {
+    if (!project || saving) return;
+    const confirmed = await showConfirm({
+      title: t("移除项目"),
+      message: t("从项目列表移除“{name}”？文件和聊天记录会保留。", { name: project.name }),
+      confirmLabel: t("移除"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    setSaving(true);
+    setError("");
+    try {
+      const result = await sendClientCommandAwaitResult(
+        { type: "workspace.recent.remove", path: project.path },
+        "workspace.recent.remove",
+      );
+      if (!commandResultSucceeded(result)) throw new Error(result.message);
+      onClose();
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : String(reason);
+      setError(message);
+      pushToast(message, "error");
     } finally {
       setSaving(false);
     }
@@ -390,7 +440,14 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
       </section>
     )}
 
-    <div className="mc-project-name-input"><ProjectMarker name={name || t("新项目")} appearance={appearance} onChange={setAppearance} /><input aria-label={t("项目名称")} placeholder={t("项目名称")} value={name} autoFocus required disabled={saving} onChange={event => setName(event.target.value)} /></div>
+    <div className="mc-project-name-input"><ProjectMarker name={name || t("新项目")} appearance={appearance} onChange={setAppearance} /><input aria-label={t("项目名称")} aria-invalid={nameTooLong || undefined} placeholder={t("项目名称")} value={name} autoFocus required disabled={saving} onChange={event => setName(event.target.value)} /></div>
+    {nameTooLong && (
+      <p role="alert" data-testid="project-name-too-long" style={{ margin: "-4px 0 6px", fontSize: 12, color: "var(--state-danger)" }}>
+        {isEn
+          ? `Project name cannot be longer than ${PROJECT_NAME_MAX_LENGTH} characters (${trimmedName.length}/${PROJECT_NAME_MAX_LENGTH}).`
+          : `项目名称不能超过 ${PROJECT_NAME_MAX_LENGTH} 个字符（当前 ${trimmedName.length}/${PROJECT_NAME_MAX_LENGTH}）。`}
+      </p>
+    )}
 
     {creationMode === "scratch" && !project ? (
       <section className="mc-project-scratch-panel" aria-label={isEn ? "Blank workspace options" : "空白项目工作区选项"}>
@@ -464,7 +521,36 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
             </div>
           );
         })}
-        <button type="button" className="settings-action-button" disabled={saving || isDifferentRemoteHost} aria-haspopup="menu" aria-expanded={Boolean(menu)} onClick={event => { const bounds = event.currentTarget.getBoundingClientRect(); setMenu({ x: bounds.left, y: bounds.bottom + 4 }); }}>{t("添加此电脑上的文件夹")}<ChevronDown size={14} /></button>
+        {(() => {
+          const extraMenuItems = menuItems.slice(1);
+          const showMenuToggle = extraMenuItems.length > 0 && (folders.length > 1 || isDesktop() || Boolean(activeRemoteHost) || !project);
+          return (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                className="settings-action-button"
+                disabled={saving || isDifferentRemoteHost}
+                onClick={() => { void addFolder().catch(reason => setError(String(reason))); }}
+              >
+                <Folder size={14} aria-hidden="true" /> {t("添加此电脑上的文件夹")}
+              </button>
+              {showMenuToggle && (
+                <button
+                  type="button"
+                  className="settings-action-button"
+                  data-testid="project-folder-more-options"
+                  disabled={saving || isDifferentRemoteHost}
+                  aria-label={isEn ? "More folder options" : "更多文件夹选项"}
+                  aria-haspopup="menu"
+                  aria-expanded={Boolean(menu)}
+                  onClick={event => { const bounds = event.currentTarget.getBoundingClientRect(); setMenu({ x: bounds.left, y: bounds.bottom + 4 }); }}
+                >
+                  <ChevronDown size={14} />
+                </button>
+              )}
+            </div>
+          );
+        })()}
       </section>
     )}
 
@@ -485,7 +571,27 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
       </div>
     )}
 
-    <footer><button type="button" className="settings-action-button" disabled={saving} onClick={onClose}>{t("取消")}</button><button type="submit" className="settings-action-button" data-primary="true" disabled={saving || !name.trim() || isDifferentRemoteHost}>{saving ? t("保存中…") : project ? t("保存") : t("创建")}</button></footer>
-    {menu && <ContextMenu position={menu} onClose={() => setMenu(null)} items={menuItems} />}
+    <footer style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <div>
+        {project && (
+          <button
+            type="button"
+            className="settings-action-button"
+            data-testid="project-dialog-remove-btn"
+            disabled={saving}
+            style={{ color: "var(--state-danger)", display: "inline-flex", alignItems: "center", gap: 6 }}
+            onClick={() => { void removeProject(); }}
+          >
+            <Trash2 size={14} aria-hidden="true" />
+            <span>{isEn ? "Remove local project" : t("移除项目")}</span>
+          </button>
+        )}
+      </div>
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+        <button type="button" className="settings-action-button" disabled={saving} onClick={onClose}>{t("取消")}</button>
+        <button type="submit" className="settings-action-button" data-primary="true" disabled={saving || !trimmedName || nameTooLong || isDifferentRemoteHost}>{saving ? t("保存中…") : project ? t("保存") : t("创建")}</button>
+      </div>
+    </footer>
+    {menu && <ContextMenu position={menu} onClose={() => setMenu(null)} items={menuItems.slice(1)} />}
   </form></div>, document.body);
 }

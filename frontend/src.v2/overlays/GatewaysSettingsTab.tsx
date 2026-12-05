@@ -19,7 +19,8 @@ import { useAppStore } from "../stores";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 import { openModelsAccounts } from "../lib/settings-navigation";
 import { desktop, isDesktop } from "../desktop/runtime";
-import type { LLMSettingsPayload, ProviderHistoryEntry } from "./settingsShared";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { RemoteHostMismatchCard, type LLMSettingsPayload, type ProviderHistoryEntry } from "./settingsShared";
 import "./GatewaysSettingsTab.css";
 
 export type GatewayProviderKind =
@@ -436,7 +437,9 @@ function hasRunningConversations(): boolean {
 export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
-  const { selectedHost, selectHost } = useSettingsHost(active);
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = hostId !== windowHost.id;
   const isRemoteHost = Boolean(selectedHost && selectedHost.kind !== "local");
   const isStreaming = useAppStore((state) => state.isStreaming);
   const conversationStreaming = useAppStore((state) => state.conversationStreaming);
@@ -452,7 +455,7 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
   const [bedrockDiscovery, setBedrockDiscovery] = useState<NormalizedBedrockDiscovery | null>(null);
   const [gcpDiscovery, setGcpDiscovery] = useState<GcpDiscoveryPayload | null>(null);
 
-  const writeLocked = managedReadOnly || isRemoteHost;
+  const writeLocked = managedReadOnly || hostMismatch;
 
   // Add / Edit / View wizard modal state
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -560,11 +563,11 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
   }, [isEn]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || hostMismatch) return;
     const controller = new AbortController();
     void loadAll(controller.signal);
     return () => controller.abort();
-  }, [active, loadAll]);
+  }, [active, hostMismatch, loadAll]);
 
   const rows = useMemo<GatewayRowItem[]>(() => {
     if (!payload) return [];
@@ -1014,21 +1017,39 @@ export function GatewaysSettingsTab({ active = true }: { active?: boolean }) {
 
   const replacementChoices = deleteTarget ? rows.filter((item) => item.id !== deleteTarget.id) : [];
 
+  if (hostMismatch && selectedHost && !payload) {
+    return (
+      <RemoteHostMismatchCard
+        selectedHost={selectedHost}
+        windowHost={windowHost}
+        locale={locale}
+        sectionLabel={isEn ? "model providers & gateways" : "模型提供商与网关"}
+        onSelectHost={selectHost}
+      />
+    );
+  }
+
   return (
     <div className="mc-gateways-page" data-testid="gateways-settings-page">
-      {isRemoteHost && selectedHost && (
+      {(isRemoteHost || hostMismatch) && selectedHost && (
         <div className="settings-host-scope-banner" role="status" data-testid="gateways-remote-host-banner">
           <span className="settings-host-scope-banner-copy">
             <span className="settings-host-scope-dot" aria-hidden="true" />
             <span>
-              {isEn
-                ? `Remote host "${selectedHost.displayName}" does not support host-scoped gateway writes yet. Showing local gateways read-only; switch to Local to modify.`
-                : `远程主机「${selectedHost.displayName}」暂未提供 host-scoped 网关写入端点，当前以只读方式展示并已禁用修改，避免误改本机配置。`}
+              {hostMismatch
+                ? (isEn
+                    ? `Viewing remote host "${selectedHost.displayName}". Local gateway writes are locked; open that host window or switch back to Local.`
+                    : `当前正在查看远程主机「${selectedHost.displayName}」，已锁定本机网关修改以防跨主机误写；请打开目标主机窗口或切回本地。`)
+                : (isEn
+                    ? `Managing model providers & gateways on remote host: ${selectedHost.displayName}`
+                    : `正在管理远程主机「${selectedHost.displayName}」的模型提供商与网关`)}
             </span>
           </span>
-          <button type="button" className="settings-action-button" onClick={() => selectHost?.("local")}>
-            {isEn ? "Switch to Local" : "切回本地"}
-          </button>
+          {hostMismatch && (
+            <button type="button" className="settings-action-button" onClick={() => selectHost?.(windowHost.id)}>
+              {isEn ? "Switch to Local" : "切回本地"}
+            </button>
+          )}
         </div>
       )}
 

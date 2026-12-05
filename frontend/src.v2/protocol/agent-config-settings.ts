@@ -15,6 +15,18 @@ export type ConfigScope = { id: string; kind: "project" | "user" | "managed"; pa
   workspace_root: string | null; disabled_reason: string | null;
   version: string; values: Partial<AgentConfigFields>; readonly: boolean; source: ConfigSource };
 export type WriteField = { requested_value: unknown; effective_value: unknown; overriding_source?: ConfigOrigin };
+export type ConfigDiagnostic = {
+  path?: string | null;
+  line?: number | null;
+  column?: number | null;
+  range?: { start: { line: number; column: number }; end: { line: number; column: number } } | null;
+  summary: string;
+  details?: string;
+  message?: string;
+  code?: string;
+  severity?: "error" | "warning" | string;
+  key?: string;
+};
 export type AgentConfigSnapshot = AgentConfigFields & {
   path: string;
   default_scope_id: string;
@@ -22,6 +34,7 @@ export type AgentConfigSnapshot = AgentConfigFields & {
   scopes: ConfigScope[];
   origins: Partial<Record<keyof AgentConfigFields, ConfigOrigin>>;
   warnings: string[];
+  diagnostics?: ConfigDiagnostic[];
   requirements: { allowed_approval_policies?: Array<string | Record<string, unknown>>;
     allowed_sandbox_modes?: string[]; allowed_web_search_modes?: string[]; allow_appshots?: boolean };
   write?: { status: "applied" | "overridden"; path: string; version: string;

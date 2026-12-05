@@ -35,6 +35,13 @@ export interface WorkbenchPreferences {
   fullWidthPages: boolean;
   smartPunctuation: boolean;
   snippets: CodeSnippet[];
+  showCustomPermissions: boolean;
+  agentContextWindowOverride: number | null;
+  agentAutoCompactLimitOverride: number | null;
+  showEducationalTips: boolean;
+  showHomepageSuggestions: boolean;
+  showMessagePredictions: boolean;
+  agentEnvironment: "windows-native" | "wsl";
 }
 export type DictationPreferences = Pick<WorkbenchPreferences, "speechEnabled" | "speechProvider" | "speechModel" | "speechLanguage" | "microphoneId" | "dictationDictionary">;
 const dictationPreferenceKeys = new Set(["speechEnabled", "speechProvider", "speechModel", "speechLanguage", "microphoneId", "dictationDictionary", "speechVocabulary"]);
@@ -56,6 +63,13 @@ export const defaultWorkbenchPreferences: WorkbenchPreferences = {
   detectIndentation: true, linkedEditing: false, inlayHints: true, fontLigatures: false, lineHeightRatio: 1.55,
   renderWhitespace: "selection", scrollBeyondLastLine: true, autoSave: "off", autoSaveDelay: 1000,
   formatOnSave: false, lineNumbers: true, stickyScroll: true, previewTabs: true, terminalCopyOnSelect: false, rulers: [], columnSelection: false, gitBlameInline: false, fullWidthPages: false, smartPunctuation: false, snippets: [],
+  showCustomPermissions: false,
+  agentContextWindowOverride: null,
+  agentAutoCompactLimitOverride: null,
+  showEducationalTips: true,
+  showHomepageSuggestions: true,
+  showMessagePredictions: true,
+  agentEnvironment: "windows-native",
 };
 export function migrateWorkbenchPreferences(stored: Partial<WorkbenchPreferences> & { speechVocabulary?: string } | null | undefined): WorkbenchPreferences {
   const safeStored = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};

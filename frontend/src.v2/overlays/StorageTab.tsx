@@ -15,7 +15,21 @@ import { dismissToast, pushToast, ToastLoadingIndicator } from "./ToastContainer
 import "./StorageTab.css";
 
 type CategoryName = "chats" | "archived" | "subagents" | "unclassified" | "worktrees" | "visualizations" | "other";
-type Usage = { path: string; root_bytes: number; total_bytes: number; workspace_root?: string | null; workspace_bytes?: number; categories: { name: CategoryName; bytes: number }[] };
+type UsageCategory = { name: CategoryName; bytes: number; incomplete?: boolean; partial?: boolean };
+type Usage = {
+  path: string;
+  root_bytes: number;
+  total_bytes: number;
+  workspace_root?: string | null;
+  workspace_bytes?: number;
+  incomplete?: boolean;
+  partial?: boolean;
+  incomplete_reasons?: string[];
+  cleanup_supported?: boolean;
+  min_required_version?: string;
+  app_server_version?: string;
+  categories: UsageCategory[];
+};
 type ReviewChat = { id: string; title: string; updated_at: string; archived: boolean; subagent_count: number; bytes: number; snapshot: Record<string, unknown> };
 type Review = { cutoff: string; days: number; archived_only: boolean; chats: ReviewChat[]; inventory: ReviewChat[] };
 const categoryOrder: CategoryName[] = ["chats", "subagents", "archived", "unclassified", "worktrees", "visualizations", "other"];
@@ -103,10 +117,23 @@ export function StorageTab({ active = true }: { active?: boolean }) {
   const chatCategories = usage ? usageCategories.filter(({ name }) => isChatCategory(name))
     .sort((left, right) => categoryOrder.indexOf(left.name) - categoryOrder.indexOf(right.name)) : undefined;
   const categories = usage && [
-    { name: "chats" as const, bytes: chatCategories!.reduce((sum, category) => sum + category.bytes, 0) },
+    {
+      name: "chats" as const,
+      bytes: chatCategories!.reduce((sum, category) => sum + category.bytes, 0),
+      incomplete: chatCategories!.some(category => Boolean(category.incomplete || category.partial)),
+    },
     ...usageCategories.filter(({ name }) => !isChatCategory(name))
       .sort((left, right) => categoryOrder.indexOf(left.name) - categoryOrder.indexOf(right.name)),
   ];
+  const scanIncomplete = Boolean(
+    usage?.incomplete
+    || usage?.partial
+    || usageCategories.some((category) => Boolean(category.incomplete || category.partial)),
+  );
+  const remoteCleanupRequiresUpdate = selectedHost.kind !== "local" && usage?.cleanup_supported === false;
+  const remoteCleanupUpdateHint = locale === "en-US"
+    ? `Safe chat cleanup on ${selectedHost.displayName} requires updating the remote MiniCode server${usage?.min_required_version ? ` to ${usage.min_required_version}+` : ""}${usage?.app_server_version ? ` (current: ${usage.app_server_version})` : ""}.`
+    : `在 ${selectedHost.displayName} 上执行安全清理前，需要将远端 MiniCode 服务升级${usage?.min_required_version ? `至 ${usage.min_required_version} 或更高版本` : "至最新版本"}${usage?.app_server_version ? `（当前版本：${usage.app_server_version}）` : ""}。`;
   useEffect(() => {
     usageEpochRef.current += 1;
     usageRequest.current?.abort();
@@ -269,12 +296,34 @@ export function StorageTab({ active = true }: { active?: boolean }) {
     {hostActionError && <p className="settings-storage-error" role="alert">{hostActionError}</p>}
     <section className="settings-group settings-storage-overview"><div className="settings-section-heading"><h3 className="settings-group-title">{selectedHost.kind === "local" ? t("这台电脑") : selectedHost.displayName}</h3><p className="settings-section-description">{selectedHost.kind === "local" ? t("管理保存在这台电脑上的聊天和工作树。") : (locale === "en-US" ? `Manage chats and worktrees stored on ${selectedHost.displayName}.` : `管理保存在 ${selectedHost.displayName} 上的聊天和工作树。`)}</p></div>
       <div className="settings-storage-breakdown">
-        <div className="settings-storage-summary"><p id={totalLabelId} className="settings-storage-total">{usage ? t("MiniCode 占用 {label}", { label: bytes(usage.total_bytes, locale) }) : t("MiniCode 存储空间")}</p><button type="button" className="settings-action-button" disabled={measuring} aria-busy={measuring} onClick={() => setRevision(value => value + 1)}>{measuring && <ToastLoadingIndicator size={14} />}{measuring ? t("正在计算存储空间…") : t("刷新")}</button></div>
+        <div className="settings-storage-summary">
+          <p id={totalLabelId} className="settings-storage-total">
+            {usage ? t("MiniCode 占用 {label}", { label: bytes(usage.total_bytes, locale) }) : t("MiniCode 存储空间")}
+            {scanIncomplete && (
+              <span
+                data-testid="storage-incomplete-badge"
+                title={usage?.incomplete_reasons?.join("; ") || (locale === "en-US" ? "Some folders could not be fully scanned." : "部分目录未能完整扫描，显示结果为已统计部分。")}
+                style={{
+                  marginLeft: 8,
+                  padding: "1px 6px",
+                  borderRadius: 99,
+                  fontSize: 11,
+                  fontWeight: 500,
+                  background: "color-mix(in oklch, var(--state-warning, #f59e0b) 16%, var(--surface-soft))",
+                  color: "var(--state-warning, #d97706)",
+                }}
+              >
+                {locale === "en-US" ? "Incomplete" : "扫描不完整"}
+              </span>
+            )}
+          </p>
+          <button type="button" className="settings-action-button" disabled={measuring} aria-busy={measuring} onClick={() => setRevision(value => value + 1)}>{measuring && <ToastLoadingIndicator size={14} />}{measuring ? t("正在计算存储空间…") : t("刷新")}</button>
+        </div>
         {!usage && measuring && <div className="settings-storage-chart settings-storage-chart-loading" role="progressbar" aria-label={t("正在计算存储空间…")} />}
         {error && <p className="settings-storage-error" role="alert">{error}</p>}
         {usage && categories && chatCategories && <>
           <div className="settings-storage-chart" role="img" aria-labelledby={totalLabelId}>{categories.map(category => <div key={category.name} className="settings-storage-segment" data-category={category.name} style={{ width: `${usage.total_bytes > 0 ? category.bytes / usage.total_bytes * 100 : 0}%` }} />)}</div>
-          <ul className="settings-storage-legend">{categories.map(category => <li key={category.name}><span className="settings-storage-category"><span className="settings-storage-dot" data-category={category.name} aria-hidden="true" />{category.name === "chats" ? t("聊天存储空间") : categoryLabels[category.name]}</span><span className="settings-storage-category-bytes">{bytes(category.bytes, locale)}</span></li>)}</ul>
+          <ul className="settings-storage-legend">{categories.map(category => <li key={category.name}><span className="settings-storage-category"><span className="settings-storage-dot" data-category={category.name} aria-hidden="true" />{category.name === "chats" ? t("聊天存储空间") : categoryLabels[category.name]}{(category.incomplete || ("partial" in category && category.partial)) ? <small style={{ marginLeft: 5, color: "var(--state-warning)" }}>({locale === "en-US" ? "Incomplete" : "不完整"})</small> : null}</span><span className="settings-storage-category-bytes">{bytes(category.bytes, locale)}</span></li>)}</ul>
           <details className="settings-storage-details"><summary>{t("聊天存储占用明细")}</summary><dl>{chatCategories.filter(category => category.name !== "unclassified" || category.bytes > 0).map(category => <div key={category.name}><dt>{categoryLabels[category.name]}</dt><dd>{bytes(category.bytes, locale)}</dd></div>)}</dl></details>
           <section className="settings-storage-folders"><h3 className="settings-storage-folder-heading">{t("各文件夹的存储用量")}</h3><div className="settings-card">
             {usage.workspace_root && (
@@ -291,14 +340,20 @@ export function StorageTab({ active = true }: { active?: boolean }) {
       <div className="settings-row">
         <div className="settings-row-copy">
           <div className="settings-row-title">{t("清理旧聊天")}</div>
-          <div className="settings-row-description">{hostMismatch ? hostWindowOnlyHint : t("永久删除前，先查看聊天及其子智能体。")}</div>
+          <div className="settings-row-description">
+            {remoteCleanupRequiresUpdate
+              ? <span data-testid="storage-remote-cleanup-version-gate" role="status">{remoteCleanupUpdateHint}</span>
+              : hostMismatch
+                ? hostWindowOnlyHint
+                : t("永久删除前，先查看聊天及其子智能体。")}
+          </div>
         </div>
         {hostMismatch && canOpenSelectedHostWindow && (
           <button type="button" className="settings-action-button" disabled={openingHostWindow} onClick={() => void openSelectedHostWindow()}>
             {locale === "en-US" ? `Open ${selectedHost.displayName}` : `打开 ${selectedHost.displayName} 窗口`}
           </button>
         )}
-        <button ref={reviewButtonRef} type="button" className="settings-action-button" disabled={hostMismatch || !sessionId || !usage || measuring || Boolean(error) || reviewLoading || busy} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-busy={reviewLoading} onClick={() => { void openReview(); }}>{reviewLoading && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}{t("查看")}</button>
+        <button ref={reviewButtonRef} type="button" className="settings-action-button" disabled={hostMismatch || remoteCleanupRequiresUpdate || !sessionId || !usage || measuring || Boolean(error) || reviewLoading || busy} title={remoteCleanupRequiresUpdate ? remoteCleanupUpdateHint : hostMismatch ? hostWindowOnlyHint : undefined} aria-busy={reviewLoading} onClick={() => { void openReview(); }}>{reviewLoading && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}{t("查看")}</button>
       </div>
     </div>{reviewError && <p role="alert">{reviewError}</p>}</section>
     <section className="settings-group"><div className="settings-card">

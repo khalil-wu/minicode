@@ -339,7 +339,7 @@ it("renders declared local plugin information and follows its real website actio
       "https://docs.example/", "https://docs.example/privacy", "https://docs.example/terms",
     ]);
     fireEvent.click(within(info).getByRole("link", { name: "https://docs.example/" }));
-    expect(open).toHaveBeenCalledWith("https://docs.example/", "_blank", "noopener,noreferrer");
+    await waitFor(() => expect(open).toHaveBeenCalledWith("https://docs.example/", "_blank", "noopener,noreferrer"));
     expect(within(info).queryByText("安装范围")).toBeNull();
   } finally { open.mockRestore(); }
 });

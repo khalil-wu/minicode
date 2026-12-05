@@ -1070,4 +1070,29 @@ describe("CommandPalette pending user action guard", () => {
     await waitFor(() => expect(status?.textContent).toContain("没有匹配结果"));
     view.unmount();
   });
+
+  it("ENV-10: saves redacted feedback ZIP via POST /api/feedback/save in Web mode with editable savePath and Copy path", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/api/feedback/save") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ savedPath: body.savePath, threadId: "conv-1", promptHash: "abc123" }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { FeedbackDiagnosticsModal } = await import("./FeedbackDiagnosticsModal");
+    render(<FeedbackDiagnosticsModal open onClose={vi.fn()} />);
+
+    const pathInput = screen.getByTestId("feedback-save-path-input") as HTMLInputElement;
+    fireEvent.change(pathInput, { target: { value: "/tmp/minicode-redacted-feedback.zip" } });
+    const summaryTextarea = document.querySelector("textarea") as HTMLTextAreaElement;
+    fireEvent.change(summaryTextarea, { target: { value: "Repro steps for export" } });
+    fireEvent.click(screen.getByTestId("feedback-export-btn"));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith("/api/feedback/save") && init?.method === "POST")).toBe(true);
+    });
+    expect(await screen.findByTestId("feedback-copy-path")).toBeTruthy();
+    expect(screen.getByText(/\/tmp\/minicode-redacted-feedback\.zip/)).toBeTruthy();
+  });
 });
