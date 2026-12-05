@@ -1,0 +1,9 @@
+interface:
+  display_name: "Chrome"
+  short_description: "Control Chrome with MiniCode"
+  icon_small: "./assets/google-chrome.png"
+  icon_large: "./assets/google-chrome.png"
+  brand_color: "#10A37F"
+  default_prompt: "Inspect my open Chrome tabs and verify the browser extension setup"
+policy:
+  allow_implicit_invocation: true

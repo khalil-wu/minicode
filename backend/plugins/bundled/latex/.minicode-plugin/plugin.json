@@ -1,0 +1,41 @@
+{
+  "name": "latex",
+  "version": "0.2.10",
+  "description": "Compile LaTeX with bundled Tectonic for simple projects and TeX Live or MacTeX for full projects.",
+  "author": {
+    "name": "MiniCode"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "latex",
+    "tectonic",
+    "texlive",
+    "mactex",
+    "latexmk",
+    "pdf",
+    "typesetting"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "LaTeX",
+    "shortDescription": "Compile LaTeX with TeX tools",
+    "longDescription": "LaTeX workflows for MiniCode that use bundled Tectonic first for simple projects, fall back to detected TeX Live or MacTeX for fuller projects, validate local LaTeX readiness, and optionally install a MiniCode-managed full TeX Live runtime only when no usable system installation is present.",
+    "developerName": "MiniCode",
+    "category": "Education & Research",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "logo": "./assets/latex.png",
+    "logoDark": "./assets/latex.png",
+    "composerIcon": "./assets/latex-logo.svg",
+    "defaultPrompt": [
+      "Use latex-doctor to check whether this machine can compile LaTeX.",
+      "Use latex-compile to build the main TeX file in this project, trying Tectonic first when the project is simple.",
+      "Use texlive-runtime-installer to install managed full TeX Live only if no existing TeX Live is detected."
+    ],
+    "brandColor": "#2563EB",
+    "screenshots": []
+  }
+}

@@ -201,7 +201,18 @@ def test_public_catalog_uses_real_pinned_metadata_assets_and_runtime_restriction
     bundled = next(item for item in markets if item["name"] == "minicode-bundled")
     assert public["revision"] == "d420d13051bffe4543ed39e30fa46b87148e47dd"
     bundled_names = {item["name"] for item in bundled["plugins"]}
-    assert len(public["plugins"]) == 51 and bundled_names == {"computer-use", "visualize"}
+    assert len(public["plugins"]) == 51 and bundled_names == {
+        "computer-use",
+        "visualize",
+        "latex",
+        "plan",
+        "deep-research",
+        "browser",
+        "chrome",
+        "record-and-replay",
+        "computer-history",
+        "messages",
+    }
     assert not (bundled_names & {"codex-app-tools", "unified-computer-use", "codex-dream-memory"})
     assert len({item["id"] for item in public["plugins"]}) == 51
     assert any(item["id"] == "aws-core@openai-api-curated" for item in public["plugins"])
@@ -405,4 +416,656 @@ def test_plugin_scope_rejects_symlink_and_preserves_project_override_and_reconci
     monkeypatch.setattr("backend.plugins.policy._plugin_policy_from_stack", lambda *_args: invalid_policy)
     denied = client.get("/api/plugins/reconcile", params={"workspace_root": str(project)})
     assert denied.status_code == 503
+
+
+def _run_jsonrpc_stdio(cmd: list[str], messages: list[dict], *, env: dict[str, str], cwd: Path) -> list[dict]:
+    import subprocess
+
+    payload = "\n".join(json.dumps(msg) for msg in messages) + "\n"
+    proc = subprocess.run(
+        cmd,
+        input=payload,
+        text=True,
+        capture_output=True,
+        env=env,
+        cwd=str(cwd),
+        timeout=20,
+        check=False,
+    )
+    assert proc.returncode == 0, f"MCP server exited {proc.returncode}: stderr={proc.stderr}"
+    responses: list[dict] = []
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        responses.append(json.loads(line))
+    return responses
+
+
+def test_bundled_domain_a2_plugins_and_skills_validate_and_load_with_dual_surface_policy(catalog_home):
+    import importlib.util
+
+    repo_root = Path(__file__).resolve().parents[2]
+    bundled_root = repo_root / "backend/plugins/bundled"
+    marketplace_path = bundled_root / ".minicode-plugin/marketplace.json"
+
+    vp_spec = importlib.util.spec_from_file_location(
+        "validate_plugin_mod",
+        repo_root / "skills/plugin-creator/scripts/validate_plugin.py",
+    )
+    vp_mod = importlib.util.module_from_spec(vp_spec)
+    assert vp_spec and vp_spec.loader
+    vp_spec.loader.exec_module(vp_mod)
+
+    qv_spec = importlib.util.spec_from_file_location(
+        "quick_validate_mod",
+        repo_root / "skills/skill-creator/scripts/quick_validate.py",
+    )
+    qv_mod = importlib.util.module_from_spec(qv_spec)
+    assert qv_spec and qv_spec.loader
+    qv_spec.loader.exec_module(qv_mod)
+
+    expected_new_plugins = (
+        "latex",
+        "plan",
+        "deep-research",
+        "browser",
+        "chrome",
+        "record-and-replay",
+        "computer-history",
+        "messages",
+    )
+    for name in expected_new_plugins:
+        ok, errors, _root = vp_mod.validate_plugin(bundled_root / name, marketplace=marketplace_path)
+        assert ok, f"Plugin {name} failed validation: {errors}"
+
+    expected_skills = (
+        bundled_root / "latex/skills/latex-compile",
+        bundled_root / "latex/skills/latex-doctor",
+        bundled_root / "latex/skills/texlive-runtime-installer",
+        bundled_root / "plan/skills/plan",
+        bundled_root / "deep-research/skills/deep-research",
+        bundled_root / "browser/skills/control-in-app-browser",
+        bundled_root / "chrome/skills/control-chrome",
+        bundled_root / "record-and-replay/skills/record-and-replay",
+        bundled_root / "computer-history/skills/computer-history",
+        bundled_root / "messages/skills/messages",
+        repo_root / "backend/skills/curated/onboard-new-user",
+    )
+    for skill_dir in expected_skills:
+        valid, msg = qv_mod.validate_skill(skill_dir)
+        assert valid, f"Skill {skill_dir} invalid: {msg}"
+
+    # Single source of truth for onboard-new-user is backend/skills/curated/onboard-new-user wired in public-catalog.json
+    curated_onboard = repo_root / "backend/skills/curated/onboard-new-user/SKILL.md"
+    onboard_text = curated_onboard.read_text(encoding="utf-8")
+    assert "Start MiniCode setup" in onboard_text
+    assert "Personalize MiniCode" in onboard_text
+    public_catalog = json.loads((repo_root / "backend/skills/public-catalog.json").read_text(encoding="utf-8"))
+    catalog_onboard = next((entry for entry in public_catalog["skills"] if entry.get("id") == "onboard-new-user"), None)
+    assert catalog_onboard is not None
+    assert catalog_onboard["path"] == "skills/.curated/onboard-new-user"
+
+    # Browser & Chrome progressive docs, valid diagnostic commands & turn_ended lifecycle hooks
+    removed_legacy_scripts = (
+        "chrome-is-running.js",
+        "installed-browsers.js",
+        "check-extension-installed.js",
+        "check-native-host-manifest.js",
+        "open-chrome-window.js",
+        "installManifest.mjs",
+    )
+    for browser_plugin in ("browser", "chrome"):
+        hooks_data = json.loads((bundled_root / browser_plugin / "hooks/hooks.json").read_text(encoding="utf-8"))
+        hooks_map = hooks_data["hooks"]
+        assert set(hooks_map.keys()) == {"Interrupt", "SubagentStop", "Stop"}
+        for event_name, entries in hooks_map.items():
+            hook = entries[0]["hooks"][0]
+            assert hook["type"] == "mcp_tool"
+            assert hook["server"] == "node_repl"
+            assert hook["tool"] == "turn_ended", f"{browser_plugin} {event_name} hook mismatch"
+        assert (bundled_root / browser_plugin / "docs/documents.json").is_file()
+        assert len(list((bundled_root / browser_plugin / "docs").rglob("*.md"))) >= 25
+        troubleshoot = (bundled_root / browser_plugin / "docs/chrome-troubleshooting.md").read_text(encoding="utf-8")
+        for legacy in removed_legacy_scripts:
+            assert legacy not in troubleshoot, f"{browser_plugin} chrome-troubleshooting.md still references {legacy}"
+        assert "check_chrome_extension.mjs" in troubleshoot
+        assert "check_chrome_extension.py" in troubleshoot
+        assert "extension-ids.json" in troubleshoot
+    for real_script in ("check_chrome_extension.mjs", "check_chrome_extension.py", "extension-ids.json"):
+        assert (bundled_root / "chrome/scripts" / real_script).is_file()
+
+    # Marketplace registry dual-surface visibility (executor keeps hidden system plugins)
+    raw_bundled = MarketplaceRegistry(workspace_root=None, include_bundled=True).get("minicode-bundled")
+    assert raw_bundled is not None and raw_bundled["status"] == "ready"
+    all_names = {item["name"] for item in raw_bundled["plugins"]}
+    assert set(expected_new_plugins).issubset(all_names)
+    assert {"codex-app-tools", "unified-computer-use", "codex-dream-memory"}.issubset(all_names)
+
+
+def test_w10app07_latex_scripts_and_codex_app_tools_latex_end_to_end(tmp_path):
+    import os
+    import stat
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    latex_scripts = repo_root / "backend/plugins/bundled/latex/scripts"
+
+    for script_name in ("detect_tectonic.py", "detect_texlive.py", "latex_doctor.py"):
+        proc = subprocess.run(
+            [sys.executable, str(latex_scripts / script_name), "--json"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc.returncode in (0, 1, 2, 3), proc.stderr
+        parsed = json.loads(proc.stdout)
+        assert isinstance(parsed, dict) and parsed
+
+    # Provide a fake executable tectonic binary so tectonic-path.mjs and compile_latex_document run hermetically
+    fake_tectonic = tmp_path / "fake-tectonic"
+    fake_tectonic.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"--version\" ]; then echo 'Tectonic 0.15.0'; exit 0; fi\n"
+        "outdir='.'\n"
+        "tex=''\n"
+        "while [ $# -gt 0 ]; do\n"
+        "  if [ \"$1\" = \"-o\" ] || [ \"$1\" = \"--outdir\" ]; then outdir=\"$2\"; shift 2; continue; fi\n"
+        "  tex=\"$1\"; shift\n"
+        "done\n"
+        "base=$(basename \"$tex\" .tex)\n"
+        "mkdir -p \"$outdir\"\n"
+        "printf '%%PDF-1.4\\n%%%%EOF\\n' > \"$outdir/$base.pdf\"\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_tectonic.chmod(fake_tectonic.stat().st_mode | stat.S_IXUSR)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    env = {
+        **os.environ,
+        "MINICODE_WORKSPACE_ROOT": str(workspace),
+        "MINICODE_PYTHON": sys.executable,
+        "MINICODE_TECTONIC_PATH": str(fake_tectonic),
+    }
+
+    tec_node = subprocess.run(
+        ["node", str(latex_scripts / "tectonic-path.mjs")],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert tec_node.returncode == 0, tec_node.stderr
+    assert tec_node.stdout.strip() == str(fake_tectonic)
+
+    server_path = repo_root / "backend/plugins/bundled/codex-app-tools/server.mjs"
+    proc = subprocess.Popen(
+        ["node", str(server_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        cwd=str(server_path.parent),
+    )
+    assert proc.stdin and proc.stdout
+
+    def send_rpc(msg: dict) -> dict:
+        proc.stdin.write(json.dumps(msg) + "\n")
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        assert line, f"Unexpected EOF from codex-app-tools: stderr={proc.stderr.read() if proc.stderr else ''}"
+        return json.loads(line)
+
+    try:
+        init_resp = send_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        assert init_resp["result"]["serverInfo"]["name"] == "codex_app"
+
+        list_resp = send_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tool_names = {t["name"] for t in list_resp["result"]["tools"]}
+        assert {"create_latex_project", "compile_latex_document"}.issubset(tool_names)
+
+        # Workspace containment rejects escaping directory
+        escape_resp = send_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_latex_project",
+                    "arguments": {
+                        "directory": str(tmp_path / "outside-workspace"),
+                        "workspaceRoot": str(workspace),
+                    },
+                },
+            }
+        )
+        assert escape_resp["result"].get("isError") is True
+
+        create_resp = send_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_latex_project",
+                    "arguments": {
+                        "directory": str(workspace / "paper"),
+                        "workspaceRoot": str(workspace),
+                        "title": "MiniCode LaTeX E2E",
+                        "author": "Tester",
+                        "template": "article",
+                    },
+                },
+            }
+        )
+        assert not create_resp["result"].get("isError"), create_resp
+        created = json.loads(create_resp["result"]["content"][0]["text"])
+        assert created["created"] is True
+        assert (workspace / "paper/main.tex").is_file()
+        assert (workspace / "paper/references.bib").is_file()
+
+        compile_resp = send_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "compile_latex_document",
+                    "arguments": {
+                        "filePath": str(workspace / "paper/main.tex"),
+                        "workspaceRoot": str(workspace),
+                        "compiler": "tectonic",
+                    },
+                },
+            }
+        )
+        assert not compile_resp["result"].get("isError"), compile_resp
+        compiled = json.loads(compile_resp["result"]["content"][0]["text"])
+        assert compiled["ok"] is True
+        assert compiled["compiler"] == "tectonic"
+        assert Path(compiled["pdfPath"]).is_file()
+
+        # Omitting workspaceRoot falls back to MINICODE_WORKSPACE_ROOT (never plugin source dir)
+        rel_create = send_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_latex_project",
+                    "arguments": {"directory": "rel-paper", "title": "Env Root Fallback"},
+                },
+            }
+        )
+        assert not rel_create["result"].get("isError"), rel_create
+        assert (workspace / "rel-paper/main.tex").is_file()
+        assert not (server_path.parent / "rel-paper").exists()
+
+        # Symlink inside workspace pointing outside must be rejected via realpath containment
+        outside_dir = tmp_path / "outside-target"
+        outside_dir.mkdir()
+        escape_link = workspace / "escape-link"
+        escape_link.symlink_to(outside_dir, target_is_directory=True)
+        symlink_escape = send_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_latex_project",
+                    "arguments": {"directory": str(escape_link / "pwn"), "workspaceRoot": str(workspace)},
+                },
+            }
+        )
+        assert symlink_escape["result"].get("isError") is True
+        assert "escapes workspaceRoot" in symlink_escape["result"]["content"][0]["text"]
+        assert not (outside_dir / "pwn").exists()
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)
+
+    # Omitting BOTH workspaceRoot and MINICODE_WORKSPACE_ROOT fails closed
+    no_root_env = {k: v for k, v in env.items() if k != "MINICODE_WORKSPACE_ROOT"}
+    no_root_resps = _run_jsonrpc_stdio(
+        ["node", str(server_path)],
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "create_latex_project", "arguments": {"directory": "no-root-paper"}},
+            }
+        ],
+        env=no_root_env,
+        cwd=server_path.parent,
+    )
+    assert no_root_resps[0]["result"].get("isError") is True
+    assert "MINICODE_WORKSPACE_ROOT" in no_root_resps[0]["result"]["content"][0]["text"]
+    assert not (server_path.parent / "no-root-paper").exists()
+
+
+def test_w10app09_chrome_extension_and_native_host_diagnostics_py_and_mjs(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    chrome_scripts = repo_root / "backend/plugins/bundled/chrome/scripts"
+
+    ext_id = "hehggadaopoacecdllhhajmbjkdcmajg"
+    user_data = tmp_path / "ChromeUserData"
+    default_profile = user_data / "Default"
+    (default_profile / "Extensions" / ext_id / "1.2.3").mkdir(parents=True)
+    (default_profile / "Preferences").write_text(
+        json.dumps({"extensions": {"settings": {ext_id: {"state": 1, "disable_reasons": []}}}}),
+        encoding="utf-8",
+    )
+    (user_data / "Local State").write_text(json.dumps({"profile": {"last_used": "Default"}}), encoding="utf-8")
+
+    host_bin = tmp_path / "minicode-native-host"
+    host_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    manifest_path = tmp_path / "com.minicode.browser_extension.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "name": "com.minicode.browser_extension",
+                "description": "MiniCode Browser Extension Host",
+                "path": str(host_bin),
+                "type": "stdio",
+                "allowed_origins": [f"chrome-extension://{ext_id}/"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    ready_env = {
+        **os.environ,
+        "MINICODE_CHROMIUM_USER_DATA_DIR": str(user_data),
+        "MINICODE_NATIVE_HOST_MANIFEST_PATH": str(manifest_path),
+    }
+    for cmd in (
+        [sys.executable, str(chrome_scripts / "check_chrome_extension.py"), "--browser", "chrome", "--json"],
+        ["node", str(chrome_scripts / "check_chrome_extension.mjs"), "--browser", "chrome", "--json"],
+    ):
+        proc = subprocess.run(cmd, env=ready_env, capture_output=True, text=True, timeout=15, check=False)
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        report = json.loads(proc.stdout)
+        assert report["ready"] is True
+        assert report["extension"]["enabled"] is True
+        assert report["nativeHost"]["correct"] is True
+
+    # Missing native host manifest fails closed with remediation
+    broken_env = {
+        **ready_env,
+        "MINICODE_NATIVE_HOST_MANIFEST_PATH": str(tmp_path / "missing-host.json"),
+    }
+    for cmd in (
+        [sys.executable, str(chrome_scripts / "check_chrome_extension.py"), "--browser", "chrome", "--json"],
+        ["node", str(chrome_scripts / "check_chrome_extension.mjs"), "--browser", "chrome", "--json"],
+    ):
+        proc = subprocess.run(cmd, env=broken_env, capture_output=True, text=True, timeout=15, check=False)
+        assert proc.returncode == 1
+        report = json.loads(proc.stdout)
+        assert report["ready"] is False
+        assert report["nativeHost"]["exists"] is False
+        assert report["remediation"]
+
+
+def test_w10app10_record_and_replay_mcp_server_lifecycle(tmp_path):
+    import os
+
+    repo_root = Path(__file__).resolve().parents[2]
+    server_path = repo_root / "backend/plugins/bundled/record-and-replay/server.mjs"
+    env = {
+        **os.environ,
+        "MINICODE_HOME": str(tmp_path),
+        "MINICODE_RECORDING_NO_OSASCRIPT": "1",
+    }
+
+    responses = _run_jsonrpc_stdio(
+        ["node", str(server_path)],
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "event_stream_start", "arguments": {"title": "File expense", "maxDurationSeconds": 9999}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "event_stream_start", "arguments": {"title": "Concurrent should fail"}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "event_stream_status", "arguments": {}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {"name": "event_stream_stop", "arguments": {"cancelled": True}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {"name": "event_stream_start", "arguments": {"title": "Second run", "maxDurationSeconds": 60}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {"name": "event_stream_stop", "arguments": {}},
+            },
+        ],
+        env=env,
+        cwd=server_path.parent,
+    )
+    by_id = {msg["id"]: msg for msg in responses if "id" in msg}
+    assert {t["name"] for t in by_id[2]["result"]["tools"]} == {
+        "event_stream_start",
+        "event_stream_status",
+        "event_stream_stop",
+    }
+
+    started = json.loads(by_id[3]["result"]["content"][0]["text"])
+    assert started["ok"] is True and started["maxDurationSeconds"] == 1800
+    assert Path(started["metadataPath"]).is_file() and Path(started["eventsPath"]).is_file()
+    assert "session_started" not in by_id[3]["result"]["content"][0]["text"]
+
+    # Single active recording lock rejects second concurrent start
+    assert by_id[4]["result"]["isError"] is True
+    assert json.loads(by_id[4]["result"]["content"][0]["text"])["code"] == "recording_already_active"
+
+    # Status never dumps raw events.jsonl contents
+    status = json.loads(by_id[5]["result"]["content"][0]["text"])
+    assert status["active"] is True and status["eventCount"] >= 1
+    assert "session_started" not in by_id[5]["result"]["content"][0]["text"]
+
+    # Cancelled stop records endReason == recording_controls_cancelled
+    cancelled = json.loads(by_id[6]["result"]["content"][0]["text"])
+    assert cancelled["endReason"] == "recording_controls_cancelled"
+    assert json.loads(Path(started["metadataPath"]).read_text(encoding="utf-8"))["endReason"] == "recording_controls_cancelled"
+
+    # After release, second recording starts and stops cleanly
+    stopped = json.loads(by_id[8]["result"]["content"][0]["text"])
+    assert stopped["ok"] is True and stopped["endReason"] == "user_stopped"
+
+
+def test_w10app10_computer_history_mcp_server_lifecycle(tmp_path):
+    import os
+
+    repo_root = Path(__file__).resolve().parents[2]
+    server_path = repo_root / "backend/plugins/bundled/computer-history/server.mjs"
+    seg_dir = tmp_path / "chronicle/segments/2026-12-05T00-00-00Z"
+    seg_dir.mkdir(parents=True)
+    events = [
+        {"timestamp": "2026-12-05T00:01:00Z", "appName": "MiniCode", "bundleID": "com.minicode.app", "windowTitle": "Fixing bug"},
+        {"timestamp": "2026-12-05T00:02:00Z", "appName": "Slack", "bundleID": "com.tinyspeck.slackmacgap", "windowTitle": "Private DM"},
+        {"timestamp": "2026-12-05T00:03:00Z", "appName": "Chrome", "bundleID": "com.google.Chrome", "url": "https://portal.bank.example.com/acct", "windowTitle": "Bank"},
+        {"timestamp": "2026-12-05T00:04:00Z", "appName": "Chrome", "bundleID": "com.google.Chrome", "url": "https://docs.python.org", "privateBrowsing": True, "windowTitle": "Incognito"},
+    ]
+    (seg_dir / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+    (seg_dir / "metadata.json").write_text(json.dumps({"eventCount": len(events), "startedAt": "2026-12-05T00:00:00Z"}), encoding="utf-8")
+
+    env = {**os.environ, "MINICODE_HOME": str(tmp_path)}
+    responses = _run_jsonrpc_stdio(
+        ["node", str(server_path)],
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "computer_history_status", "arguments": {}}},
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "computer_history_set_exclusions",
+                    "arguments": {"excludeApps": ["com.tinyspeck.slackmacgap"], "excludeDomains": ["bank.example.com"]},
+                },
+            },
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "computer_history_pause", "arguments": {"action": "pause", "durationMinutes": 30}}},
+            {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "computer_history_get_settings", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "computer_history_query", "arguments": {"limit": 20}}},
+        ],
+        env=env,
+        cwd=server_path.parent,
+    )
+    by_id = {msg["id"]: msg for msg in responses if "id" in msg}
+    assert {t["name"] for t in by_id[2]["result"]["tools"]} == {
+        "computer_history_status",
+        "computer_history_query",
+        "computer_history_pause",
+        "computer_history_get_settings",
+        "computer_history_update_settings",
+        "computer_history_set_exclusions",
+    }
+    status = json.loads(by_id[3]["result"]["content"][0]["text"])
+    assert status["segmentCount"] == 1 and status["totalEvents"] == 4
+
+    paused = json.loads(by_id[5]["result"]["content"][0]["text"])
+    assert paused["status"] == "paused" and paused["pausedUntil"] is not None
+
+    settings = json.loads(by_id[6]["result"]["content"][0]["text"])
+    assert settings["privateBrowsingAlwaysExcluded"] is True
+    assert len(settings["observation"]["blocklist"]) == 2
+
+    queried = json.loads(by_id[7]["result"]["content"][0]["text"])
+    assert queried["excludedEvents"] == 3
+    assert [e["appName"] for e in queried["events"]] == ["MiniCode"]
+
+
+def test_w10app10_messages_mcp_server_fail_closed_and_readonly_sqlite(tmp_path):
+    import os
+    import sqlite3
+
+    repo_root = Path(__file__).resolve().parents[2]
+    server_path = repo_root / "backend/plugins/bundled/messages/server.mjs"
+
+    db_path = tmp_path / "chat.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT, chat_identifier TEXT, display_name TEXT, service_name TEXT);
+        CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+        CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, handle_id INTEGER, is_from_me INTEGER, date INTEGER, service TEXT);
+        CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+        INSERT INTO chat VALUES (1, 'iMessage;-;+15550001111', '+15550001111', 'Alice', 'iMessage');
+        INSERT INTO chat VALUES (2, 'iMessage;-;+15559999999', '+15559999999', 'SecretChat', 'iMessage');
+        INSERT INTO handle VALUES (1, '+15550001111');
+        INSERT INTO handle VALUES (2, '+15559999999');
+        INSERT INTO message VALUES (10, 'msg-1', 'Dinner at 7pm?', 1, 0, 750000000000000000, 'iMessage');
+        INSERT INTO message VALUES (11, 'msg-2', 'Top secret unapproved', 2, 0, 750000001000000000, 'iMessage');
+        INSERT INTO chat_message_join VALUES (1, 10);
+        INSERT INTO chat_message_join VALUES (2, 11);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    base_env = {
+        **os.environ,
+        "MINICODE_HOME": str(tmp_path),
+        "MINICODE_MESSAGES_DB_PATH": str(db_path),
+        "MINICODE_MESSAGES_PLATFORM": "darwin",
+    }
+
+    # 1. Fail-closed before any permissions file exists
+    denied_resps = _run_jsonrpc_stdio(
+        ["node", str(server_path)],
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "messages_list_chats", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "messages_read_messages", "arguments": {"chatIdentifier": "+15550001111"}}},
+        ],
+        env=base_env,
+        cwd=server_path.parent,
+    )
+    denied_by_id = {m["id"]: m for m in denied_resps if "id" in m}
+    assert json.loads(denied_by_id[1]["result"]["content"][0]["text"])["chats"] == []
+    assert denied_by_id[2]["result"]["isError"] is True
+    assert json.loads(denied_by_id[2]["result"]["content"][0]["text"])["code"] == "chat_not_approved"
+
+    # 2. Approve read-only for +15550001111 only
+    (tmp_path / "messages-permissions.json").write_text(
+        json.dumps({"version": 1, "approvedChats": {"+15550001111": {"read": True, "send": False, "displayName": "Alice"}}}),
+        encoding="utf-8",
+    )
+    resps = _run_jsonrpc_stdio(
+        ["node", str(server_path)],
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "messages_list_chats", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "messages_read_messages", "arguments": {"chatIdentifier": "+15550001111", "query": "dinner"}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "messages_read_messages", "arguments": {"chatIdentifier": "+15559999999"}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "messages_send_message", "arguments": {"chatIdentifier": "+15550001111", "text": "Hi", "userConfirmed": False}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "messages_send_message", "arguments": {"chatIdentifier": "+15550001111", "text": "Hi", "userConfirmed": True}}},
+        ],
+        env=base_env,
+        cwd=server_path.parent,
+    )
+    by_id = {m["id"]: m for m in resps if "id" in m}
+    chats = json.loads(by_id[1]["result"]["content"][0]["text"])["chats"]
+    assert [c["chatIdentifier"] for c in chats] == ["+15550001111"]
+
+    msgs = json.loads(by_id[2]["result"]["content"][0]["text"])
+    assert msgs["ok"] is True and msgs["count"] == 1 and "Dinner at 7pm?" in msgs["messages"][0]["text"]
+
+    # Unapproved chat stays blocked
+    assert by_id[3]["result"]["isError"] is True
+    assert json.loads(by_id[3]["result"]["content"][0]["text"])["code"] == "chat_not_approved"
+
+    # Send guard 1: userConfirmed must be true
+    assert by_id[4]["result"]["isError"] is True
+    assert json.loads(by_id[4]["result"]["content"][0]["text"])["code"] == "confirmation_required"
+
+    # Send guard 2: send permission must be explicitly approved
+    assert by_id[5]["result"]["isError"] is True
+    assert json.loads(by_id[5]["result"]["content"][0]["text"])["code"] == "send_not_approved"
+
+    # Non-macOS platform fails closed
+    non_mac = _run_jsonrpc_stdio(
+        ["node", str(server_path)],
+        [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "messages_list_chats", "arguments": {}}}],
+        env={**base_env, "MINICODE_MESSAGES_PLATFORM": "linux"},
+        cwd=server_path.parent,
+    )
+    assert non_mac[0]["result"]["isError"] is True
+    assert json.loads(non_mac[0]["result"]["content"][0]["text"])["code"] == "macos_only"
+
+    # AppleScript chat matching must enforce exact delimiter boundaries (never substring `contains targetId`)
+    server_src = server_path.read_text(encoding="utf-8")
+    assert "contains targetId" not in server_src
+    assert 'cid is targetId or cid ends with (";-;" & targetId) or cid ends with (";+;" & targetId)' in server_src
+
 

@@ -1,0 +1,9 @@
+interface:
+  display_name: "Browser"
+  short_description: "Control the MiniCode in-app browser"
+  icon_small: "./assets/browser.png"
+  icon_large: "./assets/browser.png"
+  brand_color: "#013B7B"
+  default_prompt: "Open and inspect localhost:3000 in the in-app browser"
+policy:
+  allow_implicit_invocation: true
