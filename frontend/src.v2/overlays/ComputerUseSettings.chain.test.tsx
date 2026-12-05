@@ -371,3 +371,37 @@ it("FE-COMPUTER-USE-UNINSTALLED-CATALOG-ICON-LOST: renders declared catalog icon
   expect(lightUrl.searchParams.get("plugin_path")).toBe("C:/bundled/computer-use");
   expect(lightUrl.searchParams.get("variant")).toBe("logo");
 });
+
+it("W6FE2-07: mcp_registry_version updates do not flash-blank or abort in-flight mutations, and openPluginDetails preserves an open marketplace", async () => {
+  const removing = deferred<Response>();
+  mocks.fetch.mockImplementation(async (_url: URL, init?: RequestInit) => init?.method === "POST"
+    ? removing.promise
+    : response(snapshot({ controls: [anyApp({ installed: true, enabled: true, can_toggle: true })] })));
+
+  render(<Harness />);
+  const removeBtn = await screen.findByRole("button", { name: "移除 Actual App A" });
+  fireEvent.click(removeBtn);
+  await waitFor(() => expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
+
+  // Incrementing mcp_registry_version mid-mutation must NOT blank the view or abort the in-flight POST
+  act(() => {
+    useAppStore.setState({
+      runtimeCapabilities: { ...(useAppStore.getState().runtimeCapabilities ?? {}), mcp_registry_version: 99 } as never,
+    });
+  });
+  expect(screen.getByText("Actual App A")).toBeTruthy();
+  const postCall = mocks.fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
+  expect(postCall[1].signal.aborted).toBe(false);
+
+  await act(async () => removing.resolve(response(snapshot({ approved_apps: [], controls: [anyApp({ installed: true, enabled: true, can_toggle: true })] }))));
+  expect(screen.queryByText("Actual App A")).toBeNull();
+
+  // Clicking plugin details while marketplace is already open must NOT close it
+  act(() => {
+    useAppStore.setState({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "skills" });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "查看插件详情 Computer Use" }));
+  expect(useAppStore.getState().skillsMarketplaceOpen).toBe(true);
+  expect(useAppStore.getState().skillsMarketplaceTab).toBe("plugins");
+  expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBe("computer-use@openai-bundled");
+});

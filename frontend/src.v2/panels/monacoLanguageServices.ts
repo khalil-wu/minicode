@@ -38,6 +38,19 @@ let languageServicesPromise: Promise<void> | undefined;
 let editorExtensionsRegistered = false;
 const fallbackActivated = new Set<string>();
 let typescriptServices: typeof import("monaco-editor/languages/features/typescript/register.js");
+let htmlServices: typeof import("monaco-editor/languages/features/html/register.js") | undefined;
+let pendingHtmlWorkspaceRootUri: string | undefined;
+
+function applyHtmlWorkspaceRootUri(rootUri: string | undefined): void {
+  pendingHtmlWorkspaceRootUri = rootUri;
+  if (!htmlServices || !rootUri) return;
+  for (const defaults of [htmlServices.htmlDefaults, htmlServices.handlebarDefaults, htmlServices.razorDefaults]) {
+    defaults.setOptions({
+      ...defaults.options,
+      workspaceRootUri: rootUri,
+    } as typeof defaults.options);
+  }
+}
 
 export function loadMiniCodeLanguageServices(): Promise<void> {
   if (languageServicesPromise) return languageServicesPromise;
@@ -63,6 +76,8 @@ export function loadMiniCodeLanguageServices(): Promise<void> {
       import("monaco-editor/languages/definitions/cpp/register.js"),
     ]);
     typescriptServices = typescript;
+    htmlServices = html;
+    applyHtmlWorkspaceRootUri(pendingHtmlWorkspaceRootUri);
     const compilerOptions = {
       target: typescript.ScriptTarget.ESNext,
       module: typescript.ModuleKind.ESNext,
@@ -196,6 +211,10 @@ async function activatePreRequestedBuiltins(
 export function setWorkspaceTypeScriptFiles(metadata: WorkspaceTypeScriptMetadata, files: Array<{ filePath: string; content: string }>): void {
   const extraLibs = [...files, { filePath: WORKSPACE_TYPESCRIPT_METADATA_URI, content: JSON.stringify(metadata) }];
   for (const defaults of [typescriptServices.typescriptDefaults, typescriptServices.javascriptDefaults]) defaults.setExtraLibs(extraLibs);
+  if (metadata.workspaceRoot) {
+    const rootUri = editorModelUri("", metadata.workspaceRoot);
+    applyHtmlWorkspaceRootUri(rootUri.endsWith("/") ? rootUri : `${rootUri}/`);
+  }
 }
 
 export async function getWorkspaceTypeScriptWorker(resource: Monaco.Uri) {

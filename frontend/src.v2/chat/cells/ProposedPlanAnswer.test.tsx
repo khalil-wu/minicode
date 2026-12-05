@@ -3,7 +3,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProposedPlanAnswer } from "./ProposedPlanAnswer";
 import { proposedPlanParts } from "../../lib/proposed-plan";
-import { getPlanSidePanelEntry, resetPlanSidePanels } from "../../lib/plan-side-panel";
+import {
+  clearPlanSidePanelsForConversation,
+  getPlanSidePanelEntry,
+  openPlanSidePanel,
+  resetPlanSidePanels,
+  resolvePlanSidePanelKey,
+} from "../../lib/plan-side-panel";
 import { useAppStore } from "../../stores";
 import { ProposedPlanSidePanel } from "../../panels/ProposedPlanSidePanel";
 
@@ -85,7 +91,9 @@ describe("source proposed-plan answer projection", () => {
     fireEvent.click(screen.getByRole("button", { name: "下载方案" }));
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(clickSpy).toHaveBeenCalledTimes(1);
-    expect(revokeObjectURL).toHaveBeenCalledWith("blob:plan-download");
+    // Deferred revocation avoids cancelling asynchronous Electron/Chromium downloads
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:plan-download"), { timeout: 2000 });
     expect(createdAnchor?.download).toBe("PLAN.md");
     expect(capturedBlob).not.toBeNull();
     expect(capturedBlob!.type).toContain("text/markdown");
@@ -98,6 +106,7 @@ describe("source proposed-plan answer projection", () => {
   });
 
   it("opens and closes the plan in the right side panel via button, title click, and reopened card", () => {
+    const namespacedKey = "conv_3bd3a88050d1:turn_7c1e8f8dd8d7";
     const view = render(
       <>
         <ProposedPlanAnswer
@@ -107,7 +116,7 @@ describe("source proposed-plan answer projection", () => {
           workspaceRoot="/tmp/orchard"
         />
         <ProposedPlanSidePanel
-          planKey="turn_7c1e8f8dd8d7"
+          planKey={namespacedKey}
           onClose={() => {
             useAppStore.setState({ rightPanelOpen: false, rightStackTab: "tasks" });
           }}
@@ -118,12 +127,12 @@ describe("source proposed-plan answer projection", () => {
     // Open via action button
     fireEvent.click(screen.getByRole("button", { name: "在侧栏中打开方案" }));
     expect(useAppStore.getState().rightPanelOpen).toBe(true);
-    expect(useAppStore.getState().rightStackTab).toBe("plan:turn_7c1e8f8dd8d7");
+    expect(useAppStore.getState().rightStackTab).toBe(`plan:${namespacedKey}`);
 
-    const entry = getPlanSidePanelEntry("turn_7c1e8f8dd8d7");
+    const entry = getPlanSidePanelEntry(namespacedKey);
     expect(entry).toMatchObject({
-      key: "turn_7c1e8f8dd8d7",
-      tabId: "plan:turn_7c1e8f8dd8d7",
+      key: namespacedKey,
+      tabId: `plan:${namespacedKey}`,
       conversationId: "conv_3bd3a88050d1",
       planKey: "turn_7c1e8f8dd8d7",
       cwd: "/tmp/orchard",
@@ -138,11 +147,12 @@ describe("source proposed-plan answer projection", () => {
     expect(cardCloseBtn).not.toBeNull();
     expect(card?.querySelector('button[aria-label="在侧栏中打开方案"]')).toBeNull();
 
-    // Clicking the opened preview closes the side panel tab
+    // Clicking the opened preview closes the side panel tab and releases memory
     fireEvent.click(cardCloseBtn!);
     expect(useAppStore.getState().rightPanelOpen).toBe(false);
     expect(useAppStore.getState().rightStackTab).toBe("tasks");
     expect(card?.getAttribute("data-side-panel-open")).toBe("false");
+    expect(getPlanSidePanelEntry(namespacedKey)).toBeUndefined();
 
     // Reopening from persisted thread and clicking the plan title also opens the side panel
     view.unmount();
@@ -156,7 +166,25 @@ describe("source proposed-plan answer projection", () => {
     );
     fireEvent.click(reopened.getByText("方案"));
     expect(useAppStore.getState().rightPanelOpen).toBe(true);
-    expect(useAppStore.getState().rightStackTab).toBe("plan:turn_7c1e8f8dd8d7");
+    expect(useAppStore.getState().rightStackTab).toBe(`plan:${namespacedKey}`);
+  });
+
+  it("W6FE2-08: namespaces identical turnIds per conversation and releases conversation entries on cleanup", () => {
+    const keyA = resolvePlanSidePanelKey({ conversationId: "conv-a", turnId: "turn-1", content: "Plan A" });
+    const keyB = resolvePlanSidePanelKey({ conversationId: "conv-b", turnId: "turn-1", content: "Plan B" });
+    expect(keyA).not.toBe(keyB);
+    openPlanSidePanel({ key: keyA, conversationId: "conv-a", title: "A", content: "Plan A" });
+    openPlanSidePanel({ key: keyB, conversationId: "conv-b", title: "B", content: "Plan B" });
+    expect(getPlanSidePanelEntry(keyA)?.content).toBe("Plan A");
+    expect(getPlanSidePanelEntry(keyB)?.content).toBe("Plan B");
+
+    clearPlanSidePanelsForConversation("conv-b");
+    expect(getPlanSidePanelEntry(keyB)).toBeUndefined();
+    expect(getPlanSidePanelEntry(keyA)?.content).toBe("Plan A");
+    expect(useAppStore.getState().rightStackTab).toBe("tasks");
+
+    resetPlanSidePanels();
+    expect(getPlanSidePanelEntry(keyA)).toBeUndefined();
   });
 
   it("hides completed actions and retains original output for streaming or interrupted plans", () => {

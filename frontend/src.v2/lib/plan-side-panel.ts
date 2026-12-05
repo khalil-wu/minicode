@@ -22,6 +22,8 @@ export interface OpenPlanSidePanelInput {
 }
 
 let entries: PlanSidePanelEntry[] = [];
+const MAX_PLAN_SIDE_PANELS = 32;
+const DOWNLOAD_REVOKE_DELAY_MS = 1000;
 const listeners = new Set<() => void>();
 const closeHandlers = new Set<(tabId: `plan:${string}`) => void>();
 
@@ -67,10 +69,12 @@ export function resolvePlanSidePanelKey({
   turnId?: string;
   content: string;
 }): string {
+  const owner = (conversationId || "").trim();
   const normalizedTurn = (turnId || "").trim();
-  if (normalizedTurn) return normalizedTurn;
-  const owner = (conversationId || "thread").trim();
-  return `${owner}:${stableHash(content)}`;
+  if (normalizedTurn) {
+    return owner ? `${owner}:${normalizedTurn}` : normalizedTurn;
+  }
+  return `${owner || "thread"}:${stableHash(content)}`;
 }
 
 export function registerPlanSidePanelCloseHandler(
@@ -96,18 +100,17 @@ export function openPlanSidePanel(input: OpenPlanSidePanelInput): PlanSidePanelE
     open: true,
   };
   const existing = entries.some((entry) => entry.key === key);
-  publish(
-    existing
-      ? entries.map((entry) => (entry.key === key ? nextEntry : entry))
-      : [...entries, nextEntry],
-  );
+  const updated = existing
+    ? entries.map((entry) => (entry.key === key ? nextEntry : entry))
+    : [...entries, nextEntry];
+  publish(updated.length > MAX_PLAN_SIDE_PANELS ? updated.slice(updated.length - MAX_PLAN_SIDE_PANELS) : updated);
   useAppStore.getState().setRightStackTab(tabId);
   return nextEntry;
 }
 
 export function markPlanSidePanelClosed(key: string): void {
-  if (!entries.some((entry) => entry.key === key && entry.open)) return;
-  publish(entries.map((entry) => (entry.key === key ? { ...entry, open: false } : entry)));
+  if (!entries.some((entry) => entry.key === key)) return;
+  publish(entries.filter((entry) => entry.key !== key));
 }
 
 export function closePlanSidePanel(key: string): void {
@@ -126,18 +129,44 @@ export function closePlanSidePanel(key: string): void {
   }
 }
 
+export function clearPlanSidePanelsForConversation(conversationId: string): void {
+  const normalized = conversationId.trim();
+  if (!normalized) return;
+  const removed = entries.filter((entry) => entry.conversationId === normalized);
+  if (removed.length === 0) return;
+  const removedTabs = new Set<string>(removed.map((entry) => entry.tabId));
+  publish(entries.filter((entry) => entry.conversationId !== normalized));
+  const state = useAppStore.getState();
+  if (removedTabs.has(state.rightStackTab)) {
+    useAppStore.setState({ rightStackTab: "tasks" });
+  }
+}
+
 export function downloadPlanMarkdown(content: string, filename = "PLAN.md"): void {
   const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
+  anchor.style.display = "none";
+  document.body?.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, DOWNLOAD_REVOKE_DELAY_MS);
+  }
 }
 
 export function resetPlanSidePanels(): void {
   if (entries.length > 0) {
+    const removedTabs = new Set<string>(entries.map((entry) => entry.tabId));
     publish([]);
+    const state = useAppStore.getState();
+    if (removedTabs.has(state.rightStackTab)) {
+      useAppStore.setState({ rightStackTab: "tasks" });
+    }
   }
 }

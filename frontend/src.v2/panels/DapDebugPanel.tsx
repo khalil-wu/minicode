@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowRight, ArrowUp, Bug, ChevronDown, ChevronRight, PencilLine, Play, Square, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
+import { workspaceRootsEqual } from "../lib/workspace-path";
 import { toWorkspaceRelativePath } from "./useGitGutterDecorations";
 import {
   clearWorkspaceDebugBreakpoints,
@@ -104,8 +105,9 @@ export function DapDebugPanel() {
   const [editingCondKey, setEditingCondKey] = useState<string | null>(null);
   const [condDraft, setCondDraft] = useState("");
   const [, setEpoch] = useState(0);
+  const prevWorkspaceRef = useRef(workingDirectory);
 
-  const session: DebugSessionSnapshot | null = getActiveDebugSession();
+  const session: DebugSessionSnapshot | null = workingDirectory ? getActiveDebugSession(workingDirectory) : null;
   const breakpoints = workingDirectory ? listWorkspaceDebugBreakpoints(workingDirectory) : {};
 
   useEffect(() => {
@@ -115,22 +117,45 @@ export function DapDebugPanel() {
   }, []);
 
   useEffect(() => {
-    if (!activeEditorPath || !workingDirectory) return;
-    const rel = toWorkspaceRelativePath(activeEditorPath, workingDirectory);
-    if (rel && rel.endsWith(".py")) {
-      setProgram((prev) => prev || rel);
+    const workspaceChanged = !workspaceRootsEqual(prevWorkspaceRef.current, workingDirectory);
+    if (workspaceChanged) {
+      prevWorkspaceRef.current = workingDirectory;
+      setEvalOutput("");
+      setBusy(false);
+      setSelectedFrameId(null);
+      setFrameVarsOverride(null);
+      setExpandedRefs({});
+      setChildrenByRef({});
+      setEditingCondKey(null);
+      setCondDraft("");
     }
-  }, [activeEditorPath, workingDirectory]);
+    const rel = activeEditorPath && workingDirectory ? toWorkspaceRelativePath(activeEditorPath, workingDirectory) : null;
+    const pyRel = rel && rel.endsWith(".py") ? rel : "";
+    if (workspaceChanged) {
+      setProgram(session?.program || pyRel);
+    } else if (pyRel) {
+      setProgram((prev) => prev || pyRel);
+    }
+  }, [activeEditorPath, workingDirectory, session?.program]);
 
   useEffect(() => {
     if (!workingDirectory || !session || (session.status !== "running" && session.status !== "starting")) {
       return;
     }
+    const capturedWorkspace = workingDirectory;
+    const capturedSessionId = session.session_id;
+    let cancelled = false;
     const timer = window.setInterval(() => {
-      void fetchDebugSessionSnapshot(workingDirectory, session.session_id).catch(() => {});
+      if (cancelled || !workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        return;
+      }
+      void fetchDebugSessionSnapshot(capturedWorkspace, capturedSessionId).catch(() => {});
     }, 400);
-    return () => window.clearInterval(timer);
-  }, [workingDirectory, session]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [workingDirectory, session?.session_id, session?.status]);
 
   useEffect(() => {
     const top = session?.status === "paused" ? session.stack_frames[0] : undefined;
@@ -138,14 +163,15 @@ export function DapDebugPanel() {
     setFrameVarsOverride(null);
     setExpandedRefs({});
     setChildrenByRef({});
-    if (top?.path) {
+    if (workingDirectory && top?.path && workspaceRootsEqual(useAppStore.getState().workingDirectory, workingDirectory)) {
       openEditorFile(top.path, undefined, { line: top.line, exact: true });
     }
-  }, [session?.session_id, session?.status, session?.stack_frames?.[0]?.id, session?.stack_frames?.[0]?.path, session?.stack_frames?.[0]?.line, openEditorFile]);
+  }, [workingDirectory, session?.session_id, session?.status, session?.stack_frames?.[0]?.id, session?.stack_frames?.[0]?.path, session?.stack_frames?.[0]?.line, openEditorFile]);
 
   const handleLaunch = async () => {
     if (!workingDirectory) return;
-    const target = program.trim() || (activeEditorPath ? toWorkspaceRelativePath(activeEditorPath, workingDirectory) ?? "" : "");
+    const capturedWorkspace = workingDirectory;
+    const target = program.trim() || (activeEditorPath ? toWorkspaceRelativePath(activeEditorPath, capturedWorkspace) ?? "" : "");
     if (!target) {
       pushToast(tr("请先输入或打开需要调试的 Python 脚本路径"), "error");
       return;
@@ -154,23 +180,33 @@ export function DapDebugPanel() {
     setEvalOutput("");
     try {
       const parsedArgs = argsInput.trim() ? argsInput.trim().split(/\s+/) : [];
-      await launchDebugSession(workingDirectory, { program: target, args: parsedArgs, stopOnEntry });
+      await launchDebugSession(capturedWorkspace, { program: target, args: parsedArgs, stopOnEntry });
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+      }
     } finally {
-      setBusy(false);
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        setBusy(false);
+      }
     }
   };
 
   const handleControl = async (action: DebugControlAction) => {
     if (!workingDirectory || !session) return;
+    const capturedWorkspace = workingDirectory;
+    const capturedSessionId = session.session_id;
     setBusy(true);
     try {
-      await sendDebugControlAction(workingDirectory, session.session_id, action);
+      await sendDebugControlAction(capturedWorkspace, capturedSessionId, action);
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+      }
     } finally {
-      setBusy(false);
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        setBusy(false);
+      }
     }
   };
 
@@ -186,11 +222,18 @@ export function DapDebugPanel() {
       setFrameVarsOverride(null);
       return;
     }
+    const capturedWorkspace = workingDirectory;
+    const capturedSessionId = session.session_id;
     try {
-      const vars = await fetchFrameVariables(workingDirectory, session.session_id, frameId);
-      setFrameVarsOverride(vars);
+      const vars = await fetchFrameVariables(capturedWorkspace, capturedSessionId, frameId);
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)
+        && getActiveDebugSession(capturedWorkspace)?.session_id === capturedSessionId) {
+        setFrameVarsOverride(vars);
+      }
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+      }
     }
   };
 
@@ -199,27 +242,41 @@ export function DapDebugPanel() {
     const nextOpen = !expandedRefs[ref];
     setExpandedRefs((prev) => ({ ...prev, [ref]: nextOpen }));
     if (nextOpen && !childrenByRef[ref]) {
+      const capturedWorkspace = workingDirectory;
+      const capturedSessionId = session.session_id;
       try {
-        const items = await fetchChildVariables(workingDirectory, session.session_id, ref);
-        setChildrenByRef((prev) => ({ ...prev, [ref]: items }));
+        const items = await fetchChildVariables(capturedWorkspace, capturedSessionId, ref);
+        if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)
+          && getActiveDebugSession(capturedWorkspace)?.session_id === capturedSessionId) {
+          setChildrenByRef((prev) => ({ ...prev, [ref]: items }));
+        }
       } catch (error) {
-        pushToast(error instanceof Error ? error.message : String(error), "error");
+        if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+          pushToast(error instanceof Error ? error.message : String(error), "error");
+        }
       }
     }
   };
 
   const handleEvaluate = async () => {
     if (!workingDirectory || !session || !evalInput.trim()) return;
+    const capturedWorkspace = workingDirectory;
+    const capturedSessionId = session.session_id;
     try {
       const res = await evaluateDebugExpression(
-        workingDirectory,
-        session.session_id,
+        capturedWorkspace,
+        capturedSessionId,
         evalInput.trim(),
         selectedFrameId ?? session.stack_frames[0]?.id ?? null,
       );
-      setEvalOutput(`${res.result}${res.type ? ` (${res.type})` : ""}`);
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)
+        && getActiveDebugSession(capturedWorkspace)?.session_id === capturedSessionId) {
+        setEvalOutput(`${res.result}${res.type ? ` (${res.type})` : ""}`);
+      }
     } catch (error) {
-      setEvalOutput(error instanceof Error ? error.message : String(error));
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        setEvalOutput(error instanceof Error ? error.message : String(error));
+      }
     }
   };
 

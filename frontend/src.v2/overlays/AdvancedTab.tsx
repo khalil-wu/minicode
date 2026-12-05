@@ -19,6 +19,11 @@ const TOOLS: { key: keyof Pick<DesktopEnvInfo, "git" | "python" | "node" | "dock
   { key: "ollama", label: "Ollama", detail: "本地模型服务" },
 ];
 
+const POSIX_ENV_NAME_RE = /^[A-Z_][A-Z0-9_]*$/;
+
+const sanitizeEnvNameInput = (raw: string): string =>
+  raw.toUpperCase().replace(/[^A-Z0-9_]/g, "").replace(/^[0-9]+/, "");
+
 export const AdvancedTab = ({ active = true }: { active?: boolean }) => {
   const { t: tr } = useI18n();
   const envVars = useAppStore((s) => s.envVars);
@@ -31,14 +36,33 @@ export const AdvancedTab = ({ active = true }: { active?: boolean }) => {
   const [newEnvName, setNewEnvName] = useState("");
   const [newEnvValue, setNewEnvValue] = useState("");
   const [newEnvDescription, setNewEnvDescription] = useState("");
+  const [newEnvScopeMode, setNewEnvScopeMode] = useState<"global" | "custom">("global");
+  const [newEnvCustomScope, setNewEnvCustomScope] = useState("");
   const envValueInputRef = useRef<HTMLInputElement>(null);
   const [savingEnvName, setSavingEnvName] = useState("");
   const [deletingEnvNames, setDeletingEnvNames] = useState<Record<string, boolean>>({});
   const [diagResult, setDiagResult] = useState<Record<string, unknown> | null>(null);
   const [diagLoading, setDiagLoading] = useState(false);
+  const mountedRef = useRef(true);
   const environmentRequestRef = useRef(0);
-  const envDraftRef = useRef({ name: newEnvName, value: newEnvValue, description: newEnvDescription });
-  envDraftRef.current = { name: newEnvName, value: newEnvValue, description: newEnvDescription };
+  const envDraftRef = useRef({
+    name: newEnvName,
+    value: newEnvValue,
+    description: newEnvDescription,
+    scopeMode: newEnvScopeMode,
+    customScope: newEnvCustomScope,
+  });
+  envDraftRef.current = {
+    name: newEnvName,
+    value: newEnvValue,
+    description: newEnvDescription,
+    scopeMode: newEnvScopeMode,
+    customScope: newEnvCustomScope,
+  };
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const [envListState, setEnvListState] = useState<"loading" | "ready" | "error">("loading");
   const [envListError, setEnvListError] = useState("");
   const [envRefresh, setEnvRefresh] = useState(0);
@@ -85,12 +109,23 @@ export const AdvancedTab = ({ active = true }: { active?: boolean }) => {
     }
   };
 
+  const resolvedEnvScope = newEnvScopeMode === "custom" ? newEnvCustomScope.trim() : "global";
+  const envNameValid = POSIX_ENV_NAME_RE.test(newEnvName.trim());
+  const canSubmitEnv = envNameValid
+    && Boolean(newEnvValue)
+    && (newEnvScopeMode === "global" || Boolean(newEnvCustomScope.trim()))
+    && !savingEnvName
+    && !deletingEnvNames[newEnvName.trim()];
+
   const addEnvironmentVariable = async () => {
     const name = newEnvName.trim();
     const value = newEnvValue;
     const description = newEnvDescription.trim();
-    const scope = envVars.find((variable) => variable.name === name)?.scope || "global";
-    if (!name || !value || savingEnvName || deletingEnvNames[name]) return;
+    const existingScope = envVars.find((variable) => variable.name === name)?.scope;
+    const scope = newEnvScopeMode === "custom"
+      ? newEnvCustomScope.trim()
+      : (existingScope && existingScope !== "global" ? existingScope : "global");
+    if (!POSIX_ENV_NAME_RE.test(name) || !value || !scope || savingEnvName || deletingEnvNames[name]) return;
     const submittedDraft = envDraftRef.current;
     setSavingEnvName(name);
     try {
@@ -102,11 +137,16 @@ export const AdvancedTab = ({ active = true }: { active?: boolean }) => {
         pushToast(tr("保存环境变量失败：{v0}", { v0: result.message || tr("后端未返回具体原因") }), "error");
         return;
       }
-      if (envDraftRef.current.name === submittedDraft.name && envDraftRef.current.value === submittedDraft.value
-        && envDraftRef.current.description === submittedDraft.description) {
+      if (envDraftRef.current.name === submittedDraft.name
+        && envDraftRef.current.value === submittedDraft.value
+        && envDraftRef.current.description === submittedDraft.description
+        && envDraftRef.current.scopeMode === submittedDraft.scopeMode
+        && envDraftRef.current.customScope === submittedDraft.customScope) {
         setNewEnvName("");
         setNewEnvValue("");
         setNewEnvDescription("");
+        setNewEnvScopeMode("global");
+        setNewEnvCustomScope("");
       }
       pushToast(tr("已保存环境变量：{v0}", { v0: name }), "success");
     } catch (error) {
@@ -150,9 +190,10 @@ export const AdvancedTab = ({ active = true }: { active?: boolean }) => {
   };
 
   useEffect(() => {
+    if (!active) return;
     void refreshEnvironment();
     return () => { environmentRequestRef.current += 1; };
-  }, []);
+  }, [active]);
 
   return (
     <div className="settings-group" style={{ gap: 40 }}>
@@ -229,7 +270,16 @@ export const AdvancedTab = ({ active = true }: { active?: boolean }) => {
               <div className="settings-env-actions">
               <button type="button" disabled={Boolean(deletingEnvNames[variable.name]) || Boolean(savingEnvName)}
                 aria-label={tr("重新保存环境变量 {v0}", { v0: variable.name })} onClick={() => {
-                  setNewEnvName(variable.name); setNewEnvDescription(variable.description); setNewEnvValue("");
+                  setNewEnvName(variable.name);
+                  setNewEnvDescription(variable.description);
+                  setNewEnvValue("");
+                  if (variable.scope && variable.scope !== "global") {
+                    setNewEnvScopeMode("custom");
+                    setNewEnvCustomScope(variable.scope);
+                  } else {
+                    setNewEnvScopeMode("global");
+                    setNewEnvCustomScope("");
+                  }
                   queueMicrotask(() => envValueInputRef.current?.focus());
                 }}>{tr("重新保存")}</button>
               <button
@@ -245,12 +295,69 @@ export const AdvancedTab = ({ active = true }: { active?: boolean }) => {
             </div>
           ))}
           {envVars.length === 0 && envListState === "ready" && <div className="settings-empty-inline">{tr("尚未配置环境变量。")}</div>}
-          <div className="settings-env-editor">
-            <input placeholder={tr("变量名")} value={newEnvName} onChange={(event) => setNewEnvName(event.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, ""))} style={inputStyle} />
-            <input ref={envValueInputRef} placeholder={tr("变量值")} type="password" value={newEnvValue} onChange={(event) => setNewEnvValue(event.target.value)} style={inputStyle} />
-            <input placeholder={tr("说明（可选）")} value={newEnvDescription} onChange={(event) => setNewEnvDescription(event.target.value)} style={inputStyle} />
-            <button type="button" className="settings-action-button" disabled={!newEnvName.trim() || !newEnvValue || Boolean(savingEnvName) || Boolean(deletingEnvNames[newEnvName])} onClick={() => void addEnvironmentVariable()}>{savingEnvName ? tr("正在保存…") : envVars.some((variable) => variable.name === newEnvName.trim()) ? tr("重新保存") : tr("添加")}</button>
-          </div>
+          <form
+            className="settings-env-editor"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void addEnvironmentVariable();
+            }}
+          >
+            <input
+              aria-label={tr("变量名")}
+              placeholder={tr("变量名")}
+              title={tr("变量名需以字母或下划线开头，仅含大写字母、数字和下划线")}
+              value={newEnvName}
+              aria-invalid={Boolean(newEnvName) && !envNameValid ? "true" : undefined}
+              onChange={(event) => setNewEnvName(sanitizeEnvNameInput(event.target.value))}
+              style={inputStyle}
+            />
+            <input
+              ref={envValueInputRef}
+              aria-label={tr("变量值")}
+              placeholder={tr("变量值")}
+              type="password"
+              value={newEnvValue}
+              onChange={(event) => setNewEnvValue(event.target.value)}
+              style={inputStyle}
+            />
+            <input
+              aria-label={tr("说明（可选）")}
+              placeholder={tr("说明（可选）")}
+              value={newEnvDescription}
+              onChange={(event) => setNewEnvDescription(event.target.value)}
+              style={inputStyle}
+            />
+            <select
+              aria-label={tr("环境变量作用域")}
+              value={newEnvScopeMode}
+              onChange={(event) => {
+                const nextMode = event.target.value === "custom" ? "custom" : "global";
+                setNewEnvScopeMode(nextMode);
+                if (nextMode === "global") setNewEnvCustomScope("");
+              }}
+              style={inputStyle}
+            >
+              <option value="global">{tr("全局 (global)")}</option>
+              <option value="custom">{tr("专用作用域")}</option>
+            </select>
+            {newEnvScopeMode === "custom" && (
+              <input
+                aria-label={tr("自定义作用域（如 mcp:search）")}
+                placeholder={tr("自定义作用域（如 mcp:search）")}
+                value={newEnvCustomScope}
+                onChange={(event) => setNewEnvCustomScope(event.target.value)}
+                style={inputStyle}
+              />
+            )}
+            <button
+              type="submit"
+              className="settings-action-button"
+              disabled={!canSubmitEnv}
+              data-scope={resolvedEnvScope}
+            >
+              {savingEnvName ? tr("正在保存…") : envVars.some((variable) => variable.name === newEnvName.trim()) ? tr("重新保存") : tr("添加")}
+            </button>
+          </form>
         </div>
       </section>
 
@@ -287,14 +394,16 @@ export const AdvancedTab = ({ active = true }: { active?: boolean }) => {
                   setDiagLoading(true);
                   try {
                     const result = await exportDiagnostics();
-                    if (!result) throw new Error("Desktop diagnostics are unavailable");
+                    if (!mountedRef.current) return;
+                    if (!result) throw new Error(tr("桌面诊断服务不可用"));
                     setDiagResult(result as Record<string, unknown>);
                     pushToast(tr("诊断信息已导出"), "success");
                   } catch (error) {
+                    if (!mountedRef.current) return;
                     const message = error instanceof Error ? error.message : String(error || tr("未知错误"));
                     pushToast(tr("导出失败：{v0}", { v0: message }), "error");
                   } finally {
-                    setDiagLoading(false);
+                    if (mountedRef.current) setDiagLoading(false);
                   }
                 }} disabled={diagLoading}><FileOutput aria-hidden="true" />{diagLoading ? tr("正在导出…") : tr("导出")}</button>
               </div>

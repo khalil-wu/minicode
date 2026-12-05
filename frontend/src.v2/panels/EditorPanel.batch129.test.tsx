@@ -761,4 +761,146 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
     fireEvent.click(screen.getByRole("tab", { name: "README.md" }));
     await waitFor(() => expect(document.querySelector(".cm-lineWrapping")).toBeNull());
   });
+
+  it("DAP-05: isolates active debug sessions per workspace root and resets DapDebugPanel state when switching workspaces", async () => {
+    const {
+      clearWorkspaceDebugSession,
+      getActiveDebugSession,
+      setActiveDebugSession,
+    } = await import("../lib/workspace-debug");
+    const { DapDebugPanel } = await import("./DapDebugPanel");
+    clearWorkspaceDebugSession();
+
+    setActiveDebugSession({
+      session_id: "dap-ws-a",
+      workspace_root: "/ws/project-a",
+      program: "app_a.py",
+      status: "paused",
+      stop_reason: "breakpoint",
+      stop_description: "",
+      exit_code: null,
+      stack_frames: [{ id: 1, name: "main", path: "app_a.py", line: 10 }],
+      variables: [],
+      breakpoints: {},
+      output: "from-A",
+      error: "",
+    }, "/ws/project-a");
+
+    expect(getActiveDebugSession("/ws/project-a")?.session_id).toBe("dap-ws-a");
+    expect(getActiveDebugSession("/ws/project-b")).toBeNull();
+
+    const openFileSpy = vi.fn();
+    useAppStore.setState({
+      workingDirectory: "/ws/project-a",
+      activeEditorPath: "/ws/project-a/app_a.py",
+      openEditorFile: openFileSpy,
+    });
+    const view = render(<DapDebugPanel />);
+    expect(screen.getByText(/paused · breakpoint/)).toBeTruthy();
+    expect((screen.getByLabelText("调试脚本路径") as HTMLInputElement).value).toBe("app_a.py");
+
+    // Switch to workspace B -> workspace A's session, paused status, output, and program MUST NOT leak
+    openFileSpy.mockClear();
+    act(() => {
+      useAppStore.setState({
+        workingDirectory: "/ws/project-b",
+        activeEditorPath: "/ws/project-b/script_b.py",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/paused · breakpoint/)).toBeNull();
+      expect((screen.getByLabelText("调试脚本路径") as HTMLInputElement).value).toBe("script_b.py");
+    });
+    expect(openFileSpy).not.toHaveBeenCalled();
+    view.unmount();
+    clearWorkspaceDebugSession();
+  });
+
+  it("W6FE2-05: TerminalShellProfilePicker portals to body, flips upward near viewport bottom, and supports full menu keyboard navigation", async () => {
+    const { TerminalShellProfilePicker } = await import("./TerminalShellProfilePicker");
+    const onSelect = vi.fn();
+    const originalHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
+    try {
+      const view = render(<TerminalShellProfilePicker platform="darwin" onSelectProfile={onSelect} />);
+      const trigger = screen.getByRole("button", { name: "选择终端配置" });
+      vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(120, 360, 28, 28));
+
+      fireEvent.keyDown(trigger, { key: "ArrowDown" });
+      const menu = await screen.findByRole("menu", { name: "选择终端配置" });
+      expect(menu.parentElement).toBe(document.body);
+      expect(menu.getAttribute("data-placement")).toBe("top");
+
+      const items = screen.getAllByRole("menuitem");
+      expect(items.length).toBeGreaterThanOrEqual(2);
+      expect(document.activeElement).toBe(items[0]);
+
+      fireEvent.keyDown(menu, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(items[1]);
+      fireEvent.keyDown(menu, { key: "End" });
+      expect(document.activeElement).toBe(items[items.length - 1]);
+      fireEvent.keyDown(menu, { key: "Home" });
+      expect(document.activeElement).toBe(items[0]);
+      fireEvent.keyDown(menu, { key: "Escape" });
+      expect(screen.queryByRole("menu", { name: "选择终端配置" })).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+
+      // Reopen and select first profile
+      fireEvent.click(trigger);
+      const reopenedItems = await screen.findAllByRole("menuitem");
+      fireEvent.click(reopenedItems[0]);
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("menu", { name: "选择终端配置" })).toBeNull();
+      view.unmount();
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
+    }
+  });
+
+  it("W6FE2-06: useOfficialAgentSelection.select dispatches official-agents:connections-changed to keep sibling instances in sync", async () => {
+    const { useOfficialAgentSelection } = await import("../hooks/useOfficialAgentSelection");
+    const wsMod = await import("../hooks/useWebSocket");
+    const wsSpy = vi.spyOn(wsMod, "getWebSocket").mockReturnValue({ sessionId: "sess-1" } as never);
+    let currentModel = "model-a";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      if (init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        currentModel = body.model;
+      }
+      return new Response(JSON.stringify({
+        binding: { connection_id: "conn-1", provider: "codex", label: "Codex", model: currentModel },
+        models: [{ id: "model-a", name: "Model A" }, { id: "model-b", name: "Model B" }],
+      }), { status: 200 });
+    });
+
+    const changedEvents: Event[] = [];
+    const onChanged = (ev: Event) => { changedEvents.push(ev); };
+    window.addEventListener("official-agents:connections-changed", onChanged);
+    useAppStore.setState({ isConnected: true, conversationId: "conv-sync", isStreaming: false, pendingConversationSwitchId: null });
+
+    let firstSelect: ((model: string) => Promise<void>) | undefined;
+    function Probe({ testId }: { testId: string }) {
+      const hook = useOfficialAgentSelection(true);
+      if (testId === "one") firstSelect = hook.select;
+      return <div data-testid={testId}>{hook.selection?.binding?.model ?? "loading"}</div>;
+    }
+
+    try {
+      render(<><Probe testId="one" /><Probe testId="two" /></>);
+      await waitFor(() => {
+        expect(screen.getByTestId("one").textContent).toBe("model-a");
+        expect(screen.getByTestId("two").textContent).toBe("model-a");
+      });
+      await act(async () => { await firstSelect?.("model-b"); });
+      expect(changedEvents.length).toBeGreaterThanOrEqual(1);
+      await waitFor(() => {
+        expect(screen.getByTestId("one").textContent).toBe("model-b");
+        expect(screen.getByTestId("two").textContent).toBe("model-b");
+      });
+    } finally {
+      window.removeEventListener("official-agents:connections-changed", onChanged);
+      wsSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  });
 });

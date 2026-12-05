@@ -1,5 +1,6 @@
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceRequestOwner } from "../protocol/workspace-owner";
+import { workspaceRootsEqual } from "./workspace-path";
 
 export type DebugSessionStatus = "starting" | "running" | "paused" | "terminated" | "error";
 export type DebugControlAction = "continue" | "next" | "stepIn" | "stepOut" | "terminate";
@@ -20,6 +21,7 @@ export interface DebugVariable {
 
 export interface DebugSessionSnapshot {
   session_id: string;
+  workspace_root?: string;
   program: string;
   status: DebugSessionStatus;
   stop_reason: string;
@@ -35,11 +37,16 @@ export interface DebugSessionSnapshot {
 
 const breakpointsByWorkspace = new Map<string, Map<string, Set<number>>>();
 const conditionsByWorkspace = new Map<string, Map<string, Map<number, string>>>();
-let activeSession: DebugSessionSnapshot | null = null;
+const activeSessionsByWorkspace = new Map<string, DebugSessionSnapshot>();
+let lastActiveWorkspaceKey: string | null = null;
 const debugListeners = new Set<() => void>();
 
 function normalizeRoot(workingDirectory: string): string {
-  return workingDirectory.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normalized = workingDirectory.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (/^[A-Za-z]:/.test(normalized)) {
+    return normalized.toLowerCase();
+  }
+  return normalized;
 }
 
 function normalizeRelPath(relativePath: string): string {
@@ -57,13 +64,66 @@ export function subscribeWorkspaceDebug(listener: () => void): () => void {
   return () => debugListeners.delete(listener);
 }
 
-export function getActiveDebugSession(): DebugSessionSnapshot | null {
-  return activeSession;
+export function getActiveDebugSession(workingDirectory?: string): DebugSessionSnapshot | null {
+  if (workingDirectory !== undefined) {
+    const key = normalizeRoot(workingDirectory);
+    if (!key) return null;
+    const direct = activeSessionsByWorkspace.get(key);
+    if (direct) return direct;
+    for (const snapshot of activeSessionsByWorkspace.values()) {
+      if (snapshot.workspace_root && workspaceRootsEqual(snapshot.workspace_root, workingDirectory)) {
+        return snapshot;
+      }
+    }
+    return null;
+  }
+  if (!lastActiveWorkspaceKey) return null;
+  return activeSessionsByWorkspace.get(lastActiveWorkspaceKey) ?? null;
 }
 
-export function setActiveDebugSession(snapshot: DebugSessionSnapshot | null): void {
-  activeSession = snapshot;
+export function setActiveDebugSession(
+  snapshot: DebugSessionSnapshot | null,
+  workingDirectory?: string,
+): void {
+  if (!snapshot) {
+    if (workingDirectory !== undefined) {
+      const key = normalizeRoot(workingDirectory);
+      if (key) {
+        activeSessionsByWorkspace.delete(key);
+        for (const [entryKey, existing] of Array.from(activeSessionsByWorkspace.entries())) {
+          if (existing.workspace_root && workspaceRootsEqual(existing.workspace_root, workingDirectory)) {
+            activeSessionsByWorkspace.delete(entryKey);
+          }
+        }
+        if (lastActiveWorkspaceKey === key) {
+          lastActiveWorkspaceKey = activeSessionsByWorkspace.size > 0
+            ? Array.from(activeSessionsByWorkspace.keys()).at(-1) ?? null
+            : null;
+        }
+      }
+    } else {
+      activeSessionsByWorkspace.clear();
+      lastActiveWorkspaceKey = null;
+    }
+    notifyDebugListeners();
+    return;
+  }
+
+  const ownerRoot = (workingDirectory && workingDirectory.trim()) || (snapshot.workspace_root && snapshot.workspace_root.trim()) || "";
+  const key = normalizeRoot(ownerRoot);
+  const ownedSnapshot: DebugSessionSnapshot = {
+    ...snapshot,
+    workspace_root: snapshot.workspace_root || (workingDirectory?.trim() || undefined),
+  };
+  if (key) {
+    activeSessionsByWorkspace.set(key, ownedSnapshot);
+    lastActiveWorkspaceKey = key;
+  }
   notifyDebugListeners();
+}
+
+export function clearWorkspaceDebugSession(workingDirectory?: string): void {
+  setActiveDebugSession(null, workingDirectory);
 }
 
 export function getFileDebugBreakpoints(workingDirectory: string, relativePath: string): number[] {
@@ -195,7 +255,7 @@ export async function launchDebugSession(
     throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
   }
   const snapshot = (await response.json()) as DebugSessionSnapshot;
-  setActiveDebugSession(snapshot);
+  setActiveDebugSession(snapshot, workingDirectory);
   return snapshot;
 }
 
@@ -208,10 +268,14 @@ export async function fetchDebugSessionSnapshot(
   appendWorkspaceOwner(url, workspaceRequestOwner());
   const response = await fetchWithTimeout(url, { headers: authHeaders() });
   if (!response.ok) {
+    if ((response.status === 403 || response.status === 404)
+      && getActiveDebugSession(workingDirectory)?.session_id === sessionId) {
+      clearWorkspaceDebugSession(workingDirectory);
+    }
     throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
   }
   const snapshot = (await response.json()) as DebugSessionSnapshot;
-  setActiveDebugSession(snapshot);
+  setActiveDebugSession(snapshot, workingDirectory);
   return snapshot;
 }
 
@@ -234,10 +298,14 @@ export async function syncDebugBreakpoints(
     }),
   });
   if (!response.ok) {
+    if ((response.status === 403 || response.status === 404)
+      && getActiveDebugSession(workingDirectory)?.session_id === sessionId) {
+      clearWorkspaceDebugSession(workingDirectory);
+    }
     throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
   }
   const data = (await response.json()) as { session: DebugSessionSnapshot };
-  setActiveDebugSession(data.session);
+  setActiveDebugSession(data.session, workingDirectory);
   return data.session;
 }
 
@@ -255,10 +323,14 @@ export async function sendDebugControlAction(
     body: JSON.stringify({ action }),
   });
   if (!response.ok) {
+    if ((response.status === 403 || response.status === 404)
+      && getActiveDebugSession(workingDirectory)?.session_id === sessionId) {
+      clearWorkspaceDebugSession(workingDirectory);
+    }
     throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
   }
   const snapshot = (await response.json()) as DebugSessionSnapshot;
-  setActiveDebugSession(snapshot);
+  setActiveDebugSession(snapshot, workingDirectory);
   return snapshot;
 }
 

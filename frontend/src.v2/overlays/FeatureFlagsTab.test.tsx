@@ -122,4 +122,47 @@ describe("FeatureFlagsTab loading", () => {
     expect(card!.style.overflow).toBe("");
   });
 
+  it("W7FE3-05: parses FastAPI JSON error detail, retries transient 503, isolates cacheKey AbortSignals, and guards offline browser annotation capture", async () => {
+    const { fetchJsonWithStartupRetry } = await import("./settingsLoad");
+    // 1. JSON detail extraction (never leaks raw '{"detail":...}')
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: "Settings backend denied" }), { status: 400, statusText: "Bad Request" }),
+    ));
+    await expect(fetchJsonWithStartupRetry("http://127.0.0.1/api/test", {}, { attempts: 1 })).rejects.toThrow("Settings backend denied");
+
+    // 2. Retries transient 503 startup error and succeeds on attempt 2
+    const retryFetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "Starting up" }), { status: 503, statusText: "Service Unavailable" }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    vi.stubGlobal("fetch", retryFetch);
+    await expect(fetchJsonWithStartupRetry("http://127.0.0.1/api/retry", {}, { attempts: 2, delaysMs: [1] })).resolves.toEqual({ ok: true });
+    expect(retryFetch).toHaveBeenCalledTimes(2);
+
+    // 3. Aborting first caller sharing a cacheKey does not abort the second caller
+    let resolveShared!: (res: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { resolveShared = resolve; })));
+    const firstController = new AbortController();
+    const secondController = new AbortController();
+    const first = fetchJsonWithStartupRetry("http://127.0.0.1/api/shared", { signal: firstController.signal }, { cacheKey: "shared-key", attempts: 1 });
+    const second = fetchJsonWithStartupRetry("http://127.0.0.1/api/shared", { signal: secondController.signal }, { cacheKey: "shared-key", attempts: 1 });
+    firstController.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    resolveShared(new Response(JSON.stringify({ shared: 42 }), { status: 200 }));
+    await expect(second).resolves.toEqual({ shared: 42 });
+
+    // 4. Offline browser-annotation-capture rejects cleanly without TypeError or wasted capture I/O
+    const { captureBrowserAnnotationAttachments } = await import("../panels/browser-annotation-capture");
+    const desktopRuntime = await import("../desktop/runtime");
+    const captureSpy = vi.spyOn(desktopRuntime, "embeddedBrowserCapture");
+    vi.spyOn(desktopRuntime, "getDesktopPreferences").mockResolvedValue({ annotationScreenshotsMode: "always" } as never);
+    await expect(captureBrowserAnnotationAttachments({
+      conversationId: "c-offline",
+      workspaceRoot: "/repo",
+      targetId: "t-1",
+      url: "https://example.com",
+      elements: [],
+    })).rejects.toThrow(/后端尚未连接|Backend is disconnected/);
+    expect(captureSpy).not.toHaveBeenCalled();
+  });
+
 });

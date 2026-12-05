@@ -8,7 +8,14 @@ import { readComputerUseSettings, removeComputerUseAppApproval, updateComputerUs
   type ComputerUsePluginAction, type ComputerUsePluginControl, type ComputerUseSettingsOwner,
   type ComputerUseSettingsSnapshot } from "../protocol/computer-use-settings";
 
-type Scope = { owner: ComputerUseSettingsOwner; lifetime: AbortController; request: number; busy: boolean; data: ComputerUseSettingsSnapshot | null };
+type Scope = {
+  owner: ComputerUseSettingsOwner;
+  lifetime: AbortController;
+  request: number;
+  busy: boolean;
+  data: ComputerUseSettingsSnapshot | null;
+  pendingRefresh: boolean;
+};
 type State = { scope: Scope | null; data: ComputerUseSettingsSnapshot | null; loading: boolean; error: string;
   removing: string | null; pluginPending: string | null };
 type Mutation = { kind: "remove"; app: ComputerUseApprovedApp; surfaceError?: boolean }
@@ -24,45 +31,62 @@ export function useComputerUseSettings(active: boolean) {
   const sessionId = connected ? getWebSocket()?.sessionId : undefined;
   const owner = useMemo<ComputerUseSettingsOwner | null>(() => active && sessionId ? {
     session_id: sessionId, conversation_id: conversationId, workspace_root: workingDirectory || null,
-  } : null, [active, sessionId, conversationId, workingDirectory, registryVersion]);
+  } : null, [active, sessionId, conversationId, workingDirectory]);
   const current = useRef<Scope | null>(null);
+  const lastRegistryVersionRef = useRef<number | undefined>(registryVersion);
   const [state, setState] = useState<State>({ scope: null, data: null, loading: false, error: "", removing: null, pluginPending: null });
   const view: State = state.scope?.owner === owner && state.scope === current.current ? state
     : { scope: null, data: null, loading: owner !== null, error: "", removing: null, pluginPending: null };
 
+  const readScope = (scope: Scope, options: { silent?: boolean } = {}) => {
+    if (scope.busy) {
+      return;
+    }
+    scope.pendingRefresh = false;
+    const request = ++scope.request;
+    if (!options.silent || !scope.data) {
+      setState({ scope, data: scope.data, loading: true, error: "", removing: null, pluginPending: null });
+    }
+    void readComputerUseSettings(scope.owner, scope.lifetime.signal).then(data => {
+      if (current.current !== scope || scope.lifetime.signal.aborted || request !== scope.request) return;
+      scope.data = data;
+      setState({ scope, data, loading: false, error: "", removing: null, pluginPending: null });
+    }, error => {
+      if (current.current !== scope || scope.lifetime.signal.aborted || request !== scope.request) return;
+      setState({ scope, data: scope.data, loading: false, error: error instanceof Error ? error.message : String(error), removing: null, pluginPending: null });
+    });
+  };
+
   useEffect(() => {
     if (!owner) { current.current = null; setState({ scope: null, data: null, loading: false, error: "", removing: null, pluginPending: null }); return; }
-    const scope: Scope = { owner, lifetime: new AbortController(), request: 0, busy: false, data: null };
+    const scope: Scope = { owner, lifetime: new AbortController(), request: 0, busy: false, data: null, pendingRefresh: false };
     current.current = scope;
-    const read = () => {
-      if (scope.busy) return;
-      const request = ++scope.request;
-      setState({ scope, data: scope.data, loading: true, error: "", removing: null, pluginPending: null });
-      void readComputerUseSettings(scope.owner, scope.lifetime.signal).then(data => {
-        if (current.current !== scope || scope.lifetime.signal.aborted || request !== scope.request) return;
-        scope.data = data;
-        setState({ scope, data, loading: false, error: "", removing: null, pluginPending: null });
-      }, error => {
-        if (current.current !== scope || scope.lifetime.signal.aborted || request !== scope.request) return;
-        setState({ scope, data: scope.data, loading: false, error: error instanceof Error ? error.message : String(error), removing: null, pluginPending: null });
-      });
-    };
-    read();
+    lastRegistryVersionRef.current = useAppStore.getState().runtimeCapabilities?.mcp_registry_version;
+    const read = () => readScope(scope, { silent: Boolean(scope.data) });
+    readScope(scope, { silent: false });
     window.addEventListener("focus", read);
     return () => { scope.lifetime.abort(); if (current.current === scope) current.current = null; window.removeEventListener("focus", read); };
   }, [owner]);
 
+  useEffect(() => {
+    if (registryVersion === lastRegistryVersionRef.current) return;
+    lastRegistryVersionRef.current = registryVersion;
+    const scope = current.current;
+    if (!scope || scope.lifetime.signal.aborted) return;
+    readScope(scope, { silent: true });
+  }, [registryVersion]);
+
   const originalScope = () => {
     const scope = view.scope;
-    const snapshot = view.data!;
-    if (!scope || current.current !== scope || scope.lifetime.signal.aborted
-      || scope.data?.provider_id !== snapshot.provider_id || scope.data.selection_id !== snapshot.selection_id) return null;
+    const snapshot = view.data;
+    if (!scope || !snapshot || current.current !== scope || scope.lifetime.signal.aborted
+      || !scope.data || scope.data.provider_id !== snapshot.provider_id || scope.data.selection_id !== snapshot.selection_id) return null;
     return scope;
   };
   const mutateResult = async (change: Mutation): Promise<ComputerUseMutationResult> => {
     const scope = originalScope();
-    if (!scope || scope.busy) return { ok: false, error: "", retired: true };
-    const snapshot = view.data!;
+    const snapshot = scope?.data;
+    if (!scope || !snapshot || scope.busy) return { ok: false, error: "", retired: true };
     const surfaceError = change.kind !== "remove" || change.surfaceError !== false;
     scope.busy = true;
     ++scope.request;
@@ -89,13 +113,25 @@ export function useComputerUseSettings(active: boolean) {
       const message = error instanceof Error ? error.message : String(error);
       setState({ scope, data: scope.data, loading: false, error: surfaceError ? message : "", removing: null, pluginPending: null });
       return { ok: false, error: message };
-    } finally { scope.busy = false; }
+    } finally {
+      scope.busy = false;
+    }
   };
   const mutate = async (change: Mutation): Promise<boolean> => (await mutateResult(change)).ok;
   const openPluginDetails = (control: ComputerUsePluginControl) => {
     if (!originalScope()) return;
     const trigger = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
-    useAppStore.getState().toggleSkillsMarketplace("settings", "plugins", "computerUse");
+    const store = useAppStore.getState();
+    if (!store.skillsMarketplaceOpen) {
+      store.toggleSkillsMarketplace("settings", "plugins", "computerUse");
+    } else {
+      useAppStore.setState({
+        skillsMarketplaceTab: "plugins",
+        skillsMarketplaceReturnTarget: "settings",
+        skillsMarketplaceReturnSettingsTab: "computerUse",
+        skillsMarketplaceSelectedCategoryId: null,
+      });
+    }
     useAppStore.setState({ skillsMarketplaceSelectedPluginId: control.plugin_id });
     captureMarketplaceReturnFocus({
       tab: "computerUse",

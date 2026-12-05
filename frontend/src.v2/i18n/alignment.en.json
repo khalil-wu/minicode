@@ -84,5 +84,17 @@
   "此文件存在未解决的合并冲突，请先解决冲突后再暂存或取消暂存。": "File has merge conflicts. Resolve conflicts before staging or unstaging.",
   "请先解决合并冲突后再执行全部操作": "Resolve merge conflicts before running bulk actions",
   "尚无运行记录": "No runs yet",
-  "无法保存编辑器设置，请检查存储空间后重试。": "Could not save editor settings. Check storage space and try again."
+  "无法保存编辑器设置，请检查存储空间后重试。": "Could not save editor settings. Check storage space and try again.",
+  "终端同步失败：{v0}": "Terminal sync failed: {v0}",
+  "终端列表恢复失败：{v0}": "Failed to restore terminal list: {v0}",
+  "仅支持打开 http 或 https 预览地址": "Only http and https preview URLs can be opened",
+  "未知命令": "Unknown command",
+  "桌面诊断服务不可用": "Desktop diagnostics are unavailable",
+  "环境变量作用域": "Environment variable scope",
+  "全局 (global)": "Global (global)",
+  "专用作用域": "Scoped",
+  "自定义作用域（如 mcp:search）": "Custom scope (e.g. mcp:search)",
+  "变量名需以字母或下划线开头，仅含大写字母、数字和下划线": "Variable names must start with a letter or underscore and contain only uppercase letters, digits, and underscores",
+  "{count} 字符": "{count} chars",
+  "后端尚未连接，暂时无法上传批注截图，请重连后再试。": "Backend is disconnected. Reconnect before uploading annotation screenshots."
 }

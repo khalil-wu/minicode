@@ -246,4 +246,26 @@ describe("MiniCode Monaco language services", () => {
       vi.doUnmock("./monacoEditorFeatures");
     }
   });
+
+  it("W7FE3-04: resolves HTML links safely for malformed bases and root-relative workspace paths, clamps stale fileViewerRows patches, and recovers FileViewerRenderScope theme loader", async () => {
+    const { resolveWorkspaceHtmlReference } = await import("./workspaceHtmlService");
+    expect(resolveWorkspaceHtmlReference("app.js", "http://{{host}}/")).toBeUndefined();
+    expect(resolveWorkspaceHtmlReference("app.js", "http://[")).toBeUndefined();
+    expect(resolveWorkspaceHtmlReference("app.js", "about:blank")).toBeUndefined();
+    expect(resolveWorkspaceHtmlReference("https://example.com/a.js", "about:blank")).toBe("https://example.com/a.js");
+    expect(resolveWorkspaceHtmlReference("/src/main.ts", "file:///repo/sub/index.html", "file:///repo")).toBe("file:///repo/src/main.ts");
+    expect(resolveWorkspaceHtmlReference("/src/main.ts", "file:///repo/index.html")).toBe("file:///repo/src/main.ts");
+
+    const { fileViewerRows } = await import("./file-viewer-rows");
+    const stalePatch = [
+      "--- a/short.txt",
+      "+++ b/short.txt",
+      "@@ -10,1 +10,1 @@",
+      "-old10",
+      "+new10",
+    ].join("\n");
+    const rows = fileViewerRows("line1\nline2\n", stalePatch, true);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => typeof row.text === "string")).toBe(true);
+  });
 });

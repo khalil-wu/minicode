@@ -5,6 +5,7 @@ import type { Translate, TranslationKey } from "../i18n";
 
 let resultId = 0;
 let panelId = 0;
+export const MAX_MARKDOWN_SEARCH_MATCH_COUNT = 999;
 const revealReplace = StateEffect.define<boolean>();
 export const markdownSearchPanelState = StateField.define<boolean>({
   create: () => false,
@@ -175,15 +176,19 @@ export function markdownSearchFeedback(tr: Translate) {
           const field = panel?.querySelector<HTMLInputElement>('input[name="search"]');
           if (!panel || !field) return null;
           const query = getSearchQuery(view.state), selected = view.state.selection.main;
-          let total = 0, current = 0;
+          let total = 0, current = 0, capped = false;
           if (query.valid) {
             const cursor = query.getCursor(view.state);
             for (let match = cursor.next(); !match.done; match = cursor.next()) {
+              if (total >= MAX_MARKDOWN_SEARCH_MATCH_COUNT) {
+                capped = true;
+                break;
+              }
               total += 1;
               if (match.value.from === selected.from && match.value.to === selected.to) current = total;
             }
           }
-          return { panel, field, query, total, current, readOnly: view.state.readOnly };
+          return { panel, field, query, total, current, capped, readOnly: view.state.readOnly };
         },
         write: (match) => {
           if (this.disposed || !match || !match.panel.isConnected) return;
@@ -204,10 +209,11 @@ export function markdownSearchFeedback(tr: Translate) {
             ])].join(" "));
           }
           const noResults = match.query.valid && match.total === 0;
-          const label = !match.query.valid ? "" : noResults ? tr("没有匹配项。") : `${match.current || "?"}/${match.total}`;
+          const totalDisplay = match.capped ? `${MAX_MARKDOWN_SEARCH_MATCH_COUNT}+` : String(match.total);
+          const label = !match.query.valid ? "" : noResults ? tr("没有匹配项。") : `${match.current || "?"}/${totalDisplay}`;
           if (this.results!.textContent !== label) this.results!.textContent = label;
           this.results!.setAttribute("aria-label", match.total
-            ? tr("{active} 个结果，共 {matches} 个结果", { active: match.current || "?", matches: match.total }) : label);
+            ? tr("{active} 个结果，共 {matches} 个结果", { active: match.current || "?", matches: totalDisplay }) : label);
           match.panel.classList.toggle("live-md-search-no-results", noResults);
           for (const name of ["next", "prev", "select"]) {
             const button = match.panel.querySelector<HTMLButtonElement>(`button[name="${name}"]`);
@@ -215,7 +221,7 @@ export function markdownSearchFeedback(tr: Translate) {
           }
           for (const name of ["replace", "replaceAll"]) {
             const button = match.panel.querySelector<HTMLButtonElement>(`button[name="${name}"]`);
-            if (button) button.disabled = match.readOnly;
+            if (button) button.disabled = match.readOnly || !match.query.valid || match.total === 0;
           }
         },
       });

@@ -1502,7 +1502,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const line = editorRef.current?.getPosition?.()?.lineNumber;
     if (!rel || !line) return;
     const updated = toggleDebugBreakpoint(workingDirectory, rel, line);
-    const currentSession = getActiveDebugSession();
+    const currentSession = getActiveDebugSession(workingDirectory);
     if (currentSession && (currentSession.status === "paused" || currentSession.status === "running")) {
       void syncDebugBreakpoints(workingDirectory, currentSession.session_id, rel, updated).catch(() => {});
     }

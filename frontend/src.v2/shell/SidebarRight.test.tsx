@@ -3411,4 +3411,38 @@ describe("SidebarRight diagnostics", () => {
       setSkipSideChatCloseConfirm(false);
     }
   });
+
+  it("W6FE2-08: isolates plan side panels per conversation and never leaks conversation A's plan to Home or conversation B", async () => {
+    const { openPlanSidePanel, resetPlanSidePanels } = await import("../lib/plan-side-panel");
+    resetPlanSidePanels();
+    try {
+      useAppStore.setState({ conversationId: "conv-plan-a", rightPanelOpen: true, rightStackTab: "tasks" });
+      act(() => {
+        openPlanSidePanel({
+          key: "conv-plan-a:turn-1",
+          conversationId: "conv-plan-a",
+          title: "Plan From A",
+          content: "## Secret Plan A",
+        });
+      });
+      render(<SidebarRight />);
+      await waitFor(() => expect(screen.getByRole("tab", { name: /Plan From A/ })).toBeTruthy());
+
+      // Switching to Home (conversationId = null) must hide conversation A's plan tab and fall back safely
+      act(() => {
+        useAppStore.setState({ conversationId: null });
+      });
+      await waitFor(() => expect(screen.queryByRole("tab", { name: /Plan From A/ })).toBeNull());
+      expect(useAppStore.getState().rightStackTab).not.toBe("plan:conv-plan-a:turn-1");
+
+      // Switching to conversation B while forcibly setting rightStackTab to A's plan must NOT leak A's plan
+      act(() => {
+        useAppStore.setState({ conversationId: "conv-plan-b", rightStackTab: "plan:conv-plan-a:turn-1" });
+      });
+      await waitFor(() => expect(screen.queryByRole("tab", { name: /Plan From A/ })).toBeNull());
+      expect(useAppStore.getState().rightStackTab).not.toBe("plan:conv-plan-a:turn-1");
+    } finally {
+      resetPlanSidePanels();
+    }
+  });
 });

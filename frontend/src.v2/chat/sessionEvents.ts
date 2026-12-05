@@ -76,6 +76,7 @@ import {
 } from "../protocol/streaming-types";
 import { isDesktop, ptyKillConversation } from "../desktop/runtime";
 import { releasePreviewScope } from "./previewRequestScope";
+import { clearPlanSidePanelsForConversation, resetPlanSidePanels } from "../lib/plan-side-panel";
 import { providerTracePayloadFromDone } from "./providerTrace";
 import { incomingConversationMetaIsStale, isVisibleConversationMeta, normalizedConversationRevision } from "./activeConversation";
 import { modelSelectionPatch, runtimeModelSelectionPatch } from "../lib/model-selection";
@@ -1738,9 +1739,13 @@ export const handleSessionEvent = (
         const removedConversationIds = storeState.conversations
           .map((conversation) => conversation.id)
           .filter((id) => !knownConversationIds.has(id));
+        if (inventoryEpochChanged) {
+          resetPlanSidePanels();
+        }
         for (const removedId of removedConversationIds) {
           releaseConversationReadingState(removedId);
           releasePreviewScope(removedId);
+          clearPlanSidePanelsForConversation(removedId);
           useAppStore.getState().clearPendingProviderProgress(removedId);
           useAppStore.getState().clearConversationControlPlaneState(removedId);
           if (isDesktop()) {

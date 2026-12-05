@@ -24,7 +24,7 @@ vi.mock("../desktop/runtime", () => {
   const api = { platformInfo: { isDesktop: true, platform: "linux", arch: "x64" },
     preferences: { ...sidebarWidthHost, getTargets: mocks.getTargets, get: async () => ({ defaultTaskDirectory: "", defaultPermissionMode: "auto" }) },
     updates: { getStatus: mocks.getStatus, onStatus: mocks.onStatus } };
-  return { isDesktop: () => true, envDetect: mocks.detect, exportDiagnostics: vi.fn(), desktop: () => api };
+  return { isDesktop: () => true, envDetect: mocks.detect, exportDiagnostics: vi.fn(), desktop: () => api, runtime: () => null };
 });
 vi.mock("../protocol/workspace", () => ({ fetchWorkspaceGitStatus: mocks.status, fetchWorkspaceGitWorktree: mocks.worktree,
   fetchWorkspaceGitDiff: mocks.diff, removeWorkspaceGitWorktree: vi.fn() }));
@@ -217,6 +217,33 @@ describe("overlay transaction chains", () => {
     await act(async () => old.reject(new Error("obsolete detector failure")));
     expect(screen.getAllByText("可用")).toHaveLength(3);
     expect(screen.queryByText(/obsolete detector failure/)).toBeNull();
+  });
+  it("W5FE2-14: supports custom env scopes, POSIX names, form Enter submit, and re-runs envDetect when AdvancedTab re-activates", async () => {
+    const view = render(<AdvancedTab active={false} />);
+    expect(mocks.detect).not.toHaveBeenCalled();
+    view.rerender(<AdvancedTab active />);
+    await waitFor(() => expect(mocks.detect).toHaveBeenCalledTimes(1));
+    view.rerender(<AdvancedTab active={false} />);
+    view.rerender(<AdvancedTab active />);
+    await waitFor(() => expect(mocks.detect).toHaveBeenCalledTimes(2));
+
+    const nameInput = screen.getByLabelText("变量名") as HTMLInputElement;
+    const valueInput = screen.getByLabelText("变量值") as HTMLInputElement;
+    const scopeSelect = screen.getByLabelText("环境变量作用域") as HTMLSelectElement;
+    // Leading digits are stripped to enforce POSIX env variable naming
+    fireEvent.change(nameInput, { target: { value: "123custom_key" } });
+    expect(nameInput.value).toBe("CUSTOM_KEY");
+    fireEvent.change(valueInput, { target: { value: "secret-val" } });
+    fireEvent.change(scopeSelect, { target: { value: "custom" } });
+    const customScopeInput = screen.getByLabelText("自定义作用域（如 mcp:search）");
+    fireEvent.change(customScopeInput, { target: { value: "mcp:weather" } });
+    fireEvent.submit(nameInput.closest("form")!);
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith(
+        { type: "env.set", name: "CUSTOM_KEY", value: "secret-val", description: "", scope: "mcp:weather" },
+        "env.set",
+      ),
+    );
   });
   it.each([false, true])("blocks restore through archive delete confirmation (%s)", async (approved) => {
     const confirmed = deferred<boolean>();
