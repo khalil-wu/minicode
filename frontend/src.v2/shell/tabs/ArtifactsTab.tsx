@@ -2,6 +2,7 @@ import { collectArtifacts, mergeResourceInventory, type ArtifactItem } from "../
 export { collectArtifacts, mergeResourceInventory } from "../../lib/conversation-artifact-items";
 import { ChevronRight, FileText, FileType, FolderOpen, Image, Link, Paperclip } from '../../lib/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useI18n } from '../../i18n'
 import { usePanelMessages } from '../usePanelMessages'
 import { EmptyState } from '../../components/EmptyState'
 import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } from '../../chat/openAttachmentPreview'
@@ -18,6 +19,7 @@ import {
 import { FilesPanel } from '../../panels/FilesPanel'
 
 export const ArtifactsTab = () => {
+  const { t, locale } = useI18n()
   const conversationId = useAppStore((s) => s.conversationId)
   const isConnected = useAppStore((s) => s.isConnected)
   const conversation = useAppStore((s) => s.conversations.find((item) => item.id === s.conversationId))
@@ -70,8 +72,8 @@ export const ArtifactsTab = () => {
   if (!conversationId) {
     return (
       <div style={panelStyle}>
-        <PanelHeader title="文件" />
-        <EmptyState compact icon={<FolderOpen size={20} />} title="暂无活动对话" hint="开始对话后，文件与附件会显示在这里。" />
+        <PanelHeader title={t('文件')} />
+        <EmptyState compact icon={<FolderOpen size={20} />} title={t('暂无活动对话')} hint={t('开始对话后，文件与附件会显示在这里。')} />
       </div>
     )
   }
@@ -81,20 +83,21 @@ export const ArtifactsTab = () => {
 
   return (
     <div style={panelStyle}>
-      <PanelHeader title="文件" />
+      <PanelHeader title={t('文件')} />
       {executionCwd && !pendingConversationSwitchId && <FilesPanel />}
-      <ArtifactSection title="生成文件" items={generated} />
-      <ArtifactSection title="附件" items={attachments} />
-      {loading && <p role="status" style={metaStyle}>正在读取历史资源…</p>}
-      {loadError && <p role="alert" style={{ ...metaStyle, whiteSpace: 'normal' }}>{loadError}<button type="button" className="btn-ghost" onClick={() => setRefreshVersion((value) => value + 1)}>重新读取</button></p>}
-      {currentInventory?.page.has_more && <button type="button" className="btn-ghost" disabled={loading} onClick={() => void loadMore()}>读取更多历史资源</button>}
-      {!isConnected && <p style={metaStyle}>连接后端后可读取完整历史资源。</p>}
-      {!executionCwd && items.length === 0 && !loading && !loadError && <EmptyState compact icon={<FileText size={18} />} title="暂无文件或附件" hint="生成文件或上传附件后会显示在这里。" />}
+      <ArtifactSection title={t('生成文件')} items={generated} locale={locale} />
+      <ArtifactSection title={t('附件')} items={attachments} locale={locale} />
+      {loading && <p role="status" style={metaStyle}>{t('正在读取历史资源…')}</p>}
+      {loadError && <p role="alert" style={{ ...metaStyle, whiteSpace: 'normal' }}>{loadError}<button type="button" className="btn-ghost" onClick={() => setRefreshVersion((value) => value + 1)}>{t('重新读取')}</button></p>}
+      {currentInventory?.page.has_more && <button type="button" className="btn-ghost" disabled={loading} onClick={() => void loadMore()}>{t('读取更多历史资源')}</button>}
+      {!isConnected && <p style={metaStyle}>{t('连接后端后可读取完整历史资源。')}</p>}
+      {!executionCwd && items.length === 0 && !loading && !loadError && <EmptyState compact icon={<FileText size={18} />} title={t('暂无文件或附件')} hint={t('生成文件或上传附件后会显示在这里。')} />}
     </div>
   )
 }
 
-const ArtifactSection = ({ title, items }: { title: string; items: ArtifactItem[] }) => {
+const ArtifactSection = ({ title, items, locale }: { title: string; items: ArtifactItem[]; locale: string }) => {
+  const { t } = useI18n()
   if (items.length === 0) return null
   const openItem = (item: ArtifactItem) => {
     const store = useAppStore.getState()
@@ -151,8 +154,8 @@ const ArtifactSection = ({ title, items }: { title: string; items: ArtifactItem[
             <ChevronRight size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
           </ActivityButtonRow>
           {item.messageId && item.conversationId && <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, padding: '0 4px 5px 28px' }}>
-            <span style={metaStyle}>{item.occurredAt ? new Date(item.occurredAt).toLocaleString() : ''}</span>
-            <button type="button" className="activity-source-locate" onClick={() => revealConversationMessage(item.conversationId!, item.messageId!)}>回到对话</button>
+            <span style={metaStyle}>{item.occurredAt ? new Date(item.occurredAt).toLocaleString(locale) : ''}</span>
+            <button type="button" className="activity-source-locate" onClick={() => revealConversationMessage(item.conversationId!, item.messageId!)}>{t('回到对话')}</button>
           </div>}
           </div>
         )

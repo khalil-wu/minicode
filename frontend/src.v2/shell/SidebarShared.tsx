@@ -123,11 +123,13 @@ export const ActivitySection = ({
   children,
   initialExpanded = false,
   previewCount = 3,
+  action,
 }: {
   title: string
   children: React.ReactNode
   initialExpanded?: boolean
   previewCount?: number
+  action?: React.ReactNode
 }) => {
   const { t: tr } = useI18n();
   const childArray = Children.toArray(children)
@@ -144,20 +146,23 @@ export const ActivitySection = ({
 
   return (
     <section className="activity-sidebar-section" style={activitySectionStyle} aria-label={title}>
-      <button
-        type="button"
-        className="activity-sidebar-section-header"
-        style={activitySectionHeaderStyle(canExpand)}
-        aria-expanded={canExpand ? expanded : undefined}
-        disabled={!canExpand}
-        onClick={() => { if (canExpand) setExpanded((value) => !value) }}
-      >
-        <span className="activity-sidebar-section-caret" style={activitySectionCaretStyle}>
-          {canExpand ? (expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />) : <span />}
-        </span>
-        <span style={activitySectionTitleStyle}>{title}</span>
-        <span style={activitySectionCountStyle}>{childCount}</span>
-      </button>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <button
+          type="button"
+          className="activity-sidebar-section-header"
+          style={{ ...activitySectionHeaderStyle(canExpand), flex: 1, minWidth: 0 }}
+          aria-expanded={canExpand ? expanded : undefined}
+          disabled={!canExpand}
+          onClick={() => { if (canExpand) setExpanded((value) => !value) }}
+        >
+          <span className="activity-sidebar-section-caret" style={activitySectionCaretStyle}>
+            {canExpand ? (expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />) : <span />}
+          </span>
+          <span style={activitySectionTitleStyle}>{title}</span>
+          <span style={activitySectionCountStyle}>{childCount}</span>
+        </button>
+        {action}
+      </div>
       <div style={activitySectionBodyStyle}>{visibleChildren}</div>
       {!expanded && canExpand && (
         <button

@@ -3,7 +3,7 @@ import { useAppStore } from "../stores";
 import { desktop, type UpdateActivitySnapshot } from "./runtime";
 import { dirtyEditorFiles } from "../stores/shared-helpers";
 import { collectComposerDrafts, composerDraftAttachments, composerWindowOwnerId, selectComposerDraftInputs, composerDraftInputsEqual } from "../stores/composer-drafts";
-import { hasPendingEditorDrafts } from "../stores/editor-drafts";
+import { hasPendingEditorDrafts, subscribePendingEditorDrafts } from "../stores/editor-drafts";
 
 const sortedUnique = (values: Array<string | null | undefined>): string[] => (
   [...new Set(values.map((value) => value?.trim() || "").filter(Boolean))].sort()
@@ -232,6 +232,7 @@ export const startUpdateActivityMirror = (): (() => void) => {
     () => publish(useAppStore.getState()),
     { equalityFn: updateActivityInputsEqual },
   );
+  const unsubscribeEditorDrafts = subscribePendingEditorDrafts(() => publish(useAppStore.getState()));
   const unsubscribeRequest = updates.onActivityRequest?.((payload) => {
     const requestId = payload?.requestId?.trim();
     if (!requestId) return;
@@ -244,6 +245,7 @@ export const startUpdateActivityMirror = (): (() => void) => {
     if (retryTimer) clearTimeout(retryTimer);
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     unsubscribeRequest?.();
+    unsubscribeEditorDrafts();
     unsubscribe();
     stopUpdateActivityMirror = null;
   };
