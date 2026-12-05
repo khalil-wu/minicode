@@ -27,6 +27,19 @@
 - **验收**：同一真实文档从编辑器入口与 app-tool 服务入口可完成多轮引用解析；诊断和产物属于同次工程编译；已有插件策略被统一使用或落实等价链路；失败/取消时不以旧 PDF 冒充成功。
 - **边界**：验证的是本地实际编译函数与参考打包命令 builder + 真实 latexmk，不是驱动参考 Electron UI、自动 discovery 或沙箱的端到端测试。探针首轮因本环境无 PyMuPDF 未提取 PDF 文本，随后改为真实编译日志和 `.aux` 标签证据；不声称做过视觉渲染验收。两次运行中的临时产物均已清理。
 
+## AUDIT261205-SVC-003 — Git fsmonitor 探测覆盖了待测配置，内置 daemon 加速始终关闭
+
+- **优先级/状态**：P2；源码与真实 Git/生产函数复现确认。旧 `AUDIT261204-UNCOV-07`、`W10B3G-06` 的安全保留内置 fsmonitor 性能子项重开，不重开已经有效的禁外部 helper 防线，不计净新增功能。
+- **触发**：本地 Git 支持 `feature: fsmonitor--daemon`，仓库有效配置为 `core.fsmonitor=true`，打开 Git 状态/Diff 或其他使用探测结果的操作。
+- **参考 Rust 真实链**：`git-utils/src/fsmonitor.rs:49–124` 先查询原始有效配置，再查 Git 内置 daemon 能力；`git-utils/src/info.rs:385–411` 的真实 probe runner 只加 `safe.bareRepository=explicit`，没有提前覆盖待查询的 fsmonitor 值。`:414–430` 在实际 Git 操作才应用探测结果。`status.rs:29–40` 与 `info.rs:712–731` 分别实际消费于状态和 diff；`app-server/src/request_processors/git_processor.rs:11–34` 连接 `git/diffToRemote` 请求。
+- **参考 Desktop 真实链**：现装26.1123 `app.asar:.vite/build/early-bootstrap-404-b2ed6611a40f1bee.js` 字符145435起的 `g` 查询配置/能力，145751之后的 `A` 将探针执行为 `["git","-c",safeBare,...probeArgs]`；153175附近真实命令再带 `core.fsmonitor=${Q}`。同包 `.vite/build/worker.js` 字符307121–308100的 `ng/n_` 与300305附近实际命令构造保持相同分工。不是仅有未接线 helper。
+- **MiniCode 当前链**：`backend/runtime_env.py:628–637,655–679` 的异步探针和 `:706–715,732–756` 的同步探针都把 `-c core.fsmonitor=false` 放进 `base_probe`，随后用这个前缀执行 `git config --null --get core.fsmonitor`。Git 的命令行配置优先级高于仓库/全局值，因此每次读回自己注入的 false，提前返回，永远到不了 true 的能力分支。`backend/services/workspace_api_service.py:332–348,357–371` 与 `backend/diff/git_integration.py:160–182,196–215` 消费该错误结果。
+- **真实验证**：[fsmonitor-probe.py](fsmonitor-probe.py) 在本目录自建临时仓库，使用已安装 `/usr/bin/git`，只设本仓库 `core.fsmonitor=true`。机器确实支持内置 daemon；参考 probe argv 查询得到 `true\0`，而生产同步/异步函数都返回 `core.fsmonitor=false`。关闭配置的控制组也为 false。完整结果见 [fsmonitor-result.json](fsmonitor-result.json)。未修改本项目 Git 配置，未启动任何 daemon 或 hook，临时仓库已清理。
+- **用户影响/边界**：已经启用内置文件监视的大仓库在 MiniCode 的这些操作中仍强制关闭它，失去参考提供的安全加速。未做大型仓库耗时基准，不宣称量化的卡顿幅度；远端执行器路径需另审，不扩大本条结论。
+- **去重/旧结论依据**：报告11 `UNCOV-07` 的性能项已明确要求保留内置 daemon；报告64 `W10B3G-06` 点名遗漏的消费者；报告67只因这些路径接到探测函数即宣称全闭合；报告71行209又称探测“1:1 移植/已对齐”。本轮证明共同被调用的函数本身会污染自己的测量值，故是既有验收未闭合，不再新增另一张同义功能单。
+- **验收**：真实仓库 true+支持能力返回 true；false/外部 helper 路径/能力缺失返回禁用；配置变更后重新查询，保持只读 probe 与实际 Git 执行参数分开；同步、异步和实际状态/Diff消费者均核验。
+- **验证边界**：运行了生产 Python 与真实 Git；参考 Rust、Desktop依据源码及其 argv 行为核对，没有编译 Rust 或驱动 Electron UI。
+
 ## 继续核对的范围
 
 - 文档解析与附件存储全文已读，上传入口、资源访问、原文重取、provider 原生附件及 Desktop UI 的参考链仍在比对，不能据此宣称这部分全对齐。

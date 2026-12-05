@@ -1,5 +1,7 @@
 # 前端逐文件阅读日志（进行中）
 
+有效任务授权：用户后续要求“一个个仔细去看去核对 从前端后端一字不漏看还有哪里没有对齐记录issue必要时提供图片参考”“开多agent干活”，并强调“一字不漏注意对比codexsrc和codex桌面端源码行为功能交互”。因此本 agent 持续全量阅读与真实参考核对，只可写本域 `output/parity-audit-2026-12-05-full-callchain-5fa09208/frontend/` 审计产物；产品源码只读。早期“别改”约束仍适用于产品。主 agent 已确认这一当前授权；不要因上下文压缩退回只数勾选项。
+
 范围清单 `assigned-files.json` 共 2166 项。清单数量、关键词搜索或脚本装载不算完整阅读；逐文件读取范围、哈希、参考及结论见 `coverage.jsonl`。当前仅审计产物写入本目录，未改产品、未构建、未测试、未操作 Git。
 
 ## 批次 FE-01 · PDF / LaTeX / 选区链路（进行中）
@@ -38,3 +40,30 @@
 - 既有 EditorReview 富编辑器测试 204–205 仅检查点击 Save 后徽章 synced；347–349 断言卸载销毁 owned session；没有保存后重开真实 Office 文件。PreviewPanel 测试把 PDF viewer mock 成 URL 节点，并把 Office 期待为提取文本，不覆盖实际 PDF 查找/Office 编辑文件往返。本轮只阅读测试设计，没有执行。
 - 已开始实际原版 WorkbookPanel → viewport controller → 键盘/选区/滚动链：478456.d5900736ad.js 字符 59722 起键盘 controller，103000–105500 revealSelectionRect 随行列尺寸移动视口，503000–507000 根据 isEditing/批注/IME 等状态分派键盘，590000–592000 的 range navigation。仍需追完整消费挂载点后确认固定 20×10 网格缺口。
 - 本批未增新 issue；所有五个新记录为 read-not-compared，App 的旧 partial 由本记录覆盖。仅本域 output 文件有写入。
+
+## 批次 FE-04 · 工作簿网格及 CSV/TSV 真实导入链
+
+- 新增完整阅读 11 文件：ArtifactResourceRetry.chain.test.tsx 89、artifact-projection.test.ts 149、ArtifactsTab.tsx 204、conversation-artifact-items.ts 264、ArtifactsTab.test.ts 382、ArtifactsTab.inventory.test.tsx 83、ArtifactsTab.navigation.test.tsx 24、media-types.ts 119、conversation-resources.ts 84、file-viewer-extras.ts 736、media-types.test.ts 54 行。阅读发生在上一上下文，现核对行数并记录当前 SHA；未留上一上下文的哈希，因此不把行数一致声称为字节未变。
+- 当前累计 45 个完整读取文件，EditorPanel 仍仅 partial；JSONL 共 47 记录、46 唯一文件。最新状态 44 read-not-compared、1 compared（workspace-latex 窄协议）、1 partial。完整阅读不代表参考比较全部完成。
+- 现装 Codex Desktop 26.1123 的 WorkbookPanel → viewport host `onKeyDown` → controller → worker 的键盘/选区消费链已核实；worker 至少生成 500 行列的布局并按实际使用行数扩展，选区变更实际调用 revealCell/revealSelectionRect。MiniCode 固定 20×10 网格且无地址输入/键盘导航，记 FE-005 为 W11SET-03 重开子场景。
+- CSV/TSV 导入追到原版实际 worker `fromCSV`，再追到 811000 的动态模块 RqRN 和完整 1950 字符的 697097 CSV parser：整个输入保持引号状态、使用 format 对应分隔符，不作 200×40 静默截断。MiniCode 富编辑器专用 parser 丢分隔符、多行字段并截断，记 FE-006；普通 FileViewer 中已有另一个正确保持引号状态的 parser，不能用普通预览通过替代富编辑导入验证。
+- 尚未登记线索：file-viewer-extras 的 frontend_ts 导航是当前文本正则与 workspace search，尚需实际 Codex consumer 与旧 W11UI-23 去重；其跨文件引用种类推断和 Unix 路径 lower-case；ArtifactsTab 同 owner 断连重连时的迟到分页；media-types 的 Office/TSV 分类。继续取证，不能先算确认 issue。
+- desktop 审计员提供 slideshow HTML 只输出文本的跨域线索；下一步核对本地窗口 consumer 和实际原版 896565 渲染，再登记到 W11SET-03 相应子场景。
+- 本批只有本域审计产物写入，未改产品、运行测试/构建或操作 Git。开批核对 HEAD 为 6f61bab1c7dd5c1ce456292a4d42bcfd328b2f50，已有并行产品修改保持原状。
+
+## 批次 FE-05 · 放映实际渲染与制品事件/图库
+
+- 新增完整阅读 9 文件：file-viewer-source-icons.tsx 28、markdown-artifact-images.ts 30、artifactEvents.ts 224、artifactEvents.test.ts 480、file-viewer-rows.ts 40、file-viewer-rows.test.ts 16、FileViewerBreadcrumbs.test.tsx 231、LiveArtifacts.tsx 533、LiveArtifacts.test.ts 252 行。artifactEvents 初次合并输出被截断，随后整文件重新读取；其测试按 1–250/251–480 再读。其他长文件分段读完，所有测试只读未运行。
+- 累计 54 个文件完整读过、EditorPanel partial；新文件保持 read-not-compared。制品事件按 owner 和 messageId 投影、图库合并/分页/过滤、历史回跳、缩略图重试、Markdown 图片 AST 和差异行重建都已读，尚未反向核完全部原版对应状态。
+- FE-007 已确认：实际原版 slideshow k → requestSlideThumbnail → worker slide-thumbnail → renderSlideThumbnailCanvas → drawSlideToCtx，MiniCode 实际窗口 HTML 只生成纵排 textContent。跨域 window-manager 680–953 只读记录其 SHA，不冒领 desktop 全文。
+- 搜索现有输出与临时参考图片，实际查看 ref-07-pr-workflow-gateways-and-live-artifacts-1to1.png，确认是概念说明板而非原版截图，不作为 FE-007 视觉实证。
+- LSP 线索继续追到现装 renderer 47609 的菜单 → NE0d → appServices.lsp.locations；主进程 early-bootstrap 的 TypeScript server 类 eyV 实际用 tsserver/TypeScript LS，引用带 declaration/read/write 分类。MiniCode frontend_ts 为正则扫描和文本搜索，仍待既有测试及旧门禁逐项去重后登记。
+- 下一队列：FileViewerPanel.test.tsx 全文、FileViewer LSP 的真实服务 request dispatch 和竞态、随后继续其余文件；不以当前 54 个文件代替 2166 项全量审计。
+
+## 批次 FE-06 · FileViewer 语义导航与请求时序
+
+- 完整读取 FileViewerPanel.test.tsx 1349 行。初次 1–330 输出超限后，重新从 1–180、181–380 开始，再读 381–580、581–780、781–980、981–1180、1181–1349，未把截断算全读。当前累计 55 个完整读取文件、EditorPanel partial。
+- FE-008：现装 webview47609 的菜单/能力/NE0d调用一路追到 app.asar early-bootstrap 的服务、语言管理器、四种 LSP method dispatch 与真实 TypeScript provider；确认本地 frontend_ts 正则+文本搜索不能完成类型、实现、别名和作用域导航。旧 Gate103b 将避免422当作通过；现有测试1195–1213只看标签/不发后端请求，没有语义位置验收。
+- FE-009：原版 NE0d 为请求创建 Symbol、每次 await 后校验，关闭清空标识；本地 runLspNavigation 无 signal/请求序号/文件身份检查，关闭只清列表，晚到结果仍可重开/覆盖/跳转。登记为 W11UI-23 的独立异步子场景；两个 FE 编号均是同一旧项重开证据，不重复算新功能。
+- 已确认但尚未单独登记的后续线索：后端 LSP 的跨文件结果只生成 path:line 假 snippet，再以它推断引用类别；Unix 路径无条件大小写折叠；“在聊天中修复”直接覆盖 draft。需再核消费者与旧账范围。DiffPanel 实际位于 panels/DiffPanel.tsx，旧报告中的 chat/diff 路径已过时，后续以当前调用链核实，不沿用旧行号。
+- 本批只写本域审计，测试未运行；其他页面、编辑器和大部分前端文件仍待完整阅读及参考反查。

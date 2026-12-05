@@ -71,3 +71,60 @@
 - **去重及旧结论复核**：报告68 `107–123` 的 `W11SET-03` 验收第1条明确要求“持久化 .xlsx/.pptx 读写/导出”；主 ISSUES `1279` 已标 `[x]`。Gate110b/117b/128 分别验证宿主、前端协议及 node_repl 桥，Gate117b特别核销自动 close owned session，但未覆盖既有文件导入、Save→真实写入→重新打开。此前 `W10FW9A-10/-11` 是协议/公式/泄漏问题，不覆盖本缺口。两个历史审计目录全文检索未找到该保存无写入的另一个登记项。
 - **验收边界**：已有 XLSX/PPTX 以真实源字节导入；保存成功必须有可重新打开的持久化结果；关闭等待必要写入完成；失败/取消/外部冲突保留 dirty 和编辑；新建文档需有真实保存目标。Export 与 Save 的成功/取消行为分别核实。
 - **图片**：当前证据来自两端实际 consumer；无该状态的真实参考截图，未生成示意图冒充原版。
+
+## AUDIT261205-FE-005 · P2 · W11SET-03 重开子场景：工作簿只显示 A1:J20，其他单元格无可达入口且缺键盘选区导航
+
+- **分类 / 状态**：既有 `AUDIT261204-W11SET-03` 富电子表格编辑器范围未闭环，作为旧项重开子场景；不重复计为独立新功能。确认源码推导，未动态复现。
+- **触发**：打开已拥有 K1 或 A21 数据的 artifact session，或导入超过 10 列/20 行的 CSV；尝试滚动、输入单元格地址或用方向键/Tab/Enter 继续查看和编辑。
+- **参考期望与实际 consumer**：现装 Codex Desktop 26.1123 `webview.asar:webview/assets/async/478456.d5900736ad.js`（SHA-256 `3391d26994697754c9574d9857702dca98e98d41e522398945aa75728608b302`）字符 `523400–524150` 的实际 viewport host 挂载 `onKeyDown:rx`；`506500–509800` 的键盘处理器处理编辑/选区/IME/批注状态，再调用 controller.handleKeyboardEvent；`453550–454550` 在活动单元格/范围变化时实际调用 revealCell/revealSelectionRect，`103000–105500` 根据行高列宽移动视口。worker `26904.23b3d2e7e1.js`（SHA-256 `4e9c0801789085c5544b55c6cfb5f77d218293ba2ac6744e81855a45f742d5d6`）字符 `102500–104700` 生成 `maxCols:500,maxRows:Math.max(500,usedRange.r2+1)` 的布局并发布行高列宽；`54396–58000` 已实际实现方向键、Tab、Enter 与修饰键的工作簿键盘动作。此证据只主张实际可越过 J20 的原版网格，不推断无限行列。
+- **当前实际 / 根因**：[WorkbookEditor.tsx](/Volumes/D/MiniCode/frontend/src.v2/editors/WorkbookEditor.tsx:42) 固定 `DEFAULT_COLS=10/DEFAULT_ROWS=20`；350–351 永久生成这些行列，494–534 只遍历该数组，完全不读取实际 used range。525 单元格只提供 onClick，完整文件没有网格键盘处理、范围选区、动态扩展或虚拟网格。474 的地址只是 span，无法直接跳转。滚动容器也只能滚动已生成的 A1:J20。
+- **影响**：会话数据虽然可以包含 K1/A21，用户无法从当前网格查看或选中；导入 21 行 CSV 即出现可见数据缺口。进入公式栏前必须逐格点击，方向键和 Tab 不能完成原版单元格移动/继续编辑。该显示截断独立于 FE-004 文件未导入/保存；修复文件字节往返后仍会存在。
+- **去重**：两个历史审计目录全部 Markdown 对固定网格、A1:J20、DEFAULT_ROWS/COLS、工作簿方向键等检索无对应登记。W11SET-03 报告68规定真实电子表格编辑器，但 Gate117b 的简单 A1–A3 操作未覆盖越界可达性/原版键盘导航。因此归旧项补充验收，不新增“编辑器缺失”总项。
+- **验收边界**：已有行列超出 J20 时可见可选，按实际使用范围/原版边界生成视口；地址及键盘导航可移动并 reveal；编辑输入与选区移动不抢 IME；至少核查 K1、A21 和跨视口范围选择。
+- **图片**：无相同状态的真实截图；以上来自两端实际渲染和事件 consumer。
+
+## AUDIT261205-FE-006 · P2 · 富编辑器 CSV/TSV 导入会丢分隔符、多行字段并静默截断到 200×40
+
+- **分类 / 状态**：`AUDIT261204-W11SET-03` 的工作簿导入子场景未闭环；与已核销 `W11UI-23` 的普通 CSV 表格预览区分。确认源码推导，未执行动态测试；作为旧项重开证据，避免重复算新功能。
+- **触发与当前结果**：在 FileViewer 打开 TSV 后点击“在电子表格编辑器中打开”；`name\tvalue\nalpha\t42` 会被导为一列。CSV `name,note\nalpha,"line1\nline2"` 的引号内换行被提前拆成新行。超过 200 行或 40 列的有效输入直接丢掉后续内容，没有错误或截断提示。
+- **参考期望与实际 consumer**：现装 26.1123 `757458.8aed42493d.js` 字符 `100000–103400` renderer 传初始 bytes 与 `csv/tsv` 格式，`478456.d5900736ad.js` 字符 `583918–586800` 创建 source-bytes bootstrap。实际 worker `26904.23b3d2e7e1.js` 字符 `257950–259050` 的 csv/tsv 分支调用 `Workbook.fromCSV(decodedBytes, format === "tsv" ? {separator:"\t"} : undefined)`。`811000.c147272077.js` 字符 `2331573` 起 fromCSV 调 planCsvImport 并按返回范围写所有值，其 `2316836` 动态导入 697097 的 RqRN 模块。完整实际 parser `697097.19f96cd070.js`（1950 字符，SHA-256 `2c696cd25ef2bf2fd058bcd858703dc153b66d5559349105c8ec7a186b29503c`）在整个输入上保持引号状态，保留引号内换行、处理双引号转义及指定分隔符，补齐短行，只移除末尾全空行，没有 200×40 截断。
+- **当前根因**：[FileViewerPanel.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/FileViewerPanel.tsx:954) 已知 delimitedType 却只传 initialCsvContent；[WorkbookEditor.tsx](/Volumes/D/MiniCode/frontend/src.v2/editors/WorkbookEditor.tsx:120) 无格式参数调用 [artifact-session-client.ts](/Volumes/D/MiniCode/frontend/src.v2/lib/artifact-session-client.ts:545) 的 parser。547 先按换行拆输入，548 限 200 行，563 只识别逗号，571 限 40 列。每一行重置 inQuotes，故跨行字段无法恢复。573 还逐字段 trim，但本条确认范围只依赖分隔符/换行/静默截断，不把尚未逐项比较的类型推断列为实锤。
+- **影响**：普通预览显示正常的数据进入编辑器即改变结构或丢失；随后导出只包含错误初始状态，用户不能靠修复 FE-005 可视范围找回导入时已经被舍弃的内容。
+- **去重**：W11UI-23 的 CSV 表格预览使用 [file-viewer-extras.ts](/Volumes/D/MiniCode/frontend/src.v2/panels/file-viewer-extras.ts:16) 独立状态机，可保持引号内换行且检测 TSV。它不是富编辑器 parser。两个旧审计目录无该富编辑导入的分隔符、跨行字段及 200×40 截断登记；归 W11SET-03 新发现的未验收子场景。FE-004 讨论 Office 二进制未导入及保存无写入，FE-005 讨论已存在数据的可达性，根因与修复分别不同。
+- **验收边界**：格式从文件入口贯穿至导入器；TSV、引号内 CR/LF、转义引号及合法空字段保持语义；超过 200 行/40 列不得静默舍弃，确有能力上限须明确拒绝/提示；普通预览→富编辑→导出结果核对内容和结构。
+- **图片**：属于数据解释调用链，未附无关静态截图。
+
+## AUDIT261205-FE-007 · P2 · W11SET-03 重开子场景：放映窗口把整张幻灯片降为纵向文本列表，图形与版式消失
+
+- **分类 / 状态**：既有 `AUDIT261204-W11SET-03` 演示文稿/双屏放映验收未闭环；旧项重开子场景，不新增“放映功能缺失”总项。确认源码推导，未动态复现。desktop 审计员提供窗口 consumer 线索，本条统一登记。
+- **触发**：在演示文稿编辑器中添加图片、图表、形状以及有位置/字号/颜色的文字，点击放映或带备注放映。
+- **参考期望与实际 consumer**：现装 Codex Desktop 26.1123 `webview.asar:webview/assets/async/896565.a0e58d8b1d.js`（SHA-256 `a9d6b1f76efd98105646a2603a552cdbc0387069be0c5dc1f1e85f6bcda9676f`）字符 `17000–20300` 的真实幻灯片展示组件 k 调 `controller.requestSlideThumbnail(slideId,{cssMaxPx,pixelRatio})`，解码返回图片并以 `object-contain` 展示；`25000–27000` 放映 stage 实际挂载该组件。`499522.7153631695.js` 字符 `69817–71017` 将请求转成 worker `slide-thumbnail`。实际 worker `912757.f94870c2f3.js`（SHA-256 `622a1e8c02d830296a11713cf25a6881d7056aeecb48c7cf8f22c285709eced9`）字符 `387611–389661` dispatch 到 `renderSlideThumbnailCanvas`；`246237–247350` 按真实 slide.frame 尺寸创建 OffscreenCanvas 并调用 `drawSlideToCtx(slide,presentation,ctx,...)`，因此整个幻灯片的视觉内容和比例进入放映。此基础图像渲染不依赖额外 widgets 开关。
+- **当前实际 / 根因**：[PresentationEditor.tsx](/Volumes/D/MiniCode/frontend/src.v2/editors/PresentationEditor.tsx:406) 传整个 slides 给 openSlideshow，编辑画布 702–742 实际使用位置/尺寸、颜色/字号、img/crop 和 ArtifactChartSvg。跨域 [window-manager.js](/Volumes/D/MiniCode/desktop/window-manager.js:847) 保留 elements，但真正由 884–885 loadURL 装载的 `buildSlideshowWindowHtml` 在 755 只为每个元素创建普通 div，设置 `textContent = el.text || el.title || el.alt || el.kind`。其 `.slide-stage` 是 flex column、固定间距；没有读取元素 x/y/width/height、fontSize/color、src/crop、chart series 或 shape fill。普通 stage 与 notes window 共用此简化 renderer。
+- **影响**：图片变成 alt 或字符串“image”，图表变成标题或“chart”，形状与位置全部丢失；用户在编辑画布完成的演示内容无法真正用于放映。双窗口能打开、同步页码/计时与显示备注，不证明幻灯片本体显示正确。
+- **去重**：报告68 W11SET-03 明确要求演示文稿编辑器及全屏/备注双窗放映；两个历史审计目录未找到放映文本化、元素渲染丢失的单独登记。原 Gate110b/117b 主要验证窗口与协议存在；本条与 FE-004 文件导入/保存不同，即使传入已有完整会话仍可触发。
+- **验收边界**：放映与编辑文档使用同一真实视觉内容，保留图片、图表、形状、文字版式及画布比例；换页、窗口尺寸变化和备注双窗都保持视觉；视觉渲染失败有对应失败态。先以包含图片+图表+不同字号/位置文本的同一页比较编辑画布与实际 stage。
+- **证据版本**：本轮跨域只读 window-manager.js 680–953，SHA-256 `21af94693b09e94d4539782a1973ca502009f91c1bb77380cee08f9a48e2f575`；不在前端覆盖表冒领该 desktop 全文。
+- **图片**：已实际查看旧 `references/ref-07-pr-workflow-gateways-and-live-artifacts-1to1.png`，它是带 issue 标签的概念说明板，不能当真实 Codex 放映截图。本条暂保留实际渲染源码证据，不复用该图证明视觉一致。
+
+## AUDIT261205-FE-008 · P2 · W11UI-23 重开：TS/JS 导航以同名文本搜索替代语言服务，类型定义与实现结果错误
+
+- **分类 / 状态**：既有 `AUDIT261204-W11UI-23` 语义代码导航未闭环；建议重开相应子范围，不新增独立功能总项。源码确认，未动态复现。本项审 Codex 文件预览/审查导航，不规定 Cursor 通用编辑器。
+- **触发**：在 TypeScript 文件中对 `const user: User = ...` 的 user 使用“转到类型定义”；对接口使用“转到实现”；或对导入别名/内外层同名变量查定义与引用。
+- **参考实际调用链**：现装 Codex Desktop 26.1123 `webview.asar:webview/assets/async/47609.716a57a44b.js`（SHA-256 `55574a7124d07603d05bd49bc23a5bd3f1dc78d857a44203fbe1134c01f34476`）字符 `8960–10300` 的 YgOT 菜单按服务 capabilities 提供四类动作，调用 NE0d.NR；`58752–63800` 把文件内容、host/project/workspace、位置和独立 kind 交 `appServices.lsp.locations`。`app.asar:.vite/build/early-bootstrap-916-a10132c76362bf99.js`（SHA-256 `8cf69aecc1b09a8796ae3608ae5843594b2cce7bf2e3a9682527273f20774520`）字符 `2795859` 的服务解析执行 host 后转 `languageServers.locations`；`2762776` 的 ey_ 将 definition/implementation/typeDefinition 分别映射真实 LSP 请求；`2768135–2769100` 获取对应语言 session、检查能力并 `requestForDocument`。`2793422–2794200` 实际注册 TypeScript provider eyV；`2786600–2791800` eyV 根据平台调用真实 TypeScript LS/tsserver，references 通过 `typescript.tsserverRequest` 返回准确符号位置及 declaration/read/write。暂停、未配置、不支持、超时分别返回真实状态。
+- **当前根因**：[file-viewer-extras.ts](/Volumes/D/MiniCode/frontend/src.v2/panels/file-viewer-extras.ts:269) 把全部 TS/JS 文件送 frontend_ts，633–655 直接进入 `queryLocalTsJsNavigation`。该实现 538–557 只从点击位置提取名字，576–591 扫所有含同名字符串的行，594–628 再用 workspace text search；不会使用位置绑定的符号作用域、导入或类型信息。typeDefinition 只找与变量同名的 interface/type/enum/class，因而 user 不会解析到 User；implementation 和 definition 共用 defRe，接口不会解析到实现类。references 会混入注释、字符串、不同作用域的同名标识符，且每行只返回第一个位置。工作区搜索失败也吞错后返回 ok=true。
+- **当前可见状态**：[FileViewerPanel.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/FileViewerPanel.tsx:693) 根据静态文件语言显示“TS/JS 就绪”，与语义服务实际是否存在无关；四个菜单动作依然可选，结果会被当作真实代码位置使用。
+- **影响**：用户点击“转到类型定义/实现”得到空结果或错误声明；同名变量的引用混杂，别名导入无法回到真正定义。错误结果不是语言服务暂时未安装，而是现有实现根本未发起语义查询。
+- **旧结论与测试复核**：Gate103 原 W10FW7-05 要求复用 TS 语言服务或明确提示不支持；Gate103b 第24行以“本地 + searchWorkspaceText，避免后端422”核销。现有 [FileViewerPanel.test.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/FileViewerPanel.test.tsx:1195) 用两行无别名/遮蔽的代码，仅断言 Calls 标签存在且没有后端请求（1211–1213），没有语义结果断言。完整读取该1349行测试，未执行。两个旧审计目录没有同名搜索冒充语义导航的后续纠正登记。
+- **验收边界**：接入实际 TS/JS 语言服务，按位置解析定义/类型/实现/引用；导入别名、作用域遮蔽、同一行多次使用和注释字符串排除；服务不可用时真实反馈，不能以同名字符串结果标为成功；保留原版能力/暂停/未配置边界。
+- **图片**：属于数据与调用链差异，没有实际结果截图。
+
+## AUDIT261205-FE-009 · P2 · W11UI-23 重开子场景：迟到的导航请求能重开已关闭结果或覆盖新的查询并跳转
+
+- **分类 / 状态**：既有 W11UI-23 的异步导航状态分支未验收；源码确认，未动态复现。与 FE-008 语义查询来源不同，本项即便后端返回正确结果仍发生。
+- **触发**：发起较慢的引用/定义查询 A，结果返回前关闭结果面板，或发起查询 B（B先完成）；也可在同一预览 tab 更换文件/owner 后等 A 返回。
+- **参考实际 consumer**：现装 26.1123 `47609.716a57a44b.js` 字符 `58752–61150` 的 NE0d 每次查询创建 Symbol 并保存 locationRequest；close/dispose 用 p 清理计时器并置 locationRequest=null、locationList=null。`61800–63650` 每个 await 后检查请求标识，一旦后续请求或关闭使标识失效立即 return；结果应用 h 也再次核验，不会在过时响应中执行 onOpenLocation。
+- **当前根因**：[FileViewerPanel.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/FileViewerPanel.tsx:634) 的 runLspNavigation 设置 loading 后直接 await queryFileViewerLsp，没有传该 helper 已支持的 AbortSignal，也没有 request id/fileKey/active 校验。652–673 无条件写回结果，唯一目标时立即 setJumpLine 或 openWorkspaceSourceFile。1036 的关闭只 setLspPanel(null)，330–338 的换文件重置也只清 state，均不使在途请求失效。
+- **影响**：关闭后列表重新出现；A晚到覆盖B结果；在旧请求只有一个定义时，即使用户已关闭面板或换了阅读目标，仍能发生跳行或打开旧文件。该动作不符合用户最近一次导航意图，也会让错误/就绪状态倒退。
+- **去重**：两个旧审计目录未找到 FileViewer LSP 的请求竞争/关闭失效登记。旧 W10FW7-05/06 是绑定头、点击列、TS422、筛选和Diff入口。已有测试的 preview/raw-media 分支验证了取消与版本隔离，但 LSP 测试只用立即 resolve mock，未覆盖本分支；不能借其他文件读取链已防竞态推断这里也安全。
+- **验收边界**：关闭、新请求、换文件/owner及生命周期退场均使旧查询不可消费；晚到成功或错误不得复活面板、覆盖新结果或触发跳转；正确查询仍按原版单结果自动定位。至少验证 A慢/B快、查询后关闭、原tab换文件三种顺序。
+- **图片**：属于时序行为，当前仅有两端源码证据，未附静态图片替代时序验证。

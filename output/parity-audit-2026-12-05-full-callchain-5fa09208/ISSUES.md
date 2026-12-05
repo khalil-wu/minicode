@@ -6,14 +6,14 @@
 
 ## 已确认问题
 
-首批 14 处已确认差距：8 项旧账本遗漏、1 项已登记功能漏掉的子场景、5 项旧 issue 的部分验收未闭合。后 6 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 14 个净新增功能。P1 共 2 项，P2 共 12 项；全部尚未修复。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
+当前汇总 25 处已确认差距：9 项旧账本遗漏、1 项已登记功能漏掉的子场景、15 项旧 issue 的部分验收未闭合。后 16 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 25 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 2 项，P2 共 23 项；全部尚未修复。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
 
 | ID | 优先级 | 问题 | 证据报告 | 关联旧 issue | 状态 |
 | --- | --- | --- | --- | --- | --- |
 | AUDIT261205-SVC-001 | P1 | LaTeX 编译直接运行宿主进程，可读取所传工作区外的文件 | [后端服务](backend-services/ISSUES.md) | W6BE2-02：文件系统执行边界部分重开 | 真实编译受控复现；参考沙箱为源码核对 |
 | AUDIT261205-FE-004 | P1 | 既有 XLSX/PPTX 未导入；Save 只清 dirty，关闭销毁会话后编辑丢失 | [前端](frontend/ISSUES.md) | W11SET-03：既有文件读写与持久化部分重开 | 两端实际消费者源码确认 |
 | AUDIT261205-CORE-001 | P2 | 动态工具图文顺序重排、模型音频缺失、完成通知丢媒体 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；与 PROTO-01/W11RPC-05 注册链区分 | 源码确认，未动态复现 |
-| AUDIT261205-CORE-002 | P2 | 动态客户端工具被强制串行，Code Mode 并行调用也受执行门阻挡 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏 | 源码确认，未动态复现 |
+| AUDIT261205-CORE-002 | P2 | 动态工具、exec_command 与写入型 write_stdin 被强制串行，Code Mode 并行调用也受执行门阻挡 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；同根因覆盖规范命令 | 源码确认，规范命令分类辅助函数已探测 |
 | AUDIT261205-CORE-003 | P2 | 动态工具漏标第三方，严格 Code Mode Only 的延期和命名空间路由错误 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏 | 源码确认，未动态复现 |
 | AUDIT261205-CORE-004 | P2 | canonical 动态命名空间 description 入站后被丢弃，模型收到空说明 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；不同于 W5EX-14 搜索渲染 | 源码确认，未动态复现 |
 | AUDIT261205-CORE-005 | P2 | 动态工具执行身份正确，但开始/完成/历史项使用拼接名称和业务 namespace | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；影响依赖规范身份的桌面呈现 | 源码确认，未动态复现 |
@@ -24,6 +24,17 @@
 | AUDIT261205-DESK-002 | P2 | 正式 requirements 浏览器导入禁用键被忽略 | [桌面](desktop/ISSUES.md) | BROWSER-02：托管策略键消费部分重开 | 生产策略函数 + 内存 fixture 复现 |
 | AUDIT261205-DESK-003 | P2 | 链接“在新窗口打开”创建未登记窗口，主导航被共享 session 守卫取消 | [桌面](desktop/ISSUES.md) | W10DW3-07：新窗口链路部分重开 | 生产请求守卫函数复现；未跑 Electron UI |
 | AUDIT261205-SVC-002 | P2 | 编辑器 TeX Live 编译仍为单次运行，反复点击也无法解析交叉引用 | [后端服务](backend-services/ISSUES.md) | W10APP-07：既有编译入口、多 pass 部分重开 | 当前函数与参考命令 builder + 真实编译器复现 |
+| AUDIT261205-SVC-003 | P2 | fsmonitor 探针提前把待测配置覆盖为 false，内置加速始终关闭 | [后端服务](backend-services/ISSUES.md) | UNCOV-07 / W10B3G-06：内置 daemon 保留部分重开 | 生产同步/异步函数 + 真实 Git 仓库复现 |
+| AUDIT261205-FE-005 | P2 | 工作簿固定显示 A1:J20，超出范围数据不可达，缺少单元格键盘导航 | [前端](frontend/ISSUES.md) | W11SET-03：网格/交互子项重开 | 两端实际渲染/事件消费者源码确认 |
+| AUDIT261205-FE-006 | P2 | 富编辑器 CSV/TSV 导入丢分隔符、多行字段，静默截断到 200×40 | [前端](frontend/ISSUES.md) | W11SET-03：文本格式导入子项重开 | 两端实际 parser/导入消费者源码确认 |
+| AUDIT261204-HOOKS-01（cwd） | P2 | shell 调用者剥离 cwd/workdir，Hook stdin 使用错误的工作区根目录 | [后端核心](backend-core/ISSUES.md) | HOOKS-01：只重开 tool_cwd 子项 | 生产辅助函数探针；未启动真实 hook |
+| AUDIT261205-FE-007 | P2 | 放映窗口把完整幻灯片变为纵向文本，图片、图表、形状与版式丢失 | [前端](frontend/ISSUES.md) | W11SET-03：放映渲染子项重开 | 两端实际放映 stage / worker 源码确认 |
+| AUDIT261205-DESK-004 | P2 | macOS 最后主窗口关闭时销毁 renderer、PTY 与浏览器资源，缺少隐藏再唤回 | [桌面](desktop/ISSUES.md) | 原账本遗漏 | 两端实际 close handler 内存 fixture 对照；未跑 Electron UI |
+| AUDIT261204-W10HRS-02（exec_command） | P2 | 沙箱拒绝重试的两处名称门控只认 run_command，规范 exec_command 无法同调用重试 | [后端核心](backend-core/ISSUES.md) | W10HRS-02：仅规范命令重试子项重开 | 两端真实编排入口源码确认；未模拟 OS 拒绝 |
+| AUDIT261204-W10HRS-03（exec_command） | P2 | 规范 exec_command 无核心审批缓存键，acceptForSession 不保存或复用 | [后端核心](backend-core/ISSUES.md) | W10HRS-03：仅 AppServer 规范命令缓存子项重开 | 两端审批缓存读写源码确认 |
+| AUDIT261205-FE-008 | P2 | TS/JS 语义导航使用同名文本搜索，导入别名、类型定义和实现定位错误 | [前端](frontend/ISSUES.md) | W11UI-23：语义查询来源重开 | 两端 UI → 服务 → 查询消费者源码确认 |
+| AUDIT261205-FE-009 | P2 | 迟到的代码导航结果可重开已关闭面板、覆盖新查询或触发旧文件跳转 | [前端](frontend/ISSUES.md) | W11UI-23：异步请求失效子项重开 | 两端请求标识与 close 消费者源码确认 |
+| AUDIT261204-W11RPC-12（环境继承） | P2 | 配置环境与活动环境共用快照，新子代理无法继承回合中更新的线程配置 | [后端核心](backend-core/ISSUES.md) | W11RPC-12：仅 SubagentThreadEnvironments 子项重开 | settings/update → owner → spawn 与参考双存储源码确认 |
 
 旧总账仍保留原状态；本表记录新证据与需要重新验收的具体范围，没有批量改写旧 `[x]` 或其他任务的修改。每项触发条件、影响、根因、参考版本/偏移、去重及验收边界见对应域报告。
 

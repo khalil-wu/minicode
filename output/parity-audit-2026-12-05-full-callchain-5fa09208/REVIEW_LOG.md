@@ -25,3 +25,23 @@
 - 两个 LaTeX 脚本及结构化结果已复核；当前提交只包含审计文档、待审清单、阅读证据及受控探针，不包含产品代码。编译验证早已实际执行，本次校验没有重复运行无关测试。
 
 这些校验检查证据记录的完整性，不将尚未完成的参考对账改成 PASS。
+
+## 第二批独立复核（进行中）
+
+- FE-005/006：独立阅读 WorkbookEditor:30–62,95–135,345–365,462–540、artifact-session-client:535–600、FileViewerPanel:940–963；读取现装26904 worker的键盘、maxRows/maxCols、CSV/TSV导入分支，478456实际viewport/reveal消费者，697097整个CSV状态机。确认固定可视网格与导入时数据丢失是不同根因，均归旧W11SET-03子项。
+- HOOKS-01 cwd：独立读tool_execution:1535–1595,1670–1700、hooks/manager:475–532,2195–2228，参考 unified_exec/exec_command.rs:330–368。本地保留command-only input而没有参考独立cwd通道；生产helper探针中六个事件均回落根目录，直接manager控制组正确。未声称已经运行真实Hook进程。
+- SVC-003：主审执行生产同步、异步fsmonitor探测配真实Git仓库；两者错误返回false。核对Rust probe argv与现装Desktop实际命令构造，检查旧报告11/64/67/71对同一功能的验收范围与错误全闭合结论。
+- FE-007：独立读 PresentationEditor 406–421、700–745 及 window-manager 实际 loadURL 使用的 HTML renderer；复核现装896565放映stage字符25000–27000确实挂载k，且k→requestSlideThumbnail→912757 worker→drawSlideToCtx。确认放映只保留textContent是实际内容损失，不以窗口/备注能打开当作渲染成功。
+- DESK-004：独立读 window-manager450–508、main805–815/2153–2165/2703–2714；复核现装main字符3845500–3848200的最后主窗close隐藏、3828550–3829500的复用以及4106200–4106950的activate。生产handler fixture为域审动态证据；主审当前完成静态独立核对，没有再次运行真实Electron。
+- W10HRS-02/03：独立读 tool_batch_execution978–983、1341–1382、2050–2155、2568–2605、2702–2745；参考process_manager1510–1545与approvals805–870。确认规范exec_command保留自身身份而两处retry及cache-key构造只匹配run_command。只是对应子范围重开，不推翻旧综合项的其他安全修复。
+- FE-008/009：独立读 file-viewer-extras530–705、FileViewerPanel325–342/628–700/1024–1043；现装47609字符58752–63800完整NE0d请求生命周期，以及main2762776–2763300、2768135–2769250、2786600–2791800、2793422–2794200、2795700–2796700。真实参考TypeScript provider和请求标识检查均有消费者，当前文本正则及无条件结果写回不能替代。
+- W11RPC-12环境继承：独立读environment_selection630–655/905–940、service11655–11685/11730–11755/11775–11820、turn_bridge1750–1810、agent_tools3660–3710、environment_runtime88–118/140–183。参考environment_selection303–326/600–614/1100–1125及session2210–2230/2325–2345，确认配置发布与spawn继承存在不同来源，当前别名无法保留两份状态。
+- CORE-002续证：独立读Rust规范exec_command125–127与write_stdin56–58的显式并发声明，及本地command_tool450–465、monitor_tool568–583、base940–962、batch196–230和execution1255–1283。同一并发契约根因覆盖规范工具，复用已有编号。
+
+## 第二批提交前校验
+
+- 已核对25条主表记录与四域问题标题逐条对应，无遗漏或重复ID。该数为已确认差距范围，净新项只有9个，其余为旧功能子场景或重开依据。
+- coverage最新记录：frontend56个路径（54 read-not-compared、1 compared、1 partial）；backend-core37（24 read-not-compared、13 partial）；backend-services32（28 read-not-compared、4 partial）；desktop34（27 read-not-compared、7 partial）。跨域去重共158个路径，含局部片段；4921条清单远未全部读完，不使用此数宣称已对齐。
+- 本次逐条核对JSONL字段/行范围、当前SHA-256、报告ID和真实Markdown本地链接，全部一致。正则示例内的括号不是链接，已排除该假阳性。没有把只读片段或探针成功改为整文件compared。
+- 本批额外保留fsmonitor与Hook cwd生产辅助函数探针及JSON结果；已有编译探针不重复执行。桌面域内存fixture的可运行脚本尚待下一批留存；报告已明确动态证据的边界。
+- 本次只提交审计目录内指定文档/覆盖记录/探针；产品源码和其他任务修改未纳入。无需产品构建来验证纯文档变更，不声称运行了产品构建或端到端UI。

@@ -21,3 +21,20 @@
 - 新增 SVC-002：W10APP-07 的编辑器单 pass 编译入口仍未升级。真实自建引用文档对当前编译函数调用两次均不收敛；参考打包 builder 的实际 latexmk 命令运行两轮，最终诊断和标签解析成功。
 - 探针仅持久化代码与 JSON；临时 fixture 已清理。最初 PDF 文本提取依赖缺失已如实记录，最后证据为编译日志/辅助标签，没有把依赖失败称为产品错误。
 - 根清单追加 root/build/scripts/tests/workflows/docs/prototypes/extension 代码与资源；不把用户运行数据 `data/` 或诊断压缩包计作产品源码。新增项均 pending，不虚增已读数。
+
+## 批次 03：上传/原始资源、基础运行时与 fsmonitor 实际探测
+
+- 继续补齐全文：`backend/plugins/bundled/latex/scripts/compile_latex.py:261–455`、`backend/subprocesses.py:271–419,551–592`、`backend/atomic_io.py:91–359`、`backend/runtime_env.py:181–384,556–1047`、`backend/services/chat_api_service.py:1–559,771–1079`；与前批 ranges 合并后这些文件均已全文阅读，但其全部参考行为尚未逐一对齐，保留 read-not-compared。
+- 新增完整阅读：`backend/services/artifact_service.py:1–121`、`backend/services/conversation_resources_service.py:1–279`、`backend/conversations/visualization_resources.py:1–56`、`backend/conversations/thread_resources.py:1–373`、`backend/api/routes_chat.py:1–769`。具体阅读上传 owner 预留、取消后等解析线程写完再删孤儿、原始附件 HTTP及 Range、资源目录/队列保护、REST运行/权限装配、PR/worktree引用身份及分页；尚需参考 attachment/资源清单/归档消费者对账，不能仅以函数已存在称完成。
+- 新增局部：`backend/services/workspace_api_service.py:300–395`、`backend/diff/git_integration.py:120–225`，保留 partial。
+- 新增参考完整阅读：`git-utils/src/fsmonitor.rs:1–129`、`config/src/shell_environment_policy.rs:1–173`、`protocol/src/shell_environment.rs:1–337`、`git-utils/src/status.rs:1–83`、`app-server/src/request_processors/git_processor.rs:1–36`。参考 `git-utils/src/info.rs:315–445` 局部；已补读工具输出曾截断的 shell_environment 后段，不把截断计为已读。
+- 确认 SVC-003：真实 Git 仓库证明同步与异步 fsmonitor 探测提前覆盖配置，虽接线但始终关闭内置 daemon；补上现装 Desktop bootstrap/worker 与 Rust实际消费者，并对旧 UNCOV-07 / W10B3G-06 / 报告71的闭合结论明确限定重开范围。
+- 现装 Desktop Git 参考从 app.asar 内存读取，没有运行真实窗口；probe仅创建/清理本审计目录临时仓库，未改项目 Git 设置。环境策略的更多 Windows/path/profile/配置消费者仍在继续对账，不将相似实现当作整文件通过。
+
+## 批次 04：认证、请求模型、目标附件与工具注册
+
+- 已逐段完整阅读 `backend/api/auth.py:1–585`、`backend/owner_scope.py:1–258`、`backend/api/models.py:1–418`、`backend/services/goal_attachment_service.py:1–480`、`backend/services/tool_registry_factory.py:1–445`；tool_registry_factory 最后段输出截断后已补读374–445。保留 read-not-compared，不能因为鉴权/模型/工具存在就宣称完整参考对齐。
+- 跨域只读全文 `frontend/src.v2/chat/archivedPreviewStore.ts:1–153`：归档预览会读取并缓存历史消息但不解档。后端 raw attachment 拒绝 archived 与前端实际点击/图片消费者还在继续追踪，尚不登记为确定差距。
+- 对照当前 webview `400187.2ef54b8a93.js` 字符5346953附近完整rDNP目标附件模块，实际包含物化、解析、4000 codepoint限制、目录/URL及失败清理调用者。完整源码已读不代表跨端全部边界已完成对账。
+- 补读 Rust `git-utils/src/info.rs:712–745` 的真实 diff_against_sha 消费者，确认probe结果进入diff和untracked实际命令；SVC-003证据链补齐。
+- 各域新问题的独立复核片段写在根REVIEW_LOG，不冒充这些跨域大文件已全文阅读。后续继续归档附件实际入口、API装配及主清单待审文件。

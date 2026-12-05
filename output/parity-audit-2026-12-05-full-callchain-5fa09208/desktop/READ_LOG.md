@@ -2,6 +2,7 @@
 
 ## 有效任务与连续性
 
+- 主审在当前恢复点再次明确：有效用户 external_goal 是“一个个仔细去看去核对，从前端后端一字不漏看，还有哪里没有对齐，记录 issue，必要时提供图片参考”，最新强调“一字不漏注意对比 codexsrc 和 codex 桌面端源码行为功能交互”。后续授权取代早期只看不改；本域仅允许写审计文档。压缩后继续此目标，不再返回仅统计旧 checkbox。
 - 主审在本次上下文续接后确认，当前有效目标是用户后续要求“一个个仔细去看去核对，从前端后端，一字不漏看，还有哪里没有对齐，记录 issue，必要时提供图片参考”，并强调“开多 agent 干活”“一字不漏注意对比 codexsrc 和 codex 桌面端源码行为功能交互”。这不是早期只统计 checkbox 的任务。
 - 继续只写本域审计目录，产品、测试、其他审计目录与 Git 状态均不修改。完整阅读与完整对照分开计数；持续到主审调整任务，不因若干已发现项自行结束。
 
@@ -38,3 +39,20 @@
 - `cdp-bridge.js:1-692`、`main.js:1-3045`、`preload.js:1-1003` 均已完整显示阅读；主清单完整阅读增至16文件，尚未逐分支全面对照，继续标read-not-compared。`ipc-handlers.js`新增1–450，先前1570–1665、2100–2190为局部跨域验证；测试2270–2305截断段已完整补读。
 - 追踪了从真实main注入依赖到preload暴露、主窗口导航/崩溃/关闭资源清理、原生菜单快捷键让渡、通知静音与dot生命周期、深链队列、sidecar启动/恢复/退出与托管session策略。无新增确认issue，疑点需跟到真实消费者与Codex相应行为后再落档。
 - 此批未运行构建或写产品文件。下一段ipc451开始完成真实IPC所有入口，再沿window-manager/security/平台与Codex host对应状态机核对。
+
+## 批次 04：IPC与窗口、安全完整阅读
+
+- 补齐 `ipc-handlers.js:1–2848`；完整阅读 `window-manager.js:1–1049`、`window-lifecycle.js:1–116`、`window-appearance.js:1–114`、`security.js:1–578`。主分配全文阅读至21文件，当前版本均read-not-compared，不能宣称21文件所有分支对齐。主审首批提交6f61bab1期间暂停审计写入，以上只读继续后现补记。
+- 追到Main IPC sender/mainFrame鉴权、remote转发、session/host作用域、file/URL handoff、原生目录选择与信任ledger、系统路径保护、所有窗口和辅助窗口创建关闭/未保存评论/草稿unload屏障、跨窗Slideshow与renderer导航守卫。
+- 关闭快捷键来源候选已读frontend实际consumer、旧application-menu测试的真实MenuItem包装语义、原版Reflect.apply调用与closeWindow keyboardRequests控制器。调用参数经Electron包装传到回调第三参，不能仅凭execute调用形式断言来源丢失，未立项。旧test仅部分阅读并明记范围。
+- 放映HTML对elements仅以div/textContent重建、丢弃定位/图片等已发前端责任方交叉核实，其将结合PresentationEditor及原版renderer统一处理，避免重复登记。
+- 下一步完整读preferences/managed-network/worktree-trust/deep-link/平台依赖并与原版真实window/菜单/权限消费比对；审计继续。
+
+## 批次 05：配置、深链、平台完整阅读；最后 macOS 主窗差异确认
+
+- 新完整显示阅读 preferences 1–666、managed-network-policy 1–132、worktree-trust 1–54、deep-link 1–779、platform-resilience 1–520；deep-link 401–549 的首次聚合输出截断后已独立补读，550–779 已显示。主分配全文阅读累计 26 文件，全面参考对照尚未完成，保持 read-not-compared。
+- 源码追踪 macOS 主窗 close→closed→onMainWindowClosed→releaseWindowResources→browser/PTY 释放→activate 重新 startup；对照当前 26.1123 和旧 26.1120 真实 primary 窗口 close、activate、showLastActivePrimaryWindow、ensureWindow 消费者，确认 DESK-004。使用 Node vm 执行本地完整生产模块及原版真实 close closure，依赖仅内存替身；未操作真实窗口/文件/终端。
+- 参考实际显示审阅（26.1123 main chunk Unicode 字符范围）：3834800–3835600、3845000–3846900、3884400–3889000、3840050–3841150、3963800–3964650、4105400–4107200、3828884–3830084。宽搜索存在输出截断，只有明确显示/补读范围计为已读，未将整 chunk 计作已审。旧 26.1120 close 分支 3817234–3819434 已显示。
+- pty-manager 为新 partial：770–850、930–970；完整读 browser manager 的 releaseWindow 再次核对。未借上述局部读数宣称 PTY 全文件对照完成。
+- 前端责任方已将放映链确认并登记 FE-007：由其统一维护，desktop 不重复建项。其 LSP regex 疑点继续由前端追真实 consumer。
+- 下一队列：完整读 PTY、启动 sidecar/host contract/startup-env、进程资源与 remote-desktop；配置/深链/平台仍要补真实参考各分支。

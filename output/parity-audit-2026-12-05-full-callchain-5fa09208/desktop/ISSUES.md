@@ -40,6 +40,20 @@
 - 旧测试与去重：报告 81 已登记 W10DW3-07 的无消费者问题，81b 将其标 PASS。`desktop/embedded-browser-manager.test.js:2298,2342-2356` 使用收集数组的 `onOpenLinkInNewWindow` mock，只断言回调次数/URL，未连接 main.js 的真实 BrowserWindow 与共享 session；因此旧验证未覆盖本阻断。该条仅重开链接新窗口部分，不重开同条的密码按钮/拖图大小修复。
 - 图片：未启动用户应用、无真实运行截图；依据真实参考菜单/route 和本地生产回调/请求守卫。相关文件 SHA 见 coverage.jsonl。
 
+## AUDIT261205-DESK-004 — macOS 关闭最后一个主窗口会销毁会话资源，缺少原版隐藏再唤回生命周期
+
+- 状态：确认；P2；新增未覆盖项。源码完整链与生产 close handler 内存行为复现；未操作真实 Electron 窗口。
+- 触发：macOS 上仅剩一个普通主窗口，应用未退出，用户点击窗口关闭按钮或执行关闭窗口命令；关闭确认关闭或用户已确认，且没有阻止关闭的未保存内容。全屏和非全屏都受影响。
+- 原版期望：当前 26.1123 app.asar 的 `early-bootstrap-916-a10132c76362bf99.js` offset 3884900 附近 `createPrimaryWindow` → 3840065 `createWindow` → `createNativeWindow`。`appearance=primary` 的实际 close listener 位于 3846178 附近，完成关闭确认/保存几何后，判断没有其他 primary window、`!isAppQuitting` 且 darwin，执行 `preventDefault()` / `hide()`；全屏时先退出全屏，在 `leave-full-screen` 后 hide。窗口仍登记、renderer 不销毁。activate 的实际消费者 4106514 调用 `showLastActivePrimaryWindow()`，3828884 复用并 show/focus 原窗口；3963896 的 `ensureWindow` 同样优先复用已有窗口。旧 26.1120 main chunk 在 3817934 前后含相同关闭分支，因此不是仅新版新增行为。
+- gate / 边界：本条只覆盖 macOS 普通最后主窗，不覆盖 quit、多个主窗、独立辅助窗或页面窗。macOS hide 分支没有 Windows/Linux 的 `canHideLastWindowToTray` gate；不将其他平台托盘行为推断成已确认差异。
+- MiniCode 当前：`desktop/window-manager.js:450-503` 的真实 close listener 只有确认和保存几何，随后放行关闭；`:505-508` 删除主窗记录并调用 `onMainWindowClosed`。`desktop/main.js:2153-2165` 进入 `releaseWindowResources`，`:805-815` 清理 browser bridge、voice、embedded browser、PTY 和 editor；`desktop/embedded-browser-manager.js:6371-6388` 对该窗口的全部 view 执行 closeEntry；`desktop/pty-manager.js:946-949` kill 其全部 PTY session。`:2703-2714` 在 macOS 仅让进程继续存活，activate 时因为窗口清单为空而重新 attemptAppStartup；并未保留刚才的 live 窗口。
+- 最小动态证据：Node vm 执行未改动的完整 `window-manager.js`，Electron BrowserWindow 用 EventEmitter 内存替身，关闭确认 fixture=false，文件持久化替换为计数器，没有读写用户数据。实际 `createNewWindow` → close 输出 `closePrevented:false, hidden:false, destroyed:true, registered:0, closedCallbacks:1`。同一替身执行从原版 main chunk 提取的真实 close closure，非全屏和全屏均输出 `closePrevented:true, hidden:true, destroyed:false`，全屏退出后隐藏。此为真实生产 handler 对照，不宣称运行真实应用或完成端到端复现。
+- 用户影响：关闭最后窗口后再次从 Dock 激活需要创建新 renderer；原先窗口的浏览器 live DOM/导航现场、仍运行的窗口 PTY 等被释放。持久化草稿或会话数据各有恢复机制，本条不声称所有草稿或对话丢失。
+- 根因：本地窗口关闭只建模销毁/资源回收，macOS `window-all-closed` 不退出进程并不等于原版“隐藏最后窗口”。修复时需同时处理正常 close、确认重入、全屏退出、activate 和 quit 的状态边界。
+- 去重：12/04 主账及全部分域报告，另全部 issue 命名历史 Markdown 检索 `canHideLastWindow|hideLastWindow|last[- ](main |primary )?window|最后(一个)?(主)?窗口|关闭最后` 并核对命中。报告76的启动失败窗口销毁/autoquit race、报告17的 dictation setup hide、编辑器最后文件关闭、browser renderer预算均不是普通最后主窗生命周期；未找到已登记同项。
+- 源码版本：window-manager SHA-256 `21af94693b09e94d4539782a1973ca502009f91c1bb77380cee08f9a48e2f575`，main SHA-256 `826fef9b06eea20cd4d3d7f6579766f9f8ce2474be884e647d8eefa06f38f9df`；参考 main SHA 同 DESK-001。offset 为 Python Unicode 字符位置。
+- 图片：窗口隐藏与销毁生命周期以真实源码和 handler 对照为据，没有生成示意图冒充原版截图。
+
 ## 待核对队列
 
 继续完整阅读 browser manager、bridge 及 native browser 依赖，再扩展窗口、权限、代理、MCP、技能。尚未完成文件不得因本项确认而标记全量已审。
