@@ -799,3 +799,34 @@ async def test_same_id_executor_replacement_uses_new_node_process_and_releases_o
         await thread.aclose()
         assert not any(environment.client.processes for environment in [original_environment, environments.get_environment("remote")])
         await environments.close()
+
+
+@pytest.mark.asyncio
+async def test_node_repl_turn_ended_hook_cleanup_and_catalog_invariance(tmp_path):
+    async with companion(tmp_path) as fixture:
+        tools = await fixture.client.list_tools()
+        assert {tool.name for tool in tools} == {"js", "js_reset", "js_add_node_module_dir"}
+
+        # Establish a cross-turn persistent binding before calling turn_ended.
+        setup = await fixture.client.call_tool("js", {"code": "const browserHandle = 'iab-bound'; nodeRepl.write(browserHandle)"})
+        assert not setup.is_error and body(setup) == "iab-bound"
+
+        for event_name in ("Stop", "Interrupt", "SubagentStop"):
+            ended = await fixture.client.call_tool(
+                "turn_ended",
+                {"hook_event_name": event_name, "session_id": "sess-1", "turn_id": "turn-42"},
+            )
+            assert not ended.is_error, body(ended)
+            payload = json.loads(body(ended))
+            assert payload["ok"] is True
+            assert payload["ended"] is True
+            assert payload["hook_event_name"] == event_name
+            assert payload["session_id"] == "sess-1"
+            assert payload["turn_id"] == "turn-42"
+            assert payload["hadActiveWorker"] is True
+            assert payload["releasedBrowserRequests"] == 0
+
+        # Persistent browser/JS binding survives turn_ended cleanup across turns.
+        after = await fixture.client.call_tool("js", {"code": "nodeRepl.write(browserHandle)"})
+        assert not after.is_error and body(after) == "iab-bound"
+

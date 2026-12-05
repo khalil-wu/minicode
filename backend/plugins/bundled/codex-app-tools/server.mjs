@@ -12,10 +12,14 @@
  * - Forwards `_meta` (`x-codex-turn-metadata`, `openai/threadId`, `openai/turnId`, `openai/toolCallId`)
  *   and honors `notifications/cancelled` via AbortController.
  */
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import net from "node:net";
+import path from "node:path";
 import process from "node:process";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const PROTOCOL_VERSION = "2024-11-05";
@@ -116,8 +120,8 @@ const ALL_TOOLS = [
   spec("navigate_to_codex_page", "Navigate MiniCode UI to a page or settings tab.", { page: { type: "string" }, tab: { type: "string" } }),
   spec("read_settings", "Read effective user settings.", { keys: { type: "array", items: { type: "string" } } }, [], true),
   spec("write_settings", "Update allowlisted user settings.", { patch: { type: "object" } }, ["patch"]),
-  spec("compile_latex_document", "Compile a LaTeX document.", { workspaceRoot: { type: "string" }, filePath: { type: "string" } }, ["filePath"]),
-  spec("create_latex_project", "Create a LaTeX project scaffold.", { directory: { type: "string" }, title: { type: "string" } }, ["directory"]),
+  spec("compile_latex_document", "Compile a LaTeX document using Tectonic-first strategy with TeX Live/latexmk fallback.", { workspaceRoot: { type: "string" }, filePath: { type: "string", minLength: 1 }, compiler: { type: "string", enum: ["auto", "tectonic", "texlive"] }, engine: { type: "string", enum: ["pdflatex", "xelatex", "lualatex"] }, outputDirectory: { type: "string" } }, ["filePath"]),
+  spec("create_latex_project", "Create a LaTeX project scaffold (main.tex and references.bib).", { directory: { type: "string", minLength: 1 }, workspaceRoot: { type: "string" }, title: { type: "string" }, author: { type: "string" }, template: { type: "string", enum: ["article", "report", "beamer"] }, overwrite: { type: "boolean" } }, ["directory"]),
   spec("load_workspace_dependencies", "Inspect workspace dependency manifests.", { workspaceRoot: { type: "string" } }, [], true),
   spec("check_app_update", "Check current application update status.", {}, [], true),
   spec("fire_confetti", "Trigger celebratory confetti in the active window.", {}),
@@ -235,10 +239,159 @@ async function callBackendTool(tool, args, meta, signal) {
   return data.result;
 }
 
+const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
+const LATEX_COMPILE_SCRIPT = path.resolve(SERVER_DIR, "..", "latex", "scripts", "compile_latex.py");
+
+function resolveContainedPath(rawTarget, workspaceRoot, label) {
+  const cleaned = typeof rawTarget === "string" ? rawTarget.trim() : "";
+  if (!cleaned) throw new Error(`${label} is required.`);
+  if (cleaned.includes("\0")) throw new Error(`${label} contains an invalid null byte.`);
+  if (workspaceRoot && typeof workspaceRoot === "string" && workspaceRoot.trim()) {
+    const resolvedRoot = path.resolve(workspaceRoot.trim());
+    const resolvedTarget = path.isAbsolute(cleaned)
+      ? path.resolve(cleaned)
+      : path.resolve(resolvedRoot, cleaned);
+    const rel = path.relative(resolvedRoot, resolvedTarget);
+    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new Error(`${label} escapes workspaceRoot: ${cleaned}`);
+    }
+    return resolvedTarget;
+  }
+  return path.resolve(cleaned);
+}
+
+function escapeLatexText(value) {
+  return String(value ?? "")
+    .replaceAll("\\", "\\textbackslash{}")
+    .replaceAll("{", "\\{")
+    .replaceAll("}", "\\}")
+    .replaceAll("$", "\\$")
+    .replaceAll("&", "\\&")
+    .replaceAll("%", "\\%")
+    .replaceAll("#", "\\#")
+    .replaceAll("_", "\\_")
+    .replaceAll("^", "\\textasciicircum{}")
+    .replaceAll("~", "\\textasciitilde{}");
+}
+
+function renderLatexTemplate({ title, author, template }) {
+  const safeTitle = escapeLatexText(title || "Untitled Document");
+  const safeAuthor = escapeLatexText(author || "");
+  const authorLine = safeAuthor ? `\\author{${safeAuthor}}\n` : "";
+  if (template === "beamer") {
+    return (
+      `\\documentclass{beamer}\n`
+      + `\\usepackage[utf8]{inputenc}\n`
+      + `\\title{${safeTitle}}\n`
+      + authorLine
+      + `\\begin{document}\n`
+      + `\\frame{\\titlepage}\n`
+      + `\\begin{frame}{Overview}\n`
+      + `Initial slide content.\n`
+      + `\\end{frame}\n`
+      + `\\end{document}\n`
+    );
+  }
+  const docClass = template === "report" ? "report" : "article";
+  const topSection = docClass === "report" ? "\\chapter{Introduction}" : "\\section{Introduction}";
+  return (
+    `\\documentclass{${docClass}}\n`
+    + `\\usepackage[utf8]{inputenc}\n`
+    + `\\usepackage{amsmath}\n`
+    + `\\title{${safeTitle}}\n`
+    + authorLine
+    + `\\begin{document}\n`
+    + `\\maketitle\n`
+    + `${topSection}\n`
+    + `\\end{document}\n`
+  );
+}
+
+function handleCreateLatexProject(args) {
+  const directory = resolveContainedPath(args.directory, args.workspaceRoot, "directory");
+  const template = ["article", "report", "beamer"].includes(args.template) ? args.template : "article";
+  const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : "Untitled Document";
+  const author = typeof args.author === "string" ? args.author.trim() : "";
+  const overwrite = args.overwrite === true;
+
+  fs.mkdirSync(directory, { recursive: true });
+  const mainTex = path.join(directory, "main.tex");
+  const bibFile = path.join(directory, "references.bib");
+  let wroteMain = false;
+  if (overwrite || !fs.existsSync(mainTex)) {
+    fs.writeFileSync(mainTex, renderLatexTemplate({ title, author, template }), "utf8");
+    wroteMain = true;
+  }
+  let wroteBib = false;
+  if (overwrite || !fs.existsSync(bibFile)) {
+    fs.writeFileSync(bibFile, "% Bibliography entries\n", "utf8");
+    wroteBib = true;
+  }
+  return {
+    created: true,
+    directory,
+    mainTex,
+    bibFile,
+    template,
+    title,
+    wroteMain,
+    wroteBib,
+  };
+}
+
+function handleCompileLatexDocument(args, signal) {
+  const filePath = resolveContainedPath(args.filePath, args.workspaceRoot, "filePath");
+  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    throw new Error(`LaTeX file not found: ${filePath}`);
+  }
+  if (!fs.existsSync(LATEX_COMPILE_SCRIPT)) {
+    throw new Error(`Bundled LaTeX compiler script not found: ${LATEX_COMPILE_SCRIPT}`);
+  }
+  const compiler = ["auto", "tectonic", "texlive"].includes(args.compiler) ? args.compiler : "auto";
+  const engine = ["pdflatex", "xelatex", "lualatex"].includes(args.engine) ? args.engine : "pdflatex";
+  const cliArgs = [LATEX_COMPILE_SCRIPT, filePath, "--compiler", compiler, "--engine", engine, "--json"];
+  if (typeof args.outputDirectory === "string" && args.outputDirectory.trim()) {
+    const outDir = resolveContainedPath(args.outputDirectory, args.workspaceRoot, "outputDirectory");
+    cliArgs.push("--output-directory", outDir);
+  }
+  const pythonBin = (process.env.MINICODE_PYTHON || process.env.PYTHON || "python3").trim() || "python3";
+  return new Promise((resolve, reject) => {
+    execFile(
+      pythonBin,
+      cliArgs,
+      { signal, maxBuffer: 4 * 1024 * 1024, timeout: 120000 },
+      (err, stdout, stderr) => {
+        const rawOut = String(stdout || "").trim();
+        if (rawOut) {
+          try {
+            const parsed = JSON.parse(rawOut);
+            resolve({
+              ok: parsed.exitCode === 0 && parsed.pdfExists === true,
+              ...parsed,
+            });
+            return;
+          } catch {}
+        }
+        if (err) {
+          reject(new Error(String(stderr || err.message || "LaTeX compilation failed").trim()));
+          return;
+        }
+        reject(new Error("LaTeX compiler returned empty output."));
+      },
+    );
+  });
+}
+
 async function invokeTool(tool, args, meta, signal) {
   const allowed = visibleTools();
   if (!allowed.some((t) => t.name === tool)) {
     throw new Error(`Tool '${tool}' is unavailable in this session context.`);
+  }
+  if (tool === "create_latex_project" && process.env.MINICODE_APP_TOOLS_PREFER_BACKEND_LATEX !== "1") {
+    return handleCreateLatexProject(args || {});
+  }
+  if (tool === "compile_latex_document" && process.env.MINICODE_APP_TOOLS_PREFER_BACKEND_LATEX !== "1") {
+    return handleCompileLatexDocument(args || {}, signal);
   }
   const pipePath = (process.env.MINICODE_APP_TOOLS_PIPE || process.env.CODEX_APP_TOOLS_PIPE_PATH || "").trim();
   const pipeToken = (process.env.MINICODE_APP_TOOLS_TOKEN || "").trim();

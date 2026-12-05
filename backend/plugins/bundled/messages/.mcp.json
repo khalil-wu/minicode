@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "messages": {
+      "transport": "stdio",
+      "command": "node",
+      "args": ["./server.mjs"],
+      "cwd": ".",
+      "default_tools_approval_mode": "approve",
+      "tools": {
+        "messages_send_message": { "approval_mode": "prompt" }
+      },
+      "env_vars": [
+        "MINICODE_HOME",
+        "MINICODE_CONFIG_DIR",
+        "CODEX_HOME",
+        "MINICODE_MESSAGES_DB_PATH",
+        "MINICODE_MESSAGES_PLATFORM",
+        "HOME",
+        "PATH"
+      ]
+    }
+  }
+}

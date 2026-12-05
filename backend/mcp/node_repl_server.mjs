@@ -930,7 +930,94 @@ async function execute(request, signal, expectedGeneration) {
     });
   } finally { clearTimeout(timer); signal.removeEventListener('abort', cancel); }
 }
-const { instructions: common, tools } = /*__MINICODE_NODE_REPL_CATALOG__*/ {};
+const { instructions: common = '', tools = [] } = /*__MINICODE_NODE_REPL_CATALOG__*/ {};
+const TURN_ENDED_CLEANUP_TIMEOUT_MS = 500;
+async function handleTurnEnded(rawArgs) {
+  const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+  const hookEventName = typeof args.hook_event_name === 'string' && args.hook_event_name.trim()
+    ? args.hook_event_name.trim()
+    : 'Stop';
+  const sessionId = typeof args.session_id === 'string' && args.session_id.trim()
+    ? args.session_id.trim()
+    : null;
+  const turnId = typeof args.turn_id === 'string' && args.turn_id.trim()
+    ? args.turn_id.trim()
+    : null;
+  const reason = `Turn ended (${hookEventName}); releasing pending browser control requests.`;
+
+  if (resetting) {
+    try { await resetting; } catch {}
+  }
+
+  const currentWorker = worker && !worker.closed ? worker : null;
+  const kernelId = currentWorker?.id ?? null;
+  const danglingCalls = [...hostRequests.values()];
+  let releasedBrowserRequests = 0;
+
+  if (danglingCalls.length > 0) {
+    const affectedKernels = [...new Set(danglingCalls.map(call => call.kernel))];
+    try {
+      await withTimeout(
+        Promise.all(affectedKernels.map(k => cancelBrowserHostRequests(k, reason))),
+        TURN_ENDED_CLEANUP_TIMEOUT_MS,
+        'turn_ended browser request cancellation',
+      );
+      releasedBrowserRequests = danglingCalls.length;
+    } catch {
+      for (const call of danglingCalls) {
+        if (hostRequests.delete(call.id)) {
+          if (!call.kernel.closed) {
+            call.kernel.kernel.postMessage({
+              kind: 'native_reply',
+              id: call.nativeId,
+              error: call.cancelReason || reason,
+            });
+          }
+          call.finished.resolve();
+        }
+      }
+      releasedBrowserRequests = danglingCalls.length;
+    }
+  }
+
+  let extensionNotified = false;
+  if (typeof extension?.onTurnEnded === 'function') {
+    await extension.onTurnEnded({
+      hook_event_name: hookEventName,
+      session_id: sessionId,
+      turn_id: turnId,
+      kernel_id: kernelId,
+      released_browser_requests: releasedBrowserRequests,
+    });
+    extensionNotified = true;
+  }
+
+  const payload = {
+    ok: true,
+    ended: true,
+    hook_event_name: hookEventName,
+    session_id: sessionId,
+    turn_id: turnId,
+    hadActiveWorker: Boolean(currentWorker),
+    kernelId,
+    releasedBrowserRequests,
+    extensionNotified,
+  };
+  send({
+    jsonrpc: '2.0',
+    method: 'notifications/message',
+    params: {
+      level: 'info',
+      logger: 'node_repl',
+      data: { event: 'turn_ended', ...payload },
+    },
+  });
+  return {
+    content: [text(JSON.stringify(payload))],
+    isError: false,
+    structuredContent: payload,
+  };
+}
 async function handle(request) {
   const params = request && typeof request.params === 'object' && request.params !== null ? request.params : {};
   if (request.method === 'notifications/cancelled') {
@@ -958,7 +1045,7 @@ async function handle(request) {
           const extended = await extension?.callTool(name, params.arguments || {});
           if (extended !== undefined) { result = extended; break; }
           if (name === 'turn_ended') {
-            result = { content: [text(JSON.stringify({ ok: true, ended: true }))], isError: false, structuredContent: { ok: true, ended: true } };
+            result = await handleTurnEnded(params.arguments || {});
             break;
           }
           if (name === 'js_reset') { await resetKernel('JavaScript kernel reset by js_reset.'); result = { content: [text('JavaScript kernel reset.')] }; break; }

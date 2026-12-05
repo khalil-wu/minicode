@@ -1,0 +1,32 @@
+{
+  "name": "computer-history",
+  "version": "1.0.0",
+  "description": "Ask MiniCode about what you were doing recently from a private rolling local activity history",
+  "author": {
+    "name": "MiniCode"
+  },
+  "license": "Proprietary",
+  "keywords": [
+    "computer-history",
+    "chronicle",
+    "activity",
+    "memory"
+  ],
+  "mcpServers": "./.mcp.json",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Computer History",
+    "shortDescription": "Ask MiniCode about what you were doing recently",
+    "longDescription": "Computer History keeps a private local record of recent activity after you enable it, so MiniCode can help answer questions like what you were working on and where you left off while respecting app/domain exclusions and privacy pause controls.",
+    "developerName": "MiniCode",
+    "category": "Productivity",
+    "logo": "./assets/app-icon.png",
+    "defaultPrompt": [
+      "Pause Computer History while I work on something private",
+      "What was I doing recently?",
+      "Exclude Slack from Computer History"
+    ],
+    "brandColor": "#0F172A",
+    "screenshots": []
+  }
+}

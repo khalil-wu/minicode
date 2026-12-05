@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "computer-history": {
+      "transport": "stdio",
+      "command": "node",
+      "args": ["./server.mjs"],
+      "cwd": ".",
+      "env_vars": [
+        "MINICODE_HOME",
+        "MINICODE_CONFIG_DIR",
+        "CODEX_HOME",
+        "HOME",
+        "PATH"
+      ]
+    }
+  }
+}
