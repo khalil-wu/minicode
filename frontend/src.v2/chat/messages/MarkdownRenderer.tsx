@@ -3372,7 +3372,7 @@ const MarkdownMedia = ({ allowPlayableMedia = true, ...props }: React.ImgHTMLAtt
   const mediaMime = mediaTypeForPath(rawSrc);
   const audioMedia = dataAudio || (absolutePath && mediaMime.startsWith("audio/"));
   const remoteVideo = !dataVideo && isPreviewableHttpUrl(rawSrc) && mediaMime.startsWith("video/");
-  const localVideo = !dataVideo && !remoteVideo && (absolutePath || isWorkspaceRelativeEditorPath(rawSrc)) && mediaMime.startsWith("video/");
+  const localVideo = !dataVideo && !remoteVideo && (isExplicitLocalImageUrl(rawSrc) || isWorkspaceRelativeEditorPath(rawSrc)) && mediaMime.startsWith("video/");
   const videoMedia = dataVideo || localVideo || remoteVideo;
   const owner = props.conversationId ?? props.fileOwner?.conversationId ?? fallbackOwner;
   // Signed URLs include an expiry second. Preserve the resource through locale

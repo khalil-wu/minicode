@@ -971,3 +971,57 @@ export const cleanupGoalAttachmentDirectory = async (
   }
   return (await res.json()) as { removed: boolean };
 };
+
+export interface ConversationSearchOccurrenceItem {
+  turnId?: string;
+  itemId?: string;
+  messageId?: string;
+  snippet: string;
+  snippetMatchRange?: { start: number; end: number };
+  turnCursor?: string;
+}
+
+export interface ConversationSearchOccurrencesResponse {
+  data: ConversationSearchOccurrenceItem[];
+  nextCursor: string | null;
+}
+
+export const searchConversationOccurrences = async (
+  conversationId: string,
+  options: {
+    sessionId: string;
+    query: string;
+    caseSensitive?: boolean;
+    cursor?: string;
+    limit?: number;
+    signal?: AbortSignal;
+  },
+): Promise<ConversationSearchOccurrencesResponse> => {
+  const url = new URL(`${apiBase()}/api/conversations/${encodeURIComponent(conversationId)}/search-occurrences`);
+  url.searchParams.set("session_id", options.sessionId);
+  url.searchParams.set("query", options.query);
+  if (options.caseSensitive) url.searchParams.set("case_sensitive", "true");
+  if (options.cursor) url.searchParams.set("cursor", options.cursor);
+  if (typeof options.limit === "number" && options.limit > 0) {
+    url.searchParams.set("limit", String(Math.min(Math.floor(options.limit), 250)));
+  }
+  const res = await fetchWithTimeout(url, {
+    headers: authHeaders(),
+    signal: options.signal,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new ApiError(res.status, errorMessageFromResponseText(text, res.statusText));
+  }
+  const payload = (await res.json()) as {
+    data?: ConversationSearchOccurrenceItem[];
+    nextCursor?: string | null;
+    next_cursor?: string | null;
+  };
+  return {
+    data: Array.isArray(payload?.data) ? payload.data : [],
+    nextCursor: typeof payload?.nextCursor === "string"
+      ? payload.nextCursor
+      : (typeof payload?.next_cursor === "string" ? payload.next_cursor : null),
+  };
+};

@@ -1270,7 +1270,11 @@ export function ImageMarkupEditor({
         );
       })}
 
-      {textDraft && (
+      {textDraft && (() => {
+        const draftCanvasFontPx = Math.max(16, Math.round((22 + strokeWidth * 2) * viewScale));
+        const draftDisplayScale = surfaceWidth > 0 ? surfaceWidth / viewWidth : 1;
+        const draftPreviewFontPx = Math.max(12, Math.round(draftCanvasFontPx * draftDisplayScale));
+        return (
         <textarea
           ref={textInputRef}
           aria-multiline="true"
@@ -1281,6 +1285,8 @@ export function ImageMarkupEditor({
             left: `${textDraft.x * 100}%`,
             top: `${textDraft.y * 100}%`,
             color,
+            fontSize: draftPreviewFontPx,
+            lineHeight: 1.25,
           }}
           placeholder={tr("输入文字…")}
           value={textDraft.value}
@@ -1303,7 +1309,8 @@ export function ImageMarkupEditor({
           }}
           onPointerDown={(event) => event.stopPropagation()}
         />
-      )}
+        );
+      })()}
 
       {toolbarPortalTarget && createPortal(controls, toolbarPortalTarget)}
 

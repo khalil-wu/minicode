@@ -835,4 +835,141 @@ describe("loaded transcript search", () => {
     expect(searchMarks(document.querySelector(".mc-diff-panel")!).length).toBe(1);
   });
 
+  it("W14B-HOLD-01: queries real HTTP /search-occurrences endpoint, never auto-loads full history on 404/offline, and resolves turnId/itemId hits", async () => {
+    const wsModule = await import("../hooks/useWebSocket");
+    const historyModule = await import("./conversationHistory");
+    const completeSpy = vi.spyOn(historyModule, "loadCompleteConversationMessages");
+    const wsSpy = vi.spyOn(wsModule, "getWebSocket").mockReturnValue({ sessionId: "sess-occ-1" } as never);
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/conversations/A/search-occurrences") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: [{ turnId: "turn-old-9", itemId: "tool-call-9", snippet: "tool output match without messageId" }],
+            nextCursor: null,
+          }),
+          text: async () => "",
+        } as unknown as Response;
+      }
+      return { ok: false, status: 404, statusText: "Not Found", text: async () => "Not Found" } as unknown as Response;
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    act(() => {
+      useAppStore.setState({
+        conversationHistoryPages: { A: { beforeMessageId: "old-cursor", hasMore: true, loading: false } },
+      });
+    });
+
+    const containerRef = createRef<HTMLDivElement>();
+    const view = render(
+      <>
+        <ChatSearch containerRef={containerRef} onClose={() => {}} />
+        <main ref={containerRef}><p>loaded body</p></main>
+      </>,
+    );
+
+    fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "tool output" } });
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    const requestedUrl = new URL(String(fetchSpy.mock.calls[0][0]));
+    expect(requestedUrl.pathname).toBe("/api/conversations/A/search-occurrences");
+    expect(requestedUrl.searchParams.get("session_id")).toBe("sess-occ-1");
+    expect(requestedUrl.searchParams.get("query")).toBe("tool output");
+    expect(requestedUrl.searchParams.get("limit")).toBe("250");
+    expect(completeSpy).not.toHaveBeenCalled();
+
+    // Clicking a hit with only { turnId, itemId } (no messageId) resolves against later-loaded assistant/tool message.
+    const hitBtn = await waitFor(() => view.getByText("tool output match without messageId"));
+    fireEvent.click(hitBtn);
+    const revealTarget = useAppStore.getState().messageRevealTarget;
+    expect(revealTarget?.conversationId).toBe("A");
+    const { resolveRevealedMessage } = await import("./revealConversationMessage");
+    const assistantWithTool: ChatMessage = {
+      id: "assistant-old-9",
+      role: "assistant",
+      turnId: "turn-old-9",
+      content: "done",
+      timestamp: 1,
+      artifacts: [],
+      blocks: [{
+        type: "tool_call",
+        record: { id: "tool-call-9", name: "bash", args: {}, status: "success", startedAt: 1 },
+      }],
+    };
+    expect(resolveRevealedMessage([assistantWithTool], revealTarget!)?.id).toBe("assistant-old-9");
+
+    // 404 fallback must NEVER auto-call loadCompleteConversationMessages and must stay silent.
+    fetchSpy.mockResolvedValueOnce({ ok: false, status: 404, statusText: "Not Found", text: async () => "" } as unknown as Response);
+    fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "fallback-404" } });
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    expect(completeSpy).not.toHaveBeenCalled();
+    expect(view.queryByRole("alert")).toBeNull();
+
+    // Offline (no sessionId) also must never auto-call loadCompleteConversationMessages.
+    wsSpy.mockReturnValue(null);
+    fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "offline-term" } });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(completeSpy).not.toHaveBeenCalled();
+  });
+
+  it("W14B-HOLD-02: detects .mc-browser-panel, drives external browser/file scopes without Light DOM scanning, and reflects real counts", () => {
+    const containerRef = createRef<HTMLDivElement>();
+    const onClose = vi.fn();
+    const browserEvents: Array<Record<string, unknown>> = [];
+    const fileEvents: Array<Record<string, unknown>> = [];
+    const onBrowser = (event: Event) => browserEvents.push((event as CustomEvent).detail as Record<string, unknown>);
+    const onFile = (event: Event) => fileEvents.push((event as CustomEvent).detail as Record<string, unknown>);
+    window.addEventListener("browser:find", onBrowser);
+    window.addEventListener("file-viewer:find", onFile);
+    try {
+      const view = render(
+        <>
+          <ChatSearch containerRef={containerRef} onClose={onClose} />
+          <main ref={containerRef}><p>chat text</p></main>
+          <div className="mc-file-viewer"><p>light-dom-should-not-be-marked</p></div>
+          <div className="mc-browser-panel"><p>browser host</p></div>
+        </>,
+      );
+
+      // Both file and .mc-browser-panel scopes are detected.
+      const filePill = document.querySelector<HTMLButtonElement>('[data-search-scope-pill="file"]');
+      const browserPill = document.querySelector<HTMLButtonElement>('[data-search-scope-pill="browser"]');
+      expect(filePill).toBeTruthy();
+      expect(browserPill).toBeTruthy();
+
+      // Switch to file scope: must NOT insert Light DOM <mark> inside .mc-file-viewer, and displays file-viewer:find-state counts.
+      fireEvent.click(filePill!);
+      fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "light-dom-should-not-be-marked" } });
+      expect(searchMarks(document.querySelector(".mc-file-viewer")!).length).toBe(0);
+      expect(fileEvents.at(-1)).toMatchObject({ query: "light-dom-should-not-be-marked", externalHost: true });
+      act(() => {
+        window.dispatchEvent(new CustomEvent("file-viewer:find-state", { detail: { tabId: "t1", current: 2, total: 5 } }));
+      });
+      expect(view.getByText("2 个结果，共 5 个结果")).toBeTruthy();
+      fireEvent.click(view.getByRole("button", { name: "下一个匹配项" }));
+      expect(fileEvents.at(-1)).toMatchObject({ query: "light-dom-should-not-be-marked", direction: "next", externalHost: true });
+
+      // Switch to browser scope: closes file external session, sends browser:find with externalHost, displays browser:find-state counts.
+      fireEvent.click(browserPill!);
+      expect(fileEvents.some((e) => e.close === true && e.externalHost === true)).toBe(true);
+      expect(browserEvents.at(-1)).toMatchObject({ query: "light-dom-should-not-be-marked", externalHost: true });
+      act(() => {
+        window.dispatchEvent(new CustomEvent("browser:find-state", { detail: { tabId: "b1", conversationId: "A", activeMatchOrdinal: 1, matches: 4 } }));
+      });
+      expect(view.getByText("1 个结果，共 4 个结果")).toBeTruthy();
+      fireEvent.keyDown(view.getByLabelText("搜索对话内容"), { key: "Enter", shiftKey: true });
+      expect(browserEvents.at(-1)).toMatchObject({ direction: "prev", externalHost: true });
+
+      // Closing ChatSearch sends close: true to active browser scope.
+      fireEvent.click(view.getByRole("button", { name: "关闭搜索" }));
+      expect(browserEvents.at(-1)).toMatchObject({ close: true, externalHost: true });
+      expect(onClose).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener("browser:find", onBrowser);
+      window.removeEventListener("file-viewer:find", onFile);
+    }
+  });
+
 });

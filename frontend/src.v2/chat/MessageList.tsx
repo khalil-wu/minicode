@@ -24,7 +24,7 @@ import {
 import { hasVisibleActiveConversation } from "./activeConversation";
 import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
 import type { ChatTurnState } from "./cells/cellTypes";
-import { loadRevealMessage } from "./revealConversationMessage";
+import { clearRevealMessageLocator, loadRevealMessage, resolveRevealedMessage } from "./revealConversationMessage";
 import { useReplyViewport } from "./useReplyViewport";
 import { conversationReadingState } from "./transcriptReadingState";
 import { ProjectScopePicker } from "../composer/ProjectScopePicker";
@@ -565,10 +565,11 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
         || latest.activeConversationDraftId
       ) return;
       if (result === "found") {
+        const resolvedMessage = resolveRevealedMessage(latest.messages, revealTarget);
         setShowAllHistory(true);
         setSourceMessage({
           conversationId: revealTarget.conversationId,
-          id: revealTarget.messageId,
+          id: resolvedMessage?.id ?? latest.messageRevealTarget?.messageId ?? revealTarget.messageId,
           requestId: revealTarget.requestId,
         });
       } else {
@@ -609,6 +610,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       return;
     }
     settledRevealRequestRef.current = ownedSourceMessage.requestId;
+    clearRevealMessageLocator(ownedSourceMessage.requestId);
     target.scrollIntoView({ block: "center", behavior: programmaticScrollBehavior(latest) });
     ref.current?.focus({ preventScroll: true });
     setRevealStatus(null);

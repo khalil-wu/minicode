@@ -53,4 +53,32 @@ describe("return to producing message", () => {
     expect(useAppStore.getState().conversationId).toBe("other");
     useAppStore.setState({ requestConversationSwitch: original });
   });
+
+  it("W14B-HOLD-01: loads and resolves earlier assistant/tool messages by turnId and itemId without requiring messageId === turnId", async () => {
+    vi.mocked(loadEarlierConversationMessages).mockImplementation(async () => {
+      useAppStore.setState({
+        conversationHistoryPages: { owner: { beforeMessageId: "page-0", hasMore: false, loading: false } },
+        messages: [
+          { id: "user-msg-7", role: "user", turnId: "turn-7", content: "question", timestamp: 1, artifacts: [] },
+          {
+            id: "assistant-msg-7",
+            role: "assistant",
+            turnId: "turn-7",
+            content: "answer",
+            timestamp: 2,
+            artifacts: [],
+            blocks: [{
+              type: "tool_call",
+              record: { id: "tool-item-7", name: "grep", args: {}, status: "success", startedAt: 2 },
+            }],
+          },
+        ],
+      });
+    });
+
+    revealConversationMessage("owner", { turnId: "turn-7", itemId: "tool-item-7" });
+    const pendingTarget = useAppStore.getState().messageRevealTarget!;
+    expect(await loadRevealMessage(pendingTarget)).toBe("found");
+    expect(useAppStore.getState().messageRevealTarget?.messageId).toBe("assistant-msg-7");
+  });
 });

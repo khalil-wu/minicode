@@ -237,10 +237,15 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const changeTreeRoot = (path: string) => { setTreeRootSelected(true); setTreeRoot(path); };
   useEffect(() => { setTreeRoot(tab.workspaceRoot ?? tab.owner.browserRoot); setTreeRootSelected(Boolean(tab.workspaceRoot)); }, [tab.workspaceRoot, tab.owner.browserRoot]);
   const [find, setFind] = useState(false);
+  const [externalFindActive, setExternalFindActive] = useState(false);
   const [findFocusNonce, setFindFocusNonce] = useState(0);
   const [query, setQuery] = useState("");
   const [hit, setHit] = useState(0);
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const hitsLenRef = useRef(0);
   const openOrFocusFind = () => {
+    setExternalFindActive(false);
     setFind(true);
     setFindFocusNonce(value => value + 1);
   };
@@ -258,22 +263,58 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const [goToLineInput, setGoToLineInput] = useState("");
   const [jumpLine, setJumpLine] = useState<number | null>(null);
   const goToLineInputRef = useRef<HTMLInputElement>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  useEffect(() => {
+    const onExternalFind = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        tabId?: string;
+        query?: string;
+        focus?: boolean;
+        direction?: "next" | "prev";
+        close?: boolean;
+        externalHost?: boolean;
+      }>).detail;
+      if (!detail || typeof detail !== "object") return;
+      if (detail.tabId ? detail.tabId !== tabId : !activeRef.current) return;
+      if (detail.close) {
+        setExternalFindActive(false);
+        setFind(false);
+        setQuery("");
+        setHit(0);
+        return;
+      }
+      if (detail.externalHost) {
+        setFind(false);
+        setExternalFindActive(true);
+        if (typeof detail.query === "string" && detail.query !== queryRef.current) {
+          setQuery(detail.query);
+          setHit(0);
+        }
+        if (detail.direction) {
+          const total = hitsLenRef.current;
+          if (total > 0) {
+            setHit((value) => (value + (detail.direction === "prev" ? -1 : 1) + total) % total);
+          }
+        }
+        return;
+      }
+      setExternalFindActive(false);
+      if (typeof detail.query === "string") setQuery(detail.query);
+      setFind(true);
+      if (detail.focus !== false) setFindFocusNonce((value) => value + 1);
+    };
+    window.addEventListener("file-viewer:find", onExternalFind);
+    return () => window.removeEventListener("file-viewer:find", onExternalFind);
+  }, [tabId]);
   useEffect(() => {
     if (!active) return;
     const onGoToLine = () => {
       setGoToLineOpen(true);
       queueMicrotask(() => goToLineInputRef.current?.focus());
     };
-    const onExternalFind = (event: Event) => {
-      const detail = (event as CustomEvent<{ query?: string; focus?: boolean }>).detail;
-      if (typeof detail?.query === "string") setQuery(detail.query);
-      setFind(true);
-      if (detail?.focus !== false) setFindFocusNonce((value) => value + 1);
-    };
-    window.addEventListener("file-viewer:find", onExternalFind);
     window.addEventListener("file-viewer:goto-line", onGoToLine);
     return () => {
-      window.removeEventListener("file-viewer:find", onExternalFind);
       window.removeEventListener("file-viewer:goto-line", onGoToLine);
     };
   }, [active]);
@@ -409,9 +450,10 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
 
   const isHtmlFile = media === "text/html" || /\.html?$/i.test(tab.path);
   const supportsRichView = media === "text/markdown" || isHtmlFile;
-  const previewingMarkdown = renderRich && media === "text/markdown" && !find;
-  const previewingHtml = renderRich && isHtmlFile && !find && !nativeMedia && preview?.kind !== "binary";
-  const previewingCsv = Boolean(delimitedType) && renderCsvTable && !find && !goToLineOpen && !nativeMedia && preview?.kind !== "binary";
+  const findActive = find || externalFindActive;
+  const previewingMarkdown = renderRich && media === "text/markdown" && !findActive;
+  const previewingHtml = renderRich && isHtmlFile && !findActive && !nativeMedia && preview?.kind !== "binary";
+  const previewingCsv = Boolean(delimitedType) && renderCsvTable && !findActive && !goToLineOpen && !nativeMedia && preview?.kind !== "binary";
   const rows = useMemo(() => {
     const source = fileViewerRows(preview?.content ?? "", "", false);
     return source.length ? source : [{ text: "", kind: "context" as const, oldLine: 1, newLine: 1 }];
@@ -491,7 +533,16 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     });
     return results;
   }, [rows, normalizedQuery, query.length]);
+  hitsLenRef.current = hits.length;
   useEffect(() => { setHit(0); }, [query]);
+  useEffect(() => {
+    if (!active || (!externalFindActive && !find)) return;
+    const total = hits.length;
+    const current = total > 0 ? (hit % total) + 1 : 0;
+    window.dispatchEvent(new CustomEvent("file-viewer:find-state", {
+      detail: { tabId, current, total },
+    }));
+  }, [active, externalFindActive, find, hits.length, hit, query, tabId]);
   const activeHit = hits.length ? hits[hit % hits.length] : null;
   const revealRow = useMemo(() => !active ? -1 : activeHit ? activeHit.row
     : jumpLine !== null ? rows.findIndex(value => value.newLine === jumpLine)
