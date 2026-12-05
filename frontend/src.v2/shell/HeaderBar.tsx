@@ -304,7 +304,7 @@ export const HeaderBar = ({
             </button>
           </div>
         )}
-        {!settingsOpen && <span className="mc-header-nav-group">
+        {!(nativeTitlebar && settingsOpen) && <span className="mc-header-nav-group">
           <button
             type="button"
             className="mc-titlebar-navigation"

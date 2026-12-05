@@ -38,6 +38,7 @@ export interface UserMessageCellState {
     type: string;
     size?: number;
     dataUrl?: string;
+    unavailable?: boolean;
     sourceImage?: { transparentBackground?: boolean };
   }[];
   createdAt: number;
@@ -45,6 +46,9 @@ export interface UserMessageCellState {
   queuePosition?: number;
   queueMessageId?: string;
   steeredIntoMessageId?: string;
+  hookBlocked?: boolean;
+  hookFeedback?: string;
+  hookSource?: string;
 }
 
 export interface StatusNoticeCellState {

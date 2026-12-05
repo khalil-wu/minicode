@@ -121,6 +121,13 @@ export function EditorInlineEditBar({
   };
 
   useEffect(() => () => abortInFlight(), []);
+  useEffect(() => {
+    abortInFlight();
+    setInstruction("");
+    setGenerating(false);
+    setError("");
+    setProposal(null);
+  }, [filePath, selectedText, lineLabel]);
 
   const handleClose = () => {
     abortInFlight();
@@ -135,6 +142,7 @@ export function EditorInlineEditBar({
     controllerRef.current = controller;
     setGenerating(true);
     setError("");
+    setProposal(null);
     try {
       const { generateEditorCode } = await import("./editorInlineCompletion");
       const result = await generateEditorCode(
@@ -149,18 +157,14 @@ export function EditorInlineEditBar({
         },
         controller.signal,
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || controllerRef.current !== controller) return;
       setProposal(result.text);
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || controllerRef.current !== controller) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (controllerRef.current === controller) {
         controllerRef.current = null;
-      }
-      if (!controller.signal.aborted) {
-        setGenerating(false);
-      } else {
         setGenerating(false);
       }
     }
@@ -181,11 +185,11 @@ export function EditorInlineEditBar({
           event.preventDefault();
           event.stopPropagation();
           handleClose();
-        } else if ((event.metaKey || event.ctrlKey) && event.key === "Backspace" && proposal !== null) {
+        } else if ((event.metaKey || event.ctrlKey) && event.key === "Backspace" && proposal !== null && !generating) {
           event.preventDefault();
           event.stopPropagation();
           handleClose();
-        } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && proposal !== null) {
+        } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && proposal !== null && !generating) {
           event.preventDefault();
           event.stopPropagation();
           onApply(proposal);
@@ -205,6 +209,9 @@ export function EditorInlineEditBar({
           value={instruction}
           onChange={(event) => setInstruction(event.target.value)}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229 || event.key === "Process") {
+              return;
+            }
             if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
               event.preventDefault();
               event.stopPropagation();

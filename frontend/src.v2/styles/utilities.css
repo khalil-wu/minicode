@@ -880,7 +880,10 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
 :root {
   font-synthesis: none;          /* Prevent browser-synthesized bold/oblique on CJK */
   text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
+}
+
+/* macOS font smoothing is controlled by useDesktopBehaviorPreferences. */
+:root[data-font-smoothing] {
   -moz-osx-font-smoothing: grayscale;
 }
 

@@ -95,6 +95,12 @@ const scriptRules: Record<string, Monaco.languages.IMonarchLanguageRule[]> = {
     [/`/, "string", "@pop"],
   ],
   scriptTemplateExpr: [
+    [/\{/, { token: "delimiter.bracket", next: "@scriptBraceBlock" }],
+    [/\}/, { token: "delimiter.bracket", next: "@pop" }],
+    { include: "@scriptBlock" },
+  ],
+  scriptBraceBlock: [
+    [/\{/, { token: "delimiter.bracket", next: "@scriptBraceBlock" }],
     [/\}/, { token: "delimiter.bracket", next: "@pop" }],
     { include: "@scriptBlock" },
   ],
@@ -126,6 +132,7 @@ const tomlSpec: ExtraLanguageSpec = {
   monarch: {
     defaultToken: "",
     tokenPostfix: ".toml",
+    includeLF: true,
     brackets: [
       { open: "[", close: "]", token: "delimiter.square" },
       { open: "{", close: "}", token: "delimiter.curly" },
@@ -184,12 +191,21 @@ const tomlSpec: ExtraLanguageSpec = {
       ],
       inlineTable: [
         [/\}/, { token: "delimiter.curly", next: "@pop" }],
+        [/\{/, { token: "delimiter.curly", next: "@inlineTable" }],
+        [/\[/, { token: "delimiter.square", next: "@inlineArray" }],
         [/[A-Za-z0-9_-]+(?=\s*[.=])/, "key"],
         [/"([^"\\]|\\.)*"(?=\s*[.=])/, "key"],
+        [/'[^']*'(?=\s*[.=])/, "key"],
+        [/"""/, "string", "@multilineBasicString"],
+        [/'''/, "string", "@multilineLiteralString"],
         [/"([^"\\]|\\.)*"/, "string"],
         [/'[^']*'/, "string"],
         [/\b(?:true|false)\b/, "keyword"],
-        [/[+-]?\d[\d_]*(?:\.[\d_]+)?/, "number"],
+        [/\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?/, "number.date"],
+        [/\d{2}:\d{2}:\d{2}(?:\.\d+)?/, "number.date"],
+        [/[+-]?(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+)/, "number.hex"],
+        [/[+-]?(?:inf|nan)\b/, "number.float"],
+        [/[+-]?\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d[\d_]*)?/, "number"],
         [/[=.,]/, "delimiter"],
         [/[ \t\r\n]+/, "white"],
       ],
@@ -217,6 +233,7 @@ const makefileSpec: ExtraLanguageSpec = {
   monarch: {
     defaultToken: "",
     tokenPostfix: ".makefile",
+    includeLF: true,
     keywords: [
       "ifeq", "ifneq", "ifdef", "ifndef", "else", "endif",
       "include", "-include", "sinclude", "export", "unexport",
@@ -225,7 +242,7 @@ const makefileSpec: ExtraLanguageSpec = {
     tokenizer: {
       root: [
         [/#.*$/, "comment"],
-        [/^\t+.*$/, { token: "metatag", next: "@recipeLine" }],
+        [/^\t+/, { token: "white", next: "@recipeLine" }],
         [/^\s*(?:\.PHONY|\.DEFAULT_GOAL|\.SUFFIXES|\.PRECIOUS|\.INTERMEDIATE|\.SECONDARY|\.DELETE_ON_ERROR|\.IGNORE|\.SILENT|\.EXPORT_ALL_VARIABLES|\.NOTPARALLEL|\.ONESHELL|\.POSIX)\b/, "keyword"],
         [/^\s*(?:ifeq|ifneq|ifdef|ifndef|else|endif|include|-include|sinclude|export|unexport|override|define|endef|undefine|vpath|private)\b/, "keyword"],
         [/^\s*[A-Za-z0-9_.%/ -]+(?=\s*(?:::=|:=|\?=|\+=|!=|=))/, "variable.name"],
@@ -316,11 +333,26 @@ const vueSpec: ExtraLanguageSpec = {
       ],
       mustache: [
         [/\}\}/, { token: "delimiter.bracket", next: "@pop" }],
+        [/\{/, { token: "delimiter.bracket", next: "@mustacheBrace" }],
         [/"([^"\\]|\\.)*"/, "string"],
         [/'([^'\\]|\\.)*'/, "string"],
         [/\b(?:true|false|null|undefined|in|of)\b/, "keyword"],
+        [/\b\d+(?:\.\d+)?\b/, "number"],
         [/[A-Za-z_$][\w$]*/, "identifier"],
-        [/[^}'"]+/, "delimiter"],
+        [/\}/, "delimiter.bracket"],
+        [/[^}{'"A-Za-z0-9_$\s]+/, "delimiter"],
+        [/[ \t\r\n]+/, "white"],
+      ],
+      mustacheBrace: [
+        [/\{/, { token: "delimiter.bracket", next: "@mustacheBrace" }],
+        [/\}/, { token: "delimiter.bracket", next: "@pop" }],
+        [/"([^"\\]|\\.)*"/, "string"],
+        [/'([^'\\]|\\.)*'/, "string"],
+        [/\b(?:true|false|null|undefined|in|of)\b/, "keyword"],
+        [/\b\d+(?:\.\d+)?\b/, "number"],
+        [/[A-Za-z_$][\w$]*/, "identifier"],
+        [/[^}{'"A-Za-z0-9_$\s]+/, "delimiter"],
+        [/[ \t\r\n]+/, "white"],
       ],
       ...scriptRules,
     },

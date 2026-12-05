@@ -43,12 +43,31 @@ export interface VisualizationFrameOptions {
   onClick?: VisualizationHostContext["clicked"];
   onHover?: (payload: VisualizationHoverPayload) => void;
   onInlineHeightCached?: (height: number, width: number | null) => void;
+  onPreviewNavigate?: (direction: "previous" | "next") => void;
+}
+
+export interface VisualizationRuntimeWarning {
+  id: string;
+  message: string;
+  detail?: string;
+}
+
+export interface VisualizationDesignTweak {
+  id: string;
+  label: string;
+  selector?: string;
+  property?: string;
+  before?: string;
+  after?: string;
+  enabled: boolean;
 }
 
 export interface VisualizationFrameSnapshot {
   status: "pending" | "ready" | "failed";
   ready: boolean;
   error: unknown;
+  runtimeWarnings: VisualizationRuntimeWarning[];
+  designTweaks: VisualizationDesignTweak[];
   height: number;
   width: number;
   measuredWidth: number | null;
@@ -106,6 +125,7 @@ export class VisualizationFrameController {
   private documentSandboxId: string | null = null;
   private documentScopeId: string | null = null;
   private snapshot: VisualizationFrameSnapshot = { status: "pending", ready: false, error: null,
+    runtimeWarnings: [], designTweaks: [],
     height: visualizationLoadingHeight, width: 0, measuredWidth: null,
     displayMode: "inline", hovering: false, touch: false, fullscreenHeight: null };
 
@@ -175,6 +195,105 @@ export class VisualizationFrameController {
     error.name = data.name ?? "InlineVisualizationError";
     if (data.stack !== undefined) error.stack = data.stack;
     this.fail(guest, error);
+  };
+  reportRuntimeWarning = (payload: unknown) => {
+    const data = runtimeFailure.parse(payload);
+    const message = (data.message || (typeof payload === "string" ? payload : "")).trim();
+    if (!message) return;
+    const detail = data.stack?.trim() || (data.name && data.name !== message ? data.name : undefined);
+    const existing = this.snapshot.runtimeWarnings;
+    if (existing.some(entry => entry.message === message && entry.detail === detail)) return;
+    const next: VisualizationRuntimeWarning = {
+      id: `warn-${existing.length + 1}-${Date.now()}`,
+      message,
+      detail,
+    };
+    this.patch({ runtimeWarnings: [...existing.slice(-9), next] });
+  };
+  dismissRuntimeWarning = (id?: string) => {
+    const next = id ? this.snapshot.runtimeWarnings.filter(entry => entry.id !== id) : [];
+    this.patch({ runtimeWarnings: next });
+  };
+  recordDesignTweaks = (payload: unknown): { ok: true; count: number } => {
+    const rawItems = Array.isArray(payload)
+      ? payload
+      : payload && typeof payload === "object" && Array.isArray((payload as { changes?: unknown }).changes)
+        ? (payload as { changes: unknown[] }).changes
+        : payload && typeof payload === "object"
+          ? [payload]
+          : [];
+    const parsed: VisualizationDesignTweak[] = [];
+    for (const raw of rawItems) {
+      if (!raw || typeof raw !== "object") continue;
+      const item = raw as Record<string, unknown>;
+      const property = typeof item.property === "string" ? item.property.trim() : undefined;
+      const selector = typeof item.selector === "string" ? item.selector.trim() : undefined;
+      const before = typeof item.before === "string" ? item.before : item.before != null ? String(item.before) : undefined;
+      const after = typeof item.after === "string" ? item.after : item.after != null ? String(item.after) : undefined;
+      const label = typeof item.label === "string" && item.label.trim()
+        ? item.label.trim()
+        : [selector, property, after !== undefined ? `= ${after}` : ""].filter(Boolean).join(" ").trim();
+      if (!label) continue;
+      const id = typeof item.id === "string" && item.id.trim()
+        ? item.id.trim()
+        : `${selector ?? ""}:${property ?? label}`;
+      parsed.push({
+        id,
+        label,
+        selector,
+        property,
+        before,
+        after,
+        enabled: item.enabled !== false,
+      });
+    }
+    if (parsed.length > 0) {
+      const merged = new Map(this.snapshot.designTweaks.map(entry => [entry.id, entry]));
+      for (const item of parsed) merged.set(item.id, item);
+      this.patch({ designTweaks: [...merged.values()] });
+    }
+    return { ok: true, count: this.snapshot.designTweaks.length };
+  };
+  toggleDesignTweak = (id: string) => {
+    this.patch({
+      designTweaks: this.snapshot.designTweaks.map(item => item.id === id ? { ...item, enabled: !item.enabled } : item),
+    });
+  };
+  clearDesignTweaks = () => {
+    if (this.snapshot.designTweaks.length === 0) return;
+    this.patch({ designTweaks: [] });
+  };
+  applyDesignTweaks = async (): Promise<boolean> => {
+    const selected = this.snapshot.designTweaks.filter(item => item.enabled);
+    if (selected.length === 0 || !this.options.allowInteractions || !this.options.sender) return false;
+    const summaryLines = selected.map(item => {
+      const detail = item.before !== undefined && item.after !== undefined
+        ? `${item.label} (${item.before} -> ${item.after})`
+        : item.label;
+      return `- ${detail}`;
+    });
+    const prompt = `Apply these visualization design tweaks to ${this.options.stateIdentity.path}:\n${summaryLines.join("\n")}`;
+    await this.options.sender({
+      prompt,
+      title: "Apply design tweaks",
+      untrustedAppMessage: {
+        source: "visualization",
+        sourceId: this.sandboxId,
+        text: prompt,
+        structuredContent: {
+          designTweaks: selected.map(({ id, label, selector, property, before, after }) => ({
+            id,
+            label,
+            ...(selector ? { selector } : {}),
+            ...(property ? { property } : {}),
+            ...(before !== undefined ? { before } : {}),
+            ...(after !== undefined ? { after } : {}),
+          })),
+        },
+      },
+    }, this.lifetime.signal);
+    this.clearDesignTweaks();
+    return true;
   };
   private measured = (guest: VisualizationGuestRun, height: number, width: number | null) => {
     if (this.guest !== guest || guest.lifetime.signal.aborted) return;
@@ -275,7 +394,10 @@ export class VisualizationFrameController {
   dismissError = () => this.patch({ error: null });
   dismissErrorIf = (error: unknown) => { if (this.snapshot.error === error) this.dismissError(); };
   previewKey = (key: "ArrowLeft" | "ArrowRight" | "Escape") => {
-    if (key === "Escape" && this.active() && this.snapshot.displayMode === "fullscreen") this.setDisplayMode("inline");
+    if (!this.active() || this.snapshot.displayMode !== "fullscreen") return;
+    if (key === "Escape") this.setDisplayMode("inline");
+    else if (key === "ArrowLeft") this.options.onPreviewNavigate?.("previous");
+    else if (key === "ArrowRight") this.options.onPreviewNavigate?.("next");
   };
   async start() {
     if (this.started || this.isDisposed) return;
@@ -403,6 +525,7 @@ export class VisualizationFrameController {
         consumeNativeGesture: () => guest.desktop.consumeUserGesture(identity),
         heightMeasured: (height, width) => this.measured(guest, height, width), documentReady: () => {},
         reportError: error => this.reportRuntimeFailure(guest, error),
+        reportWarning: warning => this.reportRuntimeWarning(warning),
         requestDisplayMode: this.setDisplayMode, openExternal: href => this.options.openExternal(href),
         download: (blob, name) => this.options.download(blob, name), confirmFollowUp: this.confirmation.request,
         sendFollowUp: (request, followUpSignal) => {
@@ -423,7 +546,9 @@ export class VisualizationFrameController {
             target: this.options.allowInteractions && payload.isHovering && payload.pointerType !== "touch" ? payload.target : undefined,
             eventTime: Math.min(payload.eventTime, performance.timeOrigin + performance.now()) });
         },
-        previewKey: this.previewKey, securityViolation: payload => this.options.securityViolation(payload),
+        previewKey: this.previewKey,
+        annotations: async payload => this.recordDesignTweaks(payload),
+        securityViolation: payload => this.options.securityViolation(payload),
         });
       };
       // tD passes no generic activity assertion: ready, height and state also

@@ -337,6 +337,25 @@ const isImeKeyboardEvent = (event: ReactKeyboardEvent<HTMLElement>) => (
   event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.keyCode === 229
 );
 
+export type BrowserFindEventDetail =
+  | string
+  | {
+      tabId?: string;
+      conversationId?: string;
+      query?: string;
+      focus?: boolean;
+      direction?: "next" | "prev";
+      close?: boolean;
+      externalHost?: boolean;
+    };
+
+export interface BrowserFindStateEventDetail {
+  tabId: string;
+  conversationId: string;
+  matches: number;
+  activeMatchOrdinal: number;
+}
+
 export function BrowserFindBar({
   conversationId,
   tabId,
@@ -350,21 +369,85 @@ export function BrowserFindBar({
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [result, setResult] = useState({ matches: 0, activeMatchOrdinal: 0 });
+  const textRef = useRef(text);
+  textRef.current = text;
   const request = useRef<number>();
   const lastResult = useRef<{ requestId: number; matches: number; activeMatchOrdinal: number }>();
   const input = useRef<HTMLInputElement>(null);
   const findNext = useRef<(forward: boolean) => void>();
+  const findRef = useRef<(value: string, next?: boolean, forward?: boolean) => void>();
   const fallbackFocusFrame = useRef<number | null>(null);
   const focusAndSelect = () => {
     input.current?.focus();
     input.current?.select();
   };
+  const publishFindState = (nextResult: { matches: number; activeMatchOrdinal: number }) => {
+    setResult(nextResult);
+    window.dispatchEvent(new CustomEvent<BrowserFindStateEventDetail>("browser:find-state", {
+      detail: {
+        tabId,
+        conversationId,
+        matches: nextResult.matches,
+        activeMatchOrdinal: nextResult.activeMatchOrdinal,
+      },
+    }));
+  };
+  const find = (value: string, next = false, forward = true) => {
+    if (!value) {
+      request.current = undefined;
+      publishFindState({ matches: 0, activeMatchOrdinal: 0 });
+    }
+    const embeddedBrowser = desktop()?.embeddedBrowser;
+    if (!embeddedBrowser || typeof embeddedBrowser.pageCommand !== "function") return;
+    // Electron starts a finding session with true; follow-up navigation uses false.
+    void embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "find", text: value, findNext: !next, forward })
+      .then(reply => {
+        if (!value) return;
+        request.current = reply.requestId;
+        if (lastResult.current?.requestId === request.current) publishFindState(lastResult.current!);
+      }).catch(error => pushToast(String(error), "error"));
+  };
+  findRef.current = find;
   useEffect(() => {
     const openFind = (event: Event) => {
-      if ((event as CustomEvent).detail === tabId) {
-        setOpen(true);
-        focusAndSelect();
+      const detail = (event as CustomEvent<BrowserFindEventDetail>).detail;
+      if (typeof detail === "string") {
+        if (detail === tabId) {
+          setOpen(true);
+          focusAndSelect();
+        }
+        return;
       }
+      if (!detail || typeof detail !== "object") return;
+      if (detail.tabId && detail.tabId !== tabId) return;
+      if (detail.conversationId && detail.conversationId !== conversationId) return;
+      if (detail.close) {
+        setOpen(false);
+        setText("");
+        findRef.current?.("");
+        return;
+      }
+      if (detail.externalHost) {
+        setOpen(false);
+        if (detail.direction) {
+          const activeQuery = typeof detail.query === "string" ? detail.query : textRef.current;
+          if (typeof detail.query === "string" && detail.query !== textRef.current) setText(detail.query);
+          if (activeQuery) findRef.current?.(activeQuery, true, detail.direction === "next");
+          else publishFindState({ matches: 0, activeMatchOrdinal: 0 });
+          return;
+        }
+        if (typeof detail.query === "string") {
+          setText(detail.query);
+          findRef.current?.(detail.query, false, true);
+        }
+        return;
+      }
+      if (typeof detail.query === "string") {
+        setText(detail.query);
+        findRef.current?.(detail.query, false, true);
+      }
+      setOpen(true);
+      if (detail.focus !== false) focusAndSelect();
     };
     window.addEventListener("browser:find", openFind);
     const unsubscribe = onEmbeddedBrowserEvent(event => {
@@ -379,7 +462,7 @@ export function BrowserFindBar({
       if (event.type === "print-request") void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "print" }).catch(error => pushToast(String(error), "error"));
       if (event.type === "find-result" && event.findResult) {
         lastResult.current = event.findResult;
-        if (event.findResult.requestId === request.current) setResult(event.findResult);
+        if (event.findResult.requestId === request.current) publishFindState(event.findResult);
       }
     });
     return () => {
@@ -391,16 +474,6 @@ export function BrowserFindBar({
       }
     };
   }, [conversationId, tabId]);
-  const find = (value: string, next = false, forward = true) => {
-    if (!value) { request.current = undefined; setResult({ matches: 0, activeMatchOrdinal: 0 }); }
-    // Electron starts a finding session with true; follow-up navigation uses false.
-    void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "find", text: value, findNext: !next, forward })
-      .then(reply => {
-        if (!value) return;
-        request.current = reply.requestId;
-        if (lastResult.current?.requestId === request.current) setResult(lastResult.current!);
-      }).catch(error => pushToast(String(error), "error"));
-  };
   findNext.current = forward => {
     if (text) find(text, true, forward);
     else {

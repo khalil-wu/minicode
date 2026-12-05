@@ -215,3 +215,21 @@ it("cancels the previous Mermaid theme result while the replacement render is pe
     act(() => { useAppStore.setState({ resolvedTheme: previousTheme }); });
   }
 });
+
+it("PERF-03: keeps incremental chunking across closed HTML blocks without locking wholeDocument and preserves committed DOM nodes after reference definitions", () => {
+  const partition = new StreamingMarkdownPartition();
+  const withHtml = "Intro paragraph.\n\n<details>\n<summary>More</summary>\n\nInner text\n</details>\n\nFollowing paragraph.\n\nTail";
+  const htmlView = partition.push(withHtml);
+  expect(htmlView.wholeDocument).toBe(false);
+  expect(htmlView.parts.some((p) => p.content.includes("<details>") && p.content.includes("</details>"))).toBe(true);
+  expect(htmlView.tail.content).toBe("Tail");
+
+  // Even when a reference definition triggers wholeDocument, unaffected committed blocks keep exact DOM identity across subsequent tail deltas.
+  const base = "Alpha [link][ref].\n\nStable unaffected paragraph.\n\n[ref]: https://example.com\n\nTail one";
+  const view = render(<MarkdownRenderer content={base} isStreaming />);
+  const stableParagraph = [...view.container.querySelectorAll("p")].find((p) => p.textContent === "Stable unaffected paragraph.");
+  expect(stableParagraph).toBeTruthy();
+  view.rerender(<MarkdownRenderer content={`${base} growing tail delta`} isStreaming />);
+  const afterParagraph = [...view.container.querySelectorAll("p")].find((p) => p.textContent === "Stable unaffected paragraph.");
+  expect(afterParagraph).toBe(stableParagraph);
+});

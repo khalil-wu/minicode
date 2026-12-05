@@ -25,7 +25,80 @@ type InlinePredictionController = {
 };
 
 const activePredictions = new Set<{ model: Monaco.editor.ITextModel; controller: AbortController }>();
-let pendingRequestCount = 0;
+const pendingByCapability = { complete: 0, edit: 0, nextEdit: 0 };
+const explicitTriggerModels = new WeakSet<object>();
+let explicitTriggerFallback = false;
+
+const INLINE_PREFIX_WINDOW = 16000;
+const INLINE_SUFFIX_WINDOW = 8000;
+
+function isModelReadOnly(monaco: typeof Monaco, model: Monaco.editor.ITextModel): boolean {
+  const editors = monaco.editor.getEditors?.() ?? [];
+  const readOnlyOption = (monaco.editor as { EditorOption?: { readOnly?: number } }).EditorOption?.readOnly;
+  return editors.some((editor) => {
+    if (editor.getModel?.() !== model) return false;
+    if (readOnlyOption !== undefined && typeof editor.getOption === "function") {
+      return Boolean(editor.getOption(readOnlyOption as never));
+    }
+    return false;
+  });
+}
+
+function consumeExplicitTrigger(model: object): boolean {
+  if (explicitTriggerModels.has(model)) {
+    explicitTriggerModels.delete(model);
+    return true;
+  }
+  if (explicitTriggerFallback) {
+    explicitTriggerFallback = false;
+    return true;
+  }
+  return false;
+}
+
+function extractBoundedCompletionContext(
+  model: Monaco.editor.ITextModel,
+  position: Monaco.IPosition,
+  suggestion: Monaco.languages.SelectedSuggestionInfo | undefined,
+): { prefix: string; suffix: string } {
+  const startPos = suggestion
+    ? { lineNumber: suggestion.range.startLineNumber, column: suggestion.range.startColumn }
+    : { lineNumber: position.lineNumber, column: position.column };
+  const endPos = suggestion
+    ? { lineNumber: suggestion.range.endLineNumber, column: suggestion.range.endColumn }
+    : { lineNumber: position.lineNumber, column: position.column };
+
+  if (typeof model.getPositionAt === "function" && typeof model.getValueInRange === "function") {
+    const startOffset = model.getOffsetAt(startPos);
+    const endOffset = model.getOffsetAt(endPos);
+    const prefixStartPos = model.getPositionAt(Math.max(0, startOffset - INLINE_PREFIX_WINDOW));
+    const maxOffset = typeof model.getValueLength === "function"
+      ? model.getValueLength()
+      : endOffset + INLINE_SUFFIX_WINDOW;
+    const suffixEndPos = model.getPositionAt(Math.min(maxOffset, endOffset + INLINE_SUFFIX_WINDOW));
+    const prefix = model.getValueInRange({
+      startLineNumber: prefixStartPos.lineNumber,
+      startColumn: prefixStartPos.column,
+      endLineNumber: startPos.lineNumber,
+      endColumn: startPos.column,
+    }) + (suggestion?.text ?? "");
+    const suffix = model.getValueInRange({
+      startLineNumber: endPos.lineNumber,
+      startColumn: endPos.column,
+      endLineNumber: suffixEndPos.lineNumber,
+      endColumn: suffixEndPos.column,
+    });
+    return { prefix, suffix };
+  }
+
+  const content = model.getValue();
+  const start = model.getOffsetAt(startPos);
+  const end = model.getOffsetAt(endPos);
+  return {
+    prefix: content.slice(Math.max(0, start - INLINE_PREFIX_WINDOW), start) + (suggestion?.text ?? ""),
+    suffix: content.slice(end, end + INLINE_SUFFIX_WINDOW),
+  };
+}
 
 export function hasNonEmptyEditorSelection(target: {
   getSelections?: () => EditorSelectionRange[] | null;
@@ -93,7 +166,10 @@ export function cancelInlinePrediction(target?: {
 export function resetInlinePredictionStateForTests(): void {
   for (const entry of activePredictions) entry.controller.abort();
   activePredictions.clear();
-  pendingRequestCount = 0;
+  pendingByCapability.complete = 0;
+  pendingByCapability.edit = 0;
+  pendingByCapability.nextEdit = 0;
+  explicitTriggerFallback = false;
   useAppStore.setState((current) => ({
     inlineCompletionUsage: { ...current.inlineCompletionUsage, pending: false },
   }));
@@ -102,15 +178,18 @@ export function resetInlinePredictionStateForTests(): void {
 export async function generateEditorCode(workspaceRoot: string, data: { path: string; prefix: string; suffix: string; selected?: string; instruction?: string; mode?: "complete" | "edit" }, signal: AbortSignal) {
   const state = useAppStore.getState();
   const preferences = state.workbenchPreferences;
+  const capability = data.mode === "edit" ? "edit" : "complete";
   const url = new URL("/api/workspace/inline-completion", apiBase());
   url.searchParams.set("workspace_root", workspaceRoot);
   appendWorkspaceOwner(url);
-  pendingRequestCount += 1;
+  pendingByCapability[capability] += 1;
   useAppStore.setState((current) => ({ inlineCompletionUsage: { ...current.inlineCompletionUsage,
-    requests: current.inlineCompletionUsage.requests + 1, pending: true, lastError: "" } }));
+    requests: current.inlineCompletionUsage.requests + 1,
+    pending: capability === "complete" ? true : current.inlineCompletionUsage.pending,
+    lastError: capability === "complete" ? "" : current.inlineCompletionUsage.lastError } }));
   try {
     const response = await fetch(url, { method: "POST", signal, headers: authHeaders({ "content-type": "application/json" }),
-      body: JSON.stringify({ ...data, path: workspaceRequestPath(data.path, workspaceRoot), prefix: data.prefix.slice(-16000), suffix: data.suffix.slice(0, 8000), max_tokens: data.mode === "edit" ? 4096 : preferences.aiMaxTokens,
+      body: JSON.stringify({ ...data, path: workspaceRequestPath(data.path, workspaceRoot), prefix: data.prefix.slice(-INLINE_PREFIX_WINDOW), suffix: data.suffix.slice(0, INLINE_SUFFIX_WINDOW), max_tokens: data.mode === "edit" ? 4096 : preferences.aiMaxTokens,
         model: preferences.aiModel || state.currentModel, provider: preferences.aiProvider || state.currentProviderId || state.currentProvider }) });
     if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
     const result = await response.json() as { text?: unknown; error?: unknown; usage?: { input_tokens?: unknown; output_tokens?: unknown } | null; model?: unknown } | null;
@@ -129,10 +208,12 @@ export async function generateEditorCode(workspaceRoot: string, data: { path: st
       outputTokens: current.inlineCompletionUsage.outputTokens + outputTokens, lastError: "" } }));
     return { text: result.text, usage: { input_tokens: inputTokens, output_tokens: outputTokens }, model: typeof result.model === "string" ? result.model : "" };
   } finally {
-    pendingRequestCount = Math.max(0, pendingRequestCount - 1);
-    const hasLiveRequest = pendingRequestCount > 0 && (activePredictions.size === 0 || hasPendingInlinePrediction());
-    if (!hasLiveRequest) {
-      useAppStore.setState((current) => ({ inlineCompletionUsage: { ...current.inlineCompletionUsage, pending: false } }));
+    pendingByCapability[capability] = Math.max(0, pendingByCapability[capability] - 1);
+    if (capability === "complete") {
+      const hasLiveCompletion = pendingByCapability.complete > 0 && (activePredictions.size === 0 || hasPendingInlinePrediction());
+      if (!hasLiveCompletion) {
+        useAppStore.setState((current) => ({ inlineCompletionUsage: { ...current.inlineCompletionUsage, pending: false } }));
+      }
     }
   }
 }
@@ -154,13 +235,11 @@ export async function requestNextEditPrediction(
   const url = new URL("/api/workspace/next-edit", apiBase());
   url.searchParams.set("workspace_root", workspaceRoot);
   appendWorkspaceOwner(url);
-  pendingRequestCount += 1;
+  pendingByCapability.nextEdit += 1;
   useAppStore.setState((current) => ({
     inlineCompletionUsage: {
       ...current.inlineCompletionUsage,
       requests: current.inlineCompletionUsage.requests + 1,
-      pending: true,
-      lastError: "",
     },
   }));
   try {
@@ -221,11 +300,7 @@ export async function requestNextEditPrediction(
       model: typeof result?.model === "string" ? result.model : "",
     };
   } finally {
-    pendingRequestCount = Math.max(0, pendingRequestCount - 1);
-    const hasLiveRequest = pendingRequestCount > 0 && (activePredictions.size === 0 || hasPendingInlinePrediction());
-    if (!hasLiveRequest) {
-      useAppStore.setState((current) => ({ inlineCompletionUsage: { ...current.inlineCompletionUsage, pending: false } }));
-    }
+    pendingByCapability.nextEdit = Math.max(0, pendingByCapability.nextEdit - 1);
   }
 }
 
@@ -235,11 +310,16 @@ export function triggerInlinePrediction(target: InlinePredictionTarget) {
     return;
   }
   const store = useAppStore.getState();
-  if (store.inlineCompletionUsage.pending) return;
-  if (!store.workbenchPreferences.aiEnabled) store.setWorkbenchPreferences({ aiEnabled: true });
+  const targetModel = target.getModel?.();
+  if (store.inlineCompletionUsage.pending || hasPendingInlinePrediction(targetModel)) return;
+  if (!store.workbenchPreferences.aiEnabled) {
+    if (targetModel && typeof targetModel === "object") explicitTriggerModels.add(targetModel);
+    else explicitTriggerFallback = true;
+  }
   requestAnimationFrame(() => {
-    if (useAppStore.getState().inlineCompletionUsage.pending) return;
-    if (target.getModel?.()?.isDisposed?.()) return;
+    const liveModel = target.getModel?.();
+    if (useAppStore.getState().inlineCompletionUsage.pending || hasPendingInlinePrediction(liveModel)) return;
+    if (liveModel?.isDisposed?.()) return;
     if (hasNonEmptyEditorSelection(target)) {
       cancelInlinePrediction(target);
       return;
@@ -278,8 +358,10 @@ export function registerInlinePrediction(monaco: typeof Monaco) {
     displayName: "MiniCode", debounceDelayMs: 650,
     async provideInlineCompletions(model, position, context, token) {
       const state = useAppStore.getState();
-      if (!state.workbenchPreferences.aiEnabled || model.isDisposed() || model.uri.scheme !== "file"
-        || !workspacePathWithin(model.uri.fsPath, state.workingDirectory) || hasNonEmptySelectionForModel(monaco, model)) {
+      const manualOverride = consumeExplicitTrigger(model);
+      if ((!state.workbenchPreferences.aiEnabled && !manualOverride) || model.isDisposed() || model.uri.scheme !== "file"
+        || !workspacePathWithin(model.uri.fsPath, state.workingDirectory) || hasNonEmptySelectionForModel(monaco, model)
+        || isModelReadOnly(monaco, model)) {
         return { items: [] };
       }
       const version = model.getVersionId();
@@ -287,12 +369,12 @@ export function registerInlinePrediction(monaco: typeof Monaco) {
       const entry = { model, controller };
       activePredictions.add(entry);
       const cancellation = token.onCancellationRequested(() => {
-        controller.abort();
         activePredictions.delete(entry);
+        controller.abort();
       });
       const modelDispose = model.onWillDispose?.(() => {
-        controller.abort();
         activePredictions.delete(entry);
+        controller.abort();
         if (!hasPendingInlinePrediction()) {
           useAppStore.setState((current) => ({
             inlineCompletionUsage: { ...current.inlineCompletionUsage, pending: false },
@@ -300,16 +382,21 @@ export function registerInlinePrediction(monaco: typeof Monaco) {
         }
       });
       const unsubscribe = useAppStore.subscribe((next) => {
-        if (next.workingDirectory !== state.workingDirectory || !next.workbenchPreferences.aiEnabled) controller.abort();
+        if (next.workingDirectory !== state.workingDirectory || (!manualOverride && !next.workbenchPreferences.aiEnabled)) {
+          activePredictions.delete(entry);
+          controller.abort();
+          if (!hasPendingInlinePrediction()) {
+            useAppStore.setState((current) => ({
+              inlineCompletionUsage: { ...current.inlineCompletionUsage, pending: false },
+            }));
+          }
+        }
       });
       try {
-        const content = model.getValue();
-        const offset = model.getOffsetAt(position);
         const suggestion = context.selectedSuggestionInfo;
-        const start = suggestion ? model.getOffsetAt({ lineNumber: suggestion.range.startLineNumber, column: suggestion.range.startColumn }) : offset;
-        const end = suggestion ? model.getOffsetAt({ lineNumber: suggestion.range.endLineNumber, column: suggestion.range.endColumn }) : offset;
+        const { prefix, suffix } = extractBoundedCompletionContext(model, position, suggestion);
         const result = await generateEditorCode(state.workingDirectory, { path: model.uri.fsPath,
-          prefix: content.slice(0, start) + (suggestion?.text ?? ""), suffix: content.slice(end) }, controller.signal);
+          prefix, suffix, mode: "complete" }, controller.signal);
         if (controller.signal.aborted || token.isCancellationRequested || model.isDisposed()
           || model.getVersionId() !== version || hasNonEmptySelectionForModel(monaco, model)) {
           return { items: [] };

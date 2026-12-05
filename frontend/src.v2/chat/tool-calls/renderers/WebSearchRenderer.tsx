@@ -1,9 +1,12 @@
-import { useMemo } from "react";
-import { openWebTarget } from "../../openWebTarget";
+import { useMemo, type MouseEvent } from "react";
+import { openPreferredWebLink } from "../../../lib/open-preferred-target";
+import { useAppStore } from "../../../stores";
 import { BrandIcon } from "../../../components/BrandIcon";
 import "./web-search-renderer.css";
 
-export const WebSearchResultsView = ({ text }: { text: string }) => {
+export const WebSearchResultsView = ({ text, conversationId }: { text: string; conversationId?: string }) => {
+  const activeConversationId = useAppStore((state) => state.conversationId);
+  const targetConversationId = conversationId ?? activeConversationId ?? undefined;
   const items = useMemo(() => {
     const parsedItems: { index: number; title: string; url: string; snippet: string }[] = [];
     const blocks = text.split(/(?:^|\r?\n)(?:\[\d+\]|\d+\.)[ \t]+/);
@@ -28,8 +31,13 @@ export const WebSearchResultsView = ({ text }: { text: string }) => {
     return parsedItems;
   }, [text]);
 
-  const openUrl = (url: string) => {
-    openWebTarget(url);
+  const openUrl = (url: string, event: MouseEvent<HTMLButtonElement>) => {
+    void openPreferredWebLink(url, targetConversationId, {
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      altKey: event.altKey,
+      shiftKey: event.shiftKey,
+    });
   };
 
   if (items.length === 0) {
@@ -49,7 +57,7 @@ export const WebSearchResultsView = ({ text }: { text: string }) => {
                   <BrandIcon value={`${item.title} ${item.url}`} websiteUrl={item.url} fallback="web" size={14} />
                   <button
                     type="button"
-                    onClick={() => openUrl(item.url)}
+                    onClick={(event) => openUrl(item.url, event)}
                     className="web-search-result-link"
                   >
                     {item.title}
@@ -57,7 +65,7 @@ export const WebSearchResultsView = ({ text }: { text: string }) => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => openUrl(item.url)}
+                  onClick={(event) => openUrl(item.url, event)}
                   className="web-search-result-open"
                 >
                   在浏览器中打开

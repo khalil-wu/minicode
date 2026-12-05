@@ -3,9 +3,12 @@ import { useAppStore } from "../stores";
 import { getWebSocket } from "./useWebSocket";
 import { fetchConversationDirectory, publishDirectoryPage, type DirectoryQuery } from "../protocol/conversation-directory";
 
+const MAX_REVISION_RETRIES = 2;
+
 export function useConversationDirectory(enabled: boolean, query: DirectoryQuery, loadEntireDirectory = false) {
   const connected = useAppStore(state => state.isConnected);
   const sessionId = getWebSocket()?.sessionId || "";
+  const ready = enabled && connected && Boolean(sessionId);
   const queryKey = JSON.stringify(query);
   const [state, setState] = useState({ cursor: null as string | null, loading: false, error: "" });
   const owner = useRef<{ signal: AbortSignal; busy: boolean } | null>(null);
@@ -14,11 +17,22 @@ export function useConversationDirectory(enabled: boolean, query: DirectoryQuery
     if (!captured || captured.busy || captured.signal.aborted || !sessionId) return;
     captured.busy = true;
     let nextCursor = cursor ?? null;
-    setState(previous => ({ ...previous, loading: true }));
+    let revisionRetries = 0;
+    setState(previous => ({ ...previous, loading: true, error: "" }));
     try {
       do {
         const page = await fetchConversationDirectory({ ...JSON.parse(queryKey), cursor: nextCursor, limit: 100, use_state_db_only: true }, sessionId, captured.signal);
-        if (captured.signal.aborted || !publishDirectoryPage(page, sessionId)) return;
+        if (captured.signal.aborted || getWebSocket()?.sessionId !== sessionId) return;
+        if (!publishDirectoryPage(page, sessionId)) {
+          // Concurrent conversation.list bumped inventory revision; restart cleanly from page 1 instead of silently truncating.
+          if (revisionRetries < MAX_REVISION_RETRIES) {
+            revisionRetries += 1;
+            nextCursor = null;
+            continue;
+          }
+          setState({ cursor: nextCursor, loading: false, error: "Directory inventory changed while loading." });
+          return;
+        }
         nextCursor = page.next_cursor ?? null;
       } while (loadEntireDirectory && nextCursor);
       setState({ cursor: nextCursor, loading: false, error: "" });
@@ -36,14 +50,17 @@ export function useConversationDirectory(enabled: boolean, query: DirectoryQuery
   useEffect(() => {
     const controller = new AbortController();
     owner.current = { signal: controller.signal, busy: false };
-    setState({ cursor: null, loading: enabled && connected, error: "" });
-    if (enabled && connected) void load();
+    setState({ cursor: null, loading: ready, error: "" });
+    if (ready) void load();
     return () => controller.abort();
-  }, [enabled, connected, load]);
-  const loadMore = useCallback(() => load(state.cursor), [load, state.cursor]);
-  const retry = useCallback(() => {
-    if (!enabled || !connected) return;
+  }, [ready, load]);
+  const loadMore = useCallback(() => {
+    if (!ready) return;
     void load(state.cursor);
-  }, [enabled, connected, load, state.cursor]);
+  }, [ready, load, state.cursor]);
+  const retry = useCallback(() => {
+    if (!ready) return;
+    void load(state.cursor);
+  }, [ready, load, state.cursor]);
   return { ...state, loadMore, retry, hasMore: state.cursor !== null };
 }

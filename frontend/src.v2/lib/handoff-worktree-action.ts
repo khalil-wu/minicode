@@ -21,13 +21,15 @@ export async function runHandoff(id: string, taskName: string, target: "local" |
 
   const initial = await request({ type: "conversation.worktree.handoff.preflight", conversation_id: id, target });
   const initialData = (initial.data ?? {}) as HandoffPreflightPayload;
-  const initialChecks = initialData.checks ?? [];
-  const hasDirtyBlock = !initialData.allowed
-    && initialChecks.some((check) => check.code === "source.dirty" && check.severity === "blocking");
+  const initialChecks = Array.isArray(initialData.checks) ? initialData.checks : [];
+  const blockingChecks = initialChecks.filter((check) => check.severity === "blocking");
+  const hasOnlyDirtyBlock = !initialData.allowed
+    && blockingChecks.length > 0
+    && blockingChecks.every((check) => check.code === "source.dirty");
 
-  if (!initialData.allowed && !hasDirtyBlock) {
-    const blockingMessage = initialChecks
-      .filter((check) => check.severity === "blocking")
+  if (!initialData.allowed && !hasOnlyDirtyBlock) {
+    const nonDirtyBlocking = blockingChecks.filter((check) => check.code !== "source.dirty");
+    const blockingMessage = (nonDirtyBlocking.length > 0 ? nonDirtyBlocking : blockingChecks)
       .map((check) => check.message)
       .join("\n") || initial.message;
     pushToast(blockingMessage, "warning", 6000);

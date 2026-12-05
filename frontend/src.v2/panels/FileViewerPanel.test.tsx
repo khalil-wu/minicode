@@ -1308,3 +1308,42 @@ it("FE8-07: supports sandboxed HTML preview, persisted rich-view preference, Git
     fetchSpy.mockRestore();
   }
 });
+
+it("W14B-HOLD-02: integrates FileViewerPanel Shadow DOM search with unified ChatSearch without rendering a duplicate find bar", async () => {
+  const { ChatSearch } = await import("../chat/ChatSearch");
+  const searchOwner = { scopeId: "conversation:c-search", conversationId: "c-search", executionCwd: "/workspace", browserRoot: "/workspace" };
+  mocks.branches.mockResolvedValue({ is_git_repo: false, current_branch: null, default_base_branch: null, branches: [], commits: [] });
+  mocks.preview.mockResolvedValue({
+    path: "src/search-target.ts",
+    file_name: "search-target.ts",
+    content: "const alpha = 1;\nconst beta = alpha + alpha;\n",
+    media_type: "text/typescript",
+    kind: "code",
+    truncated: false,
+  });
+  const tabId = useAppStore.getState().openWorkspaceFileTab(searchOwner, "src/search-target.ts");
+  useAppStore.setState({ rightPanelOpen: true, rightStackTab: `file:${tabId}` });
+  const chatContainerRef = { current: document.createElement("div") };
+  const view = render(
+    <>
+      <ChatSearch containerRef={chatContainerRef} onClose={() => {}} />
+      <FileViewerPanel tabId={tabId} active />
+    </>,
+  );
+  await waitFor(() => expect(fileBody(view.container).textContent).toContain("const alpha = 1;"));
+
+  const filePill = document.querySelector<HTMLButtonElement>('[data-search-scope-pill="file"]');
+  expect(filePill).toBeTruthy();
+  fireEvent.click(filePill!);
+  fireEvent.change(screen.getByLabelText("搜索对话内容"), { target: { value: "alpha" } });
+
+  // Single find bar only: FileViewerPanel's internal .mc-file-viewer-find must NOT render.
+  expect(view.container.querySelector(".mc-file-viewer-find")).toBeNull();
+  await waitFor(() => expect(screen.getByText("1 个结果，共 3 个结果")).toBeTruthy());
+
+  // Next match advances real Shadow DOM match ordinal.
+  fireEvent.click(screen.getByRole("button", { name: "下一个匹配项" }));
+  await waitFor(() => expect(screen.getByText("2 个结果，共 3 个结果")).toBeTruthy());
+
+  view.unmount();
+});

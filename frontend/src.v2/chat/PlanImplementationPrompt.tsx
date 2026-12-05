@@ -1,11 +1,22 @@
 import { useState } from "react";
 import { useI18n } from "../i18n";
 import { proposedPlanParts } from "../lib/proposed-plan";
+import { pushToast } from "../overlays/ToastContainer";
 import { useAppStore } from "../stores";
 import { promptDraftKey } from "../stores/prompt-drafts";
 import type { AgentMode, ChatMessage, UserInputQuestionDraft } from "../stores/types";
 import { sendChatMessage } from "./sendChatMessage";
 import { RequestInputPanel } from "./RequestInputPanel";
+
+export const PLAN_IMPLEMENTATION_PREFIX = "PLEASE IMPLEMENT THIS PLAN:";
+export const PLAN_IMPLEMENTATION_SHORT_PHRASE = "Please implement the plan.";
+
+/** Codex ycOY.yd: recognize both the short phrase and prefixed implementation prompts. */
+export function isPlanImplementationMessage(text: string | null | undefined): boolean {
+  const trimmed = String(text || "").trim();
+  return trimmed === PLAN_IMPLEMENTATION_SHORT_PHRASE
+    || trimmed.startsWith(PLAN_IMPLEMENTATION_PREFIX);
+}
 
 export function pendingPlanImplementation(messages: ChatMessage[], mode: AgentMode, streaming: boolean) {
   if (mode !== "plan" || streaming) return null;
@@ -32,24 +43,53 @@ export function PlanImplementationPrompt({ owner, plan }: { owner: string; plan:
     const before = useAppStore.getState();
     const ownerMode = owner === before.conversationId ? before.agentMode : before.conversationWorkbenchStates[owner]?.agentMode;
     const modeCommandId = before.latestAgentModeCommandIds[owner];
-    setResponding(true); setError("");
-    // The implementation request uses this exact prefix and the plan once.
-    const content = implement ? `PLEASE IMPLEMENT THIS PLAN:\n${plan.plan}` : feedback!;
-    const accepted = await sendChatMessage({ conversationId: owner, agentMode: implement ? "build" : "plan",
-      displayContent: content, backendContent: content, quotedMessage: null, awaitAdmission: true });
-    if (!accepted) { setResponding(false); setError(t("消息发送失败，请重试。")); return; }
-    settle();
-    const current = useAppStore.getState();
-    const currentMode = owner === current.conversationId ? current.agentMode : current.conversationWorkbenchStates[owner]?.agentMode;
-    if (implement && currentMode === ownerMode && current.latestAgentModeCommandIds[owner] === modeCommandId) {
-      await current.setAgentMode("build", owner);
+    setResponding(true);
+    setError("");
+    try {
+      // The implementation request uses this exact prefix and the plan once.
+      const content = implement ? `${PLAN_IMPLEMENTATION_PREFIX}\n${plan.plan}` : feedback!;
+      const accepted = await sendChatMessage({ conversationId: owner, agentMode: implement ? "build" : "plan",
+        displayContent: content, backendContent: content, quotedMessage: null, awaitAdmission: true });
+      if (!accepted) {
+        setError(t("消息发送失败，请重试。"));
+        return;
+      }
+      settle();
+      const current = useAppStore.getState();
+      const currentMode = owner === current.conversationId ? current.agentMode : current.conversationWorkbenchStates[owner]?.agentMode;
+      if (implement && currentMode === ownerMode && current.latestAgentModeCommandIds[owner] === modeCommandId) {
+        const switched = await current.setAgentMode("build", owner);
+        if (!switched) {
+          pushToast(t("planImplementation.modeSwitchFailed"), "warning");
+        }
+      }
+    } catch (reason) {
+      const message = reason instanceof Error && reason.message ? reason.message : t("消息发送失败，请重试。");
+      setError(message);
+      pushToast(message, "error");
+    } finally {
+      setResponding(false);
     }
-    setResponding(false);
   };
   const dismiss = async () => {
-    setResponding(true); setError("");
-    if (await useAppStore.getState().setAgentMode("build", owner)) settle();
-    setResponding(false);
+    setResponding(true);
+    setError("");
+    try {
+      const switched = await useAppStore.getState().setAgentMode("build", owner);
+      if (switched) {
+        settle();
+      } else {
+        const message = t("planImplementation.dismissError");
+        setError(message);
+        pushToast(message, "error");
+      }
+    } catch (reason) {
+      const message = reason instanceof Error && reason.message ? reason.message : t("planImplementation.dismissError");
+      setError(message);
+      pushToast(message, "error");
+    } finally {
+      setResponding(false);
+    }
   };
   return <RequestInputPanel questions={[{ id: "implementation", question: t("执行这个计划吗？"), isOther: true,
     options: [{ id: "implement-plan", label: t("是的，执行这个计划") }] }]}

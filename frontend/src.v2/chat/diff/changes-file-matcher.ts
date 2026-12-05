@@ -2,8 +2,11 @@ import { createChangedFileMatcher } from "../../lib/native-text-matcher";
 export { createChangedFileMatcher } from "../../lib/native-text-matcher";
 
 function fileParts(path: string): { fileName: string; parentPath: string } {
-  const index = path.lastIndexOf("/");
-  return index === -1 ? { fileName: path, parentPath: "" } : { fileName: path.slice(index + 1), parentPath: path.slice(0, index) };
+  const normalized = path.replaceAll("\\", "/");
+  const index = normalized.lastIndexOf("/");
+  return index === -1
+    ? { fileName: normalized, parentPath: "" }
+    : { fileName: normalized.slice(index + 1), parentPath: normalized.slice(0, index) };
 }
 
 /** Filename score first, then full path; stable equal-score order. */

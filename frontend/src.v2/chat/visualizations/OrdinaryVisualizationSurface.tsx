@@ -206,8 +206,15 @@ export function OrdinaryVisualizationProvider({ active = true, children }: { act
     void confirmAndOpenExternal(href);
   }, [confirmAndOpenExternal]);
   const download = useMemo<VisualizationFrameOptions["download"]>(() => async (blob, name) => {
-    await nativeDesktop!.saveFile(name, new Uint8Array(await blob.arrayBuffer()));
-  }, [nativeDesktop]);
+    const labels = nativeVisualizationLabelsForLocale(locale);
+    if (nativeDesktop && typeof nativeDesktop.saveFile === "function") {
+      await nativeDesktop.saveFile(name, new Uint8Array(await blob.arrayBuffer()));
+    } else {
+      const { saveBlobFile } = await import("../../lib/save-blob");
+      await saveBlobFile(blob, name);
+    }
+    pushToast(labels.downloadSuccess || labels.download || "Downloaded", "success");
+  }, [nativeDesktop, locale, tr]);
   const promptCodec = useMemo(() => nativeDesktop === null || presentationRuntime === null ? null : presentationRuntime.createVisualizationPromptCodec({ locale,
     openExternal: href => confirmAndOpenExternal(href) }), [nativeDesktop, presentationRuntime, locale, confirmAndOpenExternal]);
   const presentation = useMemo<OrdinaryVisualizationRuntime["presentation"]>(() => appearance === null || windowState === null || promptCodec === null

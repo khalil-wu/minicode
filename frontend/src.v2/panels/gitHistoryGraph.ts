@@ -15,6 +15,7 @@ export interface GitGraphRow {
   colorIndex: number;
   laneCount: number;
   incomingLanes: Array<{ lane: number; colorIndex: number }>;
+  convergingEdges: GitGraphEdge[];
   outgoingEdges: GitGraphEdge[];
 }
 
@@ -65,6 +66,23 @@ export function computeGitHistoryGraph(
       colorIndex = laneColors[lane] ?? 0;
     }
 
+    const convergingEdges: GitGraphEdge[] = [];
+    const convergedLanes = new Set<number>();
+    // Collapse duplicate active lanes pointing at the same commit hash in the upper half.
+    for (let i = 0; i < activeLanes.length; i++) {
+      if (i !== lane && activeLanes[i] === commit.hash) {
+        convergingEdges.push({
+          fromLane: i,
+          toLane: lane,
+          colorIndex: laneColors[i] ?? colorIndex,
+          isMerge: true,
+        });
+        convergedLanes.add(i);
+        activeLanes[i] = null;
+      }
+    }
+    const straightIncomingLanes = incomingLanes.filter((entry) => !convergedLanes.has(entry.lane));
+
     const outgoingEdges: GitGraphEdge[] = [];
     for (let i = 0; i < activeLanes.length; i++) {
       if (i !== lane && activeLanes[i] !== null && activeLanes[i] !== commit.hash) {
@@ -74,19 +92,6 @@ export function computeGitHistoryGraph(
           colorIndex: laneColors[i] ?? 0,
           isMerge: false,
         });
-      }
-    }
-
-    // Collapse duplicate active lanes pointing at the same commit hash.
-    for (let i = 0; i < activeLanes.length; i++) {
-      if (i !== lane && activeLanes[i] === commit.hash) {
-        outgoingEdges.push({
-          fromLane: i,
-          toLane: lane,
-          colorIndex: laneColors[i] ?? colorIndex,
-          isMerge: true,
-        });
-        activeLanes[i] = null;
       }
     }
 
@@ -146,16 +151,18 @@ export function computeGitHistoryGraph(
       laneColors.pop();
     }
 
-    const maxEdgeLane = outgoingEdges.reduce((m, e) => Math.max(m, e.fromLane, e.toLane), lane);
-    const maxInLane = incomingLanes.reduce((m, e) => Math.max(m, e.lane), lane);
-    const laneCount = Math.max(1, maxEdgeLane + 1, maxInLane + 1);
+    const maxOutLane = outgoingEdges.reduce((m, e) => Math.max(m, e.fromLane, e.toLane), lane);
+    const maxConvLane = convergingEdges.reduce((m, e) => Math.max(m, e.fromLane, e.toLane), lane);
+    const maxInLane = straightIncomingLanes.reduce((m, e) => Math.max(m, e.lane), lane);
+    const laneCount = Math.max(1, maxOutLane + 1, maxConvLane + 1, maxInLane + 1);
 
     rows.set(commit.hash, {
       hash: commit.hash,
       lane,
       colorIndex,
       laneCount,
-      incomingLanes,
+      incomingLanes: straightIncomingLanes,
+      convergingEdges,
       outgoingEdges,
     });
   }

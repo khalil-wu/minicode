@@ -6,6 +6,9 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { isImeComposingEvent } from "../../hooks/useFocusTrap";
 import { projectMessagesToTurns } from "../../chat/chatSurfaceState";
 import { ChatTurn } from "../../chat/components/ChatTurn";
+import { ChatSearch, type ChatSearchHandle } from "../../chat/ChatSearch";
+import { TranscriptSearchContext } from "../../chat/TranscriptSearchContext";
+import { Search } from "../../lib/icons";
 import type { ChatTurnState } from "../../chat/cells/cellTypes";
 import { projectChatTurnToAgentLoop } from "../../agent-loop/projection/project-turn";
 import {
@@ -362,6 +365,12 @@ const AgentDetail = ({
   const isEn = locale === "en-US";
   const [mountNowMs] = useState(() => Date.now());
   const [followUpDraft, setFollowUpDraft] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef<ChatSearchHandle>(null);
+  const detailBodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setSearchOpen(false);
+  }, [agentId]);
   const timestampSeparators = useMemo(() => computeTurnTimestampSeparators(turns, mountNowMs), [turns, mountNowMs]);
   const metadata = source ?? executionMetadata;
   const executionWorkspaceRoot = metadata.workspaceRoot ?? "";
@@ -394,7 +403,35 @@ const AgentDetail = ({
   };
 
   return (
-    <section className="subagents-detail" aria-label={t("子智能体任务详情：{name}", { name: title })}>
+    <section
+      className="subagents-detail"
+      aria-label={t("子智能体任务详情：{name}", { name: title })}
+      data-search-active={searchOpen || undefined}
+      onKeyDown={(event) => {
+        if (isImeComposingEvent(event)) return;
+        if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "f") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (searchOpen) searchRef.current?.focusAndSelect();
+          else setSearchOpen(true);
+          return;
+        }
+        if (event.key === "Escape" && searchOpen) {
+          event.preventDefault();
+          event.stopPropagation();
+          setSearchOpen(false);
+        }
+      }}
+    >
+      {searchOpen && (
+        <ChatSearch
+          ref={searchRef}
+          containerRef={detailBodyRef}
+          conversationId={null}
+          enableTargetScopes={false}
+          onClose={() => setSearchOpen(false)}
+        />
+      )}
       <header className="subagents-detail-header">
         <button
           type="button"
@@ -411,6 +448,17 @@ const AgentDetail = ({
         {metadata.model && <span className="subagents-detail-model" title={[metadata.provider, metadata.model, metadata.reasoningEffort].filter(Boolean).join(" · ")}>
           {formatModelLabel(metadata.model, "--", { stripGptPrefix: false })}{metadata.reasoningEffort ? ` · ${reasoningText(metadata.reasoningEffort, t, locale)}` : ""}
         </span>}
+        <button
+          type="button"
+          className="subagents-editor-button"
+          aria-label={t("在对话中搜索")}
+          title={t("在对话中搜索")}
+          aria-pressed={searchOpen}
+          style={{ flex: "0 0 auto", minHeight: 24, padding: "2px 6px", display: "inline-flex", alignItems: "center" }}
+          onClick={() => setSearchOpen((value) => !value)}
+        >
+          <Search size={13} aria-hidden="true" />
+        </button>
         {canStopAgent && (
           <button
             type="button"
@@ -427,7 +475,8 @@ const AgentDetail = ({
         )}
       </header>
 
-      <div className="subagents-detail-body">
+      <div ref={detailBodyRef} className="subagents-detail-body">
+        <TranscriptSearchContext.Provider value={searchOpen}>
         <div className="subagents-context" aria-label={t("任务关系")}>
           {view?.canStop && view.status !== "running" && <span role="status">{statusText(view, t)}</span>}
           {view?.effectiveStatus === "blocked" && view.blockedDependencies.length > 0 && <div className="subagents-relation">
@@ -513,6 +562,7 @@ const AgentDetail = ({
         {view?.resultContent && !hasCanonicalResult && <div className="subagents-retained-result" aria-label={t("保留结果")}>
           <div className="subagents-retained-result-content md-prose"><MarkdownRenderer content={view.resultContent} conversationId={conversationId} workspaceRoot={executionWorkspaceRoot} /></div>
         </div>}
+        </TranscriptSearchContext.Provider>
       </div>
       {canInteract && onSendFollowUp && (
         <form

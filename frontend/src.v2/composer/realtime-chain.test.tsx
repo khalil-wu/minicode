@@ -260,4 +260,32 @@ describe("W5FE1-01: realtime controller resilience and mute sync", () => {
       vi.stubGlobal("AudioWorkletNode", origAWN);
     }
   });
+
+  it("W7FE2-08: settles in-flight streaming realtime items when thread/realtime/closed arrives", async () => {
+    const { handleRealtimeEvent } = await import("../chat/realtimeEvents");
+    useAppStore.setState({
+      conversationId: "rt-close-owner",
+      messages: [],
+      conversationMessages: { "rt-close-owner": [] },
+    });
+    handleRealtimeEvent({
+      type: "thread/realtime/item/started",
+      threadId: "rt-close-owner",
+      conversation_id: "rt-close-owner",
+      item: { id: "rt-item-1", type: "userTranscript", role: "user", text: "partial speech" },
+    } as never);
+    const before = useAppStore.getState().messages;
+    expect(before[0]?.realtimeCompleted).toBe(false);
+    expect(before[0]?.isStreaming).toBe(true);
+
+    handleRealtimeEvent({
+      type: "thread/realtime/closed",
+      threadId: "rt-close-owner",
+      conversation_id: "rt-close-owner",
+      reason: "done",
+    } as never);
+    const after = useAppStore.getState().messages;
+    expect(after[0]?.realtimeCompleted).toBe(true);
+    expect(after[0]?.isStreaming).toBe(false);
+  });
 });

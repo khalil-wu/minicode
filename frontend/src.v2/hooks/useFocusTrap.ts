@@ -100,7 +100,13 @@ export function useFocusTrap(isActive: boolean, fallbackFocusRef?: RefObject<HTM
 
     // Prefer the first real control so keyboard users can act immediately.
     const focusFrame = requestAnimationFrame(() => {
-      if (activeFocusTraps.at(-1) !== container || container.contains(document.activeElement)) return;
+      if (
+        activeFocusTraps.at(-1) !== container
+        || container.contains(document.activeElement)
+        || (document.activeElement instanceof HTMLElement && Boolean(document.activeElement.closest('[role="menu"], [role="listbox"]')))
+      ) {
+        return;
+      }
       (focusableElements(container)[0] ?? container).focus();
     });
 

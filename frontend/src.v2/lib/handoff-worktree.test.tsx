@@ -351,3 +351,38 @@ it("W11UI-20: enables reuse-worktree when backend advertises supports_reuse_work
     vi.unstubAllGlobals();
   }
 });
+
+it("W7FE5-08: aborts compound dirty + non-dirty handoff blockers without stash confirmation, and stacks image preview zoom handlers LIFO", async () => {
+  const { registerImagePreviewZoomHandler, dispatchImagePreviewZoomCommand } = await import("../lib/image-preview-zoom");
+  const outer = vi.fn();
+  const inner = vi.fn();
+  const releaseOuter = registerImagePreviewZoomHandler(outer);
+  const releaseInner = registerImagePreviewZoomHandler(inner);
+  dispatchImagePreviewZoomCommand({ type: "step-zoom", delta: 1 });
+  expect(inner).toHaveBeenCalledWith({ type: "step-zoom", delta: 1 });
+  expect(outer).not.toHaveBeenCalled();
+  releaseInner();
+  dispatchImagePreviewZoomCommand({ type: "step-zoom", delta: -1 });
+  expect(outer).toHaveBeenCalledWith({ type: "step-zoom", delta: -1 });
+  releaseOuter();
+  outer.mockClear();
+  inner.mockClear();
+  dispatchImagePreviewZoomCommand({ type: "reset-zoom" });
+  expect(outer).not.toHaveBeenCalled();
+  expect(inner).not.toHaveBeenCalled();
+
+  const { operation } = await start("owner-compound", "worktree");
+  await act(async () => {
+    answer(commands[0], {
+      allowed: false,
+      fingerprint: "fp-compound",
+      checks: [
+        { code: "source.dirty", severity: "blocking", message: "Uncommitted changes" },
+        { code: "target.missing", severity: "blocking", message: "Target branch missing" },
+      ],
+    });
+    await operation;
+  });
+  expect(screen.queryByTestId("thread-handoff-modal")).toBeNull();
+  expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("Target branch missing"), "warning", 6000);
+});

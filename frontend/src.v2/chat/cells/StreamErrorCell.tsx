@@ -18,9 +18,14 @@ export function StreamErrorCell({ cell }: { cell: ActivityCellState }) {
   const expanded = useTranscriptSearch() || preference;
   const disclosure = useProcessDisclosure(expanded);
   const numbered = (progress.retryAttempt ?? 0) > 0 && progress.maxRetries !== undefined;
-  const busy = progress.statusCode === 429 || progress.statusCode === 529 || progress.providerErrorCode === "server_is_overloaded";
+  const busy = progress.statusCode === 429
+    || progress.statusCode === 529
+    || progress.providerErrorCode === "server_is_overloaded"
+    || progress.providerErrorCode === "policy_capacity_unavailable"
+    || progress.providerErrorCode === "policyCapacityUnavailable";
   const summary = busy ? t("服务器繁忙，正在重新连接") : numbered ? t("正在重新连接") : progress.text;
-  const detail = progress.errorMessage;
+  const detail = progress.errorMessage?.trim() ? progress.errorMessage : "";
+  const hasDetails = Boolean(detail);
   const totalRetrySeconds = typeof progress.retryAfterMs === "number" && progress.retryAfterMs > 0
     ? Math.max(1, Math.ceil(progress.retryAfterMs / 1000))
     : 0;
@@ -33,20 +38,29 @@ export function StreamErrorCell({ cell }: { cell: ActivityCellState }) {
     const timer = window.setTimeout(() => setRemainingSeconds((value) => Math.max(0, value - 1)), 1000);
     return () => window.clearTimeout(timer);
   }, [remainingSeconds]);
+  const summaryContent = (
+    <span className="stream-error-summary-content">
+      <svg width={16} height={16} viewBox={streamErrorIcon.viewBox} fill="currentColor" aria-hidden="true" data-source-icon="wifi-light-16">
+        {streamErrorIcon.paths.map((d, index) => <path key={index} d={d} />)}
+      </svg>
+      <span className="stream-error-label">{summary}{numbered && <> <span className="stream-error-counter"><RollingNumber value={progress.retryAttempt!} variant="inline" />/{progress.maxRetries}</span></>}</span>
+    </span>
+  );
   return <div className="stream-error-cell" data-retry-attempt={progress.retryAttempt}>
-    <button type="button" className="stream-error-summary" aria-expanded={expanded}
-      onClick={() => {
-        userToggled.current = true;
-        setExpanded(value => !value);
-      }}>
-      <span className="stream-error-summary-content">
-        <svg width={16} height={16} viewBox={streamErrorIcon.viewBox} fill="currentColor" aria-hidden="true" data-source-icon="wifi-light-16">
-          {streamErrorIcon.paths.map((d, index) => <path key={index} d={d} />)}
-        </svg>
-        <span className="stream-error-label">{summary}{numbered && <> <span className="stream-error-counter"><RollingNumber value={progress.retryAttempt!} variant="inline" />/{progress.maxRetries}</span></>}</span>
-      </span>
-      <ProcessDisclosureChevron expanded={expanded} className="stream-error-chevron" />
-    </button>
+    {hasDetails ? (
+      <button type="button" className="stream-error-summary" aria-expanded={expanded}
+        onClick={() => {
+          userToggled.current = true;
+          setExpanded(value => !value);
+        }}>
+        {summaryContent}
+        <ProcessDisclosureChevron expanded={expanded} className="stream-error-chevron" />
+      </button>
+    ) : (
+      <div className="stream-error-summary" style={{ cursor: "default" }}>
+        {summaryContent}
+      </div>
+    )}
     {totalRetrySeconds > 0 && remainingSeconds > 0 && (
       <div
         className="stream-error-countdown"
@@ -72,8 +86,8 @@ export function StreamErrorCell({ cell }: { cell: ActivityCellState }) {
         </div>
       </div>
     )}
-    {disclosure.mounted && <div ref={disclosure.element} aria-hidden={!expanded} style={{ pointerEvents: expanded ? "auto" : "none" }}>
-      {detail && <div className="stream-error-details">{detail}</div>}
+    {hasDetails && disclosure.mounted && <div ref={disclosure.element} aria-hidden={!expanded} style={{ pointerEvents: expanded ? "auto" : "none" }}>
+      <div className="stream-error-details">{detail}</div>
     </div>}
   </div>;
 }

@@ -302,7 +302,7 @@ describe("WorkbenchShell narrow navigation", () => {
   it("uses semantic header icons and keeps the healthy connection status icon-only", () => {
     const { container } = render(<WorkbenchShell />);
 
-    const commandCenter = screen.getByRole("button", { name: "命令面板" });
+    const commandCenter = screen.getByRole("button", { name: /^命令面板/ });
     expect(commandCenter.querySelector("svg[data-source-icon^='magnifying-glass']")).toBeTruthy();
     expect(within(screen.getByRole("banner")).queryByRole("button", { name: /^设置/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
@@ -911,8 +911,19 @@ describe("WorkbenchShell narrow navigation", () => {
     }
   });
 
-  it("W8VIS-01: hides history < > navigation buttons in HeaderBar whenever Settings is open on any platform", () => {
+  it("W8VIS-01: hides history < > navigation buttons in macOS native-titlebar HeaderBar when Settings is open", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    nativeDesktop = {
+      platformInfo: { isDesktop: true, platform: "darwin" },
+      windowControls: {
+        minimize: vi.fn(),
+        maximize: vi.fn(),
+        close: vi.fn(),
+        getState: vi.fn(async () => ({ isMaximized: false })),
+        onStateChanged: vi.fn(() => () => {}),
+      },
+    };
+    window.__MINICODE_RUNTIME__ = { desktop: nativeDesktop } as never;
     useAppStore.setState({ appMode: "cowork", settingsOpen: false });
     const { container } = render(<WorkbenchShell />);
     expect(container.querySelector(".mc-header-nav-group")).toBeTruthy();

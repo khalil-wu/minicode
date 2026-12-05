@@ -21,17 +21,27 @@ function safeImageFilename(value: string): string {
   return prefix + name + extension;
 }
 
-export async function downloadImageView(src: string, suggestedFilename: string): Promise<boolean> {
+export type DownloadImageViewStatus = "saved" | "canceled" | "failed";
+
+export async function downloadImageViewResult(
+  src: string,
+  suggestedFilename: string,
+): Promise<DownloadImageViewStatus> {
   try {
     const response = await fetch(src, { referrerPolicy: "no-referrer" });
-    if (!response.ok) return false;
+    if (!response.ok) return "failed";
     const blob = await response.blob();
     const extension = imageExtension(src) === null ? imageExtension(blob) : null;
     const filename = safeImageFilename(extension === null ? suggestedFilename
       : suggestedFilename.replace(/\.[a-z0-9]+$/i, "." + extension));
-    return await saveBlobFile(blob, filename);
+    const saved = await saveBlobFile(blob, filename);
+    return saved ? "saved" : "canceled";
   } catch (error) {
     console.warn("Failed to download image", error);
-    return false;
+    return "failed";
   }
+}
+
+export async function downloadImageView(src: string, suggestedFilename: string): Promise<boolean> {
+  return (await downloadImageViewResult(src, suggestedFilename)) === "saved";
 }

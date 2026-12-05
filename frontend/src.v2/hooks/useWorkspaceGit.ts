@@ -1,15 +1,59 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fetchWorkspaceGitWorktree } from "../protocol/workspace";
 import { useAppStore } from "../stores";
 import { workspaceRootsEqual } from "../lib/workspace-path";
+import { useFileChangeRevision } from "./useFileChangeRevision";
+
+const refreshListeners = new Set<() => void>();
+
+export function refreshWorkspaceGit(): void {
+  for (const listener of refreshListeners) listener();
+}
 
 export const useWorkspaceGit = () => {
   const workingDirectory = useAppStore((s) => s.workingDirectory);
+  const isConnected = useAppStore((s) => s.isConnected);
+  const fileTreeVersion = useAppStore((s) => s.fileTreeVersion);
+  const gitOverviewVersion = useAppStore((s) =>
+    workingDirectory && workspaceRootsEqual(s.gitOverviewInvalidation.workspaceRoot, workingDirectory)
+      ? s.gitOverviewInvalidation.version
+      : 0,
+  );
   const setWorkspaceGit = useAppStore((s) => s.setWorkspaceGit);
+  const fileChangeRevision = useFileChangeRevision(workingDirectory);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const previousWorkspaceRef = useRef("");
+
+  useEffect(() => {
+    const bump = () => setRefreshTick((value) => value + 1);
+    refreshListeners.add(bump);
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
+    const onFocus = () => {
+      if (!useAppStore.getState().workingDirectory) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (focusTimer !== null) clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => {
+        focusTimer = null;
+        bump();
+      }, 150);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      refreshListeners.delete(bump);
+      window.removeEventListener("focus", onFocus);
+      if (focusTimer !== null) clearTimeout(focusTimer);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    setWorkspaceGit(null);
+    const workspaceChanged = !workingDirectory
+      || !previousWorkspaceRef.current
+      || !workspaceRootsEqual(previousWorkspaceRef.current, workingDirectory);
+    previousWorkspaceRef.current = workingDirectory;
+    if (workspaceChanged) {
+      setWorkspaceGit(null);
+    }
     if (!workingDirectory) {
       return;
     }
@@ -37,5 +81,5 @@ export const useWorkspaceGit = () => {
     return () => {
       cancelled = true;
     };
-  }, [setWorkspaceGit, workingDirectory]);
+  }, [setWorkspaceGit, workingDirectory, isConnected, gitOverviewVersion, fileTreeVersion, fileChangeRevision, refreshTick]);
 };

@@ -10,6 +10,7 @@ const inlineAncestors = 'a[href], b, code, del, em, i, kbd, s, strong, sub, sup,
 const blockTags = new Set(["BLOCKQUOTE", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "P", "PRE"]);
 const copyAttributes: Record<string, string[]> = {
   A: ["href", "title"], BLOCKQUOTE: ["cite"],
+  CODE: ["data-language", "data-markdown-copy-text"],
   IMG: ["src", "srcset", "sizes", "alt", "title", "width", "height"],
   LI: ["value"], OL: ["start", "reversed"], Q: ["cite"],
   TD: ["align", "colspan", "rowspan"], TH: ["align", "colspan", "rowspan"], TIME: ["datetime"],
@@ -34,7 +35,7 @@ export function normalizePromptClipboardText(prompt: string): string {
 export function readMarkdownClipboard(root: HTMLElement): MarkdownClipboard | null {
   const range = root.ownerDocument.createRange();
   range.selectNodeContents(root);
-  return copyRange(range, root);
+  return copyRange(range, root, true);
 }
 
 export function writeMarkdownSelection(root: HTMLElement, data: DataTransfer | null): boolean {
@@ -51,7 +52,7 @@ export function writeMarkdownSelection(root: HTMLElement, data: DataTransfer | n
   return true;
 }
 
-function copyRange(original: Range, root: HTMLElement | null): MarkdownClipboard | null {
+function copyRange(original: Range, root: HTMLElement | null, wholeMessage = false): MarkdownClipboard | null {
   const range = original.cloneRange();
   if (root && !root.contains(range.commonAncestorContainer)) return null;
   for (const selector of [`[${mathSource}]`, ".katex-display", ".katex", promptSelector]) expandBoundary(range, selector);
@@ -66,7 +67,8 @@ function copyRange(original: Range, root: HTMLElement | null): MarkdownClipboard
       && range.endOffset === range.startContainer.childNodes.length
       && (range.startContainer === common || closest(range.startContainer, "svg") === range.startContainer);
     const value = (full || text.length === 0 ? common?.getAttribute("data-markdown-copy-text") : null) ?? text;
-    return { "text/plain": value, "text/html": codeBlock(original.startContainer.ownerDocument!, value).outerHTML };
+    const language = common?.querySelector("code[data-language]")?.getAttribute("data-language");
+    return { "text/plain": value, "text/html": codeBlock(original.startContainer.ownerDocument!, value, language).outerHTML };
   }
   if (kind === "blank-lines") {
     const value = range.toString();
@@ -90,7 +92,7 @@ function copyRange(original: Range, root: HTMLElement | null): MarkdownClipboard
   }
   const semantic = clone.ownerDocument.createDocumentFragment();
   for (const node of Array.from(clone.childNodes)) appendSemantic(semantic, node, clone.ownerDocument);
-  let plain = Array.from(semantic.childNodes).map(plainNode).join("").trim();
+  let plain = serializePlain(semantic, wholeMessage);
   const firstBlank = closest(range.startContainer, '[data-markdown-copy="blank-lines"]');
   if (firstBlank) {
     const prefix = range.cloneRange(); prefix.setEndAfter(firstBlank);
@@ -103,6 +105,9 @@ function copyRange(original: Range, root: HTMLElement | null): MarkdownClipboard
   }
   if (!plain.length) return null;
   const html = selectionHtml(semantic, range, root);
+  for (const code of html.querySelectorAll("code[data-markdown-copy-text]")) {
+    code.removeAttribute("data-markdown-copy-text");
+  }
   for (const math of html.querySelectorAll(`[${mathSource}]`)) {
     math.textContent = latexText(math.getAttribute(mathSource) ?? "", math.getAttribute(mathDisplay) === "true");
   }
@@ -183,13 +188,30 @@ function preserveRenderedLineBreaks(range: Range, clone: DocumentFragment): void
   const doc = clone.ownerDocument;
   const originals = doc.createNodeIterator(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
   const copies = doc.createNodeIterator(clone, NodeFilter.SHOW_TEXT);
+  const originalNodes: Array<{ node: Node; slice: string }> = [];
+  for (let original = originals.nextNode(); original; original = originals.nextNode()) {
+    if (!range.intersectsNode(original)) continue;
+    const value = original.nodeValue ?? "";
+    const start = original === range.startContainer ? range.startOffset : 0;
+    const end = original === range.endContainer ? range.endOffset : value.length;
+    originalNodes.push({ node: original, slice: value.slice(start, end) });
+  }
+  let originalIndex = 0;
   const lineBreaks = new Map<Node, string[]>();
   for (let copied = copies.nextNode(); copied; copied = copies.nextNode()) {
-    let original = originals.nextNode();
-    while (original && !range.intersectsNode(original)) original = originals.nextNode();
-    const parent = original?.parentElement;
-    const text = copied.nodeValue;
-    if (parent && text?.includes("\n")
+    const text = copied.nodeValue ?? "";
+    let matchIndex = -1;
+    for (let i = originalIndex; i < originalNodes.length; i++) {
+      if (originalNodes[i].slice === text) {
+        matchIndex = i;
+        break;
+      }
+    }
+    if (matchIndex === -1) continue;
+    const original = originalNodes[matchIndex].node;
+    originalIndex = matchIndex + 1;
+    const parent = original.parentElement;
+    if (parent && text.includes("\n")
       && !parent.closest(`pre, [${mathSource}], [data-markdown-copy="code-block"], [data-markdown-copy="inline-code"], [data-markdown-copy="blank-lines"]`)
       && ["pre", "pre-wrap", "pre-line", "break-spaces"].includes(doc.defaultView!.getComputedStyle(parent).whiteSpace)) {
       lineBreaks.set(copied, text.split("\n"));
@@ -208,7 +230,7 @@ function preserveRenderedLineBreaks(range: Range, clone: DocumentFragment): void
 function appendSemantic(parent: Node, node: Node, doc: Document): void {
   if (node.nodeType === Node.TEXT_NODE) { parent.appendChild(doc.createTextNode(node.textContent ?? "")); return; }
   if (!(node instanceof Element) || node.classList.contains("sr-only") || node.getAttribute("aria-hidden") === "true"
-    || (node.tagName === "IMG" && node.getAttribute("alt") === "")) return;
+    || (node.tagName === "IMG" && node.getAttribute("alt") === "" && !node.hasAttribute("data-markdown-copy-content"))) return;
   const kind = node.getAttribute("data-markdown-copy");
   if (kind === "exclude") return;
   if (kind === "contents") {
@@ -222,13 +244,16 @@ function appendSemantic(parent: Node, node: Node, doc: Document): void {
   const href = node.getAttribute(promptHref), label = node.getAttribute(promptLabel);
   if (href && label !== null) {
     const link = doc.createElement("span");
-    link.textContent = `[${label.replaceAll("\\", "\\\\").replaceAll("](", "]\\(").replaceAll("]", "\\]")}](${href.replaceAll("\\", "\\\\").replaceAll(")", "\\)")})`;
+    link.textContent = `[${label.replaceAll("\\", "\\\\").replaceAll("[", "\\[").replaceAll("](", "]\\(").replaceAll("]", "\\]")}](${href.replaceAll("\\", "\\\\").replaceAll(")", "\\)")})`;
     link.setAttribute(promptLabel, label); link.setAttribute(promptHref, href);
     parent.appendChild(link); return;
   }
-  if (node.matches('[role="checkbox"]')) {
+  if (node.matches('input[type="checkbox"], [role="checkbox"]')) {
     const input = doc.createElement("input"); input.type = "checkbox"; input.disabled = true;
-    if (node.getAttribute("aria-checked") === "true") input.setAttribute("checked", "");
+    const isChecked = node.matches(':checked, [aria-checked="true"]')
+      || (node instanceof HTMLInputElement && node.checked)
+      || node.hasAttribute("checked");
+    if (isChecked) input.setAttribute("checked", "");
     parent.appendChild(input); return;
   }
   if (node.matches("button, [data-file-reference]")) {
@@ -244,7 +269,7 @@ function appendSemantic(parent: Node, node: Node, doc: Document): void {
     if (source) {
       const pre = doc.createElement("pre"); pre.dir = "ltr";
       appendSemantic(pre, source, doc); parent.appendChild(pre);
-    } else parent.appendChild(codeBlock(doc, codeText(node)));
+    } else parent.appendChild(codeBlock(doc, codeText(node), node.querySelector("code[data-language]")?.getAttribute("data-language")));
     return;
   }
   if (kind === "rich-block") {
@@ -279,8 +304,9 @@ function codeText(node: Node): string {
   return node.getAttribute("data-markdown-copy-text")
     ?? (node.getAttribute("data-markdown-copy") === "exclude" ? "" : Array.from(node.childNodes).map(codeText).join(""));
 }
-function codeBlock(doc: Document, text: string): HTMLPreElement {
+function codeBlock(doc: Document, text: string, language?: string | null): HTMLPreElement {
   const pre = doc.createElement("pre"), code = doc.createElement("code"); pre.dir = "ltr";
+  if (language) code.setAttribute("data-language", language);
   code.textContent = text; pre.append(code); return pre;
 }
 function latexText(source: string, display: boolean): string { return display ? `\\[\n${source}\n\\]` : `\\(${source}\\)`; }
@@ -292,31 +318,80 @@ function expandBoundary(range: Range, selector: string): void {
   const start = closest(range.startContainer, selector), end = closest(range.endContainer, selector);
   if (start) range.setStartBefore(start); if (end) range.setEndAfter(end);
 }
-function childText(node: Node): string { return Array.from(node.childNodes).map(plainNode).join(""); }
-function rowText(row: Element): string { return Array.from(row.children).filter(cell => cell.tagName === "TH" || cell.tagName === "TD").map(cell => childText(cell).trim()).join("\t"); }
-function plainNode(node: Node): string {
+type TablePlainSpan = { start: number | null; end: number; nextRowOffset: number | null };
+function markTableSpan(text: string, span: TablePlainSpan | null, offset: number): string {
+  if (span && text.length > 0) {
+    span.start = span.start ?? offset;
+    span.end = offset + text.length;
+  }
+  return text;
+}
+function serializePlain(semantic: DocumentFragment, wholeMessage: boolean): string {
+  const span: TablePlainSpan = { start: null, end: 0, nextRowOffset: null };
+  const raw = serializeNodes(semantic.childNodes, span, 0, wholeMessage);
+  if (span.start === null) return raw.trim();
+  return raw.slice(0, span.start).trimStart() + raw.slice(span.start, span.end) + raw.slice(span.end).trimEnd();
+}
+function serializeNodes(nodes: Iterable<Node>, span: TablePlainSpan | null, offset: number, wholeMessage: boolean): string {
+  let out = "";
+  for (const node of nodes) out += plainNode(node, span, offset + out.length, wholeMessage);
+  return out;
+}
+function childText(node: Node, span: TablePlainSpan | null = null, offset = 0, wholeMessage = false): string {
+  return serializeNodes(node.childNodes, span, offset, wholeMessage);
+}
+function rowText(row: Element, wholeMessage = false): string {
+  return Array.from(row.children)
+    .filter(cell => cell.tagName === "TH" || cell.tagName === "TD")
+    .map(cell => childText(cell, null, 0, wholeMessage).trim())
+    .join("\t");
+}
+function plainNode(node: Node, span: TablePlainSpan | null = null, offset = 0, wholeMessage = false): string {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
   if (!(node instanceof Element)) return "";
   switch (node.tagName) {
     case "INPUT": return node.getAttribute("type") === "checkbox" ? `[${node.hasAttribute("checked") ? "x" : " "}] ` : "";
-    case "TABLE": return Array.from(node.querySelectorAll("tr")).map(rowText).join("\n");
-    case "TR": return rowText(node) + "\n";
-    case "TD": case "TH": return childText(node).trim() + "\t";
-    case "THEAD": case "TBODY": case "TFOOT": return Array.from(node.children).map(plainNode).join("");
+    case "CODE": {
+      if (wholeMessage && node.hasAttribute("data-markdown-copy-text")) {
+        return node.getAttribute("data-markdown-copy-text") ?? "";
+      }
+      return childText(node, span, offset, wholeMessage);
+    }
+    case "TABLE": return markTableSpan(Array.from(node.querySelectorAll("tr")).map(row => rowText(row, wholeMessage)).join("\n"), span, offset);
+    case "TR": {
+      const text = rowText(node, wholeMessage);
+      if (span) {
+        if (span.nextRowOffset === offset) markTableSpan("\n", span, offset - 1);
+        span.nextRowOffset = offset + text.length + 1;
+      }
+      return `${markTableSpan(text, span, offset)}\n`;
+    }
+    case "TD": case "TH": {
+      const text = childText(node, null, 0, wholeMessage).trim();
+      if (node.nextElementSibling?.matches("td, th")) markTableSpan("\t", span, offset + text.length);
+      return `${text}\t`;
+    }
+    case "THEAD": case "TBODY": case "TFOOT": return serializeNodes(node.children, span, offset, wholeMessage);
     case "BR": return "\n";
-    case "OL": case "UL": return listText(node, "");
-    default: return childText(node) + (blockTags.has(node.tagName) || node.getAttribute(mathDisplay) === "true" ? "\n" : "");
+    case "P": {
+      const prev = node.previousElementSibling;
+      const sep = prev?.tagName === "P" && prev.textContent?.trim() && node.textContent?.trim() && node.parentElement?.tagName !== "LI" ? "\n" : "";
+      const body = childText(node, span, offset + sep.length, wholeMessage);
+      return `${sep}${body}\n`;
+    }
+    case "OL": case "UL": return listText(node, "", wholeMessage);
+    default: return childText(node, span, offset, wholeMessage) + (blockTags.has(node.tagName) || node.getAttribute(mathDisplay) === "true" ? "\n" : "");
   }
 }
-function listText(list: Element, indent: string): string {
+function listText(list: Element, indent: string, wholeMessage = false): string {
   const ordered = list.tagName === "OL";
   let index = list instanceof HTMLOListElement ? list.start : 1;
   return Array.from(list.children).filter(child => child.tagName === "LI").map(item => {
     if (ordered && item instanceof HTMLLIElement && item.hasAttribute("value")) index = item.value;
-    return listItemText(item, indent, ordered ? `${index++}. ` : "- ");
+    return listItemText(item, indent, ordered ? `${index++}. ` : "- ", wholeMessage);
   }).join("");
 }
-function listItemText(item: Element, indent: string, marker: string): string {
+function listItemText(item: Element, indent: string, marker: string, wholeMessage = false): string {
   const nestedIndent = indent + " ".repeat(marker.length);
   let wrote = false, pending = "", output = "";
   const flush = () => {
@@ -327,8 +402,8 @@ function listItemText(item: Element, indent: string, marker: string): string {
   for (const child of Array.from(item.childNodes)) {
     if (child instanceof Element && (child.tagName === "OL" || child.tagName === "UL")) {
       flush(); if (!wrote) { output += indent + marker.trimEnd() + "\n"; wrote = true; }
-      output += listText(child, nestedIndent);
-    } else pending += plainNode(child);
+      output += listText(child, nestedIndent, wholeMessage);
+    } else pending += plainNode(child, null, 0, wholeMessage);
   }
   flush(); return wrote ? output : indent + marker.trimEnd() + "\n";
 }

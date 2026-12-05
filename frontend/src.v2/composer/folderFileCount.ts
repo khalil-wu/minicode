@@ -12,7 +12,7 @@ export interface FolderFileCountSnapshot {
 }
 
 function shouldRetry(failureCount: number, error: unknown): boolean {
-  if (failureCount >= 3) return false;
+  if (failureCount >= 3 || error instanceof TypeError) return false;
   const status = error !== null && typeof error === "object" && "status" in error && typeof error.status === "number"
     ? error.status : null;
   return !status || status === 408 || status === 425 || status === 429 || (status >= 500 && status <= 599);
@@ -53,6 +53,10 @@ class FolderFileCountQuery {
 
   fetch(): Promise<number | null> {
     this.retryCancelled = false;
+    const countFolderFiles = desktop()?.attachments?.countFolderFiles;
+    if (typeof countFolderFiles !== "function") {
+      return Promise.resolve(null);
+    }
     if (this.inFlight) return this.inFlight;
     if (this.snapshot.data !== undefined && Date.now() - this.dataUpdatedAt < STALE_TIME) {
       return Promise.resolve(this.snapshot.data);
@@ -62,7 +66,9 @@ class FolderFileCountQuery {
     const request = async (): Promise<number | null> => {
       for (let failureCount = 0; ; failureCount++) {
         try {
-          return await desktop()!.attachments.countFolderFiles(this.folderPath);
+          const bridge = desktop()?.attachments?.countFolderFiles;
+          if (typeof bridge !== "function") return null;
+          return await bridge(this.folderPath);
         } catch (error) {
           if (this.retryCancelled || !shouldRetry(failureCount, error)) throw error;
           this.publish({ ...this.snapshot, failureCount: failureCount + 1, failureReason: error });

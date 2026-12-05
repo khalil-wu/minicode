@@ -146,7 +146,26 @@ describe("review history turn ownership", () => {
     unknown.blocks = [{ type: "tool_call", record: { id: "unknown-tool", name: "apply_patch", args: { patch: "@@ -4 +4 @@\n-old\n+new" }, status: "success", startedAt: 1 } }];
     const history = buildReviewHistory([user("1"), assistant("a", undefined, [{ path: "A.ts", value: "a" }]), assistant("b", undefined, [{ path: "B.ts", value: "b" }]), unknown]);
     expect(history).toHaveLength(1);
-    expect(history[0].files.map((file) => file.path)).toEqual(["A.ts", "B.ts", ""]);
+    expect(history[0].files.map((file) => file.path)).toEqual(["A.ts", "B.ts"]);
+  });
+
+  it("W4FE1-10: skips empty patches/paths and preserves tool files when deferred turnDiff has empty diff", () => {
+    const a = assistant("a-def", "t-def", [{ path: "keep.ts", value: "kept" }]);
+    a.blocks!.push({
+      type: "tool_call",
+      record: {
+        id: "binary-tool",
+        name: "edit_file",
+        args: { path: "binary.png" },
+        diff: { plus: 0, minus: 0, files: [{ path: "binary.png", plus: 0, minus: 0 }] },
+        status: "success",
+        startedAt: 2,
+      },
+    });
+    a.turnDiff = { threadId: "conv", turnId: "t-def", messageId: "a-def", diff: "", deferred: true, updatedAt: 3 };
+    const [turn] = buildReviewHistory([user("def"), a], undefined, "conv");
+    expect(turn.files.map((f) => f.path)).toEqual(["keep.ts"]);
+    expect(turn.files[0].revisions[0].diff).toContain("kept");
   });
 
   it("uses the runtime aggregate for its exact turn and retains other turn records", () => {

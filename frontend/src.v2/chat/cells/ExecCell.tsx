@@ -1,9 +1,11 @@
 import { ProcessShimmer } from "../../components/ProcessShimmer";
 import { GuardianCommandDenial, GuardianReviewGlyph, GuardianToolReviews } from "./GuardianReviewCell";
 import { GuardianManualApproval } from "./GuardianManualApproval";
-import { Check, Copy } from "../../lib/icons";
+import { Check, Copy, LoaderCircle, RotateCcw } from "../../lib/icons";
 import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChevron";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { getWebSocket } from "../../hooks/useWebSocket";
+import { fetchArtifactOriginal } from "../../protocol/api";
 import type { ExecCellState } from "./cellTypes";
 import { StatusIcon } from "../../components/icons";
 import {
@@ -34,11 +36,13 @@ export function ExecCell({
   cell,
   conversationId = "",
   allowGuardianApproval = true,
+  onLoadFullOutput,
 }: {
   cell: ExecCellState;
   isActive?: boolean;
   conversationId?: string;
   allowGuardianApproval?: boolean;
+  onLoadFullOutput?: (artifactId: string) => Promise<string>;
 }) {
   const { t } = useI18n();
   const guardianReviewing = cell.automaticApprovalReviews?.some(review => review.status === "in_progress") === true;
@@ -66,8 +70,51 @@ export function ExecCell({
   const executedCommand = cell.originalCommand ?? cell.command;
   const [copied, setCopied] = useState<"command" | "output" | null>(null);
   const [expandedCommand, setExpandedCommand, commandUserToggled] = useTranscriptReadingPreference<string | null>(`exec-command:${cell.id}`, null);
+  const [lazyOutput, setLazyOutput] = useState<string | null>(null);
+  const [lazyOutputLoading, setLazyOutputLoading] = useState(false);
+  const [lazyOutputError, setLazyOutputError] = useState<string | null>(null);
+  const lazyRequestIdRef = useRef(0);
   const previousId = useRef(cell.id);
   const previousRunning = useRef(running);
+
+  useEffect(() => {
+    lazyRequestIdRef.current += 1;
+    setLazyOutput(null);
+    setLazyOutputLoading(false);
+    setLazyOutputError(null);
+  }, [cell.id, cell.outputArtifact?.artifactId]);
+
+  const loadFullOutput = useCallback(async () => {
+    const artifactId = cell.outputArtifact?.artifactId?.trim();
+    if (!artifactId || lazyOutputLoading) return;
+    const requestId = ++lazyRequestIdRef.current;
+    setLazyOutputLoading(true);
+    setLazyOutputError(null);
+    try {
+      const text = onLoadFullOutput
+        ? await onLoadFullOutput(artifactId)
+        : await (async () => {
+            const sessionId = getWebSocket()?.sessionId?.trim() || "";
+            if (!sessionId || !conversationId) {
+              throw new Error(t("execOutput.missingSession"));
+            }
+            const blob = await fetchArtifactOriginal(sessionId, conversationId, artifactId);
+            return await blob.text();
+          })();
+      if (lazyRequestIdRef.current !== requestId) return;
+      setLazyOutput(text);
+    } catch (error) {
+      if (lazyRequestIdRef.current !== requestId) return;
+      const reason = error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : t("execOutput.unknownError");
+      setLazyOutputError(reason);
+    } finally {
+      if (lazyRequestIdRef.current === requestId) {
+        setLazyOutputLoading(false);
+      }
+    }
+  }, [cell.outputArtifact?.artifactId, conversationId, lazyOutputLoading, onLoadFullOutput, t]);
 
   useEffect(() => {
     const changed = previousId.current !== cell.id;
@@ -84,7 +131,7 @@ export function ExecCell({
     previousRunning.current = running;
   }, [cell.collapsed, cell.id, running, shouldAutoExpand]);
 
-  const stdout = cell.stdoutFull ?? cell.stdoutPreview.join("\n");
+  const stdout = lazyOutput !== null ? lazyOutput : (cell.stdoutFull ?? cell.stdoutPreview.join("\n"));
   const stderr = cell.stderrFull ?? cell.stderrPreview.join("\n");
   const hasOutput = Boolean(stdout.trim() || stderr.trim());
   const cleanupNotice = toolCleanupNotice(cell.cleanupReceipt);
@@ -187,10 +234,46 @@ export function ExecCell({
             </button>
           </div>
           {!cell.guardianDeclined && cell.diagnostic && <pre className="exec-cell-output-pre">{cell.diagnostic}</pre>}
-          {cell.outputArtifact && <button type="button" className="activity-cell-evidence-button" onClick={() => openArtifactPreview({
-            artifactId: cell.outputArtifact!.artifactId, name: t("完整命令输出"), kind: cell.outputArtifact!.kind,
-            mediaType: cell.outputArtifact!.mediaType, conversationId,
-          })}>{t("查看完整输出")}</button>}
+          {lazyOutputLoading && (
+            <div className="exec-cell-meta" role="status" data-testid="exec-output-loading" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+              <span>{t("execOutput.loading")}</span>
+            </div>
+          )}
+          {lazyOutputError && (
+            <div className="exec-cell-meta" role="alert" data-testid="exec-output-error" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span>{t("execOutput.loadError", { reason: lazyOutputError })}</span>
+              <button
+                type="button"
+                className="activity-cell-evidence-button"
+                data-testid="exec-output-retry"
+                onClick={() => void loadFullOutput()}
+                style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                <span>{t("execOutput.retry")}</span>
+              </button>
+            </div>
+          )}
+          {cell.outputArtifact && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              {lazyOutput === null && (
+                <button
+                  type="button"
+                  className="activity-cell-evidence-button"
+                  data-testid="exec-load-full-output"
+                  disabled={lazyOutputLoading}
+                  onClick={() => void loadFullOutput()}
+                >
+                  {lazyOutputLoading ? t("execOutput.loading") : t("execOutput.loadFull")}
+                </button>
+              )}
+              <button type="button" className="activity-cell-evidence-button" onClick={() => openArtifactPreview({
+                artifactId: cell.outputArtifact!.artifactId, name: t("完整命令输出"), kind: cell.outputArtifact!.kind,
+                mediaType: cell.outputArtifact!.mediaType, conversationId,
+              })}>{t("查看完整输出")}</button>
+            </div>
+          )}
           {cell.artifacts?.map((artifact) => <ToolArtifactImage key={artifact.artifactId} artifact={artifact} conversationId={conversationId} />)}
           {!cell.guardianDeclined && !running && cell.status !== "pending" && cell.status !== "pending_approval"
             && (!nativeCommand || cell.executionStartedAt != null || cell.exitCode != null)

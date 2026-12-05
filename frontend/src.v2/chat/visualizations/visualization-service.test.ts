@@ -241,4 +241,37 @@ describe("visualization source cache busy retries and manual recovery", () => {
     expect(failQuery.getSnapshot().data).toEqual({ contents: "<section>Actual HTTP contents</section>", path });
     stopFail();
   });
+
+  it("W4FE1-09: supports cache invalidation, re-fetches null reads on fresh subscribe, and safely parses minicode://threads and fallback browserTabMention", async () => {
+    let readCount = 0;
+    const cache = new VisualizationSourceCache(async () => {
+      readCount += 1;
+      if (readCount === 1) return null;
+      return { contents: `<section>v${readCount}</section>`, path };
+    });
+    const query = cache.acquire(owner, "dynamic.html", "inst-1");
+    const stop1 = query.subscribe(() => {});
+    await vi.waitFor(() => expect(query.getSnapshot().loading).toBe(false));
+    expect(query.getSnapshot().data).toBeNull();
+    stop1();
+
+    // Fresh subscribe after null result must re-fetch rather than permanently lock null.
+    const stop2 = query.subscribe(() => {});
+    await vi.waitFor(() => expect(query.getSnapshot().data?.contents).toBe("<section>v2</section>"));
+
+    // invalidate() forces a fresh reload for active subscribers.
+    cache.invalidate(query.key);
+    await vi.waitFor(() => expect(query.getSnapshot().data?.contents).toBe("<section>v3</section>"));
+    stop2();
+    cache.clear();
+
+    const { nativePromptBrowserTab, nativePromptThreadLink } = await import("./visualization-prompt-references");
+    const { createVisualizationPromptSchema } = await import("./visualization-prompt-schema");
+    expect(nativePromptThreadLink("minicode://threads/conv-123")).toBe("minicode://threads/conv-123");
+    const genericTab = "plugin://minicode-browser@local?mention=tab-v1&browserId=b1&tabId=t1&title=Docs&url=https%3A%2F%2Fexample.com";
+    expect(nativePromptBrowserTab(genericTab)).toMatchObject({ label: "Docs", url: "https://example.com" });
+    const schema = createVisualizationPromptSchema();
+    const invalidTabNode = schema.nodes.browserTabMention.create({ path: "invalid://tab", faviconUrl: "" });
+    expect(() => schema.nodes.browserTabMention.spec.toDOM!(invalidTabNode)).not.toThrow();
+  });
 });

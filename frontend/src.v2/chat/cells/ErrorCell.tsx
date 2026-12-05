@@ -300,6 +300,26 @@ export function ErrorCell({
         </div>
       )}
 
+      {onRetry
+        && !attribution.isWriterConflict
+        && !attribution.isServerOverloaded
+        && !attribution.isModelUnavailable
+        && (cell.recoverable || attribution.category === "network" || attribution.category === "quota_rate_limit") && (
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <button
+              type="button"
+              className="mc-dialog-btn"
+              data-variant="primary"
+              data-error-recovery="retry"
+              style={{ padding: "4px 10px", fontSize: "12px" }}
+              onClick={onRetry}
+            >
+              <RotateCw size={12} aria-hidden="true" />
+              <span>{isEn ? "Retry" : "重试"}</span>
+            </button>
+          </div>
+      )}
+
       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
         <button
           type="button"
@@ -393,7 +413,7 @@ export function ErrorCell({
   }
 
   return (
-    <div className={`error-cell error-cell-${tone}`}>
+    <div className={`error-cell error-cell-${tone}`} role="alert">
       <div className="error-cell-header">
         <span className={`error-cell-icon error-cell-icon-${tone}`} aria-hidden="true">
           <ErrorIcon size={16} strokeWidth={1.75} />
@@ -402,13 +422,13 @@ export function ErrorCell({
       </div>
 
       {displayMessage && (
-        <div className="error-cell-message">{displayMessage}</div>
+        <div className="error-cell-message"><ErrorInlineLinks text={displayMessage} conversationId={conversationId} /></div>
       )}
 
       {cell.suggestedAction && (
         <div className="error-cell-suggestion">
           <Lightbulb size={14} strokeWidth={1.75} aria-hidden="true" />
-          <span>{cell.suggestedAction}</span>
+          <span><ErrorInlineLinks text={cell.suggestedAction} conversationId={conversationId} /></span>
         </div>
       )}
       {selfHealingSection}

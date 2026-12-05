@@ -185,4 +185,31 @@ describe("line-start prediction through Monaco's real reshape, visibility and gh
     await model.redo();
     expect(model.getValue()).toBe(expected);
   });
+
+  it("W4FE1-04: decouples mode=edit / next-edit from inlineCompletionUsage.pending and extracts bounded ranges without full getValue()", async () => {
+    const { generateEditorCode, requestNextEditPrediction } = await import("./editorInlineCompletion");
+    let releaseEdit!: (resp: Response) => void;
+    let releaseNextEdit!: (resp: Response) => void;
+    globalThis.fetch = vi.fn((url: RequestInfo | URL) => {
+      const href = String(url);
+      if (href.includes("next-edit")) {
+        return new Promise<Response>((resolve) => { releaseNextEdit = resolve; });
+      }
+      return new Promise<Response>((resolve) => { releaseEdit = resolve; });
+    }) as typeof fetch;
+
+    const editPromise = generateEditorCode(workspace, { path: `${workspace}/a.ts`, prefix: "a", suffix: "b", instruction: "fix", mode: "edit" }, new AbortController().signal);
+    const nextEditPromise = requestNextEditPrediction(workspace, { path: `${workspace}/a.ts`, content: "a", cursorLine: 1, cursorColumn: 1 }, new AbortController().signal);
+    expect(useAppStore.getState().inlineCompletionUsage.pending).toBe(false);
+
+    releaseEdit(new Response(JSON.stringify({ text: "fixed" }), { status: 200 }));
+    releaseNextEdit(new Response(JSON.stringify({ prediction: null }), { status: 200 }));
+    await Promise.all([editPromise, nextEditPromise]);
+
+    const largeModel = createModel(`${"a".repeat(20000)}\ncursor\n${"b".repeat(12000)}`);
+    const getValueSpy = vi.spyOn(largeModel, "getValue");
+    const res = await completion(largeModel, new monaco.Position(2, 7), "()");
+    expect(res?.items).toHaveLength(1);
+    expect(getValueSpy).not.toHaveBeenCalled();
+  });
 });

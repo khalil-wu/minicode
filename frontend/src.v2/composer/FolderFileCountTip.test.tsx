@@ -140,3 +140,12 @@ it("does not intercept Escape or render a portal while an already open tooltip h
   view.rerender(content(null)); expect(bubble()).toBeNull();
   fireEvent.keyDown(trigger, { key: "Escape" }); expect(escape).toHaveBeenCalledTimes(2);
 });
+
+it("W7FE2-07: degrades gracefully in Web mode without desktop bridge and avoids unhandled rejections", async () => {
+  vi.spyOn(desktopRuntime, "desktop").mockReturnValue(undefined as never);
+  render(<FolderFileCountTip path="/web-only-folder"><button>WebFolder</button></FolderFileCountTip>);
+  const trigger = screen.getByRole("button", { name: "WebFolder" });
+  fireEvent.mouseEnter(trigger);
+  await act(async () => { await Promise.resolve(); });
+  expect(bubble()).toBeNull();
+});

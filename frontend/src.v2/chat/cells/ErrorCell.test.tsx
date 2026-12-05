@@ -274,4 +274,40 @@ describe("ErrorCell", () => {
       vi.useRealTimers();
     }
   });
+
+  it("W7FE1-07: renders role=alert and inline links on permission card, and generic inline Retry CTA for retryable network errors", () => {
+    const onRetry = vi.fn();
+    const permView = render(
+      <ErrorCell
+        cell={{
+          kind: "error",
+          id: "err-perm",
+          message: "Permission required — see https://docs.example.com/auth",
+          errorCode: "permission_denied",
+          createdAt: 1,
+        }}
+      />,
+    );
+    const alert = permView.getByRole("alert");
+    expect(alert.querySelector('a[href="https://docs.example.com/auth"]')).toBeTruthy();
+    permView.unmount();
+
+    const retryView = render(
+      <ErrorCell
+        cell={{
+          kind: "error",
+          id: "err-net",
+          message: "Connection reset by peer",
+          errorCode: "network_error",
+          recoverable: true,
+          createdAt: 2,
+        }}
+        onRetry={onRetry}
+      />,
+    );
+    const retryBtn = retryView.getByRole("button", { name: /重试|Retry/ });
+    fireEvent.click(retryBtn);
+    expect(onRetry).toHaveBeenCalledOnce();
+    retryView.unmount();
+  });
 });

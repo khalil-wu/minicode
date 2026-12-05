@@ -10,8 +10,9 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { Columns2, Layers, ListChecks, Sparkles } from "../../lib/icons";
+import { useEscapeKey, useFocusTrap } from "../../hooks/useFocusTrap";
 import { useI18n } from "../../i18n";
 import { useImagePreviewI18n } from "./image-preview-i18n";
 import {
@@ -257,6 +258,8 @@ export function ImagePreviewWorkspace({
   const previewSessionRef = useRef(0);
   const commentAbortRef = useRef<AbortController | null>(null);
   const markupRequestCancelRef = useRef<(() => void) | null>(null);
+  const eraseRequestCancelRef = useRef<(() => void) | null>(null);
+  const reducedMotion = useAppStore((s) => s.reducedMotion);
   const activePointersRef = useRef(new Map<number, { clientX: number; clientY: number }>());
   const pinchSessionRef = useRef<{ startDistance: number; startZoom: number } | null>(null);
   const panSessionRef = useRef<{
@@ -295,6 +298,7 @@ export function ImagePreviewWorkspace({
   const [mode, setMode] = useState<ImageEditingMode>("view");
   const [comments, setComments] = useState<ImageCommentEntry[]>([]);
   const [submittingComments, setSubmittingComments] = useState(false);
+  const [confirmingDiscardComments, setConfirmingDiscardComments] = useState(false);
   const [toolbarPortalTarget, setToolbarPortalTarget] = useState<HTMLDivElement | null>(null);
   const [editingSurfaceRect, setEditingSurfaceRect] = useState<OverlaySurfaceRect | null>(null);
   const [isPanning, setIsPanning] = useState(false);
@@ -338,6 +342,7 @@ export function ImagePreviewWorkspace({
     setMode("view");
     setComments([]);
     setSubmittingComments(false);
+    setConfirmingDiscardComments(false);
     setEditingSurfaceRect(null);
     return () => {
       previewSessionRef.current += 1;
@@ -349,25 +354,74 @@ export function ImagePreviewWorkspace({
     onEditingModeChange?.(mode);
   }, [mode, onEditingModeChange]);
 
-  useEffect(() => {
-    if (!registerEscapeCancel) return;
-    registerEscapeCancel(() => {
-      if (mode === "view") return false;
-      if (mode === "markup" && markupRequestCancelRef.current) {
-        markupRequestCancelRef.current();
-        return true;
-      }
-      if (mode === "comment") {
-        previewSessionRef.current += 1;
-        abortPendingCommentSubmit();
-        setSubmittingComments(false);
-        setComments([]);
-      }
-      setMode("view");
+  const discardCommentsNow = useCallback(() => {
+    previewSessionRef.current += 1;
+    abortPendingCommentSubmit();
+    setSubmittingComments(false);
+    setConfirmingDiscardComments(false);
+    setComments([]);
+    setMode("view");
+  }, [abortPendingCommentSubmit]);
+
+  const requestCancelComments = useCallback(() => {
+    if (comments.length === 0) {
+      discardCommentsNow();
+      return;
+    }
+    setConfirmingDiscardComments(true);
+  }, [comments.length, discardCommentsNow]);
+
+  const commentDiscardDialogRef = useFocusTrap(confirmingDiscardComments);
+  useEscapeKey(
+    useCallback(() => setConfirmingDiscardComments(false), []),
+    confirmingDiscardComments,
+    commentDiscardDialogRef,
+  );
+
+  const handleWorkspaceEscape = useCallback((): boolean => {
+    if (mode === "view") return false;
+    if (mode === "markup" && markupRequestCancelRef.current) {
+      markupRequestCancelRef.current();
       return true;
-    });
-    return () => registerEscapeCancel(null);
-  }, [abortPendingCommentSubmit, mode, registerEscapeCancel]);
+    }
+    if (mode === "erase" && eraseRequestCancelRef.current) {
+      eraseRequestCancelRef.current();
+      return true;
+    }
+    if (mode === "comment") {
+      requestCancelComments();
+      return true;
+    }
+    setMode("view");
+    return true;
+  }, [mode, requestCancelComments]);
+
+  useEffect(() => {
+    if (registerEscapeCancel) {
+      registerEscapeCancel(handleWorkspaceEscape);
+      return () => registerEscapeCancel(null);
+    }
+    if (mode === "view") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      const target = event.target as HTMLElement | null;
+      const workspace = stageRef.current;
+      if (
+        target
+        && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+        && !workspace?.contains(target)
+        && !toolbarPortalTarget?.contains(target)
+      ) {
+        return;
+      }
+      if (handleWorkspaceEscape()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleWorkspaceEscape, mode, registerEscapeCancel, toolbarPortalTarget]);
 
   const measureViewport = useCallback(() => {
     const dims = readElementDimensions(viewportRef.current);
@@ -1054,6 +1108,9 @@ export function ImagePreviewWorkspace({
                       naturalSize={naturalSize}
                       capabilities={capabilities}
                       toolbarPortalTarget={toolbarPortalTarget}
+                      registerRequestCancel={(handler) => {
+                        eraseRequestCancelRef.current = handler;
+                      }}
                       onCancel={() => setMode("view")}
                     />
                   )}
@@ -1104,13 +1161,7 @@ export function ImagePreviewWorkspace({
             onStartMarkup={() => setMode("markup")}
             onStartComment={() => setMode("comment")}
             onSubmitComments={() => void handleSubmitComments()}
-            onCancelComment={() => {
-              previewSessionRef.current += 1;
-              abortPendingCommentSubmit();
-              setSubmittingComments(false);
-              setComments([]);
-              setMode("view");
-            }}
+            onCancelComment={requestCancelComments}
             onStartErase={() => setMode("erase")}
             onSelectRemoveBackground={() => handleServerGateNotice(tr("移除背景"))}
             onSelectResizeRatio={() => handleServerGateNotice(tr("调整大小"))}
@@ -1118,6 +1169,61 @@ export function ImagePreviewWorkspace({
           />
         )}
       </div>
+      {confirmingDiscardComments && createPortal(
+        <div
+          className="mc-image-discard-backdrop"
+          data-reduced-motion={reducedMotion ? "true" : "false"}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              event.stopPropagation();
+              setConfirmingDiscardComments(false);
+            }
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <div
+            ref={commentDiscardDialogRef}
+            className="mc-image-discard-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mc-image-comment-discard-title"
+            aria-describedby="mc-image-comment-discard-desc"
+            tabIndex={-1}
+          >
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                setConfirmingDiscardComments(false);
+              }}
+            >
+              <header className="mc-image-discard-header">
+                <h2 id="mc-image-comment-discard-title" className="mc-image-discard-title">
+                  {tr("放弃评论？")}
+                </h2>
+              </header>
+              <div className="mc-image-discard-body">
+                <p id="mc-image-comment-discard-desc" className="mc-image-discard-desc">
+                  {tr("你的评论将不会被保存")}
+                </p>
+                <div className="mc-image-discard-actions">
+                  <button type="submit" autoFocus className="mc-image-discard-btn is-primary">
+                    {tr("继续评论")}
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-image-discard-btn is-danger"
+                    onClick={discardCommentsNow}
+                  >
+                    {tr("放弃评论")}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }

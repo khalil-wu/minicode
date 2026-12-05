@@ -35,6 +35,12 @@ export interface PreparedVisualizationMarkdown {
 /** Map native lexical text back to its input, including stripped list prefixes. */
 export function sourceOffsets(source: string, target: string): number[] {
   const offsets = new Array<number>(target.length + 1);
+  if (source === target) {
+    for (let index = 0; index <= target.length; index += 1) {
+      offsets[index] = index;
+    }
+    return offsets;
+  }
   let sourceOffset = 0;
   let targetOffset = 0;
   let removedStart: number | undefined;
@@ -103,6 +109,9 @@ export function prepareOrdinaryVisualizationMarkdown(content: string, {
 }: { enabled: boolean; isStreaming: boolean; partStart: number; original?: string }): PreparedVisualizationMarkdown {
   if (!enabled) return { content, references: new Map() };
   const prepared = visualizationParser.preprocess(content, { enabled, isStreaming });
+  if (!prepared.includes(INLINE_VISUALIZATION) && !prepared.includes(LIVE_VISUALIZATION)) {
+    return { content: prepared, references: new Map() };
+  }
   const ranges = referenceRanges(prepared, original, partStart);
   const references = new Map<string, ReferenceRange>();
   let output = "";
