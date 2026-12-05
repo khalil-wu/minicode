@@ -353,7 +353,7 @@ def test_skl04_skl05_skl09_builtin_skills_root_order_hidden_dirs_and_curated_cat
     # 4. SKL-09: Curated offline previews have zero broken relative Markdown links and zero $CODEX_HOME hardcodes.
     curated_root = PROJECT_ROOT / "backend" / "skills" / "curated"
     rel_link_re = re.compile(
-        r"\[[^\]]*\]\(((?:\./|\.\./[a-z0-9-]+/)?(?:references|scripts|assets)/[^)]+|\.\./[a-z0-9-]+/SKILL\.md)\)"
+        r"\[[^\]]*\]\(((?:\./|\.\./[a-z0-9-]+/)?(?:references|scripts|assets)(?:/[^)]*)?|\.\./[^)]*)\)"
     )
     codex_home_re = re.compile(r"(?:\$\{?CODEX_HOME\}?|\$HOME/\.codex)")
     for skill_md in curated_root.glob("*/SKILL.md"):

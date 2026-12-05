@@ -280,7 +280,7 @@ databases:
 
 Service type details: `references/service-types.md` (bundled after install)
 Runtime options: `references/runtimes.md` (bundled after install)
-Template examples: [assets/](assets/)
+Template examples: `assets/` (bundled after install)
 
 ### Step 2.5: Immediate Next Steps (Always Provide)
 
