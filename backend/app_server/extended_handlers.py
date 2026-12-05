@@ -1242,10 +1242,14 @@ class AppServerExtendedHandlersMixin:
             raise JsonRpcError(INVALID_PARAMS, "maxSessionAgeDays must be a positive integer")
         if isinstance(max_sessions, bool) or not isinstance(max_sessions, int) or max_sessions < 1:
             raise JsonRpcError(INVALID_PARAMS, "maxSessions must be a positive integer")
+        raw_migration_source = str(params.get("migrationSource") or "").strip().lower()
+        separate_synced_skills = raw_migration_source == "claude-code-local-skills"
         provider_ids = self._resolve_import_provider_ids(params.get("migrationSource"))
         if provider_ids is None:
             source = params.get("source")
             if isinstance(source, str) and source.strip():
+                if source.strip().lower() == "claude-code-local-skills":
+                    separate_synced_skills = True
                 provider_ids = self._resolve_import_provider_ids(source) or [source.strip()]
 
         svc = self._external_import_service()
@@ -1256,6 +1260,7 @@ class AppServerExtendedHandlersMixin:
                 include_home=include_home,
                 max_session_age_days=max_age,
                 max_sessions=max_sessions,
+                separate_synced_skills=separate_synced_skills,
             )
         )
         raw_items = list(detected.get("items") or [])
@@ -1327,6 +1332,7 @@ class AppServerExtendedHandlersMixin:
             "claude": "claude",
             "claude-code": "claude",
             "claude_code": "claude",
+            "claude-code-local-skills": "claude",
             "cursor": "cursor",
         }
         mapped = mapping.get(raw)

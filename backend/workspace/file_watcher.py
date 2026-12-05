@@ -71,6 +71,10 @@ class WorkspaceFileWatcher:
         ignore_patterns: Optional[Set[str]] = None,
         stability_threshold: float = 0.5,  # 500ms 稳定期
         on_index_invalidated: Callable[[str, int], Coroutine[Any, Any, None]] | None = None,
+        *,
+        recursive: bool = True,
+        use_default_ignores: bool = True,
+        invalidate_workspace_caches: bool = True,
     ):
         """
         初始化文件监控器。
@@ -85,9 +89,12 @@ class WorkspaceFileWatcher:
         self.on_change = on_change
         self.stability_threshold = stability_threshold
         self.on_index_invalidated = on_index_invalidated
+        self.recursive = bool(recursive)
+        self.use_default_ignores = bool(use_default_ignores)
+        self.invalidate_workspace_caches = bool(invalidate_workspace_caches)
 
         # 合并忽略模式
-        self.ignore_patterns = self.DEFAULT_IGNORE_PATTERNS.copy()
+        self.ignore_patterns = self.DEFAULT_IGNORE_PATTERNS.copy() if self.use_default_ignores else set()
         if ignore_patterns:
             self.ignore_patterns.update(ignore_patterns)
 
@@ -117,13 +124,16 @@ class WorkspaceFileWatcher:
         Returns:
             True 如果应该忽略
         """
-        if path.is_relative_to(DATA_ROOT):
+        if self.use_default_ignores and path.is_relative_to(DATA_ROOT):
             return True
         try:
             rel_path = path.relative_to(self.workspace_root)
         except ValueError:
             # 路径不在工作区内
             return True
+
+        if not self.ignore_patterns:
+            return False
 
         # 检查路径的每个部分
         for part in rel_path.parts:
@@ -247,19 +257,20 @@ class WorkspaceFileWatcher:
 
                 # Invalidate derived state, then notify consumers.
                 try:
-                    from backend.workspace.project_index_runtime import project_index_runtime
+                    if self.invalidate_workspace_caches:
+                        from backend.workspace.project_index_runtime import project_index_runtime
 
-                    project_index_runtime.invalidate_path(self.workspace_root, path)
-                    # 使文件缓存失效
-                    if event_type in ("modified", "deleted"):
-                        cache = get_global_file_cache()
-                        cache.invalidate(path)
+                        project_index_runtime.invalidate_path(self.workspace_root, path)
+                        # 使文件缓存失效
+                        if event_type in ("modified", "deleted"):
+                            cache = get_global_file_cache()
+                            cache.invalidate(path)
 
-                    # 使模糊搜索缓存失效
-                    if event_type in ("created", "deleted", "moved") or (
-                        event_type == "modified" and path.name == ".gitignore"
-                    ):
-                        invalidate_global_fuzzy_search()
+                        # 使模糊搜索缓存失效
+                        if event_type in ("created", "deleted", "moved") or (
+                            event_type == "modified" and path.name == ".gitignore"
+                        ):
+                            invalidate_global_fuzzy_search()
 
                     # Publish the change only after readers can see fresh indexes.
                     if asyncio.iscoroutinefunction(self.on_change):
@@ -295,14 +306,15 @@ class WorkspaceFileWatcher:
         self.observer.schedule(
             self._handler,
             str(self.workspace_root),
-            recursive=True
+            recursive=self.recursive
         )
         self.observer.start()
-        from backend.workspace.project_index_runtime import project_index_runtime
+        if self.invalidate_workspace_caches:
+            from backend.workspace.project_index_runtime import project_index_runtime
 
-        project_index_runtime.retain_workspace(self.workspace_root)
-        if self.on_index_invalidated is not None:
-            self._unsubscribe_index = project_index_runtime.subscribe_invalidation(self.workspace_root, self._index_invalidated)
+            project_index_runtime.retain_workspace(self.workspace_root)
+            if self.on_index_invalidated is not None:
+                self._unsubscribe_index = project_index_runtime.subscribe_invalidation(self.workspace_root, self._index_invalidated)
         self._running = True
         self._closed = False
 
@@ -314,12 +326,13 @@ class WorkspaceFileWatcher:
             return
         self._running = False
         self._closed = True
-        from backend.workspace.project_index_runtime import project_index_runtime
-
         if self._unsubscribe_index is not None:
             self._unsubscribe_index()
             self._unsubscribe_index = None
-        project_index_runtime.release_workspace(self.workspace_root)
+        if self.invalidate_workspace_caches:
+            from backend.workspace.project_index_runtime import project_index_runtime
+
+            project_index_runtime.release_workspace(self.workspace_root)
         if self._dependency_refresh_task is not None:
             self._dependency_refresh_task.cancel()
         self._dependency_roots.clear()

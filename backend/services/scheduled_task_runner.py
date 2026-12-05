@@ -339,6 +339,28 @@ async def _run_scheduled_task_owned(
                     "error": str(error or "Unable to create an isolated worktree for the scheduled task."),
                 }
             if updated is None:
+                # Binding failed after worktree creation (e.g. conversation concurrently deleted):
+                # remove the freshly created worktree and branch so nothing leaks on disk/git.
+                retained_path = str(getattr(creation, "worktree_path", "") or "").strip()
+                if retained_path:
+                    try:
+                        from backend.services.conversation_worktree_handoff_service import delete_local_branch
+                        from backend.workspace.worktree import WorktreeManager
+
+                        cleanup_base = main_worktree_root(workspace_root)
+                        cleanup_manager = await to_thread_cancel_safe(WorktreeManager, cleanup_base)
+                        removed = bool(
+                            await to_thread_cancel_safe(
+                                cleanup_manager.remove_worktree,
+                                Path(retained_path).resolve(),
+                                force=True,
+                                run_environment=False,
+                            )
+                        )
+                        if removed and getattr(creation, "git_branch", ""):
+                            await to_thread_cancel_safe(delete_local_branch, cleanup_base, creation.git_branch)
+                    except Exception:
+                        pass
                 return {
                     "status": "failed",
                     "workspace_root": str(workspace_root.resolve()),

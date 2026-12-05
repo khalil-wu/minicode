@@ -97,12 +97,14 @@ class EventOutbox:
         requires_conversation_owner: Callable[[str, dict[str, Any]], bool],
         workspace_scoped_event_types: Collection[str],
         replay_state: ReplayState | None = None,
+        send_timeout_seconds: float = 15.0,
     ) -> None:
         self.session_id = session_id
         self.websocket = websocket
         self.connection_generation = 1
         self.connected = True
         self.events_dropped_during_disconnect = False
+        self._send_timeout_seconds = max(0.05, float(send_timeout_seconds))
         self._instance_id = uuid.uuid4().hex
         self._replay_limit = replay_limit
         self._cleanup_tasks = cleanup_tasks
@@ -341,6 +343,7 @@ class EventOutbox:
                 sorted(payload.keys()),
             )
             return False
+        pending_backpressure_item: tuple[int, dict[str, Any], asyncio.Future[bool] | None] | None = None
         async with self._send_lock:
             if sync_cursor_to_current:
                 payload["last_seq"] = self._replay_cursor
@@ -377,9 +380,35 @@ class EventOutbox:
             receipt = asyncio.get_running_loop().create_future() if wait_for_delivery or capture else None
             if receipt is not None:
                 receipt.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
-            await self._delivery_queue.put((generation, enveloped, receipt))
+            item = (generation, enveloped, receipt)
+            try:
+                self._delivery_queue.put_nowait(item)
+            except asyncio.QueueFull:
+                # Never hold _send_lock across backpressure wait; release lock first so
+                # delete_conversation_events() and other control-plane calls never deadlock.
+                pending_backpressure_item = item
             if capture:
                 durable_scope.deliveries.append(DurableResultDelivery(saved_result, receipt, self, generation))
+            if self._delivery_task is None or self._delivery_task.done():
+                self._delivery_task = asyncio.create_task(self._deliver_pending())
+        if pending_backpressure_item is not None:
+            try:
+                await asyncio.wait_for(
+                    self._delivery_queue.put(pending_backpressure_item),
+                    timeout=self._send_timeout_seconds,
+                )
+            except TimeoutError:
+                if generation == self.connection_generation:
+                    self.connected = False
+                if self._has_active_run():
+                    self.events_dropped_during_disconnect = True
+                if receipt is not None and not receipt.done():
+                    receipt.set_result(False)
+                logger.warning(
+                    "Websocket delivery queue timed out under backpressure for session %s",
+                    self.session_id,
+                )
+                return False
             if self._delivery_task is None or self._delivery_task.done():
                 self._delivery_task = asyncio.create_task(self._deliver_pending())
         if wait_for_delivery and receipt is not None:
@@ -417,8 +446,19 @@ class EventOutbox:
             delivered = False
             try:
                 if self._can_send(generation):
-                    await self.websocket.send_json(payload)
+                    await asyncio.wait_for(
+                        self.websocket.send_json(payload),
+                        timeout=self._send_timeout_seconds,
+                    )
                     delivered = True
+            except TimeoutError:
+                if generation == self.connection_generation:
+                    self.connected = False
+                logger.warning(
+                    "Websocket send_json timed out after %.1fs for session %s; marking disconnected",
+                    self._send_timeout_seconds,
+                    self.session_id,
+                )
             except Exception as exc:
                 if generation == self.connection_generation:
                     self.connected = False
