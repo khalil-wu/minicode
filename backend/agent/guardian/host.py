@@ -24,7 +24,15 @@ if TYPE_CHECKING:
 def _output_text(output) -> str:
     if isinstance(output, str):
         return output
-    return "\n".join(part["text"] for part in output if part["type"] in {"input_text", "output_text", "text"})
+    if not isinstance(output, (list, tuple)):
+        return ""
+    return "\n".join(
+        str(part.get("text") or "")
+        for part in output
+        if isinstance(part, dict)
+        and part.get("type") in {"input_text", "output_text", "text"}
+        and part.get("text") is not None
+    )
 
 
 def live_user_messages(builder: ContextBuilder):
@@ -32,16 +40,22 @@ def live_user_messages(builder: ContextBuilder):
     for message in builder._history:
         if not message.is_user_input:
             windows = native_compaction_windows(message)
-            items = [item for window in windows for item in window["output"]]
+            items = [item for window in windows for item in (window.get("output") or ()) if isinstance(item, dict)]
             for item in items:
-                if item["type"] != "message" or item["role"] != "user":
+                if item.get("type") != "message" or item.get("role") != "user":
                     continue
                 metadata = item.get("internal_chat_message_metadata_passthrough") or {}
                 source = accepted_sources.get((item.get("id"), metadata.get("turn_id") or ""))
                 if source is None:
                     continue
-                content = item["content"]
-                single = source.single_text and isinstance(content, list) and len(content) == 1 and content[0]["type"] == "input_text"
+                content = item.get("content")
+                single = (
+                    source.single_text
+                    and isinstance(content, list)
+                    and len(content) == 1
+                    and isinstance(content[0], dict)
+                    and content[0].get("type") == "input_text"
+                )
                 if source.input_origin == "heartbeat":
                     single = single and metadata.get("content_item_kinds") == ["user.heartbeat"]
                 origin = "user" if source.input_origin == "heartbeat" and not single else source.input_origin
@@ -91,15 +105,25 @@ def parent_window_transcript(builder: ContextBuilder) -> tuple[GuardianTranscrip
                 acceptance_order=facts.get("order"), inherited=facts.get("inherited", False), model_item_id=model_item_id))
 
     def append_item(item, *, native_window=False):
-        kind = item["type"]
+        if not isinstance(item, dict):
+            return
+        kind = item.get("type")
         if kind == "message":
-            role = item["role"]
-            text = _output_text(item["content"])
+            role = item.get("role")
+            content = item.get("content")
+            text = _output_text(content)
             if role not in {"user", "assistant"} and not (role == "developer" and text.startswith(MANUAL_APPROVAL_DEVELOPER_PREFIX)):
                 return
             metadata = item.get("internal_chat_message_metadata_passthrough") or {}
             original = accepted_sources.get((item.get("id"), metadata.get("turn_id") or "")) if native_window else None
-            single = original is not None and original.single_text and isinstance(item["content"], list) and len(item["content"]) == 1 and item["content"][0]["type"] == "input_text"
+            single = (
+                original is not None
+                and original.single_text
+                and isinstance(content, list)
+                and len(content) == 1
+                and isinstance(content[0], dict)
+                and content[0].get("type") == "input_text"
+            )
             if original is not None and original.input_origin == "heartbeat":
                 single = single and metadata.get("content_item_kinds") == ["user.heartbeat"]
             facts = ({"single_text": single, "order": original.acceptance_order,
@@ -109,23 +133,34 @@ def parent_window_transcript(builder: ContextBuilder) -> tuple[GuardianTranscrip
                 input_origin=original.input_origin if original is not None else "user",
                 model_item_id=original.model_item_id if original is not None else None, source_allowed=original is not None)
         elif kind == "agent_message":
-            if any(part["type"] == "encrypted_content" for part in item["content"]):
+            content = item.get("content")
+            if isinstance(content, list) and any(isinstance(part, dict) and part.get("type") == "encrypted_content" for part in content):
                 if _json_bytes(item) <= 5000 * 4:
                     entries.append(GuardianTranscriptEntry("assistant", "", provider_item=deepcopy(item)))
                 else:
                     append_text("assistant", "Some conversation entries were omitted.")
             else:
-                text = _output_text(item["content"])
+                text = _output_text(content)
                 if text.strip():
-                    append_text("assistant", f"Agent message from {item['author']}:\n{text}")
+                    author = item.get("author") or "unknown"
+                    append_text("assistant", f"Agent message from {author}:\n{text}")
         elif kind in {"function_call", "custom_tool_call"}:
-            name = item["name"]
-            tool_names[item["call_id"]] = name
-            append_text(f"tool {name} call", item["arguments"] if kind == "function_call" else item["input"],
-                message_id=item["call_id"])
+            name = item.get("name")
+            if not isinstance(name, str) or not name:
+                return
+            call_id = item.get("call_id") or item.get("id")
+            if call_id is not None:
+                tool_names[call_id] = name
+            raw_args = item.get("arguments") if kind == "function_call" else item.get("input")
+            args_text = (
+                raw_args
+                if isinstance(raw_args, str)
+                else ("" if raw_args is None else json.dumps(raw_args, ensure_ascii=False, default=str))
+            )
+            append_text(f"tool {name} call", args_text, message_id=call_id)
         elif kind in {"function_call_output", "custom_tool_call_output"}:
-            call_id = item.get("call_id")
-            text = _output_text(item["output"])
+            call_id = item.get("call_id") or item.get("id")
+            text = _output_text(item.get("output"))
             name = tool_names.get(call_id)
             if call_id is None:
                 name = item.get("name")
@@ -138,7 +173,7 @@ def parent_window_transcript(builder: ContextBuilder) -> tuple[GuardianTranscrip
         elif kind in {"local_shell_call", "web_search_call"}:
             if item.get("action") is not None:
                 name = "shell" if kind == "local_shell_call" else "web_search"
-                append_text(f"tool {name} call", json.dumps(item["action"], ensure_ascii=False))
+                append_text(f"tool {name} call", json.dumps(item["action"], ensure_ascii=False, default=str))
 
     user_sources = {}
     for message_id, boundary in builder._turn_admissions.items():
@@ -150,11 +185,14 @@ def parent_window_transcript(builder: ContextBuilder) -> tuple[GuardianTranscrip
         windows = native_compaction_windows(message)
         if windows:
             for window in windows:
-                for item in window["output"]:
+                for item in window.get("output") or ():
                     append_item(item, native_window=True)
             continue
         text = builder._strip_trusted_runtime_context(message)
-        native_messages = any(item["type"] in {"message", "agent_message"} for item in message.provider_items)
+        native_messages = any(
+            isinstance(item, dict) and item.get("type") in {"message", "agent_message"}
+            for item in message.provider_items
+        )
         if not native_messages and message.role in {"user", "assistant"}:
             facts = message.accepted_input or {}
             message_id, turn_id = ((facts.get("message_id"), facts.get("turn_id", "")) if "order" in facts
@@ -174,11 +212,17 @@ def parent_window_transcript(builder: ContextBuilder) -> tuple[GuardianTranscrip
         for item in message.provider_items:
             append_item(item)
         if message.tool_calls:
-            native_calls = {item["call_id"] for item in message.provider_items if item["type"] in {"function_call", "custom_tool_call"}}
+            native_calls = {
+                call_id
+                for item in message.provider_items
+                if isinstance(item, dict) and item.get("type") in {"function_call", "custom_tool_call"}
+                for call_id in (item.get("call_id") or item.get("id"),)
+                if call_id
+            }
             for call in message.tool_calls:
                 if call.id not in native_calls:
                     tool_names[call.id] = call.name
-                    append_text(f"tool {call.name} call", json.dumps(call.arguments, ensure_ascii=False), message_id=call.id)
+                    append_text(f"tool {call.name} call", json.dumps(call.arguments, ensure_ascii=False, default=str), message_id=call.id)
     return tuple(entries)
 
 
@@ -202,9 +246,9 @@ def restore_parent_compaction_from_window(owner: GuardianEvidenceOwner, builder:
     """Reconstruct cold opaque state from its issuing window, without capture."""
     window = next((window for message in reversed(builder._history)
         for window in reversed(native_compaction_windows(message))), None)
-    item = next((item for item in reversed(window["output"])
-        if item["type"] in {"compaction", "context_compaction"}), None) if window is not None else None
-    owner.parent_compaction = (GuardianParentCheckpoint(item, window["origin"], window.get("compaction_model_hash"))
+    item = next((item for item in reversed(window.get("output") or ())
+        if isinstance(item, dict) and item.get("type") in {"compaction", "context_compaction"}), None) if window is not None else None
+    owner.parent_compaction = (GuardianParentCheckpoint(item, window.get("origin"), window.get("compaction_model_hash"))
         if item is not None else None)
 
 

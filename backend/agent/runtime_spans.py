@@ -63,6 +63,7 @@ def runtime_span(
     ui_visible: bool = True,
     debug_only: bool = False,
     data: dict[str, Any] | None = None,
+    clamp_clock_skew: bool = False,
 ) -> AgentEvent:
     clean_event = _required_event_text(
         event,
@@ -149,16 +150,25 @@ def runtime_span(
             field_name="ended_at",
         )
     if duration_ms is not None:
+        if clamp_clock_skew and isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms < 0:
+            duration_ms = 0
         payload["duration_ms"] = _non_negative_event_int(
             duration_ms,
             field_name="duration_ms",
         )
     if "started_at" in payload and "ended_at" in payload:
-        elapsed = payload["ended_at"] - payload["started_at"]
-        if elapsed < 0:
-            raise ValueError("ended_at cannot precede started_at")
-        if "duration_ms" in payload and payload["duration_ms"] != elapsed:
-            raise ValueError("duration_ms must match ended_at - started_at")
+        if clamp_clock_skew:
+            if payload["ended_at"] < payload["started_at"]:
+                payload["ended_at"] = payload["started_at"]
+            elapsed = payload["ended_at"] - payload["started_at"]
+            if "duration_ms" in payload:
+                payload["duration_ms"] = elapsed
+        else:
+            elapsed = payload["ended_at"] - payload["started_at"]
+            if elapsed < 0:
+                raise ValueError("ended_at cannot precede started_at")
+            if "duration_ms" in payload and payload["duration_ms"] != elapsed:
+                raise ValueError("duration_ms must match ended_at - started_at")
     if data is not None:
         payload["data"] = _bounded_event_record(data, field_name="data")
     return AgentEvent(type="runtime.span", data=payload)
@@ -184,6 +194,7 @@ def runtime_span_from_tool_context(
     ui_visible: bool = True,
     debug_only: bool = False,
     data: dict[str, Any] | None = None,
+    clamp_clock_skew: bool = True,
 ) -> AgentEvent:
     metadata = getattr(tool_ctx, "metadata", None)
     metadata = metadata if isinstance(metadata, dict) else {}
@@ -208,4 +219,5 @@ def runtime_span_from_tool_context(
         ui_visible=ui_visible,
         debug_only=debug_only,
         data=data,
+        clamp_clock_skew=clamp_clock_skew,
     )

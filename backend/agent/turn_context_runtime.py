@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+import time
 from typing import Any
 
 from backend.agent.loop_runtime_helpers import epoch_ms
@@ -386,6 +387,7 @@ async def prepare_turn_context(
 
     span_id = f"context:{run_id}:{state.iterations + 1}"
     started_at = epoch_ms()
+    started_monotonic = time.monotonic()
     await turn_kernel.emit_runtime_span(
         "context.build.started",
         span_id=span_id,
@@ -408,6 +410,8 @@ async def prepare_turn_context(
             messages = _coerce_extension_context_messages(transformed)
 
     completed_at = epoch_ms()
+    if completed_at < started_at:
+        completed_at = started_at + max(0, int((time.monotonic() - started_monotonic) * 1000))
     await turn_kernel.emit_runtime_span(
         "context.build.completed",
         span_id=span_id,
@@ -417,7 +421,7 @@ async def prepare_turn_context(
         summary="Model context ready",
         started_at=started_at,
         ended_at=completed_at,
-        duration_ms=completed_at - started_at,
+        duration_ms=max(0, completed_at - started_at),
         ui_visible=False,
         data={"message_count": len(messages)},
     )

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -605,6 +606,7 @@ class TurnKernel:
             ui_visible=ui_visible,
             debug_only=debug_only,
             data=data,
+            clamp_clock_skew=True,
         )
         await self.emit_event(event_value.type, dict(event_value.data))
 
@@ -733,11 +735,16 @@ class TurnKernel:
         observed_at: int | None = None,
     ) -> int | None:
         if attempt.first_byte_at is None:
-            attempt.first_byte_at = observed_at if observed_at is not None else epoch_ms()
+            observed = observed_at if observed_at is not None else epoch_ms()
+            if observed < attempt.started_at:
+                monotonic_elapsed = max(0, int((time.monotonic() - attempt.started_monotonic) * 1000))
+                observed = attempt.started_at + monotonic_elapsed
+            attempt.first_byte_at = observed
         if attempt.first_event_reported:
             return None
         attempt.first_event_reported = True
-        wait_ms = max(0, attempt.first_byte_at - progress_origin_ms)
+        resolved_first_byte_at = max(attempt.started_at, attempt.first_byte_at)
+        wait_ms = max(0, resolved_first_byte_at - progress_origin_ms)
         await self.emit_provider_progress(
             (
                 "已连接，模型正在响应"
@@ -764,8 +771,8 @@ class TurnKernel:
             label="provider",
             summary=f"First provider event after {wait_ms}ms",
             started_at=attempt.started_at,
-            ended_at=attempt.first_byte_at,
-            duration_ms=max(0, attempt.first_byte_at - attempt.started_at),
+            ended_at=resolved_first_byte_at,
+            duration_ms=max(0, resolved_first_byte_at - attempt.started_at),
             ui_visible=False,
             data={
                 "stream_attempt": attempt.attempt_number,
@@ -790,6 +797,9 @@ class TurnKernel:
             return False
         attempt.closed = True
         resolved_ended_at = ended_at if ended_at is not None else epoch_ms()
+        if resolved_ended_at < attempt.started_at:
+            monotonic_elapsed = max(0, int((time.monotonic() - attempt.started_monotonic) * 1000))
+            resolved_ended_at = attempt.started_at + monotonic_elapsed
         resolved_event = event or (
             "provider.request.completed"
             if status == "completed"

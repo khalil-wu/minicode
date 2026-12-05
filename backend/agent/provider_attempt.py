@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import time
 
 
 def provider_progress_id(iteration_id: str, owner_id: str = "") -> str:
@@ -27,6 +28,7 @@ class ProviderAttempt:
     retry_index: int
     span_id: str
     started_at: int
+    started_monotonic: float = field(default_factory=time.monotonic)
     # One row represents the whole logical request/retry ladder.  It is
     # assigned by the turn owner, not regenerated for each HTTP attempt.
     progress_id: str = ""

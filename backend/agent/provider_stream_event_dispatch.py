@@ -146,7 +146,8 @@ async def dispatch_provider_event(
                 process_event_factory=model_process_text_event,
             ):
                 yield projected
-            turn_kernel.observe_completed_assistant_item(event.provider_items[0])
+            if event.provider_items:
+                turn_kernel.observe_completed_assistant_item(event.provider_items[0])
         steer_result = None
         async for steer_update in apply_provider_chunk_steer(
             steer_eligible=bool(

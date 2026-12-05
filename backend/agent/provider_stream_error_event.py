@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from time import monotonic
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
@@ -40,6 +41,21 @@ logger = logging.getLogger(__name__)
 
 Degrade = Callable[..., AsyncIterator[AgentEvent | TurnTerminalProjection]]
 ErrorRecovery = Callable[..., Awaitable[bool]]
+
+
+def parse_retry_after_seconds(raw: Any) -> float | None:
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get("retry_after_seconds")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds):
+        return None
+    return max(0.0, seconds)
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +183,7 @@ async def handle_provider_error_event(
     diagnostic = redact_secrets(str(provider_failure_data.get("provider_error_message") or event.content))
     terminal_diagnostic = (f"HTTP {raw['status_code']}: {diagnostic}"
         if raw.get("status_code") is not None and provider_failure_data.get("provider_error_message") else diagnostic)
-    server_delay = max(0.0, float(raw["retry_after_seconds"])) if raw.get("retry_after_seconds") is not None else None
+    server_delay = parse_retry_after_seconds(raw)
     if retry_after_deadline is not None:
         server_delay = max(0.0, retry_after_deadline - monotonic())
     incomplete_tool_stream = stream_state.incomplete_tool_stream

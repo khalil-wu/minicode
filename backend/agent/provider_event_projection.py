@@ -535,7 +535,9 @@ async def project_non_text_provider_event(
     stream_text.reclassify_unphased_as_process()
 
     tool_only_batch = bool(
-        (event.tool_calls_final or event.tool_calls_committed) and not stream_text.agent_message_started
+        (event.tool_calls_final or event.tool_calls_committed)
+        and not stream_text.agent_message_started
+        and not stream_state.tool_assistant_bridged
     )
 
     if (event.tool_calls_final or event.tool_calls_committed) and stream_text.agent_message_started:
@@ -553,21 +555,17 @@ async def project_non_text_provider_event(
             status="completed",
         )
         if completed is not None:
-            completed.data["tool_calls"] = [
-                {
-                    "id": str(tool_call.id or ""),
-                    "name": str(tool_call.name or ""),
-                    "arguments": dict(tool_call.arguments or {}),
-                }
-                for tool_call in (event.tool_calls if event.tool_calls_committed else stream_state.tool_calls)
-                if str(tool_call.id or "").strip()
-            ]
+            completed.data["tool_calls"] = _bounded_bridge_tool_calls(
+                event.tool_calls if event.tool_calls_committed else stream_state.tool_calls
+            )
+            stream_state.tool_assistant_bridged = True
             yield completed
     elif tool_only_batch:
         # A tool-only provider response is an assistant message in Pi, but it
         # is not a visible MiniCode answer item. Reuse the existing hidden raw
         # stream envelope for the bridge-only message metadata; this avoids
         # duplicating public tool_call events or fabricating an empty answer.
+        stream_state.tool_assistant_bridged = True
         yield AgentEvent.stream_event(
             provider="agent-loop",
             event_type="tool_only_assistant",

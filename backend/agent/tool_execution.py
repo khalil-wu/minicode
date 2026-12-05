@@ -2285,6 +2285,33 @@ def tool_result_diff(
     return proposed_diff
 
 
+async def preextract_node_repl_evidence(
+    tc: ToolCallEvent,
+    result: ToolResult,
+    tool_ctx: ToolExecutionContext | None,
+) -> list[Any] | None:
+    """Offload heavy PIL image decoding for Node REPL review evidence off the event loop."""
+    from backend.mcp.registry import MCPAcceptedResultIdentity
+
+    mcp_identity = result.runtime_metadata.get("mcp_accepted_result_identity")
+    result_accepted = result.post_tool_use_output is None or not result.post_tool_use_output.should_block
+    if not (result_accepted and isinstance(mcp_identity, MCPAcceptedResultIdentity)):
+        return None
+    if tool_ctx is None or tool_ctx.run_context is None or tool_ctx.model_execution is None:
+        return None
+    node_repl = tool_ctx.run_context.node_repl_review_evidence
+    extract_async = getattr(node_repl, "extract_mcp_result_items_async", None)
+    if not callable(extract_async):
+        return None
+    return await extract_async(
+        server=mcp_identity.server,
+        source=tool_ctx.source_for_call(tc.id),
+        result=result,
+        execution=tool_ctx.model_execution,
+        connector_id=getattr(mcp_identity, "connector_id", None),
+    )
+
+
 def store_result(
     tc: ToolCallEvent,
     result: ToolResult,
@@ -2297,6 +2324,7 @@ def store_result(
     tool_ctx: ToolExecutionContext | None = None,
     tool_registry: ToolRegistry | None = None,
     append_context_result: Callable[..., None] | None = None,
+    preextracted_node_repl_items: list[Any] | None = None,
 ) -> AgentEvent:
     from backend.tools.base import MAX_TOOL_RESULT_CHARS, truncate_tool_result
 
@@ -2402,10 +2430,18 @@ def store_result(
     if result_accepted and isinstance(mcp_identity, MCPAcceptedResultIdentity) and tool_ctx is not None and tool_ctx.run_context is not None:
         node_repl = tool_ctx.run_context.node_repl_review_evidence
         if node_repl is not None and tool_ctx.model_execution is not None:
-            node_repl.accept_mcp_result(server=mcp_identity.server, tool=mcp_identity.tool,
-                source=tool_ctx.source_for_call(tc.id), call_id=tc.id, result=result,
-                execution=tool_ctx.model_execution,
-                connector_id=getattr(mcp_identity, "connector_id", None))
+            accept_kwargs: dict[str, Any] = {
+                "server": mcp_identity.server,
+                "tool": mcp_identity.tool,
+                "source": tool_ctx.source_for_call(tc.id),
+                "call_id": tc.id,
+                "result": result,
+                "execution": tool_ctx.model_execution,
+                "connector_id": getattr(mcp_identity, "connector_id", None),
+            }
+            if preextracted_node_repl_items is not None:
+                accept_kwargs["preextracted_items"] = preextracted_node_repl_items
+            node_repl.accept_mcp_result(**accept_kwargs)
     committed_record = state.record_tool_call(
         tc.name,
         tc.arguments,
@@ -2574,6 +2610,7 @@ def store_result_events(
     tool_ctx: ToolExecutionContext | None = None,
     tool_registry: ToolRegistry | None = None,
     append_context_result: Callable[..., None] | None = None,
+    preextracted_node_repl_items: list[Any] | None = None,
 ) -> list[AgentEvent]:
     image_artifact_events: list[AgentEvent] = []
     # MCP images selected through Code Mode are presented by the cell output.
@@ -2649,6 +2686,7 @@ def store_result_events(
         tool_ctx=tool_ctx,
         tool_registry=tool_registry,
         append_context_result=append_context_result,
+        preextracted_node_repl_items=preextracted_node_repl_items,
     )
     image_events: list[AgentEvent] = []
     # A nested code-mode call returns its image to the cell.  Only the cell's

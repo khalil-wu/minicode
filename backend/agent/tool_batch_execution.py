@@ -53,6 +53,7 @@ from backend.agent.tool_execution import (
     missing_required_tool_argument_reason,
     normalize_tool_call_event,
     prepare_tool_call_sequence,
+    preextract_node_repl_evidence,
     run_tool_with_timeout,
     store_result_events,
     subagent_scope_guard_reason,
@@ -242,6 +243,7 @@ def _store_final_tool_result(
     diff: dict[str, Any] | None = None,
     tool_registry: ToolRegistry,
     append_context_result: Callable[..., None] | None = None,
+    preextracted_node_repl_items: list[Any] | None = None,
 ) -> tuple[list[AgentEvent], list[dict[str, str]]]:
     """Commit the completed observation before any transport await or yield."""
     if tool_ctx.environment_bindings is not None:
@@ -319,6 +321,7 @@ def _store_final_tool_result(
         tool_ctx=tool_ctx,
         tool_registry=tool_registry,
         append_context_result=append_context_result,
+        preextracted_node_repl_items=preextracted_node_repl_items,
     )
     return [*notices, *events], removed_records
 
@@ -385,9 +388,11 @@ async def _finalize_tool_result(
     buffered_output: bool = False,
     prefix_events: list[AgentEvent] | None = None,
 ) -> AsyncIterator[AgentEvent]:
+    preextracted_node_repl_items = await preextract_node_repl_evidence(tc, result, tool_ctx)
     events, removed = _store_final_tool_result(tc, result, ctx=ctx, state=state,
         tool_ctx=tool_ctx, iteration_id=iteration_id, turn_id=turn_id, status=status,
-        diff=diff, tool_registry=tool_registry, append_context_result=append_context_result)
+        diff=diff, tool_registry=tool_registry, append_context_result=append_context_result,
+        preextracted_node_repl_items=preextracted_node_repl_items)
     async for event in _emit_final_tool_result(tc, result, events, removed,
             tool_ctx=tool_ctx, tool_registry=tool_registry, iteration_id=iteration_id,
             turn_id=turn_id, buffered_output=buffered_output, prefix_events=prefix_events):
@@ -1167,6 +1172,9 @@ async def _flush_queue(
                     if ready_tc.id not in results_by_id:
                         continue
                     ready_result = results_by_id.pop(ready_tc.id)
+                    preextracted_node_repl_items = await preextract_node_repl_evidence(
+                        ready_tc, ready_result, tool_ctx
+                    )
                     events, removed = _store_final_tool_result(
                         ready_tc,
                         ready_result,
@@ -1180,6 +1188,7 @@ async def _flush_queue(
                         tool_ctx=tool_ctx,
                         tool_registry=tool_registry,
                         append_context_result=_append_ordered_context_result,
+                        preextracted_node_repl_items=preextracted_node_repl_items,
                     )
                     ready.append((ready_tc, ready_result, events, removed))
                 for ready_tc, ready_result, events, removed in ready:

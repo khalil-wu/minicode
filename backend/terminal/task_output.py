@@ -168,7 +168,7 @@ def _decode_bounded_utf8_prefix(
         if len(out) <= remaining:
             chars.append(out)
             char_count += len(out)
-            consumed = idx
+            consumed = idx - len(decoder.getstate()[0])
         else:
             # Feeding raw[idx - 1] flushed a prior invalid/incomplete sequence
             # plus this byte's own character (e.g. b"\xc3a" -> "\ufffda").

@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from backend.agent.message import AgentEvent
 from backend.agent.provider_attempt import ProviderAttempt
-from backend.agent.provider_stream_error_event import provider_error_details
+from backend.agent.provider_stream_error_event import parse_retry_after_seconds, provider_error_details
 from backend.agent.stream_attempt import StreamAttemptState, StreamTextState
 from backend.agent.tool_stream_tracker import StreamingToolTracker
 from backend.agent.stream_sanitizer import scrub_thinking_tags
@@ -253,9 +253,14 @@ async def complete_provider_response(*, retry_budget_boundary, budget_runtime, t
             recovery_error = StreamEvent(type=StreamEventType.ERROR,
                 content="stream closed before response.completed",
                 raw={"error_type": "stream_error", "provider_error_code": "provider_terminal_missing"})
+    parsed_retry_after = (
+        parse_retry_after_seconds(recovery_error.raw)
+        if recovery_error is not None
+        else None
+    )
     retry_after_deadline = (
-        failure_received_at + max(0.0, float(recovery_error.raw["retry_after_seconds"]))
-        if failure_received_at is not None and recovery_error.raw.get("retry_after_seconds") is not None
+        failure_received_at + parsed_retry_after
+        if failure_received_at is not None and parsed_retry_after is not None
         else None
     )
     if stream_state.committed_tool_ids and not state.stopped_reason and is_max_output_finish_reason(finish_reason):

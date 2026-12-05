@@ -6,6 +6,7 @@ import asyncio
 from contextlib import aclosing
 from copy import deepcopy
 from dataclasses import asdict
+import time
 from typing import Any
 
 from backend.agent.loop_runtime_helpers import epoch_ms, is_max_output_finish_reason
@@ -90,7 +91,7 @@ class StreamingToolExecution:
             if not concurrent:
                 dependencies += self._reads
             allowed = self._remaining is None or len(self.calls) <= self._remaining
-            task = asyncio.create_task(self._run(prepared, dependencies, tracker, allowed, epoch_ms()), name=f"tool:{prepared.id}")
+            task = asyncio.create_task(self._run(prepared, dependencies, tracker, allowed, epoch_ms(), time.monotonic()), name=f"tool:{prepared.id}")
             self.tasks.append(task)
             if concurrent:
                 self._reads.append(task)
@@ -186,7 +187,7 @@ class StreamingToolExecution:
                 })
                 self._journal_message = message
 
-    async def _run(self, call: Any, dependencies: list[asyncio.Task], tracker: Any, allowed: bool, ready_at: int) -> None:
+    async def _run(self, call: Any, dependencies: list[asyncio.Task], tracker: Any, allowed: bool, ready_at: int, ready_monotonic: float | None = None) -> None:
         owner = self.owner
         if self._dispatch_gate is not None:
             await self._dispatch_gate.wait()
@@ -206,11 +207,21 @@ class StreamingToolExecution:
             owner.turn_kernel.refresh_live_permission_context()
             tracker.mark_yielded(call.id)
             started_at = epoch_ms()
+            if started_at < ready_at:
+                monotonic_wait = (
+                    max(0, int((time.monotonic() - ready_monotonic) * 1000))
+                    if ready_monotonic is not None
+                    else 0
+                )
+                ended_at = ready_at + monotonic_wait
+            else:
+                ended_at = started_at
+            queue_wait_ms = max(0, ended_at - ready_at)
             await self._publish(runtime_span_from_tool_context(
                 "tool.queued", span_id=span_id, tool_ctx=owner.tool_context,
                 iteration_id=self.iteration_id, tool_call_id=call.id, tool_name=call.name,
-                started_at=ready_at, ended_at=started_at, duration_ms=started_at - ready_at,
-                status="completed", ui_visible=False, data={"queue_wait_ms": started_at - ready_at},
+                started_at=ready_at, ended_at=ended_at, duration_ms=queue_wait_ms,
+                status="completed", ui_visible=False, data={"queue_wait_ms": queue_wait_ms},
             ))
             runner = ToolBatchRunner(
                 ctx=owner.context_builder, state=owner.agent_state, tool_registry=owner.tool_registry,

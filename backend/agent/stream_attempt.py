@@ -438,9 +438,10 @@ class StreamTextState:
     ) -> AgentEvent | None:
         text = self.process_buffer()
         self.clear_pending()
-        if not text or (self.process_text_emitted and not self.process_text_streamed):
+        if not text:
             return None
         self.process_text_emitted = True
+        self.process_text_streamed = False
         resolved_source = source or self.process_text_source
         self.process_text_source = resolved_source
         return event_factory(
@@ -514,6 +515,7 @@ class StreamAttemptState:
     saw_visible_output: bool = False
     saw_provider_activity: bool = False
     final_tool_batch_received: bool = False
+    tool_assistant_bridged: bool = False
     committed_tool_ids: set[str] = field(default_factory=set)
     private_tool_call_ids: set[str] = field(default_factory=set)
     partial_tool_names: dict[str, str] = field(default_factory=dict)
@@ -657,6 +659,7 @@ class StreamAttemptState:
         self.saw_provider_activity = False
         self.saw_partial_tool_call = False
         self.final_tool_batch_received = False
+        self.tool_assistant_bridged = False
         self.partial_tool_names.clear()
         self.private_tool_call_ids.clear()
         self.partial_tool_previews.clear()
