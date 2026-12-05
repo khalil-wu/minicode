@@ -797,7 +797,11 @@ def _lease_session_llm_for_task(
 def _lease_session_llm_for_current_task(session: Any, adapter: Any) -> None:
     """Keep an adapter alive until the current Agent/command task ends."""
 
-    _lease_session_llm_for_task(session, adapter, asyncio.current_task())
+    try:
+        current_task = asyncio.current_task()
+    except RuntimeError:
+        return
+    _lease_session_llm_for_task(session, adapter, current_task)
 
 
 def _activatable_tool_names(tool_registry: Any) -> list[str]:

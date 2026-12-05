@@ -35,6 +35,7 @@ from backend.owner_scope import canonical_workspace_root
 from backend.services.workspace_service import parse_user_message_workspace_request
 
 logger = logging.getLogger(__name__)
+_REST_LIFECYCLE_CLEANUP_WAITERS: set[asyncio.Task[Any]] = set()
 
 
 def _bind_rest_turn_input_owner(run_context: RunContext, repository: Any, conversation_id: str, metadata: dict[str, Any]) -> None:
@@ -58,14 +59,26 @@ def _bind_rest_turn_input_owner(run_context: RunContext, repository: Any, conver
             pending.append(command)
         return item
 
-    def acknowledge(item):
-        command = item.original_command
-        pending.remove(command)
-        store.save({}, {}, {conversation_id: list(pending)})
+    async def acknowledge(item):
+        command = getattr(item, "original_command", None)
+        if command is not None:
+            for idx, existing in enumerate(pending):
+                if existing is command or existing == command:
+                    pending.pop(idx)
+                    break
+        if store is not None:
+            snapshot = list(pending)
+            await to_thread_cancel_safe(store.save, {}, {}, {conversation_id: snapshot})
 
     def close():
         if store is not None:
-            store.close()
+            try:
+                if pending:
+                    with suppress(Exception):
+                        store.save({}, {}, {conversation_id: []})
+                    pending.clear()
+            finally:
+                store.close()
 
     async def commit(*, boundary_input, history_start, history_end, capture_snapshot):
         item = boundary_input.consumed_steer
@@ -185,7 +198,10 @@ async def run_rest_chat(
             "iterations": 0,
             "tool_calls": [],
         }
-    cleanup_waiters: set[asyncio.Task] = set()
+    bootstrap_waiters = getattr(bootstrap, "_lifecycle_cleanup_waiters", None) if bootstrap is not None else None
+    cleanup_waiters: set[asyncio.Task[Any]] = (
+        bootstrap_waiters if isinstance(bootstrap_waiters, set) else _REST_LIFECYCLE_CLEANUP_WAITERS
+    )
     try:
         return await run_owned_rest_chat(
             message=message,
@@ -372,15 +388,18 @@ async def run_owned_rest_chat(
         config = replace(config, llm=replace(config.llm, **selection))
     elif automation_kind == "cron" and model_selection:
         config = replace(config, llm=replace(config.llm, **model_selection))
-        owner = await to_thread_cancel_safe(
-            repository.update_model_selection,
-            owner.id,
-            provider=config.llm.provider,
-            model=config.llm.model,
-            reasoning_effort=config.llm.reasoning_effort,
-            selection_mode="model",
-        )
-        run_context.conversation_revision = owner.revision
+        if owner is not None:
+            updated_owner = await to_thread_cancel_safe(
+                repository.update_model_selection,
+                owner.id,
+                provider=config.llm.provider,
+                model=config.llm.model,
+                reasoning_effort=config.llm.reasoning_effort,
+                selection_mode="model",
+            )
+            if updated_owner is not None:
+                owner = updated_owner
+                run_context.conversation_revision = owner.revision
     run_context.active_final_output_json_schema = config.model_request_policy.final_output_json_schema if config.model_request_policy is not None else None
 
     artifact_store = ArtifactStore()

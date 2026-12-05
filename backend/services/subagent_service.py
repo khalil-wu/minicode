@@ -95,41 +95,121 @@ def build_subagent_status_event(
     return _attach_conversation(event, conversation_id)
 
 
-def project_subagent_transcript_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def seed_subagent_projection_state(events: list[dict[str, Any]], stream_state: dict[str, dict[str, str]]) -> None:
+    """Populate cumulative raw/public text buffers from prior journal events."""
+    raw_by_item = stream_state.setdefault("raw", {})
+    public_by_item = stream_state.setdefault("public", {})
+    raw_by_item.clear()
+    public_by_item.clear()
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        event_type = str(event.get("event_type") or "")
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        if event_type == "system" and payload.get("lifecycle") == "turn_started":
+            raw_by_item.clear()
+            public_by_item.clear()
+            continue
+        if event_type == "progress" and payload.get("kind") == "assistant_message":
+            item_id = str(payload.get("item_id") or event.get("event_id") or "").strip()
+            if not item_id:
+                continue
+            if "content_delta" in payload:
+                prev_raw = raw_by_item.get(item_id, "")
+                offset = payload.get("content_offset")
+                delta = str(payload.get("content_delta") or "")
+                next_raw = prev_raw + delta if isinstance(offset, int) and offset == len(prev_raw) else delta
+            elif "content" in payload:
+                next_raw = str(payload.get("content") or "")
+            else:
+                continue
+            raw_by_item[item_id] = next_raw
+            public_by_item[item_id] = public_text(next_raw, max_chars=262_144)
+
+
+def project_subagent_transcript_events(
+    events: list[dict[str, Any]],
+    *,
+    stream_state: dict[str, dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
     """Publish only transcript facts, using the same public tool/text boundary."""
     projected: list[dict[str, Any]] = []
-    for event in events:
-        event_type = event["event_type"]
-        payload = event["payload"]
-        timestamp = event["ts_ms"]
+    state = stream_state if stream_state is not None else {}
+    raw_by_item = state.setdefault("raw", {})
+    public_by_item = state.setdefault("public", {})
+
+    for index, event in enumerate(events):
+        if not isinstance(event, dict):
+            continue
+        event_type = str(event.get("event_type") or "").strip()
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        event_id = str(event.get("event_id") or f"subagent-event-{index}")
+        seq = event.get("seq", index + 1)
+        timestamp = event.get("ts_ms", 0)
         public_payload: dict[str, Any]
         if event_type == "user_prompt":
             public_payload = {"content": public_text(payload.get("content") or payload.get("prompt"), max_chars=262_144),
                               "run_id": str(payload.get("run_id") or ""), "turn_id": str(payload.get("turn_id") or payload.get("run_id") or "")}
         elif event_type == "tool_use":
-            call = payload["tool_call"]
+            call = payload.get("tool_call")
+            if not isinstance(call, dict):
+                continue
             public_payload = {"tool_call": project_public_tool_call({**call,
                 "args": call.get("arguments", call.get("args", {})),
                 "status": call.get("status") or "running", "started_at": timestamp})}
         elif event_type == "tool_result":
+            call_id = str(payload.get("tool_call_id") or payload.get("call_id") or "").strip()
+            tool_name = str(payload.get("tool_name") or payload.get("name") or "").strip()
+            if not call_id:
+                continue
             status = str(payload.get("status") or "failed")
             if status == "completed":
                 status = "success"
             output = public_text(payload.get("content") or payload.get("output"), max_chars=60_000)
-            record = project_public_tool_call({**payload, "id": payload["tool_call_id"],
-                "name": payload["tool_name"], "status": status,
+            record = project_public_tool_call({**payload, "id": call_id,
+                "name": tool_name, "status": status,
                 "summary": output, "output_preview": output,
                 "finished_at": payload.get("finished_at", timestamp)})
-            record.pop("args")
-            public_payload = {"tool_call_id": payload["tool_call_id"], "record": record}
+            record.pop("args", None)
+            public_payload = {"tool_call_id": call_id, "record": record}
         elif event_type == "progress" and payload.get("kind") == "reasoning_summary":
             public_payload = {key: payload[key] for key in ("kind", "source", "visibility", "phase", "provider_reasoning_type", "item_id", "content_index") if key in payload}
-            public_payload["content"] = public_text(payload["content"], max_chars=262_144)
+            public_payload["content"] = public_text(payload.get("content"), max_chars=262_144)
         elif event_type == "progress" and payload.get("kind") == "assistant_message":
-            public_payload = {key: payload[key] for key in ("kind", "item_id", "source", "status", "content_offset") if key in payload}
-            for key in ("content", "content_delta"):
-                if key in payload:
-                    public_payload[key] = public_text(payload[key], max_chars=262_144)
+            public_payload = {key: payload[key] for key in ("kind", "item_id", "source", "status") if key in payload}
+            item_id = str(payload.get("item_id") or event_id).strip()
+            if "content_delta" in payload:
+                raw_delta = str(payload.get("content_delta") or "")
+                raw_offset = payload.get("content_offset")
+                prev_raw = raw_by_item.get(item_id, "")
+                if isinstance(raw_offset, int) and raw_offset == len(prev_raw):
+                    next_raw = prev_raw + raw_delta
+                    prev_public = public_by_item.get(item_id, "")
+                    next_public = public_text(next_raw, max_chars=262_144)
+                    raw_by_item[item_id] = next_raw
+                    public_by_item[item_id] = next_public
+                    if next_public.startswith(prev_public):
+                        public_payload["content_offset"] = len(prev_public)
+                        public_payload["content_delta"] = next_public[len(prev_public):]
+                    else:
+                        # Cross-chunk secret redaction rewrote prior text; emit full
+                        # sanitized replacement without content_delta so the client
+                        # replaces the block instead of failing offset continuity.
+                        public_payload["content"] = next_public
+                else:
+                    if raw_offset is not None:
+                        public_payload["content_offset"] = raw_offset
+                    public_payload["content_delta"] = public_text(raw_delta, max_chars=262_144)
+            elif "content" in payload:
+                raw_content = str(payload.get("content") or "")
+                next_public = public_text(raw_content, max_chars=262_144)
+                raw_by_item[item_id] = raw_content
+                public_by_item[item_id] = next_public
+                public_payload["content"] = next_public
         elif event_type == "assistant":
             public_payload = {"content": public_text(payload.get("content") or payload.get("text"), max_chars=262_144),
                               "source": str(payload.get("answer_source") or payload.get("source") or "retained"),
@@ -137,11 +217,15 @@ def project_subagent_transcript_events(events: list[dict[str, Any]]) -> list[dic
                               **({"item_id": payload["item_id"]} if payload.get("item_id") else {}),
                               **({"message_only": True} if payload.get("message_only") else {})}
         elif event_type == "system" and payload.get("lifecycle") == "turn_started":
+            raw_by_item.clear()
+            public_by_item.clear()
             public_payload = {"lifecycle": "turn_started", "turn_id": str(payload.get("turn_id") or payload.get("run_id") or "")}
         elif event_type == "system" and payload.get("lifecycle") == "context_compaction_item":
-            item = payload["item"]
+            item = payload.get("item")
+            if not isinstance(item, dict):
+                continue
             public_payload = {"lifecycle": "context_compaction_item", "item": dict(item),
-                              "event_type": payload["event_type"], "transcript_only": True}
+                              "event_type": str(payload.get("event_type") or ""), "transcript_only": True}
         elif event_type == "system" and payload.get("transcript_only"):
             public_payload = {key: payload[key] for key in ("kind", "item_id", "source", "status", "visibility") if key in payload}
             public_payload.update(transcript_only=True, content=public_text(payload.get("content"), max_chars=262_144))
@@ -157,15 +241,30 @@ def project_subagent_transcript_events(events: list[dict[str, Any]]) -> list[dic
         elif event_type == "system" and payload.get("lifecycle") == "error":
             public_payload = {"lifecycle": "error", "message": public_text(payload.get("message"), max_chars=12_000)}
         elif event_type == "system" and payload.get("lifecycle") == "turn_diff_updated":
-            message = project_public_transcript_message({"id": event["event_id"], "role": "assistant", "content": "", "metadata": {"turn_diff": payload}})
-            public_payload = {"lifecycle": "turn_diff_updated", **message["metadata"]["turn_diff"]}
+            message = project_public_transcript_message({"id": event_id, "role": "assistant", "content": "", "metadata": {"turn_diff": payload}})
+            projected_diff = (message.get("metadata") or {}).get("turn_diff")
+            if not isinstance(projected_diff, dict):
+                continue
+            thread_id = str(payload.get("thread_id") or projected_diff.get("conversation_id") or "")
+            public_payload = {"lifecycle": "turn_diff_updated", **projected_diff}
+            if thread_id:
+                public_payload.setdefault("thread_id", thread_id)
+                public_payload.setdefault("conversation_id", thread_id)
         elif event_type == "system" and payload.get("lifecycle") == "subagent_delegation_updated":
-            public_payload = {"lifecycle": "subagent_delegation_updated", "parent_message_id": payload["parent_message_id"],
-                "parent_tool_call_id": payload["parent_tool_call_id"],
-                "delegation": project_public_tool_call({"delegations": [payload["delegation"]]})["delegations"][0]}
+            parent_message_id = payload.get("parent_message_id")
+            parent_tool_call_id = payload.get("parent_tool_call_id")
+            delegation = payload.get("delegation")
+            if not parent_message_id or not parent_tool_call_id or not isinstance(delegation, dict):
+                continue
+            projected_delegations = project_public_tool_call({"delegations": [delegation]}).get("delegations") or []
+            if not projected_delegations:
+                continue
+            public_payload = {"lifecycle": "subagent_delegation_updated", "parent_message_id": parent_message_id,
+                "parent_tool_call_id": parent_tool_call_id,
+                "delegation": projected_delegations[0]}
         else:
             continue
-        projected.append({"event_id": event["event_id"], "seq": event["seq"], "ts_ms": timestamp,
+        projected.append({"event_id": event_id, "seq": seq, "ts_ms": timestamp,
                           "event_type": event_type, "payload": public_payload})
     return projected
 
@@ -399,21 +498,40 @@ def build_subagent_transcript_messages(
 
         if event_type == "system" and payload.get("lifecycle") == "turn_diff_updated":
             assistant = _ensure_assistant(timestamp, event_id)
-            turn_diff = {**payload, "conversation_id": payload["thread_id"], "message_id": assistant["id"],
-                "turn_id": current_turn_id or payload["turn_id"]}
+            thread_id = str(payload.get("thread_id") or payload.get("conversation_id") or "")
+            turn_diff = {
+                **payload,
+                "conversation_id": thread_id,
+                "message_id": assistant["id"],
+                "turn_id": current_turn_id or str(payload.get("turn_id") or ""),
+            }
             projected = project_public_transcript_message({"id": assistant["id"], "role": "assistant", "content": "",
                 "metadata": {"turn_diff": turn_diff}})
-            assistant["metadata"] = projected["metadata"]
+            if isinstance(projected.get("metadata"), dict):
+                assistant["metadata"] = projected["metadata"]
             continue
 
         if event_type == "system" and payload.get("lifecycle") == "subagent_delegation_updated":
-            assistant = current_assistant if current_assistant is not None and current_assistant["id"] == payload["parent_message_id"] else next(
-                (message for message in messages if message["id"] == payload["parent_message_id"]), None)
+            parent_message_id = payload.get("parent_message_id")
+            parent_tool_call_id = payload.get("parent_tool_call_id")
+            delegation = payload.get("delegation")
+            if not parent_message_id or not parent_tool_call_id or not isinstance(delegation, dict):
+                continue
+            assistant = (
+                current_assistant
+                if current_assistant is not None and current_assistant.get("id") == parent_message_id
+                else next((message for message in messages if message.get("id") == parent_message_id), None)
+            )
             if assistant is not None:
-                for block in assistant["blocks"]:
-                    if block["type"] == "tool_call" and block["record"]["id"] == payload["parent_tool_call_id"]:
+                for block in assistant.get("blocks") or []:
+                    if (
+                        isinstance(block, dict)
+                        and block.get("type") == "tool_call"
+                        and isinstance(block.get("record"), dict)
+                        and block["record"].get("id") == parent_tool_call_id
+                    ):
                         record = block["record"]
-                        record["delegations"] = merge_delegation_facts(record.get("delegations", []), [payload["delegation"]])
+                        record["delegations"] = merge_delegation_facts(record.get("delegations", []), [delegation])
             continue
 
         if event_type == "user_prompt":
@@ -608,7 +726,7 @@ def build_subagent_transcript_messages(
 
         if event_type == "progress" and payload.get("kind") == "reasoning_summary":
             assistant = _ensure_assistant(timestamp, event_id)
-            append_thinking_block(assistant["blocks"], payload["content"], {
+            append_thinking_block(assistant["blocks"], str(payload.get("content") or ""), {
                 key: payload[key] for key in ("source", "visibility", "phase", "provider_reasoning_type", "item_id", "content_index") if key in payload
             })
             continue
@@ -656,9 +774,12 @@ def build_subagent_transcript_messages(
             continue
 
         if event_type == "system" and payload.get("lifecycle") == "context_compaction_item":
+            compaction_item = payload.get("item")
+            if not isinstance(compaction_item, dict):
+                continue
             from backend.agent.turn_state import project_context_compaction_item
             assistant = _ensure_assistant(timestamp, event_id)
-            project_context_compaction_item(assistant["blocks"], payload["item"])
+            project_context_compaction_item(assistant["blocks"], compaction_item)
             continue
 
         if event_type == "system" and bool(payload.get("transcript_only")):

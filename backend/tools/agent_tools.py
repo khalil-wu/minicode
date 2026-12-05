@@ -2375,6 +2375,7 @@ class TaskTool(BaseTool):
         cached_transcript_seq = -1
         cached_transcript_messages: list[dict[str, Any]] = []
         emitted_transcript_seq = 0
+        transcript_projection_state: dict[str, dict[str, str]] = {}
 
         def _record_journal_events(*events: Any) -> None:
             for event in events:
@@ -2484,6 +2485,13 @@ class TaskTool(BaseTool):
                 if transcript_seq > emitted_transcript_seq or event_type == "subagent.done":
                     payload["transcript_snapshot"] = transcript_snapshot
                     emitted_transcript_seq = max(emitted_transcript_seq, transcript_seq)
+                    if journal is not None:
+                        from backend.services.subagent_service import seed_subagent_projection_state
+
+                        seed_subagent_projection_state(
+                            [event.to_dict() for event in journal.read_events()],
+                            transcript_projection_state,
+                        )
             elif include_transcript and journal is not None:
                 tail = journal.read_events_since(emitted_transcript_seq)
                 if tail:
@@ -2491,7 +2499,10 @@ class TaskTool(BaseTool):
                     transcript_seq = tail[-1].seq
                     payload["transcript_delta"] = {
                         "kind": "events", "base_seq": emitted_transcript_seq, "seq": transcript_seq,
-                        "events": project_subagent_transcript_events([event.to_dict() for event in tail]),
+                        "events": project_subagent_transcript_events(
+                            [event.to_dict() for event in tail],
+                            stream_state=transcript_projection_state,
+                        ),
                     }
                     emitted_transcript_seq = transcript_seq
             await emit_event(event_type, payload)

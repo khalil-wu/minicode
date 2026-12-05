@@ -99,6 +99,7 @@ class AppBootstrap:
         self.task_scheduler: Any | None = None
         self._pr_monitor_task: asyncio.Task[None] | None = None
         self._sandbox_probe_task: asyncio.Task[bool] | None = None
+        self._lifecycle_cleanup_waiters: set[asyncio.Task[Any]] = set()
         self.shutdown_errors: list[BaseException] = []
         self._tool_registries: weakref.WeakSet[Any] = weakref.WeakSet()
         from backend.application_network import ApplicationNetworkController
@@ -131,21 +132,24 @@ class AppBootstrap:
         try:
             from backend.ws.client_command_log import cleanup_stale_client_command_logs
             from backend.ws.event_log import cleanup_stale_replay_logs
+            from backend.ws.fork_registry import cleanup_empty_fork_registries
 
             cleanup_result = await _to_thread_with_timeout(
                 "Websocket session log cleanup",
                 lambda: (
                     cleanup_stale_replay_logs(DATA_ROOT / "ws-event-log"),
                     cleanup_stale_client_command_logs(DATA_ROOT / "client-command-log"),
+                    cleanup_empty_fork_registries(DATA_ROOT / "forks"),
                 ),
             )
             if cleanup_result is not _STARTUP_TIMED_OUT:
-                replay_logs, command_logs = cleanup_result
-                if replay_logs or command_logs:
+                replay_logs, command_logs, empty_forks = cleanup_result
+                if replay_logs or command_logs or empty_forks:
                     logger.info(
-                        "Cleaned stale websocket session logs: replay=%d command=%d",
+                        "Cleaned stale websocket session logs: replay=%d command=%d empty_forks=%d",
                         replay_logs,
                         command_logs,
+                        empty_forks,
                     )
         except Exception as exc:
             logger.warning("Websocket session log cleanup failed: %s", exc)
@@ -465,6 +469,19 @@ class AppBootstrap:
                     await self.task_scheduler.stop()
                 except Exception as exc:
                     logger.debug("Task scheduler stop error (harmless): %s", exc)
+            try:
+                from backend.services.chat_api_service import _REST_LIFECYCLE_CLEANUP_WAITERS
+
+                rest_waiters = set(self._lifecycle_cleanup_waiters) | set(_REST_LIFECYCLE_CLEANUP_WAITERS)
+                if rest_waiters:
+                    await cancel_and_drain_receipt(
+                        rest_waiters,
+                        timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
+                        label="REST lifecycle cleanup waiters",
+                        owner=self._lifecycle_cleanup_waiters,
+                    )
+            except Exception as exc:
+                logger.debug("REST cleanup waiters shutdown error: %s", exc)
             pending_starts = list(self._mcp_start_tasks.values())
             for task in pending_starts:
                 if not task.done():

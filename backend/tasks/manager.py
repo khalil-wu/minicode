@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Callable
@@ -73,6 +74,18 @@ class TaskManager:
         self._on_change = on_change
 
     def create(self, kind: str, awaitable: Any, *, timeout: float | None = None) -> ManagedTask:
+        timeout_value: float | None = None
+        if timeout is not None:
+            try:
+                timeout_value = float(timeout)
+            except (TypeError, ValueError) as exc:
+                if inspect.iscoroutine(awaitable):
+                    awaitable.close()
+                raise ValueError("Task timeout must be a positive finite number") from exc
+            if not math.isfinite(timeout_value) or timeout_value <= 0:
+                if inspect.iscoroutine(awaitable):
+                    awaitable.close()
+                raise ValueError("Task timeout must be a positive finite number")
         self.prune(notify=False)
         # Reserve one slot for the task about to be created.  Terminal task
         # records are history, not live ownership: retaining them when the
@@ -94,11 +107,12 @@ class TaskManager:
         # the wrapper can be cancelled before its first ``await``, producing
         # "coroutine was never awaited" and dropping the actual agent run.
         source_task = asyncio.ensure_future(awaitable)
-        if timeout is None:
+        managed = ManagedTask(id=task_id, kind=kind, source_task=source_task)
+        if timeout_value is None:
             task = source_task
         else:
             task = asyncio.create_task(
-                self._wrap_awaitable(source_task, timeout=timeout)
+                self._wrap_awaitable(source_task, timeout=timeout_value, managed=managed)
             )
 
             def _cancel_source_if_supervisor_stops(finished: asyncio.Task[Any]) -> None:
@@ -107,7 +121,7 @@ class TaskManager:
                         source_task.cancel()
 
             task.add_done_callback(_cancel_source_if_supervisor_stops)
-        managed = ManagedTask(id=task_id, kind=kind, task=task, source_task=source_task)
+        managed.task = task
         self._tasks[task_id] = managed
         task.add_done_callback(lambda finished, managed_task=managed: self._finalize(managed_task, finished))
         self._enforce_task_limit()
@@ -150,8 +164,10 @@ class TaskManager:
         # Cancellation is a request, not a terminal state. The done callback
         # publishes cancelled only after the coroutine's cleanup has finished.
         managed.cleanup_pending = True
-        managed.cleanup_reason = "cancel_requested"
-        managed.cleanup_requested_at = _utc_now_iso()
+        if not managed.cleanup_reason:
+            managed.cleanup_reason = "cancel_requested"
+        if managed.cleanup_requested_at is None:
+            managed.cleanup_requested_at = _utc_now_iso()
         managed.cleanup_completed_at = None
         for task in {managed.task, managed.source_task}:
             if task is not None and not task.done() and (not isinstance(task, asyncio.Task) or not task.cancelling()):
@@ -163,7 +179,20 @@ class TaskManager:
         managed = self._tasks.get(task_id)
         if managed is None or managed.task is None:
             raise KeyError(task_id)
-        return await asyncio.shield(managed.task)
+        try:
+            return await asyncio.shield(managed.task)
+        finally:
+            source = managed.source_task
+            if (
+                source is not None
+                and source is not managed.task
+                and managed.task.done()
+                and not source.done()
+            ):
+                try:
+                    await asyncio.gather(asyncio.shield(source), return_exceptions=True)
+                except asyncio.CancelledError:
+                    raise
 
     async def cancel_all_and_wait(self) -> int:
         """Cancel and drain every live managed task.
@@ -187,8 +216,10 @@ class TaskManager:
             for managed in self._tasks.values():
                 if managed.task in pending or managed.source_task in pending:
                     managed.cleanup_pending = True
-                    managed.cleanup_reason = "manager_shutdown"
-                    managed.cleanup_requested_at = requested_at
+                    if not managed.cleanup_reason:
+                        managed.cleanup_reason = "manager_shutdown"
+                    if managed.cleanup_requested_at is None:
+                        managed.cleanup_requested_at = requested_at
                     managed.cleanup_completed_at = None
             await cancel_and_drain_receipt(
                 pending,
@@ -198,7 +229,13 @@ class TaskManager:
             self._notify_changed()
         return len(pending)
 
-    async def _wrap_awaitable(self, awaitable: asyncio.Future[Any], *, timeout: float | None) -> Any:
+    async def _wrap_awaitable(
+        self,
+        awaitable: asyncio.Future[Any],
+        *,
+        timeout: float | None,
+        managed: ManagedTask | None = None,
+    ) -> Any:
         if timeout is None:
             return await awaitable
         deadline = asyncio.timeout(timeout)
@@ -208,6 +245,14 @@ class TaskManager:
         except TimeoutError as exc:
             if not deadline.expired():
                 raise
+            if managed is not None:
+                managed.cleanup_pending = True
+                if not managed.cleanup_reason:
+                    managed.cleanup_reason = "timeout"
+                if managed.cleanup_requested_at is None:
+                    managed.cleanup_requested_at = _utc_now_iso()
+                managed.cleanup_completed_at = None
+                self._notify_changed()
             await cancel_and_drain_receipt(
                 [awaitable],
                 timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
@@ -218,10 +263,12 @@ class TaskManager:
     def _finalize(self, managed: ManagedTask, task: asyncio.Task[Any]) -> None:
         managed.updated_at = _utc_now_iso()
         source = managed.source_task
+        source_error_text: str | None = None
         if source is not None and source is not task:
             if not source.done():
                 managed.cleanup_pending = True
-                managed.cleanup_reason = "source_task_pending"
+                if not managed.cleanup_reason:
+                    managed.cleanup_reason = "source_task_pending"
                 managed.cleanup_requested_at = managed.cleanup_requested_at or managed.updated_at
                 managed.cleanup_completed_at = None
                 source.add_done_callback(lambda _source: self._finalize(managed, task))
@@ -230,20 +277,28 @@ class TaskManager:
             if not source.cancelled():
                 source_error = source.exception()
                 if source_error is not None:
-                    managed.error = str(source_error)
+                    source_error_text = str(source_error)
+                    managed.error = source_error_text
         try:
-            managed.result = task.result()
-            if managed.cleanup_pending:
+            result = task.result()
+            if managed.cleanup_pending or managed.status == "cancelled":
                 managed.status = "cancelled"
-            elif managed.status != "cancelled":
+                managed.result = None
+            else:
+                managed.result = result
                 managed.status = "completed"
         except asyncio.CancelledError:
             managed.status = "cancelled"
+            managed.result = None
         except Exception as exc:  # pragma: no cover - callback path is exercised via public API
             managed.status = "failed"
-            managed.error = str(exc)
+            exc_text = str(exc)
+            if source_error_text and source_error_text != exc_text:
+                managed.error = f"{exc_text} (cleanup error: {source_error_text})"
+            else:
+                managed.error = exc_text
         finally:
-            if managed.cleanup_requested_at is not None:
+            if managed.cleanup_requested_at is not None or managed.cleanup_pending:
                 managed.cleanup_pending = False
                 managed.cleanup_completed_at = _utc_now_iso()
             self.prune(notify=False)

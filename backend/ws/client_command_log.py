@@ -18,25 +18,48 @@ logger = logging.getLogger(__name__)
 
 CLIENT_COMMAND_DEDUP_MAX_AGE_SECONDS = 86_400.0
 RECENT_CLIENT_COMMAND_IDS_MAX = 2_000
+_MAX_CORRUPT_LOG_BYTES = 256 * 1024
 _PATH_LOCKS_GUARD = threading.Lock()
-_PATH_LOCKS: dict[str, threading.RLock] = {}
+_PATH_LOCKS: dict[str, tuple[threading.RLock, int]] = {}
 _PARTIAL_COMMAND_ID_PATTERN = re.compile(
     r'"client_command_id"\s*:\s*"([A-Za-z0-9_.:-]{1,128})'
 )
+_PARTIAL_CREATED_AT_PATTERN = re.compile(
+    r'"created_at"\s*:\s*([0-9]+(?:\.[0-9]+)?)'
+)
 
 
-def _path_lock(path: Path) -> threading.RLock:
+@contextmanager
+def _acquire_path_lock(path: Path):
     key = canonical_file_path_key(path)
     with _PATH_LOCKS_GUARD:
-        lock = _PATH_LOCKS.get(key)
-        if lock is None:
+        entry = _PATH_LOCKS.get(key)
+        if entry is None:
             lock = threading.RLock()
-            _PATH_LOCKS[key] = lock
-        return lock
+            _PATH_LOCKS[key] = (lock, 1)
+        else:
+            lock, refcount = entry
+            _PATH_LOCKS[key] = (lock, refcount + 1)
+    try:
+        with lock:
+            yield
+    finally:
+        with _PATH_LOCKS_GUARD:
+            current = _PATH_LOCKS.get(key)
+            if current is not None:
+                cur_lock, refcount = current
+                if refcount <= 1:
+                    _PATH_LOCKS.pop(key, None)
+                else:
+                    _PATH_LOCKS[key] = (cur_lock, refcount - 1)
+
+
+def _lock_file_path(path: Path) -> Path:
+    return path.with_name(f".{path.name}.mutation.lock")
 
 
 def _process_lock(path: Path) -> FileLock:
-    return FileLock(str(path.with_name(f".{path.name}.mutation.lock")), timeout=60, preserve_lock_file=os.name == "nt")
+    return FileLock(str(_lock_file_path(path)), timeout=60, preserve_lock_file=os.name == "nt")
 
 
 class ClientCommandDedupStore:
@@ -57,15 +80,29 @@ class ClientCommandDedupStore:
         else:
             safe_session_id = session_storage_key(session_id)
         self.path = self.root_dir / f"{safe_session_id}.jsonl"
-        self._lock = _path_lock(self.path)
-        self._file_lock = _process_lock(self.path)
         self.last_load_error: dict[str, str] | None = None
 
     @contextmanager
     def _locked(self):
-        with self._lock:
-            with self._file_lock:
+        with _acquire_path_lock(self.path):
+            with _process_lock(self.path):
                 yield
+
+    def _file_size_unlocked(self) -> int:
+        try:
+            return self.path.stat().st_size
+        except OSError:
+            return 0
+
+    def _backup_corrupt_unlocked(self) -> None:
+        backup_path = self.path.with_name(f"{self.path.name}.corrupt")
+        if backup_path.exists():
+            return
+        try:
+            raw = self.path.read_bytes()[:_MAX_CORRUPT_LOG_BYTES]
+            backup_path.write_bytes(raw)
+        except OSError:
+            pass
 
     def load_ids(
         self,
@@ -79,9 +116,15 @@ class ClientCommandDedupStore:
         with self._locked():
             records, should_rewrite, malformed_line_seen = self._read_records_unlocked(max_age_seconds)
             retained = records[-limit:]
+            exceeded_bounds = (
+                len(records) > limit
+                or self._file_size_unlocked() > _MAX_CORRUPT_LOG_BYTES
+            )
             should_rewrite = should_rewrite or len(records) > limit
-            if should_rewrite and not malformed_line_seen:
+            if should_rewrite and (not malformed_line_seen or exceeded_bounds):
                 try:
+                    if malformed_line_seen:
+                        self._backup_corrupt_unlocked()
                     self._rewrite_records_unlocked(retained)
                 except OSError as exc:
                     logger.debug("Failed to compact client command log for %s: %s", self.session_id, exc)
@@ -92,6 +135,10 @@ class ClientCommandDedupStore:
         if not self.path.exists():
             return [], False, False
         now = time.time()
+        try:
+            file_mtime = float(self.path.stat().st_mtime)
+        except OSError:
+            file_mtime = now
         records: dict[str, dict[str, Any]] = {}
         should_rewrite = False
         malformed_line_seen = False
@@ -106,11 +153,20 @@ class ClientCommandDedupStore:
                         payload = json.loads(raw.decode("utf-8"))
                     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                         malformed_line_seen = True
-                        matched = _PARTIAL_COMMAND_ID_PATTERN.search(raw.decode("utf-8", errors="replace"))
+                        decoded_lossy = raw.decode("utf-8", errors="replace")
+                        matched = _PARTIAL_COMMAND_ID_PATTERN.search(decoded_lossy)
                         recovered = _clean_command_id(matched.group(1) if matched else "")
                         if recovered:
-                            records.pop(recovered, None)
-                            records[recovered] = {"client_command_id": recovered}
+                            ts_match = _PARTIAL_CREATED_AT_PATTERN.search(decoded_lossy)
+                            recovered_ts = float(ts_match.group(1)) if ts_match else file_mtime
+                            if max_age_seconds > 0 and now - recovered_ts > max_age_seconds:
+                                should_rewrite = True
+                            else:
+                                records.pop(recovered, None)
+                                records[recovered] = {
+                                    "client_command_id": recovered,
+                                    "created_at": recovered_ts,
+                                }
                         self.last_load_error = {
                             "path": str(self.path),
                             "reason": "invalid_utf8" if isinstance(exc, UnicodeDecodeError) else "malformed_json",
@@ -118,7 +174,7 @@ class ClientCommandDedupStore:
                         }
                         logger.error(
                             "Malformed client command log line in %s (line %s); "
-                            "preserving the file and recovering any visible command id.",
+                            "preserving forensic evidence and recovering any visible command id.",
                             self.path, line_number,
                         )
                         continue
@@ -128,7 +184,9 @@ class ClientCommandDedupStore:
                         self.last_load_error = {"path": str(self.path), "reason": "invalid_record", "line": str(line_number)}
                         continue
                     created_at = payload.get("created_at")
-                    if isinstance(created_at, (int, float)) and max_age_seconds > 0 and now - float(created_at) > max_age_seconds:
+                    if not isinstance(created_at, (int, float)):
+                        created_at = file_mtime
+                    if max_age_seconds > 0 and now - float(created_at) > max_age_seconds:
                         should_rewrite = True
                         continue
                     if command_id in records:
@@ -166,7 +224,12 @@ class ClientCommandDedupStore:
         with self._locked():
             records, _, malformed = self._read_records_unlocked(0)
             if malformed:
-                return
+                if (
+                    self._file_size_unlocked() <= _MAX_CORRUPT_LOG_BYTES
+                    and len(records) <= RECENT_CLIENT_COMMAND_IDS_MAX
+                ):
+                    return
+                self._backup_corrupt_unlocked()
             previous = {record["client_command_id"]: record for record in records}
             now = time.time()
             retained = []
@@ -206,12 +269,21 @@ def cleanup_stale_client_command_logs(
     cutoff = float(time.time() if now is None else now) - float(max_age_seconds)
     removed = 0
     for path in root.glob("*.jsonl"):
-        with _path_lock(path), _process_lock(path):
-            try:
-                if path.stat().st_mtime >= cutoff:
-                    continue
-                path.unlink(missing_ok=True)
-                removed += 1
-            except OSError as exc:
-                logger.debug("Failed to clean stale client command log %s: %s", path, exc)
+        removed_this = False
+        with _acquire_path_lock(path):
+            with _process_lock(path):
+                try:
+                    if path.stat().st_mtime >= cutoff:
+                        continue
+                    path.unlink(missing_ok=True)
+                    path.with_name(f"{path.name}.corrupt").unlink(missing_ok=True)
+                    removed += 1
+                    removed_this = True
+                except OSError as exc:
+                    logger.debug("Failed to clean stale client command log %s: %s", path, exc)
+            if removed_this:
+                try:
+                    _lock_file_path(path).unlink(missing_ok=True)
+                except OSError:
+                    pass
     return removed
