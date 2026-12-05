@@ -193,6 +193,40 @@ export async function moveWorkspaceTreePath({
   return true;
 }
 
+export async function markDeletedPathsInEditor(
+  targets: ReadonlyArray<{ path: string; isDir: boolean }>,
+  workspaceRoot: string,
+): Promise<void> {
+  if (!targets.length || !workspaceRoot) return;
+  const [{ useAppStore }, { editorPathComparisonKey, editorStateForWorkspace }, { workspaceRootsEqual }] = await Promise.all([
+    import("../stores"),
+    import("../stores/shared-helpers"),
+    import("../lib/workspace-path"),
+  ]);
+  const state = useAppStore.getState();
+  const tabs = workspaceRootsEqual(state.workingDirectory, workspaceRoot)
+    ? state.editorTabs
+    : editorStateForWorkspace(workspaceRoot).editorTabs;
+  if (!tabs.length) return;
+  const targetMatches = targets
+    .map((target) => ({
+      key: editorPathComparisonKey(target.path, workspaceRoot),
+      isDir: target.isDir,
+    }))
+    .filter((entry) => Boolean(entry.key));
+  if (!targetMatches.length) return;
+  for (const tab of tabs) {
+    const tabKey = editorPathComparisonKey(tab.path, workspaceRoot);
+    if (!tabKey) continue;
+    const affected = targetMatches.some((target) => (
+      tabKey === target.key || (target.isDir && tabKey.startsWith(`${target.key}/`))
+    ));
+    if (affected) {
+      state.markTabExternalChanged(tab.path, { workspaceRoot });
+    }
+  }
+}
+
 export async function copyWorkspaceTreePathWithFallback({
   sourcePath,
   targetPath,

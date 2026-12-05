@@ -1,5 +1,5 @@
 import { useI18n, type Translate } from "../i18n";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { lazy, Suspense } from "react";
 import type { EditorProps as MonacoEditorProps } from "@monaco-editor/react";
 import { ArrowLeft, ArrowRight, Braces, Circle, CircleAlert, CircleX, FileCode2, FileWarning, FolderTree, GitBranch, GitCompare, Image, LockKeyhole, MessageSquare, MoreHorizontal, Pin, RefreshCw, Sparkles, X } from "../lib/icons";
@@ -552,6 +552,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const editorOpenRequests = useAppStore((s) => s.editorOpenRequests);
   const fileChanges = useAppStore((s) => s.fileChanges);
   const gitChanges = useAppStore((s) => s.gitChanges);
+  const gitOverviewInvalidation = useAppStore((s) => s.gitOverviewInvalidation);
   const conversationId = useAppStore((s) => s.conversationId);
   const currentGitBranch = useAppStore((s) => (
     s.workspaceGit?.branch
@@ -709,6 +710,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     selectedText: string;
     suffix: string;
     range: InlineEditRange;
+    anchorTop?: number;
   } | null>(null);
   const [predictionReady, setPredictionReady] = useState(false);
   const [conflictIndex, setConflictIndex] = useState(0);
@@ -740,6 +742,52 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const [saveStatus, setSaveStatus] = useState<"idle" | "saved" | "error">("idle");
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; path: string; workspaceRoot: string } | null>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
+  const [tabOverflow, setTabOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
+  const syncTabOverflow = useCallback(() => {
+    const el = tabListRef.current;
+    if (!el) {
+      setTabOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setTabOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+  useEffect(() => {
+    syncTabOverflow();
+    const el = tabListRef.current;
+    if (!el) return;
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(syncTabOverflow) : null;
+    observer?.observe(el);
+    return () => observer?.disconnect();
+  }, [tabs.length, syncTabOverflow]);
+  const tabDirHints = useMemo(() => {
+    const groups = new Map<string, Array<{ id: string; parts: string[] }>>();
+    for (const tab of tabs) {
+      const display = toWorkspaceDisplayPath(tab.path, workingDirectory).replace(/\\/g, "/");
+      const parts = display.split("/").filter(Boolean);
+      const name = parts[parts.length - 1] ?? basename(tab.path);
+      const list = groups.get(name) ?? [];
+      list.push({ id: tab.id, parts: parts.slice(0, -1) });
+      groups.set(name, list);
+    }
+    const hints = new Map<string, string>();
+    for (const list of groups.values()) {
+      if (list.length < 2) continue;
+      for (const entry of list) {
+        if (entry.parts.length === 0) continue;
+        let depth = 1;
+        while (depth < entry.parts.length) {
+          const candidate = entry.parts.slice(-depth).join("/");
+          const unique = list.every((other) => other.id === entry.id || other.parts.slice(-depth).join("/") !== candidate);
+          if (unique) break;
+          depth += 1;
+        }
+        hints.set(entry.id, entry.parts.slice(-depth).join("/"));
+      }
+    }
+    return hints;
+  }, [tabs, workingDirectory]);
   const pendingCloseTabsRef = useRef(new Map<string, Promise<boolean>>());
   const draggedTabRef = useRef<{ id: string; workspaceRoot: string } | null>(null);
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
@@ -1270,6 +1318,33 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     return () => { cancelled = true; };
   }, [activeTab?.id, activeTab?.path, activeTab?.readOnly, activeTab?.loading, activeTab?.error, activeTab?.largeFile, workingDirectory, editorEpoch, fileTreeVersion]);
 
+  const activeGitGutterRefreshKey = useMemo(() => {
+    const rel = activeTabPath ? editorPathComparisonKey(activeTabPath, workingDirectory) : "";
+    const wt = rel
+      ? gitChanges.workingTree.find((item) => editorPathComparisonKey(item.path, workingDirectory) === rel)
+      : undefined;
+    const st = rel
+      ? gitChanges.staged.find((item) => editorPathComparisonKey(item.path, workingDirectory) === rel)
+      : undefined;
+    const untracked = rel
+      ? gitChanges.untracked.some((item) => editorPathComparisonKey(item, workingDirectory) === rel)
+      : false;
+    const invVer = !gitOverviewInvalidation.workspaceRoot || workspaceRootsEqual(gitOverviewInvalidation.workspaceRoot, workingDirectory)
+      ? gitOverviewInvalidation.version
+      : 0;
+    return `${invVer}\0${currentGitBranch}\0${fileTreeVersion}\0${wt ? `${wt.status}:${wt.additions}:${wt.deletions}` : ""}\0${st ? `${st.status}:${st.additions}:${st.deletions}` : ""}\0${untracked ? "1" : "0"}`;
+  }, [
+    activeTabPath,
+    workingDirectory,
+    gitChanges.workingTree,
+    gitChanges.staged,
+    gitChanges.untracked,
+    gitOverviewInvalidation.workspaceRoot,
+    gitOverviewInvalidation.version,
+    currentGitBranch,
+    fileTreeVersion,
+  ]);
+
   const gitGutter = useGitGutterDecorations({
     editorRef,
     path: activeTab?.path,
@@ -1278,6 +1353,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     workingDirectory,
     owner: activeTab ? resolveEditorWorkspaceOwner(activeTab.workspaceOwner, activeTab.path, workingDirectory) : undefined,
     editorEpoch,
+    refreshKey: activeGitGutterRefreshKey,
     enabled: Boolean(
       activeTab
       && !canRenderMarkdown
@@ -2119,6 +2195,18 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const changedPaths = new Map(newChanges.map((change) => [editorPathComparisonKey(change.path, workingDirectory), change]));
     for (const change of changedPaths.values()) {
       const currentState = useAppStore.getState();
+      const isDeleteEvent = change.event === "delete" || change.event === "deleted";
+      if (isDeleteEvent) {
+        const changeKey = editorPathComparisonKey(change.path, currentState.workingDirectory);
+        for (const candidate of currentState.editorTabs) {
+          if (isImagePath(candidate.path) || isPdfPath(candidate.path)) continue;
+          const tabKey = editorPathComparisonKey(candidate.path, currentState.workingDirectory);
+          if (tabKey === changeKey || (changeKey && tabKey.startsWith(`${changeKey}/`))) {
+            markTabExternalChanged(candidate.path);
+          }
+        }
+        continue;
+      }
       const tab = currentState.editorTabs.find((candidate) =>
         editorPathsEqual(candidate.path, change.path, currentState.workingDirectory));
       if (!tab) continue;
@@ -2128,11 +2216,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         markTabExternalChanged(tab.path);
         continue;
       }
-      if (change.event === "delete") {
-        markTabExternalChanged(tab.path);
-      } else {
-        void reloadFileFromDisk(tab.path, { silent: true, preserveEdits: true });
-      }
+      void reloadFileFromDisk(tab.path, { silent: true, preserveEdits: true });
     }
     // reloadFileFromDisk intentionally reads the latest workingDirectory and
     // store snapshot; fileChanges is the event fence for this effect.
@@ -2269,6 +2353,19 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const lineLabel = ctx.range.startLineNumber === ctx.range.endLineNumber
       ? `L${ctx.range.startLineNumber}`
       : `L${ctx.range.startLineNumber}-L${ctx.range.endLineNumber}`;
+    const editorLayout = editor as unknown as {
+      getLayoutInfo?: () => { height?: number } | null;
+      getScrolledVisiblePosition?: (pos: { lineNumber: number; column: number }) => { top?: number; height?: number } | null;
+    } | null;
+    const scrolled = editorLayout?.getScrolledVisiblePosition?.({ lineNumber: ctx.range.startLineNumber, column: 1 });
+    const viewportHeight = editorLayout?.getLayoutInfo?.()?.height;
+    const hasFiniteScroll = Boolean(scrolled && Number.isFinite(scrolled.top) && Number.isFinite(scrolled.height));
+    const rawTop = hasFiniteScroll ? Math.round((scrolled!.top ?? 0) + (scrolled!.height ?? 0) + 6) : 12;
+    const minReservedHeight = 160;
+    const maxSafeTop = typeof viewportHeight === "number" && Number.isFinite(viewportHeight) && viewportHeight > 0
+      ? Math.max(8, Math.min(260, Math.floor(viewportHeight - minReservedHeight)))
+      : 260;
+    const anchorTop = Math.max(8, Math.min(maxSafeTop, rawTop));
     setInlineEditSession({
       path: activeTab.path,
       lineLabel,
@@ -2276,6 +2373,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       selectedText: ctx.selected,
       suffix: ctx.suffix,
       range: ctx.range,
+      anchorTop,
     });
   };
 
@@ -2898,6 +2996,18 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           ><FolderTree size={16} aria-hidden="true" /></button>}
       {showEditorTabs && tabs.length > 0 && (
         <div ref={tabListRef} role="tablist" aria-label={tr("打开的文件")} className="mc-editor-tabs"
+          data-overflow-left={tabOverflow.left || undefined}
+          data-overflow-right={tabOverflow.right || undefined}
+          onScroll={syncTabOverflow}
+          onWheel={(event) => {
+            const el = event.currentTarget;
+            if (el.scrollWidth <= el.clientWidth) return;
+            if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
+              event.preventDefault();
+              el.scrollLeft += event.deltaY;
+              syncTabOverflow();
+            }
+          }}
           onDragOver={(event) => {
             const position = tabDropPosition(event.clientX);
             if (!position) return;
@@ -2922,6 +3032,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           {tabs.map((tab, tabIndex) => {
             const tabDirty = tab.content !== tab.original;
             const active = editorPathsEqual(tab.path, activeTabPath, workingDirectory);
+            const dirHint = tabDirHints.get(tab.id);
             return (
               <div
                 key={tab.id}
@@ -2982,6 +3093,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 <span className="overflow-hidden text-ellipsis whitespace-nowrap">
                   {basename(tab.path)}
                 </span>
+                {dirHint && <span className="editor-tab-dir">{dirHint}</span>}
                 </button>
                 <button
                   type="button"
@@ -3017,6 +3129,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           <EditorBreadcrumbs path={activeTab!.path} displayPath={activeDisplayPath} workspaceRoot={workingDirectory}
             owner={resolveEditorWorkspaceOwner(activeTab!.workspaceOwner, activeTab!.path, workingDirectory)} interactive={isCodeWorkbench}
             symbols={breadcrumbSymbols}
+            allSymbols={outlineSymbols}
             onSelectSymbol={(sym) => {
               const ed = editorRef.current;
               if (!ed) return;
@@ -3053,6 +3166,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               if (activeTab.readOnly) return;
               const editor = editorRef.current as unknown as {
                 getModel?: () => { getValue?: () => string } | null;
+                pushUndoStop?: () => boolean | void;
                 executeEdits?: (source: string, edits: Array<{ range: InlineEditRange; text: string; forceMoveMarkers?: boolean }>) => boolean;
                 focus?: () => void;
               } | null;
@@ -3066,9 +3180,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 endLineNumber: Math.max(1, lines.length),
                 endColumn: lastLen + 1,
               };
+              editor?.pushUndoStop?.();
               const applied = Boolean(editor?.executeEdits?.("minicode-timeline-restore", [
                 { range: fullRange, text: snapshotContent, forceMoveMarkers: true },
               ]));
+              editor?.pushUndoStop?.();
               if (!applied) {
                 updateTabContent(activeTab.path, snapshotContent);
               }
@@ -3103,7 +3219,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
 
       {(() => {
         const primaryPane = (
-      <div className="flex-1 min-h-0 overflow-hidden flex flex-col relative" style={{ background: "var(--surface-base)" }}>
+      <div className="mc-editor-primary-pane flex-1 min-h-0 overflow-hidden flex flex-col relative">
         {mergeConflicts.length > 0 && activeTab && !activeTab.readOnly && (
           <div
             role="region"
@@ -3197,6 +3313,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             prefix={inlineEditSession.prefix}
             suffix={inlineEditSession.suffix}
             lineLabel={inlineEditSession.lineLabel}
+            anchorTop={inlineEditSession.anchorTop}
             onApply={(replacement) => {
               if (activeTab.readOnly) {
                 setInlineEditSession(null);
@@ -3204,12 +3321,15 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 return;
               }
               const editor = editorRef.current as unknown as {
+                pushUndoStop?: () => unknown;
                 executeEdits?: (source: string, edits: Array<{ range: InlineEditRange; text: string; forceMoveMarkers?: boolean }>) => boolean;
                 focus?: () => void;
               } | null;
+              editor?.pushUndoStop?.();
               const applied = Boolean(editor?.executeEdits?.("minicode-inline-edit", [
                 { range: inlineEditSession.range, text: replacement, forceMoveMarkers: true },
               ]));
+              editor?.pushUndoStop?.();
               if (!applied && !activeTab.readOnly) {
                 updateTabContent(
                   activeTab.path,
@@ -3418,8 +3538,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   setPredictionReady(true);
                   const keyDownSubscription = editor.onKeyDown?.((event) => {
                     const hasModifier = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
-                    if (!hasModifier && nextEditRef.current.prediction) {
-                      if (event.browserEvent?.key === "Tab" || event.keyCode === monacoRef.current?.KeyCode.Tab) {
+                    if (!hasModifier && (nextEditRef.current.prediction || nextEditRef.current.loading || nextEditRef.current.hasPending?.())) {
+                      if (nextEditRef.current.prediction && (event.browserEvent?.key === "Tab" || event.keyCode === monacoRef.current?.KeyCode.Tab)) {
                         event.preventDefault();
                         event.stopPropagation();
                         nextEditRef.current.accept();
@@ -3471,7 +3591,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   readOnly: Boolean(activeTab.readOnly),
                   fontFamily: codeFontFamily(),
                   fontSize: codeFontSize,
-                  lineHeight: Math.round(codeFontSize * (preferences.lineHeightRatio || 1.8)),
+                  lineHeight: Math.round(codeFontSize * (preferences.lineHeightRatio || 1.55)),
                   minimap: { enabled: minimap },
                   scrollBeyondLastLine: preferences.scrollBeyondLastLine,
                   rulers: preferences.rulers,
@@ -3489,8 +3609,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   renderLineHighlight: "all",
                   renderWhitespace: preferences.renderWhitespace,
                   roundedSelection: false,
-                  padding: { top: 0, bottom: 16 },
-                  lineNumbersMinChars: 1,
+                  padding: { top: isCodeWorkbench ? 6 : 4, bottom: 16 },
+                  lineNumbersMinChars: 4,
                   lineDecorationsWidth: 12,
                   renderFinalNewline: "dimmed",
                   folding: true,
@@ -3502,7 +3622,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   scrollbar: {
                     verticalScrollbarSize: 12,
                     horizontalScrollbarSize: 12,
-                    useShadows: false,
+                    useShadows: true,
                     alwaysConsumeMouseWheel: false,
                   },
                   overviewRulerBorder: false,

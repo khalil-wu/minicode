@@ -80,7 +80,7 @@ export const TreeNode = memo(({
   workingDirectory: string;
   activeEditorPath: string | null;
   density: ExplorerDensity;
-  onToggleExpanded: (path: string, shouldLoad?: boolean) => void;
+  onToggleExpanded: (path: string, shouldLoad?: boolean, chainPaths?: readonly string[]) => void;
   onContextMenu: (menu: ContextMenuState) => void;
   onNavigate?: () => void;
   onMovePath?: (sourcePath: string, sourceIsDir: boolean, targetDirPath: string) => void;
@@ -146,8 +146,15 @@ export const TreeNode = memo(({
   const gitStatus = gitMap.get(nodePathKey);
   const folderGitStatus = targetNode.is_dir ? folderGitMap?.get(nodePathKey) : undefined;
   const isActiveAncestor = targetNode.is_dir && Boolean(activeAncestors?.has(nodePathKey));
+  const toggleChainPaths = compacted.chainPaths.length > 1 ? compacted.chainPaths : undefined;
   const toggle = () => {
-    if (targetNode.is_dir) onToggleExpanded(targetNode.path, !expanded && (targetNode.children?.length ?? 0) === 0);
+    if (targetNode.is_dir) {
+      if (toggleChainPaths) {
+        onToggleExpanded(targetNode.path, !expanded && (targetNode.children?.length ?? 0) === 0, toggleChainPaths);
+      } else {
+        onToggleExpanded(targetNode.path, !expanded && (targetNode.children?.length ?? 0) === 0);
+      }
+    }
   };
 
   const openFile = (preserveFocus = false) => {
@@ -179,10 +186,18 @@ export const TreeNode = memo(({
       targetNode.is_dir ? toggle() : openFile();
     } else if (e.key === "ArrowRight" && targetNode.is_dir && !expanded) {
       e.preventDefault();
-      onToggleExpanded(targetNode.path, (targetNode.children?.length ?? 0) === 0);
+      if (toggleChainPaths) {
+        onToggleExpanded(targetNode.path, (targetNode.children?.length ?? 0) === 0, toggleChainPaths);
+      } else {
+        onToggleExpanded(targetNode.path, (targetNode.children?.length ?? 0) === 0);
+      }
     } else if (e.key === "ArrowLeft" && targetNode.is_dir && expanded) {
       e.preventDefault();
-      onToggleExpanded(targetNode.path, false);
+      if (toggleChainPaths) {
+        onToggleExpanded(targetNode.path, false, toggleChainPaths);
+      } else {
+        onToggleExpanded(targetNode.path, false);
+      }
     } else if (e.key === "ArrowRight" && hasNestedChildren && !nestedExpanded) {
       e.preventDefault();
       onToggleExpanded(targetNode.path, false);
@@ -423,7 +438,7 @@ export const TreeNode = memo(({
             {GIT_STATUS_LABEL[gitStatus]}
           </span>
         )}
-        {!gitStatus && folderGitStatus && (
+        {!gitStatus && !expanded && folderGitStatus && (
           <span
             className="file-tree-folder-git-dot"
             style={{ background: GIT_STATUS_COLOR[folderGitStatus] }}

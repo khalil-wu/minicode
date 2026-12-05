@@ -88,6 +88,7 @@ import { FileContextMenu } from "./FileTreeContextMenu";
 import {
   clearActiveTreeDrag,
   clearFileTreeClipboard,
+  markDeletedPathsInEditor,
   moveWorkspaceTreePath,
   readTreeDragPayload,
   resolveDropOrPasteTarget,
@@ -287,10 +288,27 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     );
     for (const file of gitChanges.workingTree) {
       const patch = file.patch ?? "";
-      next.set(treePath(file.path), patch.includes("deleted file mode") ? "deleted" : "modified");
+      const status: GitStatus = patch.includes("deleted file mode")
+        ? "deleted"
+        : patch.includes("rename from ")
+          ? "renamed"
+          : patch.includes("new file mode")
+            ? "added"
+            : "modified";
+      next.set(treePath(file.path), status);
     }
     for (const path of gitChanges.untracked) next.set(treePath(path), "untracked");
-    for (const file of gitChanges.staged) next.set(treePath(file.path), "staged");
+    for (const file of gitChanges.staged) {
+      const patch = file.patch ?? "";
+      const status: GitStatus = patch.includes("deleted file mode")
+        ? "deleted"
+        : patch.includes("rename from ")
+          ? "renamed"
+          : patch.includes("new file mode")
+            ? "added"
+            : "staged";
+      next.set(treePath(file.path), status);
+    }
     return next;
   }, [gitChanges, workingDirectory]);
 
@@ -554,11 +572,16 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     return () => window.cancelAnimationFrame(frame);
   }, [legacyScrollKey, loading, scrollKey, tree]);
 
-  const toggleExpanded = useCallback((path: string, shouldLoad = false) => {
+  const toggleExpanded = useCallback((path: string, shouldLoad = false, chainPaths?: readonly string[]) => {
+    const paths = chainPaths && chainPaths.length > 1 ? chainPaths : [path];
     setExpandedPaths((current) => {
       const next = new Set(current);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
+      const anyExpanded = paths.some((entry) => next.has(entry));
+      if (anyExpanded) {
+        for (const entry of paths) next.delete(entry);
+      } else {
+        for (const entry of paths) next.add(entry);
+      }
       writeExpandedPaths(workingDirectory || ".", next);
       return next;
     });
@@ -1174,6 +1197,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     });
     if (!confirmed) return;
     if (!workspaceRootsEqual(targetRoot, useAppStore.getState().workingDirectory)) return;
+    const deletedTargets: Array<{ path: string; isDir: boolean }> = [];
     try {
       for (const target of targets) {
         const isDir = Boolean(findTreeNode(tree, target)?.is_dir);
@@ -1196,6 +1220,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         } else {
           await deleteWorkspacePath(target, targetRoot, isDir);
         }
+        deletedTargets.push({ path: target, isDir });
       }
       setSelectedPaths(new Set());
       selectionAnchorRef.current = null;
@@ -1205,6 +1230,10 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         title: tr("删除失败"),
         message: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      if (deletedTargets.length > 0) {
+        await markDeletedPathsInEditor(deletedTargets, targetRoot);
+      }
     }
   };
 
