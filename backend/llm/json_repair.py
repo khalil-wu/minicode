@@ -8,7 +8,42 @@ Tool argument JSON 修复工具。
 from __future__ import annotations
 
 import json
-import re
+
+
+def _strip_trailing_commas_outside_strings(raw: str) -> str:
+    """Remove trailing commas before `}` or `]` strictly outside JSON string literals."""
+    out: list[str] = []
+    in_string = False
+    escape = False
+    length = len(raw)
+    i = 0
+    while i < length:
+        ch = raw[i]
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < length and raw[j] in " \t\r\n":
+                j += 1
+            if j < length and raw[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def repair_tool_json(raw: str) -> dict | None:
@@ -25,8 +60,8 @@ def repair_tool_json(raw: str) -> dict | None:
     except (json.JSONDecodeError, TypeError):
         pass
 
-    # 2. 移除 trailing comma
-    cleaned = re.sub(r",\s*([}\]])", r"\1", stripped)
+    # 2. 移除字符串外部的 trailing comma（无损保护字符串字面量）
+    cleaned = _strip_trailing_commas_outside_strings(stripped)
     try:
         result = json.loads(cleaned)
         return result if isinstance(result, dict) else None
@@ -40,8 +75,9 @@ def repair_tool_json(raw: str) -> dict | None:
 
     # 4. 如果不以 { 开头，尝试包裹
     if not stripped.startswith("{"):
+        wrapped = _strip_trailing_commas_outside_strings("{" + stripped + "}")
         try:
-            result = json.loads("{" + stripped + "}")
+            result = json.loads(wrapped)
             return result if isinstance(result, dict) else None
         except (json.JSONDecodeError, TypeError):
             pass
@@ -50,23 +86,45 @@ def repair_tool_json(raw: str) -> dict | None:
 
 
 def _try_close_json(raw: str) -> dict | None:
-    """尝试通过闭合括号和引号来修复截断的 JSON。"""
+    """尝试通过词法级无损闭合引号与 LIFO 括号栈修复截断的 JSON。"""
     # Never discard arbitrary trailing bytes to make a call parse.  That turns
     # `{"path":"safe", ... malicious suffix` into an apparently approved
     # operation.  Only a lossless structural close of the original bytes is
     # permitted; execution still rejects every repaired call.
-    candidate = raw
-    open_quotes = candidate.count('"') % 2
-    open_braces = candidate.count("{") - candidate.count("}")
-    open_brackets = candidate.count("[") - candidate.count("]")
-    if open_braces < 0 or open_brackets < 0:
-        return None
-    patched = candidate
-    if open_quotes:
+    in_string = False
+    escape = False
+    stack: list[str] = []
+
+    for ch in raw:
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            stack.append("}")
+        elif ch == "[":
+            stack.append("]")
+        elif ch in "}]":
+            if not stack or stack[-1] != ch:
+                return None
+            stack.pop()
+
+    patched = raw
+    if in_string:
+        # If truncated immediately after an unescaped backslash inside a string,
+        # escape the trailing backslash before closing the quote so it stays valid JSON.
+        if escape:
+            patched += "\\"
         patched += '"'
-    patched += "]" * open_brackets
-    patched += "}" * open_braces
-    patched = re.sub(r",\s*([}\]])", r"\1", patched)
+    if stack:
+        patched += "".join(reversed(stack))
+    patched = _strip_trailing_commas_outside_strings(patched)
     try:
         result = json.loads(patched)
         return result if isinstance(result, dict) else None
