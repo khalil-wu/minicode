@@ -125,14 +125,16 @@ vi.mock("../protocol/ws-outbox", () => ({
   LONG_COMMAND_RESULT_TIMEOUT_MS: 300_000,
 }));
 
+const connectionsOpenMock = vi.hoisted(() => vi.fn(async () => {}));
+
 vi.mock("../desktop/runtime", () => ({
   runtime: () => (runtimeHostOverride.value ? { remoteHost: runtimeHostOverride.value } : undefined),
   desktop: () => {
     const base = appshotsNative.api
-      ? { platformInfo: { platform: "darwin" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, appshots: appshotsNative.api }
-      : desktopModeMock() ? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock } : null;
+      ? { platformInfo: { platform: "darwin" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, appshots: appshotsNative.api, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }
+      : desktopModeMock() ? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } } : null;
     if (!settingsNativeOverride.api) return base;
-    return { ...(base ?? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock }), settings: settingsNativeOverride.api };
+    return { ...(base ?? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }), settings: settingsNativeOverride.api };
   },
   embeddedBrowserGetSettings: vi.fn(async () => embeddedBrowserSettings()),
   browserHistorySearch: vi.fn(async () => []),
@@ -4583,5 +4585,72 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     expect(appearanceColorsCss).toMatch(/\.appearance-color-control\s*\{[^}]*min-width:\s*calc\(112px \* var\(--app-text-scale,\s*1\)\);[^}]*width:\s*auto;/s);
     expect(appearanceColorsCss).toMatch(/\.appearance-color-control\s*>\s*input\s*\{[^}]*min-width:\s*calc\(64px \* var\(--app-text-scale,\s*1\)\);[^}]*width:\s*7\.5ch;[^}]*font-size:\s*calc\(12px \* var\(--app-text-scale,\s*1\)\);/s);
     expect(appearanceColorsCss).toContain('html[data-reduced-motion="true"] .appearance-colors-advanced > summary > svg');
+  });
+
+  it("W15A-HOLD-03: blocks cross-host local miswrites with RemoteHostMismatchCard on local window while allowing remote window tabs directly", async () => {
+    const localHost = { id: "local", displayName: "Local", kind: "local" as const };
+    const remoteHost = { id: "ssh-prod", displayName: "Prod Box", kind: "ssh" as const };
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    connectionsOpenMock.mockClear();
+    desktopModeMock.mockReturnValue(true);
+    settingsNativeOverride.api = {
+      listHosts: vi.fn(async () => [localHost, remoteHost]),
+      request: vi.fn(async () => ({})),
+    };
+    runtimeHostOverride.value = null;
+    useSettingsHostStore.setState({
+      selectedHostId: "ssh-prod",
+      hosts: [localHost, remoteHost],
+      error: "",
+    });
+    try {
+      // Case A: Local window viewing remote host "ssh-prod" -> plugins/connectors/advanced/archived/voice/gateways render guard card and never fetch local plugin/gateway APIs
+      act(() => {
+        useAppStore.setState({ settingsOpen: true, settingsTab: "plugins" });
+      });
+      const view = render(<SettingsCenter />);
+      expect(await screen.findByTestId("settings-cross-host-guard")).toBeTruthy();
+      expect(fetchSpy.mock.calls.some(([input]) => String(input).includes("/api/plugins"))).toBe(false);
+
+      // Clicking "Open Prod Box window" calls desktop().connections.open("ssh-prod")
+      fireEvent.click(screen.getByTestId("settings-cross-host-open-window"));
+      await waitFor(() => expect(connectionsOpenMock).toHaveBeenCalledWith("ssh-prod"));
+
+      // Clicking gateways sidebar tab on mismatched host also shows cross-host guard (0 local /api/llm/settings fetch)
+      fireEvent.click(screen.getByRole("button", { name: "模型提供商与网关" }));
+      expect(await screen.findByTestId("settings-cross-host-guard")).toBeTruthy();
+      expect(fetchSpy.mock.calls.some(([input]) => String(input).includes("/api/llm/settings"))).toBe(false);
+
+      // Clicking "Switch to Local" restores local host
+      fireEvent.click(screen.getByTestId("settings-cross-host-back-local"));
+      expect(useSettingsHostStore.getState().selectedHostId).toBe("local");
+      view.unmount();
+
+      // Case B: Window itself IS remote host "ssh-prod" -> remote tabs render directly without cross-host guard
+      runtimeHostOverride.value = remoteHost;
+      useSettingsHostStore.setState({
+        selectedHostId: "ssh-prod",
+        hosts: [localHost, remoteHost],
+        error: "",
+      });
+      act(() => {
+        useAppStore.setState({ settingsOpen: true, settingsTab: "archived" });
+      });
+      const remoteView = render(<SettingsCenter />);
+      await waitFor(() => expect(useAppStore.getState().settingsTab).toBe("archived"));
+      expect(screen.queryByTestId("settings-cross-host-guard")).toBeNull();
+      expect(screen.getByRole("region", { name: "已归档聊天" })).toBeTruthy();
+      remoteView.unmount();
+    } finally {
+      fetchSpy.mockRestore();
+      settingsNativeOverride.api = null;
+      runtimeHostOverride.value = null;
+      desktopModeMock.mockReturnValue(false);
+      useSettingsHostStore.setState({
+        selectedHostId: "local",
+        hosts: [localHost],
+        error: "",
+      });
+    }
   });
 });

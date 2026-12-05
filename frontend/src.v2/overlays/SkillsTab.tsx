@@ -3,15 +3,33 @@ import { useI18n } from "../i18n";
 import { SkillIcon } from "../components/SkillIcon";
 import { useSkillSettings } from "./useSkillSettings";
 import { InstalledSkillDetailsDialog } from "./InstalledSkillDetailsDialog";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { RemoteHostMismatchCard } from "./settingsShared";
 
 export function SkillsTab({ active = true, loadInventory = active, search = "", onSkillsChange }: {
   active?: boolean; loadInventory?: boolean; search?: string; onSkillsChange?: (count: number) => void;
 }) {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
-  const { workspaceRoot, skills, discoveryErrors, loading, error, pendingPath, reload, toggle, uninstall } = useSkillSettings(loadInventory, onSkillsChange);
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = hostId !== windowHost.id;
+  const effectiveActive = active && !hostMismatch;
+  const { workspaceRoot, skills, discoveryErrors, loading, error, pendingPath, reload, toggle, uninstall } = useSkillSettings(loadInventory && !hostMismatch, onSkillsChange);
   const [detailPath, setDetailPath] = useState<string | null>(null);
   useEffect(() => { setDetailPath(null); }, [workspaceRoot]);
+  if (hostMismatch && selectedHost) {
+    return (
+      <RemoteHostMismatchCard
+        selectedHost={selectedHost}
+        windowHost={windowHost}
+        locale={locale}
+        sectionLabel={isEn ? "skills" : "技能"}
+        onSelectHost={selectHost}
+      />
+    );
+  }
   const selected = skills.find(skill => skill.path === detailPath);
   const query = search.trim().toLocaleLowerCase();
   const visible = skills.filter(skill => `${skill.name} ${skill.display_name || ""} ${skill.description} ${skill.short_description || ""}`.toLocaleLowerCase().includes(query));
@@ -32,7 +50,7 @@ export function SkillsTab({ active = true, loadInventory = active, search = "", 
         aria-label={`${skill.enabled ? tr("停用") : tr("启用")} ${skill.display_name || skill.name}`} disabled={Boolean(pendingPath) || loading} onClick={() => void toggle(skill)}><span /></button>
     </article>)}</div>}
     {!loading && !error && visible.length === 0 && <div className="settings-mcp-empty">{query ? tr("没有匹配的技能。") : tr("没有已安装技能")}</div>}
-    {active && selected && <InstalledSkillDetailsDialog skill={selected} workspaceRoot={workspaceRoot} pending={Boolean(pendingPath) || loading} onToggle={() => void toggle(selected)}
+    {effectiveActive && selected && <InstalledSkillDetailsDialog skill={selected} workspaceRoot={workspaceRoot} pending={Boolean(pendingPath) || loading} onToggle={() => void toggle(selected)}
       onUninstall={() => uninstall(selected)} onClose={() => setDetailPath(null)} />}
   </div>;
 }

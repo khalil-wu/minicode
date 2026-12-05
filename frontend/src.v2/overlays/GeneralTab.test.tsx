@@ -267,20 +267,60 @@ it("W11DESK-15: configures region screenshot hotkeys, surfaces conflicts, and tr
   await waitFor(() => expect(setHotkeys).toHaveBeenCalledWith({ screenshotToCurrentChat: null }));
 });
 
-it("W11SET-11 & W8FE1-13: renders experience toggles (tips/suggestions/predictions/speed) and resets popout hotkey", async () => {
+it("W11SET-11 & W8FE1-13: persists experience toggles to workbenchPreferences with zero orphan events and resets popout hotkey", async () => {
+  const orphanSpy = vi.fn();
+  window.addEventListener("settings:general-experience-prefs-changed", orphanSpy);
   fixture.preferences.popoutWindowShortcut = "Mod+Shift+O";
+  useAppStore.getState().setWorkbenchPreferences({
+    showEducationalTips: true,
+    showHomepageSuggestions: true,
+    showMessagePredictions: true,
+  });
+  try {
+    render(<GeneralTab onOpenLicenses={vi.fn()} />);
+
+    const tipsToggle = screen.getByTestId("general-educational-tips-toggle");
+    const suggestionsToggle = screen.getByTestId("general-homepage-suggestions-toggle");
+    const predictionsToggle = screen.getByTestId("general-message-predictions-toggle");
+    expect(tipsToggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(tipsToggle);
+    expect(tipsToggle.getAttribute("aria-checked")).toBe("false");
+    expect(useAppStore.getState().workbenchPreferences.showEducationalTips).toBe(false);
+
+    // Consumer proof: ComposerTipsBanner hides when showEducationalTips is false
+    const { ComposerTipsBanner } = await import("../composer/ComposerTipsBanner");
+    const tipView = render(<ComposerTipsBanner />);
+    expect(tipView.queryByTestId("composer-tip-banner")).toBeNull();
+    act(() => useAppStore.getState().setWorkbenchPreferences({ showEducationalTips: true }));
+    expect(tipView.queryByTestId("composer-tip-banner")).toBeTruthy();
+    tipView.unmount();
+
+    fireEvent.click(suggestionsToggle);
+    expect(useAppStore.getState().workbenchPreferences.showHomepageSuggestions).toBe(false);
+
+    fireEvent.click(predictionsToggle);
+    expect(useAppStore.getState().workbenchPreferences.showMessagePredictions).toBe(false);
+
+    expect(orphanSpy).not.toHaveBeenCalled();
+
+    const resetBtn = screen.getByTestId("popout-hotkey-reset");
+    fireEvent.click(resetBtn);
+    await waitFor(() => expect(fixture.update).toHaveBeenCalledWith({ popoutWindowShortcut: null }));
+  } finally {
+    window.removeEventListener("settings:general-experience-prefs-changed", orphanSpy);
+    useAppStore.getState().setWorkbenchPreferences({
+      showEducationalTips: true,
+      showHomepageSuggestions: true,
+      showMessagePredictions: true,
+    });
+  }
+});
+
+it("W15A-HOLD-03: aborts popout hotkey save without calling update when a conflicting shortcut is recorded", async () => {
+  useAppStore.setState({ shortcutBindings: { settings: "Mod+Comma" } as never });
   render(<GeneralTab onOpenLicenses={vi.fn()} />);
-
-  const tipsToggle = screen.getByTestId("general-educational-tips-toggle");
-  const suggestionsToggle = screen.getByTestId("general-homepage-suggestions-toggle");
-  const predictionsToggle = screen.getByTestId("general-message-predictions-toggle");
-  expect(suggestionsToggle).toBeTruthy();
-  expect(predictionsToggle).toBeTruthy();
-  const prevTips = tipsToggle.getAttribute("aria-checked");
-  fireEvent.click(tipsToggle);
-  expect(tipsToggle.getAttribute("aria-checked")).toBe(prevTips === "true" ? "false" : "true");
-
-  const resetBtn = screen.getByTestId("popout-hotkey-reset");
-  fireEvent.click(resetBtn);
-  await waitFor(() => expect(fixture.update).toHaveBeenCalledWith({ popoutWindowShortcut: null }));
+  fireEvent.click(screen.getByRole("button", { name: "为“弹出窗口快捷键”设置快捷键" }));
+  fireEvent.keyDown(window, { key: ",", code: "Comma", ctrlKey: true });
+  expect(await screen.findByTestId("popout-hotkey-conflict")).toBeTruthy();
+  expect(fixture.update).not.toHaveBeenCalled();
 });

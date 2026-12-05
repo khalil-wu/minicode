@@ -1,5 +1,5 @@
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
-import { ArrowUp, Check, Folder, GitBranch, Globe, Laptop, ListChecks, ShieldAlert, StopFill, TerminalSquare, X, Zap } from "../lib/icons";
+import { ArrowUp, Check, Folder, GitBranch, Globe, Laptop, ListChecks, ShieldAlert, SlidersHorizontal, StopFill, TerminalSquare, X, Zap } from "../lib/icons";
 import { lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ComponentType } from "react";
 import type { GitBranchSwitcherMode } from "../overlays/GitBranchSwitcherModal";
 import type { EffortOption, ModelPickerMenuProps, ModelPickerView } from "./ModelPickerMenu";
@@ -157,6 +157,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const { t: tr, locale } = useI18n();
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const { preferences } = useDesktopPreferences();
+  const showCustomPermissions = useAppStore((s) => s.workbenchPreferences.showCustomPermissions);
   const permissionMode = useAppStore((s) => s.permissionMode);
   const agentMode = useAppStore((s) => s.agentMode);
   const goalMode = useAppStore((s) => s.goalMode && capabilityFeatureEnabled(s.runtimeCapabilities, "goals"));
@@ -981,6 +982,19 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
                 }}
               />
             ))}
+            {showCustomPermissions && (
+              <MenuChoice
+                key="custom"
+                active={false}
+                label={pick("自定义权限…", "Custom permissions…")}
+                icon={<SlidersHorizontal size={18} />}
+                description={pick("在智能体配置（config.toml）中自定义审批策略与沙箱规则", "Configure granular approval policy and sandbox rules in config.toml")}
+                onClick={() => {
+                  setPermissionOpen(false);
+                  openSettings("config");
+                }}
+              />
+            )}
           </Picker>
 
           {agentMode === "plan" && <button type="button" className="composer-plan-chip" disabled={modeControlsBusy} aria-label={tr("关闭计划模式")} title={tr("计划模式")} onClick={() => setAgentMode("build")}><ListChecks size={15} /><span>{tr("计划")}</span><X size={13} /></button>}

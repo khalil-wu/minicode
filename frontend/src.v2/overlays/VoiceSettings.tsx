@@ -15,12 +15,19 @@ import { useVoiceService } from "../hooks/useVoiceService";
 import { pushToast } from "./ToastContainer";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { RemoteHostMismatchCard } from "./settingsShared";
 import "./VoiceSettings.css";
 
 const dictionaryPlaceholders = ["Jane Doe", "Acme Widget", "checkout-form.tsx", "useCartState"];
 
 export function VoiceSettings({ active = true, recordingId, onShowAllRecordings, searchTarget }: { active?: boolean; recordingId?: string | null; onShowAllRecordings?: () => void; searchTarget?: string }) {
   const { t: tr, locale } = useI18n();
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = hostId !== windowHost.id;
+  const effectiveActive = active && !hostMismatch;
   const settings = useAppStore((state) => state.workbenchPreferences);
   const voiceLanguages = useMemo(() => buildVoiceLanguageOptions(locale), [locale]);
   const voiceLanguageSearch = useMemo(() => ({
@@ -46,7 +53,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
   const [devicesLoading, setDevicesLoading] = useState(true);
   const [microphoneAccessPending, setMicrophoneAccessPending] = useState(false);
   const [microphoneAccessError, setMicrophoneAccessError] = useState("");
-  const { service, error: serviceError, refresh: refreshService } = useVoiceService(active);
+  const { service, error: serviceError, refresh: refreshService } = useVoiceService(effectiveActive);
   const [history, setHistory] = useState<DictationRecording[]>([]);
   const [historyError, setHistoryError] = useState("");
   const [playback, setPlayback] = useState<{ id: string; loading: boolean } | null>(null);
@@ -134,9 +141,9 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     }
   };
 
-  useEffect(() => { if (!active) setMenu(null); }, [active]);
+  useEffect(() => { if (!effectiveActive) setMenu(null); }, [effectiveActive]);
   useEffect(() => {
-    if (!active) return;
+    if (!effectiveActive) return;
     const native = desktop()?.dictation;
     if (!native) return;
     let cancelled = false;
@@ -145,9 +152,9 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       if (!cancelled) setNative({ available: false, holdHotkey: "", toggleHotkey: "", error: reason instanceof Error ? reason.message : String(reason) });
     });
     return () => { cancelled = true; stop(); };
-  }, [active]);
+  }, [effectiveActive]);
   useEffect(() => {
-    if (!active) return;
+    if (!effectiveActive) return;
     const controller = new AbortController();
     setHistoryError("");
     void listDictationRecordings(controller.signal).then(value => { if (!controller.signal.aborted) setHistory(value); })
@@ -155,13 +162,13 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     window.addEventListener("dictation:history-changed", changed);
     window.addEventListener("focus", changed);
     return () => { controller.abort(); window.removeEventListener("dictation:history-changed", changed); window.removeEventListener("focus", changed); };
-  }, [active, revision]);
+  }, [effectiveActive, revision]);
   useEffect(() => {
-    if (!active || !microphoneSupported) return;
+    if (!effectiveActive || !microphoneSupported) return;
     const refresh = () => { void refreshMicrophones(); };
     refresh(); navigator.mediaDevices.addEventListener("devicechange", refresh);
     return () => navigator.mediaDevices.removeEventListener("devicechange", refresh);
-  }, [active, microphoneSupported, refreshMicrophones]);
+  }, [effectiveActive, microphoneSupported, refreshMicrophones]);
 
   const runAction = async (record: DictationRecording, action: "copy" | "download" | "retry" | "delete") => {
     setBusy(record.id);
@@ -196,6 +203,17 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     const next = [...dictionary.slice(0, index), "", ...dictionary.slice(index)];
     setDictionaryDraft(next); requestAnimationFrame(() => entryRefs.current[index]?.focus());
   };
+  if (hostMismatch && selectedHost) {
+    return (
+      <RemoteHostMismatchCard
+        selectedHost={selectedHost}
+        windowHost={windowHost}
+        locale={locale}
+        sectionLabel={locale === "en-US" ? "voice settings" : "语音设置"}
+        onSelectHost={selectHost}
+      />
+    );
+  }
   return <><div className="voice-settings-page">
     <section className="settings-group"><h3 className="settings-group-title">{tr("常规")}</h3><div className="settings-card">
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("麦克风")}</div><div className="settings-row-description">{tr(microphoneSupported ? "选择用于听写的输入设备。" : "当前设备不支持选择麦克风。")}</div></div>

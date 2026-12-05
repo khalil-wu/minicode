@@ -370,6 +370,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const [missingWorkingDirRoot, setMissingWorkingDirRoot] = useState<string | null>(null);
   const [ghostPrediction, setGhostPrediction] = useState("");
   const [ghostDismissedForDraft, setGhostDismissedForDraft] = useState("");
+  const showMessagePredictions = useAppStore((s) => s.workbenchPreferences.showMessagePredictions);
   const [slowStartNotice, setSlowStartNotice] = useState(false);
   const [browserEventAccessPrompt, setBrowserEventAccessPrompt] = useState<ComposerBrowserAccessPrompt | null>(null);
   const [dismissedBrowserPromptKeys, setDismissedBrowserPromptKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -2160,7 +2161,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const menuActive = Boolean(contextSuggestion) || Boolean(reviewOwner && !reviewOwner.dismissed)
       || slashPanelOpen || mentionPanelOpen || skillPanelOpen || historyOpen;
     if (
-      minimal
+      !showMessagePredictions
+      || minimal
       || isStreaming
       || hasPendingApproval
       || menuActive
@@ -2229,6 +2231,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     mentionPanelOpen,
     minimal,
     reviewOwner,
+    showMessagePredictions,
     skillPanelOpen,
     slashPanelOpen,
     workingDirectory,

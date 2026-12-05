@@ -45,6 +45,9 @@ import "./PluginsTab.css";
 import { consumePendingPluginDeepLink, openSettings, type PluginDeepLinkIntent } from "../lib/settings-navigation";
 import { openPluginEditor } from "../lib/plugin-editor-navigation";
 import { desktop, isDesktop, pickDirectory, runtime } from "../desktop/runtime";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { RemoteHostMismatchCard } from "./settingsShared";
 import { normalizeWorkspaceRoot, workspaceRootsEqual } from "../lib/workspace-path";
 import { PluginMarketplaceDialog, type MarketplaceAddParams } from "./PluginMarketplaceDialog";
 import { MarketplaceRemoveDialog, MarketplaceSettings, marketplaceName } from "./MarketplaceSettings";
@@ -216,11 +219,12 @@ const requireSuccessfulResponse = async (response: Response, fallback: string): 
   throw new Error(errorMessageFromResponseText(text, fallback || `HTTP ${response.status}`));
 };
 
-export function PluginSettingsToolbar({ onAddMarketplace, onAddMcpServer, onCreatePlugin, onImportPlugin, busy = false, onBrowseDirectory }: {
+export function PluginSettingsToolbar({ onAddMarketplace, onAddMcpServer, onCreatePlugin, onImportPlugin, onImportPluginArchive, busy = false, onBrowseDirectory }: {
   onAddMarketplace: () => void;
   onAddMcpServer: () => void;
   onCreatePlugin?: () => void;
   onImportPlugin?: () => void;
+  onImportPluginArchive?: () => void;
   busy?: boolean;
   onBrowseDirectory?: () => void;
 }) {
@@ -235,9 +239,14 @@ export function PluginSettingsToolbar({ onAddMarketplace, onAddMcpServer, onCrea
       onClick: onCreatePlugin ?? (() => startCreatePluginConversation(workingDirectory, locale)),
     },
     ...(onImportPlugin ? [{
-      label: isEn ? "Upload plugin archive / folder" : "导入插件压缩包 / 文件夹",
-      icon: <Upload size={15} />,
+      label: isEn ? "Import plugin folder" : "导入插件文件夹",
+      icon: <Folder size={15} />,
       onClick: onImportPlugin,
+    }] : []),
+    ...(onImportPluginArchive ? [{
+      label: isEn ? "Import plugin .zip archive" : "导入插件 .zip 压缩包",
+      icon: <Upload size={15} />,
+      onClick: onImportPluginArchive,
     }] : []),
     { label: t("添加插件市场"), icon: <Plus />, onClick: onAddMarketplace },
     { label: t("添加 MCP 服务器"), icon: <McpSourceIcon />, onClick: onAddMcpServer },
@@ -252,12 +261,17 @@ export function PluginSettingsToolbar({ onAddMarketplace, onAddMcpServer, onCrea
 const isPluginSourcesTarget = (target: string | undefined, t: Translate): boolean =>
   Boolean(target && (target === "插件来源" || target === "添加插件市场" || target === t("插件来源") || target === t("添加插件市场")));
 
-export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadInventory = active, searchTarget, onMarketplaceDialogClose, managedToolbar = false, search, marketplaceRequest = 0, onPluginsChange, onMarketplacesChange, managedView = "plugins" }: {
+export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadInventory = active, searchTarget, onMarketplaceDialogClose, managedToolbar = false, search, marketplaceRequest = 0, importRequest = null, onPluginsChange, onMarketplacesChange, managedView = "plugins" }: {
   catalog?: boolean; toolbarHost?: HTMLElement | null; active?: boolean; searchTarget?: string; onMarketplaceDialogClose?: () => void;
-  managedToolbar?: boolean; search?: string; marketplaceRequest?: number; onPluginsChange?: (count: number) => void; loadInventory?: boolean;
+  managedToolbar?: boolean; search?: string; marketplaceRequest?: number; importRequest?: { seq: number; mode: "folder" | "archive" } | null; onPluginsChange?: (count: number) => void; loadInventory?: boolean;
   onMarketplacesChange?: (count: number) => void; managedView?: "plugins" | "marketplaces";
 }) => {
   const { t, locale } = useI18n();
+  const { hostId, selectedHost, selectHost } = useSettingsHost(!catalog && active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = !catalog && hostId !== windowHost.id;
+  const effectiveActive = active && !hostMismatch;
+  const effectiveLoadInventory = loadInventory && !hostMismatch;
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const mcpServers = useAppStore((s) => s.mcpServers);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
@@ -299,7 +313,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     skill: NonNullable<CatalogPlugin["skill_summaries"]>[number];
   } | null>(null);
   const detailedPlugin = detail ? plugins.find(plugin => (plugin.id || plugin.name) === detail.id) : undefined;
-  const { pluginSkills, loading: skillsLoading, error: skillsError, pendingPath: pendingSkillPath, reload: reloadSkills, toggle: toggleSkill } = useSkillSettings(active && Boolean(detailedPlugin));
+  const { pluginSkills, loading: skillsLoading, error: skillsError, pendingPath: pendingSkillPath, reload: reloadSkills, toggle: toggleSkill } = useSkillSettings(effectiveActive && Boolean(detailedPlugin));
   useEffect(() => { setSkillDetailPath(null); setCatalogSkillDetail(null); }, [detail?.id, workingDirectory]);
   const tryPlugin = (plugin: PluginEntry, name: string, prompt = plugin.defaultPrompt?.map(value => value.trim()).find(Boolean) || "") => {
     const state = useAppStore.getState();
@@ -551,18 +565,18 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
   }, [workingDirectory]);
 
   useEffect(() => {
-    if (loadInventory) { void refresh(); void loadMarketplaces(); }
+    if (effectiveLoadInventory) { void refresh(); void loadMarketplaces(); }
     return () => marketplaceRequestRef.current?.abort();
-  }, [loadInventory, refresh, loadMarketplaces]);
+  }, [effectiveLoadInventory, refresh, loadMarketplaces]);
   useEffect(() => {
-    if (!loadInventory) return;
+    if (!effectiveLoadInventory) return;
     return subscribeExtensionSettingsChanges("plugins", loadSeqRef, () => { void refresh(); });
-  }, [loadInventory, refresh]);
+  }, [effectiveLoadInventory, refresh]);
   useEffect(() => {
-    if (!loadInventory) return;
+    if (!effectiveLoadInventory) return;
     return subscribeExtensionSettingsChanges("marketplaces", marketplaceRequestRef, () => { void loadMarketplaces(); });
-  }, [loadInventory, loadMarketplaces]);
-  useEffect(() => { if (!active) setAddMenu(null); }, [active]);
+  }, [effectiveLoadInventory, loadMarketplaces]);
+  useEffect(() => { if (!effectiveActive) setAddMenu(null); }, [effectiveActive]);
 
   const setPluginEnabled = async (plugin: PluginEntry, enabled: boolean) => {
     if (plugin.policy_managed || plugin.user_config_writable === false || plugin.feature_disabled) return;
@@ -659,20 +673,39 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     }
   };
 
-  const importPluginArchive = async () => {
+  const importPluginArchive = async (mode: "folder" | "archive" = "folder") => {
+    if (hostMismatch) return;
     if (!beginOperation("import")) return;
     const owner = captureExtensionSettingsOwner();
     try {
-      const sourcePath = isDesktop()
-        ? await pickDirectory()
-        : await showPrompt({
-            title: isEn ? "Import plugin archive or folder" : "导入插件压缩包或文件夹",
+      let sourcePath: string | null = null;
+      if (mode === "archive") {
+        const pickFiles = isDesktop() ? desktop()?.attachments?.pickFiles : undefined;
+        if (typeof pickFiles === "function") {
+          const picked = await pickFiles(isEn ? "Select plugin .zip archive" : "选择插件 .zip 压缩包");
+          sourcePath = picked?.find((item) => item.kind === "file" && item.path)?.path ?? null;
+        } else {
+          sourcePath = await showPrompt({
+            title: isEn ? "Import plugin .zip archive" : "导入插件 .zip 压缩包",
             message: isEn
-              ? "Enter the local plugin folder or .zip archive path on the backend host."
-              : "输入后端所在主机上的本地插件文件夹或 .zip 压缩包路径。",
-            placeholder: isEn ? "/path/to/plugin or /path/to/plugin.zip" : "包含 plugin.json 的文件夹或 .zip 路径",
+              ? "Enter the local .zip plugin archive path on the backend host."
+              : "输入后端所在主机上的本地 .zip 插件压缩包路径。",
+            placeholder: isEn ? "/path/to/plugin.zip" : "/path/to/plugin.zip",
             confirmLabel: isEn ? "Import" : "导入",
           });
+        }
+      } else {
+        sourcePath = isDesktop()
+          ? await pickDirectory()
+          : await showPrompt({
+              title: isEn ? "Import plugin folder" : "导入插件文件夹",
+              message: isEn
+                ? "Enter the local plugin folder or .zip archive path on the backend host."
+                : "输入后端所在主机上的本地插件文件夹或 .zip 压缩包路径。",
+              placeholder: isEn ? "/path/to/plugin or /path/to/plugin.zip" : "包含 plugin.json 的文件夹或 .zip 路径",
+              confirmLabel: isEn ? "Import" : "导入",
+            });
+      }
       const trimmed = sourcePath?.trim();
       if (!trimmed) return;
       const postImport = (overwrite: boolean) => fetchWithTimeout(`${apiBase()}/api/plugins/import`, {
@@ -708,8 +741,15 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
       endOperation("import");
     }
   };
+  const lastImportSeqRef = useRef(0);
+  useEffect(() => {
+    if (!importRequest || importRequest.seq <= lastImportSeqRef.current || hostMismatch) return;
+    lastImportSeqRef.current = importRequest.seq;
+    void importPluginArchive(importRequest.mode);
+  }, [importRequest, hostMismatch]);
 
   const packagePluginArchive = async (plugin: PluginEntry) => {
+    if (hostMismatch) return;
     if (!beginOperation("package")) return;
     const pluginKey = plugin.id || plugin.name;
     setSavingName(pluginKey);
@@ -720,8 +760,13 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
         body: JSON.stringify({ source_path: plugin.path }),
       }, { timeoutMs: LONG_HTTP_TIMEOUT_MS, timeoutMessage: isEn ? "Plugin packaging timed out." : "插件打包导出超时。" });
       await requireSuccessfulResponse(response, isEn ? "Failed to export plugin ZIP" : "导出插件 ZIP 失败");
-      const payload = await response.json() as { archive_path?: string; path?: string; output_path?: string };
-      const archivePath = payload.archive_path || payload.output_path || payload.path || "";
+      const payload = await response.json() as {
+        package?: { name?: string; path?: string; file_count?: number; total_bytes?: number };
+        archive_path?: string;
+        path?: string;
+        output_path?: string;
+      };
+      const archivePath = payload.package?.path || payload.archive_path || payload.output_path || payload.path || "";
       pushToast(
         archivePath
           ? (isEn ? `Exported plugin ZIP: ${archivePath}` : `已导出插件 ZIP：${archivePath}`)
@@ -1017,6 +1062,18 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     pushToast(t("已移除插件市场：{name}", { name: marketplaceName(source) }), "success");
   };
 
+  if (hostMismatch && selectedHost) {
+    return (
+      <RemoteHostMismatchCard
+        selectedHost={selectedHost}
+        windowHost={windowHost}
+        locale={locale}
+        sectionLabel={isEn ? "plugins" : "插件"}
+        onSelectHost={selectHost}
+      />
+    );
+  }
+
   return (
     <div className={catalog ? "plugins-catalog" : "plugins-settings"} onScroll={catalog ? event => {
       const page = event.currentTarget;
@@ -1290,7 +1347,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
       })()}
       <div className="plugin-list-page" hidden={Boolean(detail) || Boolean(catalog && active && requestedPluginId && !loading && marketplacesLoaded && !marketplacesLoading)}>
       {!catalog && !managedToolbar && (!toolbarHost || active) && !detail && (() => {
-        const toolbar = <PluginSettingsToolbar busy={busy} onCreatePlugin={() => startCreatePluginConversation(workingDirectory, locale)} onImportPlugin={() => void importPluginArchive()} onAddMarketplace={() => setMarketplaceDialogOpen(true)} onAddMcpServer={() => openSettings("connectors")} />;
+        const toolbar = <PluginSettingsToolbar busy={busy} onCreatePlugin={() => startCreatePluginConversation(workingDirectory, locale)} onImportPlugin={() => void importPluginArchive("folder")} onImportPluginArchive={() => void importPluginArchive("archive")} onAddMarketplace={() => setMarketplaceDialogOpen(true)} onAddMcpServer={() => openSettings("connectors")} />;
         return toolbarHost ? createPortal(toolbar, toolbarHost) : toolbar;
       })()}
       {catalog && <>
@@ -1442,7 +1499,8 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
 
       {active && addMenu && <ContextMenu position={{ x: 0, y: 0 }} anchor={addMenu} className="plugin-add-menu" itemFontSize="var(--text-chrome)" ariaLabel={t("添加插件")} onClose={() => setAddMenu(null)} items={[
         { label: t("创建插件"), icon: <Plugin />, onClick: () => startCreatePluginConversation(workingDirectory, locale) },
-        { label: isEn ? "Upload plugin archive / folder" : "导入插件压缩包 / 文件夹", icon: <Upload size={15} />, onClick: () => void importPluginArchive() },
+        { label: isEn ? "Import plugin folder" : "导入插件文件夹", icon: <Folder size={15} />, onClick: () => void importPluginArchive("folder") },
+        { label: isEn ? "Import plugin .zip archive" : "导入插件 .zip 压缩包", icon: <Upload size={15} />, onClick: () => void importPluginArchive("archive") },
         { label: t("添加插件市场"), icon: <Plus />, onClick: () => setMarketplaceDialogOpen(true) },
         { label: t("添加 MCP 服务器"), icon: <McpSourceIcon />, onClick: () => { useAppStore.setState({ skillsMarketplaceOpen: false }); openSettings("connectors"); } },
       ]} />}

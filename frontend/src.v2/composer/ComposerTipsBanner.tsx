@@ -183,6 +183,7 @@ export function ComposerTipsBanner({ wide = false }: { wide?: boolean }) {
   const conversationsCount = useAppStore((s) => s.conversations.length);
   const scheduledTasksCount = useAppStore((s) => s.scheduledTasks.length);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
+  const showEducationalTips = useAppStore((s) => s.workbenchPreferences.showEducationalTips);
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => readDismissedComposerTips());
 
   const activeTip = useMemo(() => selectComposerTip({
@@ -192,7 +193,8 @@ export function ComposerTipsBanner({ wide = false }: { wide?: boolean }) {
     scheduledTasksCount,
     runtimeCapabilities,
     dismissedIds,
-  }), [agentMode, availableSkillsCount, conversationsCount, dismissedIds, runtimeCapabilities, scheduledTasksCount]);
+    showCoachingTips: showEducationalTips,
+  }), [agentMode, availableSkillsCount, conversationsCount, dismissedIds, runtimeCapabilities, scheduledTasksCount, showEducationalTips]);
 
   if (!activeTip) return null;
 

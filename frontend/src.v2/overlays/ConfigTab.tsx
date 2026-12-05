@@ -12,59 +12,16 @@ import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 
-const AGENT_LOCAL_PREFS_KEY = "minicode:agent-config-local-prefs:v1";
-
-type AgentLocalPrefs = {
-  customPermissions: boolean;
-  allowQuestionsOutsidePlan: boolean;
-  workspaceToolsEnabled: boolean;
-  contextWindowOverride: string;
-  autoCompactLimitOverride: string;
-};
-
-const DEFAULT_AGENT_LOCAL_PREFS: AgentLocalPrefs = {
-  customPermissions: false,
-  allowQuestionsOutsidePlan: true,
-  workspaceToolsEnabled: true,
-  contextWindowOverride: "",
-  autoCompactLimitOverride: "",
-};
-
-function readAgentLocalPrefs(): AgentLocalPrefs {
-  try {
-    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(AGENT_LOCAL_PREFS_KEY) : null;
-    if (!raw) return { ...DEFAULT_AGENT_LOCAL_PREFS };
-    const parsed = JSON.parse(raw) as Partial<AgentLocalPrefs>;
-    return {
-      customPermissions: Boolean(parsed.customPermissions),
-      allowQuestionsOutsidePlan: parsed.allowQuestionsOutsidePlan !== false,
-      workspaceToolsEnabled: parsed.workspaceToolsEnabled !== false,
-      contextWindowOverride: typeof parsed.contextWindowOverride === "string" ? parsed.contextWindowOverride : "",
-      autoCompactLimitOverride: typeof parsed.autoCompactLimitOverride === "string" ? parsed.autoCompactLimitOverride : "",
-    };
-  } catch {
-    return { ...DEFAULT_AGENT_LOCAL_PREFS };
-  }
-}
-
-function writeAgentLocalPrefs(next: AgentLocalPrefs): void {
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(AGENT_LOCAL_PREFS_KEY, JSON.stringify(next));
-    }
-    window.dispatchEvent(new CustomEvent("settings:agent-local-prefs-changed", { detail: next }));
-  } catch {
-    // ignore storage errors
-  }
-}
+const SANDBOX_TABLE_ERROR_RE = /sandbox_workspace_write|inline[\s_-]?sandbox[\s_-]?table/i;
 
 export type { AgentConfigFields, AgentConfigSnapshot } from "../protocol/agent-config-settings";
 type Field = keyof AgentConfigFields;
 type ConfigPage = { snapshot: AgentConfigSnapshot | null; scopeId: string | null; loading: boolean;
   loadError: string; openError: { scopeId: string; message: string } | null; pending: Record<string, Field[]>;
-  errors: Record<string, Partial<Record<Field, string>>>; overrides: Record<string, Partial<Record<Field, WriteField>>> };
+  errors: Record<string, Partial<Record<Field, string>>>; errorCodes: Record<string, Partial<Record<Field, string>>>;
+  overrides: Record<string, Partial<Record<Field, WriteField>>> };
 const newPage = (): ConfigPage => ({ snapshot: null, scopeId: null, loading: false, loadError: "", openError: null,
-  pending: {}, errors: {}, overrides: {} });
+  pending: {}, errors: {}, errorCodes: {}, overrides: {} });
 const managedSources = new Set(["policy", "mdm", "session_flags", "legacy_managed_config_file", "legacy_managed_config_mdm", "enterprise_managed"]);
 const modelDefault = "model-default";
 const errorText = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
@@ -81,25 +38,76 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
   const { t, locale } = useI18n();
   const workspaceRoot = useAppStore(state => state.workingDirectory);
   const runtimeCapabilities = useAppStore(state => state.runtimeCapabilities);
+  const workbenchPreferences = useAppStore(state => state.workbenchPreferences);
+  const setWorkbenchPreferences = useAppStore(state => state.setWorkbenchPreferences);
   const agentEditorEnabled = capabilityFeatureEnabled(runtimeCapabilities, "agent_editor", true);
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
-  const configCwd = hostId === "local" && currentSettingsHost().id === "local" ? workspaceRoot || null : null;
+  const windowHostId = currentSettingsHost().id;
+  const hostMismatch = hostId !== windowHostId;
+  const configCwd = hostId === "local" && windowHostId === "local" ? workspaceRoot || null : null;
   const pageId = JSON.stringify([hostId, configCwd]);
   const activeViewRef = useRef({ active, hostId, configCwd, pageId });
   activeViewRef.current = { active, hostId, configCwd, pageId };
   const [pages, setPages] = useState<Record<string, ConfigPage>>({});
   const [hostInvalidationRevision, setHostInvalidationRevision] = useState<Record<string, number>>({});
-  const [localPrefs, setLocalPrefs] = useState<AgentLocalPrefs>(readAgentLocalPrefs);
+  const [contextWindowDraft, setContextWindowDraft] = useState(() =>
+    workbenchPreferences.agentContextWindowOverride ? String(workbenchPreferences.agentContextWindowOverride) : "",
+  );
+  const [autoCompactDraft, setAutoCompactDraft] = useState(() =>
+    workbenchPreferences.agentAutoCompactLimitOverride ? String(workbenchPreferences.agentAutoCompactLimitOverride) : "",
+  );
+  const [featureOverrides, setFeatureOverrides] = useState<Partial<Record<"default_mode_request_user_input" | "stable_environment_tools", boolean>>>({});
+  const [pendingFeatureFlag, setPendingFeatureFlag] = useState<"" | "default_mode_request_user_input" | "stable_environment_tools">("");
+  const [featureFlagError, setFeatureFlagError] = useState("");
   const [tokenLimitsError, setTokenLimitsError] = useState("");
   const [toolsStatus, setToolsStatus] = useState<{ checking?: boolean; reinstalling?: boolean; version?: string; summary?: string; error?: string }>({});
   const invalidationRevision = hostInvalidationRevision[hostId] ?? 0;
   const isEn = locale === "en-US";
-  const updateLocalPref = (patch: Partial<AgentLocalPrefs>) => {
-    setLocalPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      writeAgentLocalPrefs(next);
-      return next;
-    });
+  useEffect(() => {
+    setContextWindowDraft(workbenchPreferences.agentContextWindowOverride ? String(workbenchPreferences.agentContextWindowOverride) : "");
+  }, [workbenchPreferences.agentContextWindowOverride]);
+  useEffect(() => {
+    setAutoCompactDraft(workbenchPreferences.agentAutoCompactLimitOverride ? String(workbenchPreferences.agentAutoCompactLimitOverride) : "");
+  }, [workbenchPreferences.agentAutoCompactLimitOverride]);
+  const allowQuestionsOutsidePlan = featureOverrides.default_mode_request_user_input
+    ?? capabilityFeatureEnabled(runtimeCapabilities, "default_mode_request_user_input", false);
+  const workspaceToolsEnabled = featureOverrides.stable_environment_tools
+    ?? capabilityFeatureEnabled(runtimeCapabilities, "stable_environment_tools", false);
+  const toggleFeatureFlag = async (flagName: "default_mode_request_user_input" | "stable_environment_tools", nextValue: boolean) => {
+    if (hostMismatch || pendingFeatureFlag) return;
+    setPendingFeatureFlag(flagName);
+    setFeatureFlagError("");
+    setFeatureOverrides((prev) => ({ ...prev, [flagName]: nextValue }));
+    try {
+      const response = await fetchWithTimeout(new URL("/api/settings/feature-flags", apiBase()), {
+        method: "PUT",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({ flags: { [flagName]: nextValue } }),
+      });
+      if (!response.ok) {
+        throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+      }
+      const payload = await response.json().catch(() => null) as {
+        effective?: Record<string, { enabled?: boolean }>;
+        flags?: Array<{ name?: string; enabled?: boolean }>;
+      } | null;
+      const fromFlags = payload?.flags?.find((item) => item.name === flagName)?.enabled;
+      const fromEffective = payload?.effective?.[flagName]?.enabled;
+      const resolved = typeof fromFlags === "boolean" ? fromFlags : (typeof fromEffective === "boolean" ? fromEffective : nextValue);
+      setFeatureOverrides((prev) => ({ ...prev, [flagName]: resolved }));
+      sendClientCommand({ type: "runtime.capabilities.inspect" });
+    } catch (reason) {
+      setFeatureOverrides((prev) => {
+        const copy = { ...prev };
+        delete copy[flagName];
+        return copy;
+      });
+      const message = errorText(reason);
+      setFeatureFlagError(message);
+      pushToast(message, "error");
+    } finally {
+      setPendingFeatureFlag("");
+    }
   };
   const openDiagnosticFile = (diag: ConfigDiagnostic) => {
     const filePath = diag.path?.trim();
@@ -181,7 +189,10 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
       return;
     }
     setTokenLimitsError("");
-    updateLocalPref({ contextWindowOverride: winTrim, autoCompactLimitOverride: cmpTrim });
+    setWorkbenchPreferences({
+      agentContextWindowOverride: winNum !== null ? Math.trunc(winNum) : null,
+      agentAutoCompactLimitOverride: cmpNum !== null ? Math.trunc(cmpNum) : null,
+    });
   };
   const reads = useRef(new Map<string, AbortController>());
   const updatePage = (owner: string, update: (page: ConfigPage) => ConfigPage) => {
@@ -237,6 +248,7 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
     reads.current.get(owner)?.abort();
     updatePage(owner, current => ({ ...current, loading: false, pending: { ...current.pending, [targetId]: [...(current.pending[targetId] ?? []), field] },
       errors: { ...current.errors, [targetId]: { ...current.errors[targetId], [field]: undefined } },
+      errorCodes: { ...current.errorCodes, [targetId]: { ...current.errorCodes[targetId], [field]: undefined } },
       overrides: { ...current.overrides, [targetId]: { ...current.overrides[targetId], [field]: undefined } } }));
     // Each host has its own write queue. A queued edit keeps its config cwd
     // and scope, and refreshes that layer version when it is dispatched.
@@ -292,8 +304,14 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
           }));
         }
       } catch (reason) {
-        updatePage(owner, current => ({ ...current, errors: { ...current.errors,
-          [targetId]: { ...current.errors[targetId], [field]: errorText(reason) } } }));
+        const errorCode = typeof (reason as { code?: unknown } | null)?.code === "string"
+          ? (reason as { code: string }).code
+          : undefined;
+        updatePage(owner, current => ({
+          ...current,
+          errors: { ...current.errors, [targetId]: { ...current.errors[targetId], [field]: errorText(reason) } },
+          errorCodes: { ...current.errorCodes, [targetId]: { ...current.errorCodes[targetId], [field]: errorCode } },
+        }));
       } finally {
         updatePage(owner, current => ({ ...current, pending: { ...current.pending,
           [targetId]: current.pending[targetId].filter(item => item !== field) } }));
@@ -411,10 +429,14 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
         </div>
       ) : config?.warnings.map((warning, index) => <div className="config-scope-warning" role="alert" key={`${index}:${warning}`}><span>{warning}</span></div>)}
       {(() => {
+        const networkError = page?.errors[scopeId]?.network_access ?? "";
+        const networkErrorCode = page?.errorCodes[scopeId]?.network_access ?? "";
         const sandboxTableMalformed = Boolean(
-          page?.errors[scopeId]?.network_access?.includes("sandbox_workspace_write")
-          || config?.warnings.some((w) => w.includes("sandbox_workspace_write"))
-          || config?.diagnostics?.some((d) => `${d.summary} ${d.details ?? ""} ${d.key ?? ""}`.includes("sandbox_workspace_write")),
+          networkErrorCode === "inline_sandbox_table"
+          || SANDBOX_TABLE_ERROR_RE.test(networkError)
+          || SANDBOX_TABLE_ERROR_RE.test(page?.loadError ?? "")
+          || config?.warnings.some((w) => SANDBOX_TABLE_ERROR_RE.test(w))
+          || config?.diagnostics?.some((d) => SANDBOX_TABLE_ERROR_RE.test(`${d.code ?? ""} ${d.summary} ${d.details ?? ""} ${d.message ?? ""} ${d.key ?? ""}`)),
         );
         if (!sandboxTableMalformed) return null;
         return (
@@ -507,10 +529,10 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
             className="settings-toggle"
             role="switch"
             aria-label={isEn ? "Show custom permission options" : "显示自定义权限选项"}
-            aria-checked={localPrefs.customPermissions}
-            data-active={localPrefs.customPermissions}
+            aria-checked={workbenchPreferences.showCustomPermissions}
+            data-active={workbenchPreferences.showCustomPermissions}
             data-testid="config-custom-permissions-toggle"
-            onClick={() => updateLocalPref({ customPermissions: !localPrefs.customPermissions })}
+            onClick={() => setWorkbenchPreferences({ showCustomPermissions: !workbenchPreferences.showCustomPermissions })}
           >
             <span />
           </button>
@@ -520,19 +542,21 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
             <div className="settings-row-title">{isEn ? "Allow asking questions outside Plan mode" : "允许在非计划模式下主动提问"}</div>
             <div className="settings-row-description">
               {isEn
-                ? "Let MiniCode prompt clarifying questions interactively during regular Build turns."
-                : "允许智能体在常规构建/执行模式下需要澄清时弹出交互提问卡片。"}
+                ? "Let MiniCode prompt clarifying questions interactively during regular Build turns (default_mode_request_user_input)."
+                : "允许智能体在常规构建/执行模式下需要澄清时弹出交互提问卡片（持久化至 default_mode_request_user_input 功能开关）。"}
             </div>
+            {featureFlagError && <div className="config-field-error" role="alert">{featureFlagError}</div>}
           </div>
           <button
             type="button"
             className="settings-toggle"
             role="switch"
             aria-label={isEn ? "Allow asking questions outside Plan mode" : "允许在非计划模式下主动提问"}
-            aria-checked={localPrefs.allowQuestionsOutsidePlan}
-            data-active={localPrefs.allowQuestionsOutsidePlan}
+            aria-checked={allowQuestionsOutsidePlan}
+            data-active={allowQuestionsOutsidePlan}
             data-testid="config-questions-outside-plan-toggle"
-            onClick={() => updateLocalPref({ allowQuestionsOutsidePlan: !localPrefs.allowQuestionsOutsidePlan })}
+            disabled={hostMismatch || pendingFeatureFlag === "default_mode_request_user_input"}
+            onClick={() => void toggleFeatureFlag("default_mode_request_user_input", !allowQuestionsOutsidePlan)}
           >
             <span />
           </button>
@@ -556,7 +580,7 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
               type="button"
               className="settings-action-button"
               data-testid="config-check-tools-btn"
-              disabled={Boolean(toolsStatus.checking || toolsStatus.reinstalling)}
+              disabled={hostMismatch || Boolean(toolsStatus.checking || toolsStatus.reinstalling)}
               onClick={() => void checkWorkspaceTools()}
             >
               {toolsStatus.checking ? (isEn ? "Checking…" : "检查中…") : (isEn ? "Check tools" : "检查工具")}
@@ -565,7 +589,7 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
               type="button"
               className="settings-action-button"
               data-testid="config-reinstall-tools-btn"
-              disabled={Boolean(toolsStatus.checking || toolsStatus.reinstalling)}
+              disabled={hostMismatch || Boolean(toolsStatus.checking || toolsStatus.reinstalling)}
               onClick={() => void reinstallWorkspaceTools()}
             >
               {toolsStatus.reinstalling ? (isEn ? "Reinstalling…" : "重装中…") : (isEn ? "Reinstall tools" : "重装工具")}
@@ -575,9 +599,11 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
               className="settings-toggle"
               role="switch"
               aria-label={isEn ? "Enable workspace tools" : "启用工作区工具"}
-              aria-checked={localPrefs.workspaceToolsEnabled}
-              data-active={localPrefs.workspaceToolsEnabled}
-              onClick={() => updateLocalPref({ workspaceToolsEnabled: !localPrefs.workspaceToolsEnabled })}
+              aria-checked={workspaceToolsEnabled}
+              data-active={workspaceToolsEnabled}
+              data-testid="config-workspace-tools-toggle"
+              disabled={hostMismatch || pendingFeatureFlag === "stable_environment_tools"}
+              onClick={() => void toggleFeatureFlag("stable_environment_tools", !workspaceToolsEnabled)}
             >
               <span />
             </button>
@@ -600,9 +626,10 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
             className="settings-git-prefix"
             aria-label={isEn ? "Model context window (tokens)" : "模型上下文窗口上限"}
             placeholder={isEn ? "Model default" : "模型默认"}
-            value={localPrefs.contextWindowOverride}
-            onChange={(e) => setLocalPrefs((prev) => ({ ...prev, contextWindowOverride: e.target.value }))}
-            onBlur={(e) => commitTokenLimits(e.target.value, localPrefs.autoCompactLimitOverride)}
+            value={contextWindowDraft}
+            onChange={(e) => setContextWindowDraft(e.target.value)}
+            onBlur={(e) => commitTokenLimits(e.target.value, autoCompactDraft)}
+            onKeyDown={(e) => { if (e.key === "Enter") commitTokenLimits(contextWindowDraft, autoCompactDraft); }}
           />
         </div>
         <div className="settings-row">
@@ -617,13 +644,14 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
             className="settings-git-prefix"
             aria-label={isEn ? "Auto-compaction limit (tokens)" : "自动压缩阈值"}
             placeholder={isEn ? "Model default" : "模型默认"}
-            value={localPrefs.autoCompactLimitOverride}
-            onChange={(e) => setLocalPrefs((prev) => ({ ...prev, autoCompactLimitOverride: e.target.value }))}
-            onBlur={(e) => commitTokenLimits(localPrefs.contextWindowOverride, e.target.value)}
+            value={autoCompactDraft}
+            onChange={(e) => setAutoCompactDraft(e.target.value)}
+            onBlur={(e) => commitTokenLimits(contextWindowDraft, e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") commitTokenLimits(contextWindowDraft, autoCompactDraft); }}
           />
         </div>
         {tokenLimitsError && <div className="settings-row"><p className="config-field-error" role="alert">{tokenLimitsError}</p></div>}
-        {(localPrefs.contextWindowOverride || localPrefs.autoCompactLimitOverride) && (
+        {(workbenchPreferences.agentContextWindowOverride !== null || workbenchPreferences.agentAutoCompactLimitOverride !== null) && (
           <div className="settings-row">
             <div className="settings-row-copy">
               <div className="settings-row-description">{isEn ? "Custom token limits are active." : "已应用自定义 Token 覆盖上限。"}</div>
@@ -634,7 +662,9 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
               data-testid="config-token-limits-reset"
               onClick={() => {
                 setTokenLimitsError("");
-                updateLocalPref({ contextWindowOverride: "", autoCompactLimitOverride: "" });
+                setContextWindowDraft("");
+                setAutoCompactDraft("");
+                setWorkbenchPreferences({ agentContextWindowOverride: null, agentAutoCompactLimitOverride: null });
               }}
             >
               {isEn ? "Reset to defaults" : "恢复默认"}

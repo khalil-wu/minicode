@@ -20,6 +20,7 @@ import { useEscapeKey } from "../hooks/useFocusTrap";
 import "../styles/shared-controls.css";
 import "./SettingsCenter.css";
 import {
+  RemoteHostMismatchCard,
   type Tab,
 } from "./settingsShared";
 import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
@@ -303,6 +304,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     return () => window.removeEventListener("settings:deep-link", onSettingsDeepLink);
   }, [settingsOpen, activeTab, openLicenses]);
   const [marketplaceRequest, setMarketplaceRequest] = useState(0);
+  const [pluginImportRequest, setPluginImportRequest] = useState<{ seq: number; mode: "folder" | "archive" } | null>(null);
   const [mcpEditorRequest, setMcpEditorRequest] = useState(0);
   const pagePositions = useRef(new Map<Tab, number>());
   useLayoutEffect(() => {
@@ -424,9 +426,10 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   const isRemoteSettingsHost = Boolean(selectedHost && selectedHost.kind !== "local");
   const isDifferentFromWindowHost = Boolean(selectedHost && selectedHost.id !== windowSettingsHost.id);
   const showGlobalHostSelector = settingsHosts.length > 1 || isRemoteSettingsHost;
-  // Remote hosts support config/hooks/etc., Worktrees/Storage, and 6 generic remote-compatible tabs (W11SET-11).
+  // Remote hosts support host-scoped settings (config/hooks/worktrees/storage/etc.) and window-host-scoped tabs
+  // (plugins/skills/connectors/advanced/archived/voice/gateways, protected by cross-host guard when viewing a different host).
   const remoteSupportedTabs = useMemo(
-    () => new Set<Tab>([
+    () => new Set<Tab | "gateways">([
       "config",
       "personalization",
       "fileTypeHandlers",
@@ -441,14 +444,24 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       "advanced",
       "archived",
       "voice",
+      "gateways",
     ]),
     [],
   );
+  const crossHostWindowTabs = useMemo(
+    () => new Set<Tab | "gateways">(["plugins", "skills", "connectors", "advanced", "archived", "voice", "gateways"]),
+    [],
+  );
+  const activeCrossHostBlocked = Boolean(
+    isDifferentFromWindowHost
+    && selectedHost
+    && (gatewaysOpen || crossHostWindowTabs.has(activeTab)),
+  );
   useEffect(() => {
-    if (settingsOpen && isRemoteSettingsHost && !remoteSupportedTabs.has(activeTab)) {
+    if (settingsOpen && isRemoteSettingsHost && !gatewaysOpen && !remoteSupportedTabs.has(activeTab)) {
       setActiveTab("config");
     }
-  }, [settingsOpen, isRemoteSettingsHost, activeTab, remoteSupportedTabs, setActiveTab]);
+  }, [settingsOpen, isRemoteSettingsHost, gatewaysOpen, activeTab, remoteSupportedTabs, setActiveTab]);
   const documentationHref = activeTab === "config" ? "https://developers.openai.com/codex/config-basic"
     : activeTab === "hooks" ? "https://developers.openai.com/codex/hooks"
     : activeTab === "advanced" ? "https://developers.openai.com/codex/app/local-environments" : null;
@@ -716,9 +729,11 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               {activeTab === "browser" && browserSettingsSection === "general" && <p>{tr("管理你的 Browser Use 偏好设置和网站访问权限。")}</p>}
               </div>
               <div ref={setToolbarHost} className="settings-page-heading-actions">
-                {integrationOpen && <PluginSettingsToolbar
+                {integrationOpen && !activeCrossHostBlocked && <PluginSettingsToolbar
                   onAddMarketplace={() => { setActiveTab("plugins"); setMarketplaceRequest(request => request + 1); }}
                   onAddMcpServer={() => { setActiveTab("connectors"); setMcpEditorRequest(request => request + 1); }}
+                  onImportPlugin={() => { setActiveTab("plugins"); setPluginImportRequest(current => ({ seq: (current?.seq ?? 0) + 1, mode: "folder" })); }}
+                  onImportPluginArchive={() => { setActiveTab("plugins"); setPluginImportRequest(current => ({ seq: (current?.seq ?? 0) + 1, mode: "archive" })); }}
                   onBrowseDirectory={() => {
                     const trigger = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
                     const tab = activeTab;
@@ -755,15 +770,24 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               }}><X size={16} aria-hidden="true" /></button>}
             </label></div>}
             <div className="settings-page-body">
-              {(gatewaysOpen || gatewaysVisited) && (
+              {activeCrossHostBlocked && selectedHost && (
+                <RemoteHostMismatchCard
+                  selectedHost={selectedHost}
+                  windowHost={windowSettingsHost}
+                  locale={locale}
+                  sectionLabel={gatewaysOpen ? (locale === "en-US" ? "model providers & gateways" : "模型提供商与网关") : activeTabMeta.label}
+                  onSelectHost={selectSettingsHost}
+                />
+              )}
+              {(gatewaysOpen || gatewaysVisited) && !isDifferentFromWindowHost && (
                 <div className="settings-tab-pane" data-settings-tab="gateways" hidden={!gatewaysOpen}>
                   <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
-                    <GatewaysSettingsTab active={settingsOpen && gatewaysOpen} />
+                    <GatewaysSettingsTab active={settingsOpen && gatewaysOpen && !isDifferentFromWindowHost} />
                   </Suspense>
                 </div>
               )}
-              {Array.from(new Set([...visitedTabs, ...(settingsOpen ? [activeTab, ...(integrationOpen ? ["plugins" as const, "connectors" as const, "skills" as const] : [])] : [])])).filter(tab => tab !== "marketplace" && tab !== "provider").map((tab) => <div
-                className="settings-tab-pane" key={tab} data-settings-tab={tab === "plugins" && activeTab === "marketplace" ? "marketplace" : tab} hidden={gatewaysOpen || (tab !== activeTab && !(activeTab === "marketplace" && tab === "plugins"))}>
+              {Array.from(new Set([...visitedTabs, ...(settingsOpen ? [activeTab, ...(integrationOpen && !isDifferentFromWindowHost ? ["plugins" as const, "connectors" as const, "skills" as const] : [])] : [])])).filter(tab => tab !== "marketplace" && tab !== "provider" && !(isDifferentFromWindowHost && crossHostWindowTabs.has(tab))).map((tab) => <div
+                className="settings-tab-pane" key={tab} data-settings-tab={tab === "plugins" && activeTab === "marketplace" ? "marketplace" : tab} hidden={gatewaysOpen || activeCrossHostBlocked || (tab !== activeTab && !(activeTab === "marketplace" && tab === "plugins"))}>
               <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
               {tab === "appearance" && <AppearanceTab active={settingsOpen && tab === activeTab} />}
               {tab === "notifications" && <NotificationsTab active={settingsOpen && tab === activeTab} />}
@@ -781,25 +805,25 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                   onOpenLicenses={openLicenses}
                 /></div>{licensesOpen && <OpenSourceLicenses onBack={closeLicenses} />}</>
               )}
-              {tab === "skills" && <SkillsTab active={settingsOpen && tab === activeTab} loadInventory={settingsOpen && integrationOpen} search={integrationSearch} onSkillsChange={setSkillCount} />}
-              {tab === "voice" && <VoiceSettings active={settingsOpen && tab === activeTab} recordingId={voiceRecordingId} onShowAllRecordings={showAllVoiceRecordings} searchTarget={searchTarget?.tab === "voice" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
+              {tab === "skills" && <SkillsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} loadInventory={settingsOpen && integrationOpen && !isDifferentFromWindowHost} search={integrationSearch} onSkillsChange={setSkillCount} />}
+              {tab === "voice" && <VoiceSettings active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} recordingId={voiceRecordingId} onShowAllRecordings={showAllVoiceRecordings} searchTarget={searchTarget?.tab === "voice" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
               {tab === "computerUse" && <ComputerUseSettings model={computerUse} />}
               {tab === "appshots" && <AppshotsTab active={settingsOpen && tab === activeTab} />}
-              {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab} search={integrationSearch} editorRequest={mcpEditorRequest}
+              {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} search={integrationSearch} editorRequest={mcpEditorRequest}
                 onEditorChange={onMcpEditorChange} />}
               {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
               {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} />}
               {tab === "scheduler" && <SchedulerTab active={settingsOpen && tab === activeTab} title={tr("定时任务")} description={tr("自动运行的任务和最近结果。")} />}
               {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}
               {tab === "features" && <FeatureFlagsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "features" ? searchTarget.title : undefined} />}
-              {tab === "plugins" && <PluginsTab managedToolbar search={integrationSearch} marketplaceRequest={marketplaceRequest}
+              {tab === "plugins" && <PluginsTab managedToolbar search={integrationSearch} marketplaceRequest={marketplaceRequest} importRequest={pluginImportRequest}
                 onPluginsChange={setPluginCount} onMarketplacesChange={setMarketplaceCount} managedView={activeTab === "marketplace" ? "marketplaces" : "plugins"}
-                loadInventory={settingsOpen && integrationOpen} active={settingsOpen && (tab === activeTab || activeTab === "marketplace")}
+                loadInventory={settingsOpen && integrationOpen && !isDifferentFromWindowHost} active={settingsOpen && (tab === activeTab || activeTab === "marketplace") && !isDifferentFromWindowHost}
                 searchTarget={searchTarget?.tab === "plugins" ? searchTarget.sourceTitle ?? searchTarget.title : undefined}
                 onMarketplaceDialogClose={() => setSearchTarget(previous => previous?.tab === "plugins" ? null : previous)} />}
-              {tab === "advanced" && <SourceEnvironmentsTab active={settingsOpen && tab === activeTab} hideIntroDescription deepLinkIntent={environmentsDeepLink} onDeepLinkHandled={() => setEnvironmentsDeepLink(null)} />}
+              {tab === "advanced" && <SourceEnvironmentsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} hideIntroDescription deepLinkIntent={environmentsDeepLink} onDeepLinkHandled={() => setEnvironmentsDeepLink(null)} />}
               {tab === "pets" && <SourcePetsTab active={settingsOpen && tab === activeTab} onCreatePet={createPetChat} toolbarHost={toolbarHost} />}
-              {tab === "archived" && <ArchivedTab toolbarHost={toolbarHost} active={settingsOpen && tab === activeTab} />}
+              {tab === "archived" && <ArchivedTab toolbarHost={toolbarHost} active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} />}
               </Suspense>
               </div>)}
             </div>

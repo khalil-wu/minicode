@@ -12,7 +12,7 @@ import { useDesktopPreferenceTargets } from "../hooks/useDesktopPreferenceTarget
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { ShieldAlert, X } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
-import { formatShortcutForDisplay, SHORTCUT_DEFINITIONS, shortcutFromEvent, toElectronAccelerator, translateShortcutLabel } from "../lib/keyboard-shortcuts";
+import { formatShortcutForDisplay, SHORTCUT_DEFINITIONS, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel } from "../lib/keyboard-shortcuts";
 import { applyServiceTierSetting, useServiceTier, type ServiceTierValue } from "../composer/serviceTierState";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchDraftModelSelection, fetchWithTimeout } from "../protocol/api";
 import reasoningEffortOptions from "../../../desktop/reasoning-effort-options.json";
@@ -37,53 +37,8 @@ const TERMINAL_LOCATION_CHOICES = [
   { id: "right", label: "右侧" },
 ] as const;
 
-const GENERAL_EXPERIENCE_PREFS_KEY = "minicode:general-experience-prefs:v1";
-type AgentSpeedChoice = "standard" | "fast" | "ultrafast";
+type AgentSpeedChoice = "standard" | "fast" | "flex";
 type AgentEnvChoice = "windows-native" | "wsl";
-
-type GeneralExperiencePrefs = {
-  speed: AgentSpeedChoice;
-  educationalTips: boolean;
-  homepageSuggestions: boolean;
-  messagePredictions: boolean;
-  agentEnvironment: AgentEnvChoice;
-};
-
-const DEFAULT_GENERAL_EXPERIENCE_PREFS: GeneralExperiencePrefs = {
-  speed: "standard",
-  educationalTips: true,
-  homepageSuggestions: true,
-  messagePredictions: true,
-  agentEnvironment: "windows-native",
-};
-
-function readGeneralExperiencePrefs(): GeneralExperiencePrefs {
-  try {
-    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(GENERAL_EXPERIENCE_PREFS_KEY) : null;
-    if (!raw) return { ...DEFAULT_GENERAL_EXPERIENCE_PREFS };
-    const parsed = JSON.parse(raw) as Partial<GeneralExperiencePrefs>;
-    return {
-      speed: parsed.speed === "fast" || parsed.speed === "ultrafast" ? parsed.speed : "standard",
-      educationalTips: parsed.educationalTips !== false,
-      homepageSuggestions: parsed.homepageSuggestions !== false,
-      messagePredictions: parsed.messagePredictions !== false,
-      agentEnvironment: parsed.agentEnvironment === "wsl" ? "wsl" : "windows-native",
-    };
-  } catch {
-    return { ...DEFAULT_GENERAL_EXPERIENCE_PREFS };
-  }
-}
-
-function writeGeneralExperiencePrefs(next: GeneralExperiencePrefs): void {
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(GENERAL_EXPERIENCE_PREFS_KEY, JSON.stringify(next));
-    }
-    window.dispatchEvent(new CustomEvent("settings:general-experience-prefs-changed", { detail: next }));
-  } catch {
-    // ignore storage errors
-  }
-}
 
 const SegmentedPreference = <T extends string,>({ label, value, choices, onSelect, disabled = false }: {
   label: string;
@@ -531,27 +486,22 @@ const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const conversationId = useAppStore((s) => s.conversationId);
+  const workbenchPreferences = useAppStore((s) => s.workbenchPreferences);
+  const setWorkbenchPreferences = useAppStore((s) => s.setWorkbenchPreferences);
   const activeTier = useServiceTier(conversationId);
-  const [prefs, setPrefs] = useState<GeneralExperiencePrefs>(readGeneralExperiencePrefs);
+  const [wslSummary, setWslSummary] = useState("");
   const isWinPlatform = isDesktop()
     ? desktop()?.platformInfo?.platform === "win32"
     : /win/i.test(navigator.platform || "");
 
-  const updatePref = (patch: Partial<GeneralExperiencePrefs>) => {
-    setPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      writeGeneralExperiencePrefs(next);
-      return next;
-    });
-  };
-
   const currentSpeed: AgentSpeedChoice = activeTier === "fast"
-    ? (prefs.speed === "ultrafast" ? "ultrafast" : "fast")
-    : prefs.speed;
+    ? "fast"
+    : activeTier === "flex"
+      ? "flex"
+      : "standard";
 
   const handleSpeedChange = (nextSpeed: AgentSpeedChoice) => {
-    updatePref({ speed: nextSpeed });
-    const tier: ServiceTierValue = nextSpeed === "standard" ? "" : "fast";
+    const tier: ServiceTierValue = nextSpeed === "standard" ? "" : nextSpeed;
     void applyServiceTierSetting(tier, conversationId);
   };
 
@@ -563,18 +513,32 @@ const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
           ? "Choose the default speed tier for chats, subagents, and context compaction."
           : "统一配置聊天、子智能体与上下文压缩的默认响应速度档位。"}
       >
-        <SelectMenu
-          ariaLabel={isEn ? "Speed" : "响应速度档位"}
-          className="settings-select settings-select-regular"
-          align="end"
-          disabled={!active}
-          value={currentSpeed}
-          onValueChange={(value) => handleSpeedChange(value as AgentSpeedChoice)}
+        <div
+          className="settings-segmented settings-general-segmented"
+          role="radiogroup"
+          aria-label={isEn ? "Speed" : "响应速度档位"}
+          data-testid="general-speed-segmented"
         >
-          <option value="standard">{isEn ? "Standard" : "标准 (Standard)"}</option>
-          <option value="fast">{isEn ? "Fast" : "快速 (Fast)"}</option>
-          <option value="ultrafast">{isEn ? "Ultrafast" : "极速 (Ultrafast)"}</option>
-        </SelectMenu>
+          {([
+            { id: "standard", label: isEn ? "Standard" : "标准" },
+            { id: "fast", label: isEn ? "Fast" : "快速" },
+            { id: "flex", label: isEn ? "Flex" : "弹性" },
+          ] as const).map((choice) => (
+            <button
+              key={choice.id}
+              type="button"
+              role="radio"
+              className="settings-segment"
+              data-value={choice.id}
+              data-active={currentSpeed === choice.id}
+              aria-checked={currentSpeed === choice.id}
+              disabled={!active}
+              onClick={() => handleSpeedChange(choice.id)}
+            >
+              {choice.label}
+            </button>
+          ))}
+        </div>
       </SettingsRow>
       <SettingsRow
         title={isEn ? "Show educational tips" : "显示教学提示"}
@@ -585,10 +549,10 @@ const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
           className="settings-toggle"
           role="switch"
           aria-label={isEn ? "Show educational tips" : "显示教学提示"}
-          aria-checked={prefs.educationalTips}
-          data-active={prefs.educationalTips}
+          aria-checked={workbenchPreferences.showEducationalTips}
+          data-active={workbenchPreferences.showEducationalTips}
           data-testid="general-educational-tips-toggle"
-          onClick={() => updatePref({ educationalTips: !prefs.educationalTips })}
+          onClick={() => setWorkbenchPreferences({ showEducationalTips: !workbenchPreferences.showEducationalTips })}
         >
           <span />
         </button>
@@ -602,10 +566,10 @@ const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
           className="settings-toggle"
           role="switch"
           aria-label={isEn ? "Homepage suggestions" : "首页任务建议"}
-          aria-checked={prefs.homepageSuggestions}
-          data-active={prefs.homepageSuggestions}
+          aria-checked={workbenchPreferences.showHomepageSuggestions}
+          data-active={workbenchPreferences.showHomepageSuggestions}
           data-testid="general-homepage-suggestions-toggle"
-          onClick={() => updatePref({ homepageSuggestions: !prefs.homepageSuggestions })}
+          onClick={() => setWorkbenchPreferences({ showHomepageSuggestions: !workbenchPreferences.showHomepageSuggestions })}
         >
           <span />
         </button>
@@ -619,10 +583,10 @@ const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
           className="settings-toggle"
           role="switch"
           aria-label={isEn ? "Show predictions" : "显示下一条消息预测"}
-          aria-checked={prefs.messagePredictions}
-          data-active={prefs.messagePredictions}
+          aria-checked={workbenchPreferences.showMessagePredictions}
+          data-active={workbenchPreferences.showMessagePredictions}
           data-testid="general-message-predictions-toggle"
-          onClick={() => updatePref({ messagePredictions: !prefs.messagePredictions })}
+          onClick={() => setWorkbenchPreferences({ showMessagePredictions: !workbenchPreferences.showMessagePredictions })}
         >
           <span />
         </button>
@@ -630,27 +594,57 @@ const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
       {isWinPlatform && (
         <SettingsRow
           title={isEn ? "Agent environment" : "本地代理运行环境 (Windows / WSL)"}
-          description={isEn
-            ? "Choose whether local agent commands run in Windows native shell or Windows Subsystem for Linux (WSL)."
-            : "在 Windows 平台上选择本地智能体运行于原生环境还是 WSL 子系统。"}
+          description={<>
+            {isEn
+              ? "Choose whether local agent commands run in Windows native shell or Windows Subsystem for Linux (WSL)."
+              : "在 Windows 平台上选择本地智能体运行于原生环境还是 WSL 子系统。"}
+            {wslSummary && <div style={{ marginTop: 4 }} data-testid="general-wsl-discovery-summary">{wslSummary}</div>}
+          </>}
         >
-          <SelectMenu
-            ariaLabel={isEn ? "Agent environment" : "本地代理运行环境"}
-            className="settings-select settings-select-regular"
-            align="end"
-            disabled={!active}
-            value={prefs.agentEnvironment}
-            onValueChange={(value) => {
-              const nextEnv = value as AgentEnvChoice;
-              updatePref({ agentEnvironment: nextEnv });
-              if (nextEnv === "wsl") {
-                void desktop()?.connections?.discover?.("wsl").catch(() => {});
-              }
-            }}
+          <div
+            className="settings-segmented settings-general-segmented"
+            role="radiogroup"
+            aria-label={isEn ? "Agent environment" : "本地代理运行环境"}
+            data-testid="general-agent-env-segmented"
           >
-            <option value="windows-native">{isEn ? "Windows native" : "Windows 原生环境"}</option>
-            <option value="wsl">{isEn ? "Windows Subsystem for Linux (WSL)" : "Windows Subsystem for Linux (WSL)"}</option>
-          </SelectMenu>
+            {([
+              { id: "windows-native", label: isEn ? "Windows native" : "Windows 原生" },
+              { id: "wsl", label: "WSL" },
+            ] as const).map((choice) => (
+              <button
+                key={choice.id}
+                type="button"
+                role="radio"
+                className="settings-segment"
+                data-value={choice.id}
+                data-active={workbenchPreferences.agentEnvironment === choice.id}
+                aria-checked={workbenchPreferences.agentEnvironment === choice.id}
+                disabled={!active}
+                onClick={() => {
+                  const nextEnv: AgentEnvChoice = choice.id;
+                  setWorkbenchPreferences({ agentEnvironment: nextEnv });
+                  if (nextEnv === "wsl") {
+                    void desktop()?.connections?.discover?.("wsl")
+                      .then((result) => {
+                        const distros = Array.isArray(result?.wslDistributions) ? result.wslDistributions : [];
+                        setWslSummary(
+                          distros.length > 0
+                            ? (isEn ? `Detected WSL distributions: ${distros.join(", ")}` : `已检测到 WSL 发行版：${distros.join("、")}`)
+                            : (isEn ? "No WSL distributions detected yet. Configure one in Remote Connections." : "暂未检测到可用 WSL 发行版，可在「远程连接」中配置。"),
+                        );
+                      })
+                      .catch(() => {
+                        setWslSummary(isEn ? "Unable to query WSL distributions." : "无法探测 WSL 发行版列表。");
+                      });
+                  } else {
+                    setWslSummary("");
+                  }
+                }}
+              >
+                {choice.label}
+              </button>
+            ))}
+          </div>
         </SettingsRow>
       )}
     </SettingsGroup>
@@ -666,31 +660,46 @@ const PopoutWindowPreferences = ({ active }: { active: boolean }) => {
   const [saving, setSaving] = useState(false);
   const [captureError, setCaptureError] = useState("");
   const [conflictOwner, setConflictOwner] = useState("");
-  const findConflictName = (binding: string): string => {
-    const norm = binding.trim().toLowerCase();
+  const findConflictName = (candidateBinding: string): string => {
+    const globalConflictIds = new Set([
+      "settings",
+      "commandPalette",
+      "shortcutHelp",
+      "undoAppAction",
+      "redoAppAction",
+      "screenshotToCurrentChat",
+      "screenshotToNewChat",
+      "openAvatarOverlay",
+    ]);
     for (const def of SHORTCUT_DEFINITIONS) {
+      if (!globalConflictIds.has(def.id) && !("group" in def && def.group === "app")) continue;
       const bound = shortcutBindings[def.id] ?? def.defaultBinding;
-      if (bound.some((entry) => entry.trim().toLowerCase() === norm)) {
+      const entries = Array.isArray(bound) ? bound : (typeof bound === "string" && bound ? [bound] : []);
+      if (entries.some((entry) => entry.trim() && shortcutsEqual(entry.trim(), candidateBinding))) {
         return translateShortcutLabel(def, t);
       }
     }
     return "";
   };
-  const save = async (shortcut: string | null) => {
+  const save = async (shortcut: string | null, rawBinding?: string) => {
     setCapturing(false); setSaving(true); setCaptureError(""); setConflictOwner("");
     if (shortcut) {
-      const normalized = shortcut.replace("CommandOrControl", "Mod");
-      const localOwner = findConflictName(normalized);
-      if (localOwner) {
-        setConflictOwner(localOwner);
-      } else {
-        const conflictCheck = await desktop()?.shortcuts?.checkConflicts?.(shortcutBindings, { popoutWindow: normalized }).catch(() => null);
-        const firstConflict = conflictCheck?.conflicts?.[0];
-        if (firstConflict) {
-          const conflictingId = firstConflict.actions.find((id) => id !== "popoutWindow") ?? firstConflict.actions[0];
+      const candidate = rawBinding || shortcut.replace("CommandOrControl", "Mod");
+      let detectedOwner = findConflictName(candidate);
+      const checkConflicts = desktop()?.shortcuts?.checkConflicts;
+      if (!detectedOwner && typeof checkConflicts === "function") {
+        const conflictCheck = await checkConflicts(shortcutBindings, { popoutWindow: candidate }).catch(() => null);
+        const matchedConflict = conflictCheck?.conflicts?.find((item) => item.actions.includes("popoutWindow"));
+        if (matchedConflict) {
+          const conflictingId = matchedConflict.actions.find((id) => id !== "popoutWindow") ?? matchedConflict.actions[0];
           const def = SHORTCUT_DEFINITIONS.find((d) => d.id === conflictingId);
-          setConflictOwner(def ? translateShortcutLabel(def, t) : conflictingId);
+          detectedOwner = def ? translateShortcutLabel(def, t) : conflictingId;
         }
+      }
+      if (detectedOwner) {
+        setConflictOwner(detectedOwner);
+        setSaving(false);
+        return;
       }
     }
     await update({ popoutWindowShortcut: shortcut });
@@ -708,7 +717,7 @@ const PopoutWindowPreferences = ({ active }: { active: boolean }) => {
       if (!event.ctrlKey && !event.metaKey && !event.altKey && !/^F\d+$/.test(event.key)) {
         setCaptureError(t("快捷键需要 Ctrl/Cmd、Alt 或功能键。")); return;
       }
-      void save(toElectronAccelerator(binding));
+      void save(toElectronAccelerator(binding), binding);
     };
     window.addEventListener("keydown", capture, true);
     return () => window.removeEventListener("keydown", capture, true);

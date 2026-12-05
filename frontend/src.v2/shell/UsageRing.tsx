@@ -56,8 +56,14 @@ export function UsageRing({ contextUsage, officialQuota, officialAccountLabel }:
   officialAccountLabel?: string;
 }) {
   const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const [quotaMode] = useQuotaDisplayMode();
-  const usage = projectContextUsage(contextUsage);
+  const contextWindowOverride = useAppStore((state) => state.workbenchPreferences.agentContextWindowOverride);
+  const autoCompactLimitOverride = useAppStore((state) => state.workbenchPreferences.agentAutoCompactLimitOverride);
+  const effectiveContextUsage = contextUsage && typeof contextWindowOverride === "number" && contextWindowOverride >= 4096
+    ? { ...contextUsage, limit: contextWindowOverride }
+    : contextUsage;
+  const usage = projectContextUsage(effectiveContextUsage);
   const quotaWindows = officialQuota?.windows ?? [];
   const primaryQuota = pickPrimaryQuotaWindow(officialQuota);
   if (!usage && !primaryQuota) return null;
@@ -65,6 +71,12 @@ export function UsageRing({ contextUsage, officialQuota, officialAccountLabel }:
   const full = percent >= 50;
   const format = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
   const nowMs = Date.now();
+  const autoCompactWarning = Boolean(
+    usage
+    && typeof autoCompactLimitOverride === "number"
+    && autoCompactLimitOverride >= 2048
+    && usage.usedTokens >= autoCompactLimitOverride,
+  );
   const content = <span className="mc-context-usage-details">
     {usage && <>
       <span className="mc-context-usage-muted">{tr("背景信息窗口：")}</span>
@@ -76,6 +88,13 @@ export function UsageRing({ contextUsage, officialQuota, officialAccountLabel }:
         usedTokens: format.format(Math.round(usage.usedTokens / 1000)),
         contextWindow: format.format(Math.round(usage.contextWindow / 1000)),
       })}</span>
+      {typeof autoCompactLimitOverride === "number" && autoCompactLimitOverride >= 2048 && (
+        <span className="mc-context-usage-muted" data-testid="usage-ring-autocompact-limit">
+          {autoCompactWarning
+            ? (isEn ? `Auto-compact threshold reached (${format.format(Math.round(autoCompactLimitOverride / 1000))}k)` : `已达自动压缩阈值（${format.format(Math.round(autoCompactLimitOverride / 1000))}k）`)
+            : (isEn ? `Auto-compact at ${format.format(Math.round(autoCompactLimitOverride / 1000))}k` : `自动压缩阈值：${format.format(Math.round(autoCompactLimitOverride / 1000))}k`)}
+        </span>
+      )}
     </>}
     {quotaWindows.length > 0 && <>
       {usage && <span className="mc-context-usage-divider" aria-hidden="true" />}

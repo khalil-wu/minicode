@@ -66,6 +66,21 @@ export async function settingsRequest<T>(hostId: string, action: SettingsAction,
     : payload;
   const response = await fetchWithTimeout(url, { method, headers: authHeaders({ "content-type": "application/json" }),
     cache: "no-store", signal, ...method !== "GET" ? { body: JSON.stringify(bodyPayload) } : {} });
-  if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+  if (!response.ok) {
+    const rawText = await response.text();
+    const error = new Error(errorMessageFromResponseText(rawText, response.statusText)) as Error & { code?: string };
+    let errorCode = response.headers.get("X-MiniCode-Error-Code") || undefined;
+    if (!errorCode && rawText) {
+      try {
+        const parsed = JSON.parse(rawText) as { code?: unknown; detail?: { code?: unknown } };
+        if (typeof parsed?.code === "string" && parsed.code) errorCode = parsed.code;
+        else if (typeof parsed?.detail?.code === "string" && parsed.detail.code) errorCode = parsed.detail.code;
+      } catch {
+        // plain text error response
+      }
+    }
+    if (errorCode) error.code = errorCode;
+    throw error;
+  }
   return await response.json() as T;
 }

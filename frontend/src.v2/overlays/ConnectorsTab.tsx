@@ -29,6 +29,9 @@ import {
   type McpAppDeepLinkIntent,
 } from "../lib/settings-navigation";
 import type { McpOAuthLoginCompletedEvent } from "../protocol/events";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { RemoteHostMismatchCard } from "./settingsShared";
 import "./ConnectorsTab.css";
 
 function McpAppDataSettings() {
@@ -161,7 +164,11 @@ export interface ConnectorsTabProps {
 export const ConnectorsTab = ({ active = true, editorRequest = 0, search: externalSearch, onEditorChange }: ConnectorsTabProps = {}) => {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
-  const mcpServers = useAppStore((s) => active ? s.mcpServers : EMPTY_MCP_SERVERS);
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = hostId !== windowHost.id;
+  const effectiveActive = active && !hostMismatch;
+  const mcpServers = useAppStore((s) => effectiveActive ? s.mcpServers : EMPTY_MCP_SERVERS);
   const [localSearch, setSearch] = useState("");
   const [mcpAppDeepLink, setMcpAppDeepLink] = useState<McpAppDeepLinkIntent | null>(null);
   useEffect(() => {
@@ -229,7 +236,7 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
   const [oauthLogins, setOAuthLogins] = useState<Record<string, OAuthLogin>>({});
   const oauthScopeByKey = useRef(new Map<string, string>());
   const completedLogins = useRef(new Set<string>());
-  const watchAuthentication = active || Object.keys(authenticationStarts).length > 0 || Object.keys(oauthLogins).length > 0;
+  const watchAuthentication = effectiveActive || Object.keys(authenticationStarts).length > 0 || Object.keys(oauthLogins).length > 0;
   useEffect(() => {
     if (!watchAuthentication) return;
     return subscribeWebSocketEvents(event => {
@@ -747,6 +754,18 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
       </div>}
     </div>;
   };
+
+  if (hostMismatch && selectedHost) {
+    return (
+      <RemoteHostMismatchCard
+        selectedHost={selectedHost}
+        windowHost={windowHost}
+        locale={locale}
+        sectionLabel={isEn ? "MCP & connectors" : "MCP 与连接器"}
+        onSelectHost={selectHost}
+      />
+    );
+  }
 
   if (editorOpen) return (
     <section className="mcp-detail" id="mcp-server-editor" aria-label={tr("MCP 服务编辑器")}>

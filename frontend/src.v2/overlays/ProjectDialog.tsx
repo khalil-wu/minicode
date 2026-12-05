@@ -50,6 +50,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   const activeRemoteHost = runtime()?.remoteHost ?? null;
+  const preferredAgentEnv = useAppStore((state) => state.workbenchPreferences.agentEnvironment);
   const [creationMode, setCreationMode] = useState<CreationMode>("existing");
   const [initGitRepo, setInitGitRepo] = useState(true);
   const [name, setName] = useState(project?.name || "");
@@ -69,7 +70,15 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
     if (!api) return;
     let cancelled = false;
     void api.list().then((items) => {
-      if (!cancelled) setConnections(items);
+      if (cancelled) return;
+      setConnections(items);
+      if (!project && !activeRemoteHost && preferredAgentEnv === "wsl") {
+        const wslHost = items.find((item) => item.kind === "wsl" && item.status === "connected")
+          ?? items.find((item) => item.kind === "wsl");
+        if (wslHost) {
+          setSelectedHostId((prev) => (prev === "local" ? wslHost.id : prev));
+        }
+      }
     }).catch(() => {});
     const unsubscribe = api.onChanged?.((items) => {
       if (!cancelled) setConnections(items);
@@ -78,7 +87,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
       cancelled = true;
       unsubscribe?.();
     };
-  }, []);
+  }, [activeRemoteHost, preferredAgentEnv, project]);
 
   const selectedConnection = useMemo(
     () => connections.find((item) => item.id === selectedHostId) ?? null,

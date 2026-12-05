@@ -8,6 +8,9 @@ import { environmentRequest, isEnvironmentConflictError, type EnvironmentDocumen
 import { openPreferredWebLink } from "../lib/open-preferred-target";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { consumePendingSettingsDeepLink, type SettingsDeepLinkIntent } from "../lib/settings-navigation";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { RemoteHostMismatchCard } from "./settingsShared";
 import "./SourceEnvironmentsTab.css";
 
 const LazyAdvancedTab = lazy(() =>
@@ -77,6 +80,10 @@ export function SourceEnvironmentsTab({
 }) {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = hostId !== windowHost.id;
+  const effectiveActive = active && !hostMismatch;
   const currentRoot = useAppStore(state => state.workingDirectory);
   const recent = useAppStore(state => state.recentWorkspaces);
   const [vaultIntent, setVaultIntent] = useState<{ type?: string; name?: string } | null>(null);
@@ -124,7 +131,7 @@ export function SourceEnvironmentsTab({
   }, [active, deepLinkIntent, onDeepLinkHandled]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!effectiveActive) return;
     const controller = new AbortController();
     setProjectsStatus("loading"); setProjectsError("");
     void environmentRequest<{ projects?: Project[] }>({}, undefined, "", controller.signal).then(result => {
@@ -132,18 +139,18 @@ export function SourceEnvironmentsTab({
       setProjects(Array.isArray(result?.projects) ? result.projects : []); setProjectsStatus("ready");
     }).catch(reason => { if (!controller.signal.aborted) { setProjectsError(String(reason)); setProjectsStatus("error"); } });
     return () => controller.abort();
-  }, [active, recent, projectsRevision]);
+  }, [effectiveActive, recent, projectsRevision]);
   useEffect(() => {
-    if (!active || !project) return;
+    if (!effectiveActive || !project) return;
     const controller = new AbortController();
     setInfo(null); setError("");
     void environmentRequest<ProjectEnvironmentsWithDiscovery>({ workspace_root: project.path, execution_root: currentRoot }, undefined, "", controller.signal).then(result => { if (!controller.signal.aborted) setInfo(result); }).catch(reason => { if (!controller.signal.aborted) setError(String(reason)); });
     return () => controller.abort();
-  }, [active, project, currentRoot, revision]);
+  }, [effectiveActive, project, currentRoot, revision]);
   useEffect(() => {
-    if (!active) { readOperation.current?.abort(); if (!writePending.current) setBusy(false); }
+    if (!effectiveActive) { readOperation.current?.abort(); if (!writePending.current) setBusy(false); }
     return () => readOperation.current?.abort();
-  }, [active, project?.path]);
+  }, [effectiveActive, project?.path]);
   useEffect(() => {
     if (info && createOnLoad) { setCreateOnLoad(false); createEnvironment(); }
   }, [info, createOnLoad]);
@@ -261,6 +268,17 @@ export function SourceEnvironmentsTab({
     ? t("此环境文件已在外部被修改。继续重新读取将放弃当前未保存的编辑。")
     : error;
 
+  if (hostMismatch && selectedHost) {
+    return (
+      <RemoteHostMismatchCard
+        selectedHost={selectedHost}
+        windowHost={windowHost}
+        locale={locale}
+        sectionLabel={isEn ? "local environments" : "本地环境"}
+        onSelectHost={selectHost}
+      />
+    );
+  }
   return <section className={`source-environments${project ? " source-environment-detail" : ""}${draft ? " source-environment-editor" : ""}`} aria-label={t("本地环境")} data-settings-anchor="local-environments">
     {vaultIntent && (
       <div

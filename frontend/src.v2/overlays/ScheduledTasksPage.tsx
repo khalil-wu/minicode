@@ -373,6 +373,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     }
   };
   const emptySuggestions = useMemo(() => buildEmptySuggestions(locale), [locale]);
+  const showHomepageSuggestions = useAppStore((state) => state.workbenchPreferences.showHomepageSuggestions);
   const pluginTemplates = useMemo<Array<AutomationTemplateSeed & { id: string; pluginName: string }>>(() => (
     installedPlugins
       .filter((plugin) => plugin.enabled && (plugin.defaultPrompt?.some((p) => p.trim()) || plugin.description || plugin.shortDescription))
@@ -482,7 +483,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
             {isEn ? "Create with MiniCode" : "与 MiniCode 对话创建"}
           </button>
         </div>
-        <div data-testid="scheduled-empty-suggestions" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10, width: "100%", maxWidth: 680, marginTop: 18, textAlign: "left" }}>
+        {showHomepageSuggestions && <div data-testid="scheduled-empty-suggestions" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10, width: "100%", maxWidth: 680, marginTop: 18, textAlign: "left" }}>
           {emptySuggestions.map((suggestion) => (
             <button
               key={suggestion.id}
@@ -506,8 +507,8 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
               <span style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.4 }}>{suggestion.summary}</span>
             </button>
           ))}
-        </div>
-        {pluginTemplates.length > 0 && (
+        </div>}
+        {showHomepageSuggestions && pluginTemplates.length > 0 && (
           <div data-testid="scheduled-plugin-templates" style={{ width: "100%", maxWidth: 680, marginTop: 14, textAlign: "left" }}>
             <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)", marginBottom: 8 }}>
               {isEn ? "Templates from installed plugins" : "来自已安装插件的自动化模板"}

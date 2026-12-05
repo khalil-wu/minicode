@@ -62,9 +62,19 @@ vi.mock("../protocol/ws-outbox", () => ({
   sendClientCommand: vi.fn(),
 }));
 
+const desktopFixture = vi.hoisted(() => ({
+  isDesktop: false,
+  revealPath: vi.fn(),
+  pickFiles: vi.fn(async () => [] as Array<{ kind: "file" | "folder"; name: string; path: string }>),
+}));
+
 vi.mock("../desktop/runtime", () => ({
-  desktop: () => undefined,
-  isDesktop: () => false,
+  runtime: () => undefined,
+  desktop: () => (desktopFixture.isDesktop ? {
+    revealPath: desktopFixture.revealPath,
+    attachments: { pickFiles: desktopFixture.pickFiles },
+  } : undefined),
+  isDesktop: () => desktopFixture.isDesktop,
   pickDirectory: vi.fn(),
   revealPath: vi.fn(),
 }));
@@ -88,6 +98,9 @@ describe("PluginsTab loading", () => {
   });
 
   afterEach(() => {
+    desktopFixture.isDesktop = false;
+    desktopFixture.revealPath.mockReset();
+    desktopFixture.pickFiles.mockReset();
     cleanup();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
@@ -1555,5 +1568,55 @@ describe("PluginsTab loading", () => {
     // 404 Not Found state for unknown requested plugin id
     act(() => useAppStore.setState({ skillsMarketplaceSelectedPluginId: "missing@unknown" }));
     expect(await screen.findByTestId("plugin-detail-not-found")).toBeTruthy();
+  });
+
+  it("W15A-HOLD-02: parses nested package.path from POST /api/plugins/package (revealing in desktop) and imports desktop .zip archives via attachments.pickFiles", async () => {
+    desktopFixture.isDesktop = true;
+    desktopFixture.pickFiles.mockResolvedValue([
+      { kind: "file", name: "demo.zip", path: "/Users/dev/Downloads/demo.zip" },
+    ]);
+    const installedPlugin = {
+      id: "demo@local",
+      name: "demo",
+      displayName: "Demo Plugin",
+      path: "/plugins/demo",
+      enabled: true,
+      managed: true,
+    };
+    const importBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/marketplaces")) return Response.json({ marketplaces: [] });
+      if (url.pathname.endsWith("/package") && init?.method === "POST") {
+        // Exact backend/plugins/package.py:174-186 nested response shape
+        return Response.json({
+          ok: true,
+          package: { name: "demo.zip", path: "/tmp/exports/demo.zip", file_count: 4, total_bytes: 2048 },
+          validation: { ok: true, errors: [], warnings: [] },
+        });
+      }
+      if (url.pathname.endsWith("/import") && init?.method === "POST") {
+        importBodies.push(JSON.parse(String(init.body)));
+        return Response.json({ plugins: [installedPlugin], runtime_refresh: { ok: true } });
+      }
+      return Response.json({ plugins: [installedPlugin] });
+    }));
+
+    render(<PluginsTab />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看插件详情 demo@local" }));
+    fireEvent.click(await screen.findByTestId("plugin-detail-export-zip"));
+    await waitFor(() => expect(desktopFixture.revealPath).toHaveBeenCalledWith("/tmp/exports/demo.zip"));
+    expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("/tmp/exports/demo.zip"), "success");
+
+    // Return to list and trigger desktop .zip import from Add menu
+    fireEvent.click(screen.getByRole("button", { name: "返回插件列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "导入插件 .zip 压缩包" }));
+    await waitFor(() => expect(desktopFixture.pickFiles).toHaveBeenCalledOnce());
+    await waitFor(() => expect(importBodies).toContainEqual({
+      source_path: "/Users/dev/Downloads/demo.zip",
+      overwrite: false,
+      marketplace: "local",
+    }));
   });
 });
