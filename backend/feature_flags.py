@@ -133,6 +133,8 @@ FEATURE_SPECS: dict[str, FeatureSpec] = {
         _spec("guardianv2", "underDevelopment", False),
         _spec("guardianv2_decisions_comparison", "underDevelopment", False),
         _spec("guardianv3", "underDevelopment", False),
+        _spec("agent_message_board_mcp", "underDevelopment", False),
+        _spec("web_search_indexed_default", "underDevelopment", False),
         _spec("guardian_root_handoff_context", "underDevelopment", False),
         _spec("guardian_enhanced_node_repl_transcripts", "underDevelopment", False),
         _spec("guardian_node_repl_transcript_images", "underDevelopment", False),

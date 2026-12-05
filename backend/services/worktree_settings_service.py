@@ -721,12 +721,36 @@ def remove_managed_worktree(
             return {"removed": False, "error": f"Could not inspect worktree: {error}"}
         if dirty and not force:
             return {"removed": False, "error": "Worktree has local changes"}
+        if manager._has_index_lock(target):
+            return {
+                "removed": False,
+                "reason_code": "index-locked",
+                "error": "Git's index is locked. Try again after the current Git operation finishes.",
+            }
         snapshot = manager.snapshot_worktree(target, branch=record["branch"], label="Before managed worktree cleanup")
         if snapshot is None:
-            return {"removed": False, "error": "Worktree snapshot failed"}
+            return {"removed": False, "reason_code": "snapshot-lookup-failed", "error": "Worktree snapshot failed"}
+        ok_lossless, verify_reason, verify_error = manager.verify_snapshot_lossless(
+            target,
+            snapshot.snapshot_sha,
+            include_ignored=True,
+            raw_worktree=bool(getattr(snapshot, "raw_worktree", False)),
+        )
+        if not ok_lossless:
+            return {
+                "removed": False,
+                "snapshot_id": snapshot.id,
+                "reason_code": verify_reason or "checkout-not-prunable",
+                "error": verify_error or "Worktree snapshot failed lossless verification",
+            }
         removal = manager.safe_remove_worktree(target, force=force, snapshot=False)
         if not removal.removed:
-            return {"removed": False, "snapshot_id": snapshot.id, "error": removal.error}
+            return {
+                "removed": False,
+                "snapshot_id": snapshot.id,
+                "reason_code": removal.reason_code,
+                "error": removal.error,
+            }
         archived_conversation_ids: list[str] = []
         for conversation_id in record["conversation_ids"]:
             repository.thread_resources.add(conversation_id, "worktree_snapshot", snapshot.id, snapshot.to_dict())

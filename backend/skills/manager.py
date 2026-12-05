@@ -159,6 +159,11 @@ class SkillManager:
         self._discovered = True
         return skills
 
+    def discovery_errors(self) -> list[dict[str, str]]:
+        """Return non-fatal SKILL.md discovery errors from the underlying SkillLoader."""
+        self._ensure_discovered()
+        return list(self._loader.discovery_errors)
+
     def set_project_root(self, project_root: Path | str | None) -> None:
         """Switch skill discovery with the active workspace session."""
         self._loader.set_project_root(project_root)

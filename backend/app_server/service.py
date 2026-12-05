@@ -4434,6 +4434,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "account/bedrock/setup": self.handle_account_bedrock_setup,
             "account/bedrock/checkGovCloudRequirements": self.handle_account_bedrock_check_gov_cloud_requirements,
             "account/gcp/setup": self.handle_account_gcp_setup,
+            "thread/listForks": self.handle_thread_list_forks,
         }
         for method, handler in handlers.items():
             session.register_request(method, handler)
@@ -4939,6 +4940,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "explicitGatewayOauth",
                 "requestAttestation",
                 "mcpServerOpenaiFormElicitation",
+                "incrementalExecTools",
             ):
                 if bool_key in capabilities_raw and capabilities_raw[bool_key] is not None:
                     if not isinstance(capabilities_raw[bool_key], bool):
@@ -6734,6 +6736,49 @@ class AppServerService(AppServerExtendedHandlersMixin):
         else:
             project_filter = None
 
+        raw_included = (
+            params["includedIds"]
+            if "includedIds" in params
+            else params.get("includedThreadIds")
+        )
+        included_ids: set[str] | None = None
+        if raw_included is not None:
+            if not isinstance(raw_included, list):
+                raise JsonRpcError(INVALID_PARAMS, "includedIds must be an array of strings")
+            if len(raw_included) > _THREAD_LIST_MAX_EXCLUDED_IDS:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"includedIds accepts at most {_THREAD_LIST_MAX_EXCLUDED_IDS} entries",
+                )
+            included_ids = set()
+            for item in raw_included:
+                if not isinstance(item, str) or not item.strip():
+                    raise JsonRpcError(INVALID_PARAMS, "invalid included thread id")
+                included_ids.add(item.strip())
+
+        raw_listing_scope = params.get("listingScope")
+        if raw_listing_scope is not None:
+            if not isinstance(raw_listing_scope, str) or raw_listing_scope.strip() not in {"default", "forkSource"}:
+                raise JsonRpcError(INVALID_PARAMS, f"invalid listingScope: {raw_listing_scope!r}")
+            listing_scope = raw_listing_scope.strip()
+        else:
+            listing_scope = "default"
+
+        raw_list_forks = params.get("listForks", False)
+        if not isinstance(raw_list_forks, bool):
+            raise JsonRpcError(INVALID_PARAMS, "listForks must be a boolean")
+        fork_source_id = str(
+            params.get("forkSourceThreadId")
+            or params.get("sourceThreadId")
+            or params.get("parentThreadId")
+            or ""
+        ).strip()
+        if (listing_scope == "forkSource" or raw_list_forks) and not fork_source_id:
+            raise JsonRpcError(
+                INVALID_PARAMS,
+                "forkSourceThreadId (or sourceThreadId) is required when listingScope='forkSource' or listForks=true",
+            )
+
         raw_excluded = params.get("excludedThreadIds")
         excluded_ids: set[str] = set()
         if raw_excluded is not None:
@@ -6809,7 +6854,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         )
 
         def _list_filtered() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], str | None, str | None]:
-            rows = list(self.repository.list_conversations())
+            if included_ids is not None and not included_ids:
+                return [], {}, None, None
+            include_attached = bool(listing_scope == "forkSource" or raw_list_forks or included_ids is not None)
+            rows = list(self.repository.list_conversations(include_attached=include_attached))
             section_member_ids: set[str] | None = None
             assigned_ids: set[str] = set()
             section_rank_by_id: dict[str, int] = {}
@@ -6849,8 +6897,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 rid = str(row.id)
                 if bool(getattr(row, "ephemeral", False)):
                     continue
+                if included_ids is not None and rid not in included_ids:
+                    continue
                 if rid in excluded_ids:
                     continue
+                if listing_scope == "forkSource" or raw_list_forks:
+                    row_parent = str(getattr(row, "parent_conversation_id", "") or "").strip()
+                    row_fork_id = str(getattr(row, "fork_id", "") or "").strip()
+                    if row_parent != fork_source_id and row_fork_id != fork_source_id:
+                        continue
                 if bool(getattr(row, "archived", False)) is not archived_filter:
                     continue
                 is_pinned = bool(getattr(row, "pinned", False))
@@ -8206,6 +8261,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 except Exception:
                     logger.debug("AppServer failed to clean goal attachments on delete for %s", tid, exc_info=True)
                 await self._cleanup_deleted_thread_secondary_stores(tid)
+                try:
+                    from backend.agent.guardian.v3_board import delete_local_boards
+                    from backend.config import STATE_ROOT, load_config
+
+                    del_cfg = await to_thread_cancel_safe(lambda: load_config(cwd=None, resolve_credentials=False))
+                    if del_cfg.feature_enabled("guardianv3"):
+                        await to_thread_cancel_safe(delete_local_boards, STATE_ROOT, [tid])
+                except Exception:
+                    logger.debug("AppServer failed to clean Guardian V3 board on delete for %s", tid, exc_info=True)
                 prior_cwd_raw = (
                     str(getattr(prior_record, "execution_cwd", "") or getattr(prior_record, "workspace_root", "") or "").strip()
                     if prior_record is not None
@@ -10477,6 +10541,24 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "data": page,
             "nextCursor": next_cursor,
         }
+
+    async def handle_thread_list_forks(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        """List all forked/attached threads originating from `threadId` (`26.1123` `listForks`)."""
+        source_id = str(
+            params.get("threadId")
+            or params.get("forkSourceThreadId")
+            or params.get("sourceThreadId")
+            or ""
+        ).strip()
+        if not source_id:
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        forwarded = {
+            **params,
+            "listingScope": "forkSource",
+            "forkSourceThreadId": source_id,
+            "listForks": True,
+        }
+        return await self.handle_thread_list(forwarded, session)
 
     async def handle_app_installed(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Return installed connector runtime snapshot including disabled apps (`v2/apps.rs::AppsInstalledResponse`)."""

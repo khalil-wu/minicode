@@ -80,6 +80,7 @@ class WorktreeRemoval:
     head: str = ""
     needs_force: bool = False
     error: Optional[str] = None
+    reason_code: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -952,6 +953,214 @@ class WorktreeManager:
                 removed += 1
         return removed
 
+    def _worktree_git_dir(self, wt: Path) -> Path | None:
+        git_dir = self._capture_output(wt, "rev-parse", "--path-format=absolute", "--git-dir")
+        if not git_dir:
+            return None
+        return Path(self._git_path_unmapper(git_dir))
+
+    def _has_index_lock(self, wt: Path) -> bool:
+        git_dir = self._worktree_git_dir(wt)
+        if git_dir is None:
+            return False
+        try:
+            return (git_dir / "index.lock").exists()
+        except OSError:
+            return False
+
+    def verify_snapshot_lossless(
+        self,
+        path: Path,
+        snapshot_sha: str,
+        *,
+        include_ignored: bool = True,
+        raw_worktree: bool = False,
+    ) -> tuple[bool, str | None, str | None]:
+        """1:1 Codex `codex-prune-` lossless checkout verification before destructive worktree removal.
+
+        Creates an isolated temporary `GIT_INDEX_FILE` + `scratch` checkout from `snapshot_sha`,
+        checks `index.lock`, `merge-base --is-ancestor`, `diff --cached --quiet`,
+        `ls-files --stage --others --directory --no-empty-directory --sparse -t -z`,
+        and verifies raw byte/symlink equivalence (catching `core.autocrlf`, `crlf`, `ident`,
+        `smudge`, `working-tree-encoding`, and untracked/case-collision drift).
+        Returns `(ok, reason_code, error_message)`.
+        """
+        try:
+            if not self.repo_root.exists():
+                return False, "worktree-root-stat-failed", f"Repository root does not exist: {self.repo_root}"
+        except OSError as exc:
+            return False, "worktree-root-stat-failed", f"Cannot stat repository root: {exc}"
+
+        wt = Path(path).resolve()
+        try:
+            if not wt.exists() or not wt.is_dir():
+                return False, "cwd-stat-failed", f"Worktree path does not exist: {wt}"
+        except OSError as exc:
+            return False, "cwd-stat-failed", f"Cannot stat worktree path: {exc}"
+
+        git_dir = self._worktree_git_dir(wt)
+        if git_dir is None:
+            return False, "cwd-stat-failed", "Could not resolve worktree Git metadata directory"
+        try:
+            if (git_dir / "index.lock").exists():
+                return False, "index-locked", "Git's index is locked. Try again after the current Git operation finishes."
+        except OSError as exc:
+            return False, "cwd-stat-failed", f"Cannot inspect Git index lock: {exc}"
+
+        clean_sha = str(snapshot_sha or "").strip()
+        if not clean_sha or not self._git_ok(wt, "rev-parse", "--verify", f"{clean_sha}^{{commit}}"):
+            return False, "snapshot-lookup-failed", f"Worktree snapshot commit could not be resolved: {clean_sha!r}"
+
+        head = self._rev_parse(wt, "HEAD")
+        if head:
+            if not self._git_ok(wt, "merge-base", "--is-ancestor", head, clean_sha):
+                return False, "checkout-not-prunable", "Snapshot commit does not descend from worktree HEAD"
+
+        # Check for lossy attribute transformations (autocrlf / ident / smudge / working-tree-encoding)
+        # by round-tripping the snapshot into an isolated `codex-prune-` scratch checkout and comparing bytes.
+        with tempfile.TemporaryDirectory(prefix="codex-prune-") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            index_path = tmp_root / "index"
+            scratch = tmp_root / "scratch"
+            scratch.mkdir(parents=True, exist_ok=True)
+            env = sanitized_git_env()
+            env["GIT_INDEX_FILE"] = str(index_path)
+
+            def _prune_git(*args: str, cwd: Path = wt, use_scratch_index: bool = True) -> subprocess.CompletedProcess[str] | None:
+                try:
+                    return self._run_git(
+                        ["git", *args],
+                        index_file=index_path if use_scratch_index else None,
+                        cwd=cwd,
+                        env=env if use_scratch_index else sanitized_git_env(),
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        check=True,
+                        timeout=WORKTREE_GIT_TIMEOUT_SECONDS,
+                    )
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+                    return None
+
+            # Materialize snapshot into isolated scratch index (and working tree for standard checkouts).
+            read_tree_args = (
+                ("--git-dir", str(git_dir), "--work-tree", str(scratch), "read-tree", "-m", clean_sha)
+                if raw_worktree
+                else ("--git-dir", str(git_dir), "--work-tree", str(scratch), "read-tree", "-m", "-u", clean_sha)
+            )
+            if _prune_git(*read_tree_args, cwd=scratch) is None:
+                return False, "checkout-not-prunable", "Failed to materialize snapshot tree into scratch worktree"
+            if _prune_git("--git-dir", str(git_dir), "--work-tree", str(scratch), "diff", "--cached", "--quiet", clean_sha, cwd=scratch) is None:
+                return False, "checkout-not-prunable", "Scratch index diverged from snapshot commit"
+
+            # Enumerate live worktree files (case-sensitive, untracked + staged) to catch missing files.
+            ls_res = _prune_git(
+                "-c", "core.ignoreCase=false",
+                "ls-files", "--stage", "--others", "--directory", "--no-empty-directory", "--sparse", "-t", "-z",
+                cwd=wt,
+                use_scratch_index=False,
+            )
+            if ls_res is None:
+                return False, "checkout-not-prunable", "Failed to enumerate worktree files for lossless verification"
+
+            # Build the exact set of relative paths that exist in the worktree (excluding .git).
+            wt_rel_files: dict[str, Path] = {}
+            for dirpath, dirnames, filenames in os.walk(wt, followlinks=False):
+                cur = Path(dirpath)
+                # Never descend into .git metadata; detect nested .git as non-prunable.
+                kept_dirs: list[str] = []
+                for dname in dirnames:
+                    if dname == ".git":
+                        if cur != wt:
+                            return False, "checkout-not-prunable", "Worktree contains nested .git directory"
+                        continue
+                    dpath = cur / dname
+                    if dpath.is_symlink():
+                        rel = dpath.relative_to(wt).as_posix()
+                        wt_rel_files[rel] = dpath
+                    else:
+                        kept_dirs.append(dname)
+                dirnames[:] = kept_dirs
+                for fname in filenames:
+                    if fname == ".git" and cur == wt:
+                        continue
+                    fpath = cur / fname
+                    rel = fpath.relative_to(wt).as_posix()
+                    wt_rel_files[rel] = fpath
+
+            if not include_ignored:
+                # Filter out gitignored files that are not tracked.
+                ignored_res = _prune_git(
+                    "-c", "core.ignoreCase=false",
+                    "ls-files", "--others", "--ignored", "--exclude-standard", "-z",
+                    cwd=wt,
+                    use_scratch_index=False,
+                )
+                if ignored_res is not None:
+                    ignored_set = {p for p in ignored_res.stdout.split("\0") if p}
+                    for ign in ignored_set:
+                        wt_rel_files.pop(ign, None)
+
+            if raw_worktree:
+                # For raw unfiltered snapshots, verify every live file/symlink matches its exact
+                # unfiltered blob SHA and mode in the isolated scratch index (without triggering
+                # external smudge filters).
+                staged_scratch = _prune_git("--git-dir", str(git_dir), "ls-files", "--stage", "-z", cwd=scratch)
+                if staged_scratch is None:
+                    return False, "checkout-not-prunable", "Failed to inspect scratch snapshot index"
+                snap_index = {name: (mode, sha) for mode, sha, name in index_entries(staged_scratch.stdout)}
+                regular_rels: list[str] = []
+                for rel, src_path in wt_rel_files.items():
+                    entry = snap_index.get(rel)
+                    if entry is None:
+                        return False, "checkout-not-prunable", f"File missing from verified snapshot index: {rel}"
+                    mode, expected_sha = entry
+                    try:
+                        if src_path.is_symlink():
+                            if mode != "120000":
+                                return False, "checkout-not-prunable", f"Symlink mode mismatch for {rel}"
+                            blob_res = _prune_git("--git-dir", str(git_dir), "cat-file", "blob", expected_sha, cwd=scratch)
+                            if blob_res is None or blob_res.stdout != os.readlink(src_path):
+                                return False, "checkout-not-prunable", f"Symlink target mismatch for {rel}"
+                        else:
+                            regular_rels.append(rel)
+                    except OSError as exc:
+                        return False, "checkout-not-prunable", f"I/O error verifying {rel}: {exc}"
+                for start in range(0, len(regular_rels), 64):
+                    batch = regular_rels[start:start + 64]
+                    hashed = _prune_git("hash-object", "--no-filters", "--", *batch, cwd=wt, use_scratch_index=False)
+                    if hashed is None:
+                        return False, "checkout-not-prunable", "Failed to hash live worktree files for verification"
+                    for rel, live_sha in zip(batch, hashed.stdout.splitlines(), strict=True):
+                        if snap_index[rel][1] != live_sha.strip():
+                            return False, "checkout-not-prunable", f"Raw content SHA mismatch for {rel}"
+            else:
+                # Standard Git checkout mode: verify every live worktree file exists in scratch
+                # with identical raw bytes / symlink target (catching autocrlf/smudge/encoding drift).
+                for rel, src_path in wt_rel_files.items():
+                    dst_path = scratch / rel
+                    try:
+                        src_is_link = src_path.is_symlink()
+                        dst_is_link = dst_path.is_symlink()
+                        if src_is_link != dst_is_link:
+                            return False, "checkout-not-prunable", f"Symlink mismatch during lossless verification for {rel}"
+                        if src_is_link:
+                            if os.readlink(src_path) != os.readlink(dst_path):
+                                return False, "checkout-not-prunable", f"Symlink target mismatch for {rel}"
+                            continue
+                        if not dst_path.is_file():
+                            return False, "checkout-not-prunable", f"File missing from verified snapshot checkout: {rel}"
+                        if src_path.read_bytes() != dst_path.read_bytes():
+                            return (
+                                False,
+                                "checkout-not-prunable",
+                                f"Byte-level content mismatch after checkout (possible autocrlf/smudge/working-tree-encoding drift): {rel}",
+                            )
+                    except OSError as exc:
+                        return False, "checkout-not-prunable", f"I/O error verifying {rel}: {exc}"
+
+        return True, None, None
+
     def safe_remove_worktree(
         self,
         path: Path,
@@ -960,21 +1169,36 @@ class WorktreeManager:
         snapshot: bool = True,
         conversation_id: str = "",
         branch: str = "",
+        verify_lossless: bool = True,
     ) -> WorktreeRemoval:
-        """删除 worktree,脏工作区在销毁前先抓快照。
+        """删除 worktree,脏工作区在销毁前先抓快照并执行 `codex-prune-` 无损等价核验。
 
         - 干净 worktree:直接删除(已提交内容随分支保留,无需快照)。
         - 脏 worktree 且未 force:拒绝,``needs_force=True``。
-        - 脏 worktree 且 force:先快照(``snapshot=True`` 时)再删除。
+        - 脏 worktree 且 force:先快照(``snapshot=True`` 时)并核验无损等价后再删除。
         """
         wt = Path(path).resolve()
+        if not wt.exists():
+            return WorktreeRemoval(
+                removed=False,
+                head="",
+                reason_code="cwd-stat-failed",
+                error=f"Worktree path does not exist: {wt}",
+            )
+        if self._has_index_lock(wt):
+            return WorktreeRemoval(
+                removed=False,
+                head="",
+                reason_code="index-locked",
+                error="Git's index is locked. Try again after the current Git operation finishes.",
+            )
         head = self._rev_parse(wt, "HEAD") or ""
         from backend.sandbox.runner import SandboxUnavailableError
 
         try:
             dirty = self.has_local_changes(wt)
         except (OSError, subprocess.SubprocessError, SandboxUnavailableError) as exc:
-            return WorktreeRemoval(removed=False, head=head, error=f"Could not inspect worktree: {exc}")
+            return WorktreeRemoval(removed=False, head=head, reason_code="cwd-stat-failed", error=f"Could not inspect worktree: {exc}")
 
         if dirty and not force:
             return WorktreeRemoval(
@@ -986,13 +1210,21 @@ class WorktreeManager:
 
         try:
             if self._has_in_progress_git_operation(wt):
-                return WorktreeRemoval(removed=False, head=head,
-                    error="Worktrees with an in-progress Git operation cannot be removed")
+                return WorktreeRemoval(
+                    removed=False,
+                    head=head,
+                    reason_code="checkout-not-prunable",
+                    error="Worktrees with an in-progress Git operation cannot be removed",
+                )
             if self._has_embedded_git(wt, write=True):
-                return WorktreeRemoval(removed=False, head=head,
-                    error="Worktrees containing initialized submodules or embedded Git repositories cannot be removed")
+                return WorktreeRemoval(
+                    removed=False,
+                    head=head,
+                    reason_code="checkout-not-prunable",
+                    error="Worktrees containing initialized submodules or embedded Git repositories cannot be removed",
+                )
         except OSError as exc:
-            return WorktreeRemoval(removed=False, head=head, error=f"Could not inspect the complete worktree: {exc}")
+            return WorktreeRemoval(removed=False, head=head, reason_code="cwd-stat-failed", error=f"Could not inspect the complete worktree: {exc}")
 
         snap = None
         if dirty and snapshot:
@@ -1001,8 +1233,24 @@ class WorktreeManager:
                 return WorktreeRemoval(
                     removed=False,
                     head=head,
+                    reason_code="snapshot-lookup-failed",
                     error="Worktree snapshot failed; refusing destructive removal",
                 )
+            if verify_lossless:
+                ok_lossless, reason_code, verify_err = self.verify_snapshot_lossless(
+                    wt,
+                    snap.snapshot_sha,
+                    include_ignored=True,
+                    raw_worktree=bool(getattr(snap, "raw_worktree", False)),
+                )
+                if not ok_lossless:
+                    return WorktreeRemoval(
+                        removed=False,
+                        snapshot=snap,
+                        head=head,
+                        reason_code=reason_code or "checkout-not-prunable",
+                        error=verify_err or "Worktree snapshot failed lossless verification; refusing destructive removal",
+                    )
 
         from backend.workspace.local_environment_lifecycle import EnvironmentScriptError
         try:
