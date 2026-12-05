@@ -88,9 +88,8 @@ export function MarkdownAudio({ sourcePath, src, loadOriginal, label, title }: M
         if (!response.ok) throw new Error("Audio resource unavailable");
         blob = await response.blob();
       }
-      const baseAudioType = String(blob.type || "").split(";", 1)[0].trim().toLowerCase();
       const extension = ({ "audio/aac": "aac", "audio/flac": "flac", "audio/mp4": "m4a", "audio/mpeg": "mp3",
-        "audio/ogg": "ogg", "audio/wav": "wav", "audio/webm": "webm" } as Record<string, string>)[baseAudioType];
+        "audio/ogg": "ogg", "audio/wav": "wav", "audio/webm": "webm" } as Record<string, string>)[blob.type];
       const saveName = isData && extension && !/\.[a-z0-9]+$/i.test(name) ? `${name}.${extension}` : name;
       if (mounted.current) await saveBlobFile(blob, saveName.replace(/[<>:"/\\|?*]/g, "_"));
     } catch {
