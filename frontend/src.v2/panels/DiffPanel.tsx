@@ -18,7 +18,8 @@ import { returnToBrowserPage } from "../chat/openWebInBrowser";
 import { workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { openWorkspaceSourceFile as openDiffSourceFile } from "../workspace/openWorkspaceFolder";
 import { parsePositionedDiff as parseUnifiedDiff, type DiffLine, type DiffLineLocation } from "../lib/diff-comment-lines";
-import { DiffReaderOwnerContext, useDiffAnnotations, type DiffAnnotations } from "./DiffAnnotations";
+import { DiffReaderOwnerContext, DiffReviewBatchBar, useDiffAnnotations, type DiffAnnotations } from "./DiffAnnotations";
+import { readSkipDiffRevertConfirm, setSkipDiffRevertConfirm } from "../lib/conversation-pr-links";
 import { clearDiffReaderDrafts } from "../lib/diff-comment-storage";
 import { buildDiffWordDecorations, type DiffWordSpan } from "../chat/diff/diff-word-spans";
 import { DiffLineText } from "../chat/diff/DiffLineText";
@@ -148,6 +149,58 @@ const sourceLabels = {
   branch: "此分支", uncommitted: "未提交", unstaged: "未暂存", staged: "已暂存", commit: "提交",
 } as const;
 const patchDeletesFile = (patch: string) => /^deleted file mode |^\+\+\+ \/dev\/null/m.test(patch);
+
+export const SINGLE_FILE_DIFF_LINE_LIMIT = 1500;
+const SINGLE_FILE_DIFF_BYTE_LIMIT = 250_000;
+
+export function isSingleFileDiffTooLarge(
+  patch?: string | null,
+  additions?: number | null,
+  deletions?: number | null,
+  parsedLineCount?: number,
+): boolean {
+  if ((parsedLineCount ?? 0) > SINGLE_FILE_DIFF_LINE_LIMIT) return true;
+  if (((additions ?? 0) + (deletions ?? 0)) > SINGLE_FILE_DIFF_LINE_LIMIT) return true;
+  if ((patch?.length ?? 0) > SINGLE_FILE_DIFF_BYTE_LIMIT) return true;
+  return false;
+}
+
+async function confirmDiffRevert(
+  tr: ReturnType<typeof useI18n>["t"],
+  locale: string,
+  path?: string,
+  hunk?: { hunkIndex: number; hunkHeader: string },
+): Promise<boolean> {
+  if (readSkipDiffRevertConfirm()) return true;
+  const isEn = locale === "en-US";
+  const body = hunk
+    ? tr("确定放弃 {v0} 的此修改块吗？此操作无法撤销。", { v0: path! })
+    : path
+      ? tr("确定放弃 {v0} 的本地更改吗？此操作无法撤销。", { v0: path })
+      : tr("确定放弃此范围内的全部更改吗？此操作无法撤销。");
+  const skipNext = { current: false };
+  const { showConfirm } = await import("../overlays/DialogService");
+  const confirmed = await showConfirm({
+    title: tr("放弃更改"),
+    message: body,
+    preview: (
+      <label className="mc-diff-revert-skip-label">
+        <input
+          type="checkbox"
+          onChange={(event) => { skipNext.current = event.target.checked; }}
+        />
+        <span>{isEn ? "Don't ask again" : "不再询问"}</span>
+      </label>
+    ),
+    confirmLabel: tr("放弃"),
+    cancelLabel: tr("取消"),
+    danger: true,
+  });
+  if (confirmed && skipNext.current) {
+    setSkipDiffRevertConfirm(true);
+  }
+  return confirmed;
+}
 
 export const DiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {}) => {
   const request = useAppStore(state => state.gitReviewRequest);
@@ -419,11 +472,23 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
         <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
           {singleFile && <div className="mc-diff-large-banner" role="note">
             <div><Info size={16} /><span>{tr("此差异较大，每次仅显示一个文件")}</span></div>
-            <div><button type="button" aria-label={tr("上一个文件")} disabled={!activeFilePath || files.findIndex(file => file.path === activeFilePath) === 0}
-              onClick={() => jumpToFile(files[files.findIndex(file => file.path === activeFilePath) - 1].path)}><ChevronLeft size={16} /></button>
-            <button type="button" aria-label={tr("下一个文件")} disabled={!activeFilePath || files.findIndex(file => file.path === activeFilePath) === files.length - 1}
-              onClick={() => jumpToFile(files[files.findIndex(file => file.path === activeFilePath) + 1].path)}><ChevronRight size={16} /></button></div>
+            <div className="mc-diff-large-banner-actions">
+              {activeFilePath && (
+                <button
+                  type="button"
+                  className="mc-diff-open-editor-btn"
+                  onClick={() => openDiffSourceFile(activeFilePath, workspaceRoot)}
+                >
+                  {locale === "en-US" ? "Open in editor" : "在编辑器中打开"}
+                </button>
+              )}
+              <button type="button" aria-label={tr("上一个文件")} disabled={!activeFilePath || files.findIndex(file => file.path === activeFilePath) === 0}
+                onClick={() => jumpToFile(files[files.findIndex(file => file.path === activeFilePath) - 1].path)}><ChevronLeft size={16} /></button>
+              <button type="button" aria-label={tr("下一个文件")} disabled={!activeFilePath || files.findIndex(file => file.path === activeFilePath) === files.length - 1}
+                onClick={() => jumpToFile(files[files.findIndex(file => file.path === activeFilePath) + 1].path)}><ChevronRight size={16} /></button>
+            </div>
           </div>}
+          <DiffReviewBatchBar conversationId={conversationId} workspaceRoot={workspaceRoot} />
           <div className="flex-1 min-h-0 overflow-hidden">
           {visibleScope === "review" && <ReviewTab diffReview={displayedReview} viewMode={diffViewMode} />}
           {visibleScope === "history" && <HistoryTab turn={historyTurn} turnNumber={historySources.length} viewMode={diffViewMode} />}
@@ -580,16 +645,7 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
     }
   };
   const revertStandalone = async (path?: string, hunk?: { hunkIndex: number; hunkHeader: string }) => {
-    const { showConfirm } = await import("../overlays/DialogService");
-    const confirmed = await showConfirm({
-      title: tr("放弃更改"),
-      message: hunk ? tr("确定放弃 {v0} 的此修改块吗？此操作无法撤销。", { v0: path! })
-        : path ? tr("确定放弃 {v0} 的本地更改吗？此操作无法撤销。", { v0: path })
-        : tr("确定放弃此范围内的全部更改吗？此操作无法撤销。"),
-      confirmLabel: tr("放弃"),
-      cancelLabel: tr("取消"),
-      danger: true,
-    });
+    const confirmed = await confirmDiffRevert(tr, locale, path, hunk);
     if (confirmed) await runStandaloneAction(hunk ? "diff.git_revert_hunk" : path ? "diff.git_revert_file" : "diff.git_revert_all", path, hunk);
   };
   return <DiffReaderOwnerContext.Provider value={readerId}><DiffOpenPreferencesContext.Provider value={{ preferences, targets }}>
@@ -631,7 +687,16 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
       </div>
       {selectedCommit && <div className="mc-diff-selected-commit" aria-label={tr("选中的提交")} title={selectedCommit.message}>{selectedCommit.subject}</div>}
       <div className="mc-changes-content flex flex-1 min-h-0 overflow-hidden"><div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
-        {singleFile && <div className="mc-diff-large-banner" role="note"><div><Info size={16} /><span>{tr("此差异较大，每次仅显示一个文件")}</span></div><div>
+        {singleFile && <div className="mc-diff-large-banner" role="note"><div><Info size={16} /><span>{tr("此差异较大，每次仅显示一个文件")}</span></div><div className="mc-diff-large-banner-actions">
+          {activePath && (
+            <button
+              type="button"
+              className="mc-diff-open-editor-btn"
+              onClick={() => openDiffSourceFile(workspaceFileAbsolutePath({ ...owner, browserRoot: comparisonRoot }, activePath))}
+            >
+              {locale === "en-US" ? "Open in editor" : "在编辑器中打开"}
+            </button>
+          )}
           <button type="button" aria-label={tr("上一个文件")} disabled={!activePath || files.findIndex(file => file.path === activePath) === 0}
             onClick={() => jumpToFile(files[files.findIndex(file => file.path === activePath) - 1].path)}><ChevronLeft size={16} /></button>
           <button type="button" aria-label={tr("下一个文件")} disabled={!activePath || files.findIndex(file => file.path === activePath) === files.length - 1}
@@ -685,10 +750,35 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
     </div></ChangesNavigationContext.Provider></FileWorkspaceReviewContext.Provider></DiffOpenPreferencesContext.Provider></DiffReaderOwnerContext.Provider>;
 };
 
-const CodeReviewCommentCard = ({ comment, filePath, workspaceRoot }: { comment: CodeReviewComment; filePath?: string; workspaceRoot?: string }) =>
-  <div data-code-review-comment data-code-review-file={filePath} data-code-review-line={comment.end}>
-    <MarkdownRenderer content={`${comment.title}\n\n${comment.body}`} workspaceRoot={workspaceRoot} />
+const CodeReviewCommentCard = ({ comment, filePath, workspaceRoot }: { comment: CodeReviewComment; filePath?: string; workspaceRoot?: string }) => {
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  const handleDismiss = async () => {
+    const { showConfirm } = await import("../overlays/DialogService");
+    const confirmed = await showConfirm({
+      title: isEn ? "Dismiss this review comment?" : "要隐藏这条评审评论吗？",
+      message: isEn
+        ? "This removes the comment from the diff view while keeping it in the conversation history."
+        : "这将从 Diff 视图中隐藏此评审评论，但会保留在对话历史中。",
+      confirmLabel: isEn ? "Dismiss" : "隐藏",
+      cancelLabel: tr("取消"),
+      danger: false,
+    });
+    if (confirmed) setDismissed(true);
+  };
+  return <div className="mc-code-review-comment-card" data-code-review-comment data-code-review-file={filePath} data-code-review-line={comment.end}>
+    <div className="mc-code-review-comment-body">
+      <MarkdownRenderer content={`${comment.title}\n\n${comment.body}`} workspaceRoot={workspaceRoot} />
+    </div>
+    <div className="mc-code-review-comment-actions">
+      <button type="button" className="mc-code-review-comment-dismiss" onClick={() => void handleDismiss()}>
+        {isEn ? "Dismiss" : "隐藏评论"}
+      </button>
+    </div>
   </div>;
+};
 
 interface DiffLineCommentData {
   filePath: string;
@@ -1757,7 +1847,7 @@ const HistoryFileDiff = ({ file, turnNumber, viewMode, open, onToggle }: {
 const GitChangesTab = ({ viewMode, comparison, selection }: {
   viewMode: DiffViewMode; comparison?: GitComparisonState; selection: GitReviewSelection;
 }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const gitChanges = useAppStore(s => s.gitChanges);
   const workspaceRoot = useAppStore(s => s.workingDirectory);
   const conversationId = useAppStore(s => s.conversationId);
@@ -1805,12 +1895,7 @@ const GitChangesTab = ({ viewMode, comparison, selection }: {
     } finally { pendingActionRef.current = null; setPendingAction(null); }
   };
   const revert = async (path?: string, hunk?: { hunkIndex: number; hunkHeader: string }) => {
-    const { showConfirm } = await import("../overlays/DialogService");
-    const confirmed = await showConfirm({ title: tr("放弃更改"),
-      message: hunk ? tr("确定放弃 {v0} 的此修改块吗？此操作无法撤销。", { v0: path! })
-        : path ? tr("确定放弃 {v0} 的本地更改吗？此操作无法撤销。", { v0: path })
-        : tr("确定放弃此范围内的全部更改吗？此操作无法撤销。"),
-      confirmLabel: tr("放弃"), cancelLabel: tr("取消"), danger: true });
+    const confirmed = await confirmDiffRevert(tr, locale, path, hunk);
     if (confirmed) await runAction(hunk ? "diff.git_revert_hunk" : path ? "diff.git_revert_file" : "diff.git_revert_all", path, hunk);
   };
   const isConflict = (file: GitChangeFile) => file.status === "U";
@@ -1873,8 +1958,11 @@ const GitFileDiff = ({ file, source, snapshot, viewMode, open, onToggle, actions
   actions: React.ReactNode;
   hunkActions?: (hunkIndex: number, hunkHeader: string) => React.ReactNode;
 }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const lines = useMemo(() => parseUnifiedDiff(file.patch ?? ""), [file.patch]);
+  const [showLargeDiffAnyway, setShowLargeDiffAnyway] = useState(false);
+  useEffect(() => { setShowLargeDiffAnyway(false); }, [file.path, file.revision]);
   const fileReview = useContext(FileWorkspaceReviewContext);
   const fileOwner = fileReview?.owner;
   const currentConversationId = useAppStore(state => state.conversationId);
@@ -1920,6 +2008,15 @@ const GitFileDiff = ({ file, source, snapshot, viewMode, open, onToggle, actions
   const sectionLabel = tr(sourceLabels[source]);
   const conflict = file.status === "U";
   const hasDiffRows = lines.some(line => line.kind === "hunk" || line.kind === "add" || line.kind === "del" || line.kind === "context");
+  const singleFileTooLarge = !showLargeDiffAnyway && !showPreview && Boolean(file.patch)
+    && isSingleFileDiffTooLarge(file.patch, file.additions, file.deletions, lines.length);
+  const openTooLargeFileInEditor = () => {
+    if (fileOwner) {
+      openDiffSourceFile(workspaceFileAbsolutePath({ ...fileOwner, browserRoot: workspaceRoot }, file.path));
+    } else {
+      openDiffSourceFile(file.path, workspaceRoot);
+    }
+  };
   return <DiffFileSection path={file.path} oldPath={file.oldPath} label={tr("审阅{v0} {v1}", { v0: sectionLabel, v1: file.path })} additions={file.additions}
     workspaceRoot={workspaceRoot} deleted={file.status === "D"} firstLine={firstChangedLine(lines, file.status === "D")}
     deletions={file.deletions} open={open} onToggle={onToggle} actions={<>
@@ -1933,6 +2030,20 @@ const GitFileDiff = ({ file, source, snapshot, viewMode, open, onToggle, actions
       </div>}
       {conflict && !hasDiffRows ? null : showPreview ? <GitDiffMediaPreview path={file.path} kind={kind} results={mediaContents.results} loading={loading}
         status={file.status === "A" ? "new" : file.status === "D" ? "deleted" : "changed"} workspaceRoot={workspaceRoot} conversationId={conversationId ?? undefined} />
+        : singleFileTooLarge ? <div className="mc-diff-too-large-card" data-testid="diff-too-large-card" role="note">
+          <div className="mc-diff-too-large-copy">
+            <Info size={16} aria-hidden="true" />
+            <span>{isEn ? "This file is too large to display here." : "此文件差异过大，无法在此完整显示。"}</span>
+          </div>
+          <div className="mc-diff-too-large-actions">
+            <button type="button" className="mc-diff-open-editor-btn" onClick={openTooLargeFileInEditor}>
+              {isEn ? "Open in editor" : "在编辑器中打开"}
+            </button>
+            <button type="button" className="mc-diff-show-anyway-btn" onClick={() => setShowLargeDiffAnyway(true)}>
+              {isEn ? "Show diff anyway" : "仍然显示差异"}
+            </button>
+          </div>
+        </div>
         : file.patch ? <DiffBody lines={lines} annotationSourceKey={`git:${source}:${file.path}`} viewMode={viewMode} rawPatch={file.patch} filePath={file.path}
           workspaceRoot={workspaceRoot} conversationId={conversationId} annotationMode={fileOwner ? undefined : "conversation"} commentsEnabled={!fileOwner}
           fullContext={loadFullFiles ? full ?? cached : undefined} hunkActions={hunkActions} inline />

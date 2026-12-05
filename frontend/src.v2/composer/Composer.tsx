@@ -23,7 +23,13 @@ import { QueuedMessageList } from "./QueuedMessageList";
 import { cancelQueuedMessageEdit, installQueuedEditRecovery } from "./queued-message-edit";
 import { cancelRetainedInputEdit, completeRetainedInputEdit, discardRetainedComposerInput, installRetainedInputEditRecovery, retainFailedComposerInput, retainPendingComposerInput } from "./retainedComposerInputs";
 import { appendPromptHistory, clearPromptHistory, readPromptHistory } from "./prompt-history";
-import { acceptAttachmentConversationOwner, deleteDraftUploadedAttachment, uploadComposerFiles } from "./uploads";
+import { uploadComposerFiles, acceptAttachmentConversationOwner, deleteDraftUploadedAttachment } from "./uploads";
+import {
+  detectComposerDragKind,
+  parseDraggedThreadPayload,
+  parseDraggedWorkspaceFilePayload,
+  type ComposerDragKind,
+} from "./pastedText";
 import { TurnPlanProgress } from "../chat/components/TurnPlanProgress";
 import { ComposerHooksReviewBanner } from "./ComposerHooksReviewBanner";
 import { MessageQuote } from "../chat/components/MessageQuote";
@@ -49,7 +55,11 @@ import {
   transferSelectionQuotes,
   useSelectionQuoteStore,
 } from "../chat/selectionQuoteStore";
-import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { toBackendPermissionMode } from "../protocol/permissions";
+import { fetchWorkspaceGitWorktree, switchWorkspaceGitWorktree } from "../protocol/workspace";
+import * as workspaceFolder from "../workspace/openWorkspaceFolder";
+import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { pushToast } from "../overlays/ToastContainer";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { buildContextNativeAttachments, buildContextPayload } from "./contextPayload";
@@ -242,11 +252,144 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return Boolean((conv as { ephemeral?: boolean } | undefined)?.ephemeral);
   });
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
+  const executionTargetBusyRef = useRef(false);
   useEffect(() => {
     const onOpenPicker = () => setThreadPickerOpen(true);
     window.addEventListener("composer:open-thread-reference-picker", onOpenPicker);
     return () => window.removeEventListener("composer:open-thread-reference-picker", onOpenPicker);
   }, []);
+  useEffect(() => {
+    if (minimal) return;
+    const isEn = locale === "en-US";
+    const onSwitchExecutionTarget = (event: Event) => {
+      const target = (event as CustomEvent<{ target?: "local" | "worktree" }>).detail?.target;
+      if (target !== "local" && target !== "worktree") return;
+      if (executionTargetBusyRef.current) return;
+      void (async () => {
+        executionTargetBusyRef.current = true;
+        try {
+          const state = useAppStore.getState();
+          const workspaceRoot = (state.workingDirectory || "").trim();
+          if (!workspaceRoot) {
+            pushToast(
+              isEn ? "Select a project folder before switching execution target." : "请先选择项目目录，再切换执行目标。",
+              "warning",
+            );
+            window.dispatchEvent(new CustomEvent("composer:open-project-picker"));
+            return;
+          }
+          const conv = state.conversationId
+            ? state.conversations.find((item) => item.id === state.conversationId)
+            : undefined;
+          if (conv?.archived) {
+            pushToast(
+              isEn ? "Unarchive this chat before switching its execution target." : "请先取消归档当前会话，再切换执行目标。",
+              "warning",
+            );
+            return;
+          }
+          const hasGitRepo = Boolean(
+            state.gitChanges?.isGitRepo
+            || state.workspaceGit?.branch
+            || state.workspaceGit?.isWorktree
+            || conv?.gitBranch
+            || conv?.worktreePath
+            || conv?.gitIsolated,
+          );
+          if (conv) {
+            if (target === "worktree" && !hasGitRepo) {
+              pushToast(
+                isEn ? "Current folder is not a Git repository; worktree isolation is unavailable." : "当前目录不是 Git 仓库，无法切换到隔离 Worktree。",
+                "warning",
+              );
+              return;
+            }
+            const convIsWorktree = Boolean(conv.gitIsolated || conv.worktreePath);
+            if ((target === "worktree") === convIsWorktree) {
+              pushToast(
+                target === "worktree"
+                  ? (isEn ? "This chat is already running in an isolated worktree." : "当前会话已在隔离 Worktree 中运行。")
+                  : (isEn ? "This chat is already running in the local workspace." : "当前会话已在本地工作区中运行。"),
+                "info",
+              );
+              return;
+            }
+            await handoffConversationWorktree(conv.id, conv.title || tr("新聊天"), target);
+            return;
+          }
+          if (target === "worktree") {
+            if (!hasGitRepo) {
+              pushToast(
+                isEn ? "Current folder is not a Git repository; worktree isolation is unavailable." : "当前目录不是 Git 仓库，无法创建隔离 Worktree。",
+                "warning",
+              );
+              return;
+            }
+            if (state.workspaceGit?.isWorktree) {
+              pushToast(
+                isEn ? "Already in an isolated Git worktree." : "当前已位于隔离 Git Worktree 中。",
+                "info",
+              );
+              return;
+            }
+            const created = await sendClientCommandAwaitResult(
+              {
+                type: "conversation.create",
+                conversation_type: "main",
+                git_isolated: true,
+                workspace_root: workspaceRoot,
+                permission_mode: toBackendPermissionMode(state.permissionMode),
+                ...(state.workspaceGit?.branch ? { base_branch: state.workspaceGit.branch } : {}),
+              },
+              "conversation.create",
+              { timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS, silent: true },
+            );
+            if (!commandResultSucceeded(created)) {
+              pushToast(
+                created.message || (isEn ? "Worktree setup failed" : "创建隔离 Worktree 失败"),
+                "error",
+              );
+              return;
+            }
+            pushToast(isEn ? "Isolated worktree ready" : "已切换到新隔离 Worktree", "success");
+            return;
+          }
+          if (!state.workspaceGit?.isWorktree) {
+            pushToast(
+              isEn ? "Already in the local workspace." : "当前已位于本地工作区。",
+              "info",
+            );
+            return;
+          }
+          const mainPath = state.workspaceGit.mainRepoPath
+            || (await fetchWorkspaceGitWorktree(workspaceRoot).catch(() => null))?.main_repo_path;
+          if (!mainPath || workspaceRootsEqual(mainPath, workspaceRoot)) {
+            pushToast(
+              isEn ? "Already in the local workspace." : "当前已位于本地工作区。",
+              "info",
+            );
+            return;
+          }
+          const switched = await switchWorkspaceGitWorktree(workspaceRoot, mainPath);
+          if (!switched || switched.success === false) {
+            pushToast(
+              switched?.error || (isEn ? "Unable to switch back to local checkout" : "无法切换回本地工作区"),
+              "error",
+            );
+            return;
+          }
+          await workspaceFolder.activateWorkspaceFolder(mainPath, state.appMode === "code" ? "code" : "cowork");
+          pushToast(isEn ? "Switched back to local workspace" : "已切换回本地工作区", "success");
+        } catch (reason) {
+          pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+        } finally {
+          executionTargetBusyRef.current = false;
+        }
+      })();
+    };
+    window.addEventListener("composer:switch-execution-target", onSwitchExecutionTarget);
+    return () => window.removeEventListener("composer:switch-execution-target", onSwitchExecutionTarget);
+  }, [locale, minimal, tr]);
   useEffect(() => {
     setThreadPickerOpen(false);
   }, [conversationId, activeDraftId]);
@@ -362,7 +505,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const [stoppingOwners, setStoppingOwners] = useState<ReadonlySet<string>>(() => new Set());
   const isStopping = isStreaming && stoppingOwners.has(conversationId || "");
   const [menuFilter, setMenuFilter] = useState("");
-  const [dragOver, setDragOver] = useState(false);
+  const [dragOverKind, setDragOverKind] = useState<ComposerDragKind | null>(null);
+  const dragOver = dragOverKind !== null;
   const [selectedSlashCommand, setSelectedSlashCommand] = useState<string | null>(null);
   const selectedSlashCommandRef = useRef(selectedSlashCommand);
   selectedSlashCommandRef.current = selectedSlashCommand;
@@ -484,7 +628,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
 
   useEffect(() => {
     if (!dragOver) return;
-    const clearDragOver = () => setDragOver(false);
+    const clearDragOver = () => setDragOverKind(null);
     const cancelDrag = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -1644,11 +1788,76 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     sendClientCommand({ type: "skills.list" });
   }, [minimal]);
 
+  useEffect(() => {
+    const onInsertText = (event: Event) => {
+      const detail = (event as CustomEvent<{ text?: string }>).detail;
+      const inserted = typeof detail?.text === "string" ? detail.text : "";
+      if (!inserted) return;
+      event.preventDefault();
+      const state = useAppStore.getState();
+      const current = state.draft;
+      const selection = inputSelectionRef.current;
+      const start = Math.max(0, Math.min(selection.start, current.length));
+      const end = Math.max(start, Math.min(selection.end, current.length));
+      const nextValue = `${current.slice(0, start)}${inserted}${current.slice(end)}`;
+      const nextCursor = start + inserted.length;
+      state.setDraft(nextValue);
+      inputSelectionRef.current = { start: nextCursor, end: nextCursor };
+      queueMicrotask(() => inputHandleRef.current?.focus({ preventScroll: true }));
+    };
+    window.addEventListener("composer:insert-text", onInsertText);
+    return () => window.removeEventListener("composer:insert-text", onInsertText);
+  }, []);
+
   const handleDrop = (e: React.DragEvent) => {
     if (hasPendingApproval || pendingConversationSwitchId) return;
+    const kind = detectComposerDragKind(e.dataTransfer);
+    if (!kind) return;
+    e.preventDefault();
+    if (kind === "thread") {
+      const dragged = parseDraggedThreadPayload(e.dataTransfer);
+      if (!dragged) return;
+      const added = addThreadReference(
+        threadRefOwnerKey,
+        {
+          threadId: dragged.threadId,
+          hostId: dragged.hostId || "local",
+          title: dragged.title || dragged.threadId,
+          workspaceRoot: dragged.workspaceRoot,
+          source: "drop",
+        },
+        conversationId,
+      );
+      if (added) {
+        pushToast(
+          locale === "en-US" ? `Referenced chat: ${dragged.title || dragged.threadId}` : `已引用聊天：${dragged.title || dragged.threadId}`,
+          "info",
+          1800,
+        );
+      }
+      return;
+    }
+    if (kind === "reference") {
+      const entries = parseDraggedWorkspaceFilePayload(e.dataTransfer);
+      if (!entries.length) return;
+      for (const entry of entries) {
+        addSelectedMention({
+          path: entry.path,
+          name: entry.name || entry.path,
+          kind: entry.kind ?? "file",
+        });
+      }
+      pushToast(
+        locale === "en-US"
+          ? `Added ${entries.length} reference${entries.length > 1 ? "s" : ""}`
+          : `已添加 ${entries.length} 项文件引用`,
+        "info",
+        1800,
+      );
+      return;
+    }
     const files = e.dataTransfer.files;
     if (!files.length) return;
-    e.preventDefault();
     uploadComposerFiles(Array.from(files));
   };
 
@@ -1706,20 +1915,22 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         ref={containerRef}
         onDragOver={(e) => {
           if (hasPendingApproval || pendingConversationSwitchId) return;
-          if (!e.dataTransfer.types.includes("Files")) return;
+          const kind = detectComposerDragKind(e.dataTransfer);
+          if (!kind) return;
           e.preventDefault();
-          setDragOver(true);
+          setDragOverKind(kind);
         }}
         onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOverKind(null);
         }}
-        onDropCapture={() => setDragOver(false)}
+        onDropCapture={() => setDragOverKind(null)}
         onDrop={handleDrop}
         className="composer-container relative mx-auto flex flex-col transition-[background_140ms_ease,border-color_300ms_ease,box-shadow_140ms_ease]"
         data-approval-replacement={hasPendingApproval || planImplementation ? "true" : "false"}
         data-command-mode={commandModeActive ? "true" : "false"}
         data-goal-mode={goalMode ? "true" : "false"}
         data-drag-over={dragOver ? "true" : "false"}
+        data-drag-kind={dragOverKind ?? undefined}
         data-empty={!draft.length && !hasComposerAttachments && !selectedSkills.length && !selectedMentions.length && !quotedMessage && !selectionQuotes.length && !activeGoal && !activeSlashCommand && !commentState.comments.length
           && !hasPendingPrompt && !goalMode ? "true" : "false"}
         data-layout-mode={codeLayout ? "code" : "cowork"}
@@ -1736,6 +1947,17 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           padding: codeLayout ? "0" : "8px 10px 10px",
         }}
       >
+      {dragOverKind && (
+        <div className="composer-drop-overlay" role="status" data-drop-kind={dragOverKind} aria-live="polite">
+          <span>
+            {dragOverKind === "thread"
+              ? (locale === "en-US" ? "Drop to reference chat" : "松开以引用聊天")
+              : dragOverKind === "reference"
+                ? (locale === "en-US" ? "Drop to add reference" : "松开以添加引用")
+                : (locale === "en-US" ? "Drop to attach" : "松开以附加文件")}
+          </span>
+        </div>
+      )}
       {!pendingConversationSwitchId && hasPendingPrompt && <Suspense fallback={null}><InlineAgentPrompt /></Suspense>}
       {!hasPendingPrompt && planImplementation && <PlanImplementationPrompt key={`${conversationId}:${planImplementation.messageId}`} owner={conversationId!} plan={planImplementation} />}
       <div className="composer-input-region" hidden={hasPendingApproval || Boolean(planImplementation)}>

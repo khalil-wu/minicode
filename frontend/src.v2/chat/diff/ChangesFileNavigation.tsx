@@ -3,7 +3,7 @@ import type { CSSProperties, KeyboardEvent, PointerEvent as ReactPointerEvent } 
 import { createPortal } from "react-dom";
 import { animate, motion, useMotionValue, useTransform } from "motion/react";
 import { ChevronRight, MessageCircle, Search } from "../../lib/icons";
-import { fileIcon } from "../../lib/file-icons";
+import { chatFileIcon } from "../../lib/chat-file-icons";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores";
 import { rankChangedFilePaths } from "./changes-file-matcher";
@@ -280,7 +280,7 @@ export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSel
             onClick={() => row.node.kind === "directory" ? toggle(row.node.key) : onSelect(row.node.entry.path)}>
             {row.node.kind === "directory"
               ? <ChevronRight size={12} className="mc-changes-directory-chevron" data-expanded={!collapsed.has(row.node.key)} aria-hidden="true" />
-              : <><span className="mc-changes-file-indent" />{fileIcon(row.node.name, { size: 16 })}</>}
+              : <><span className="mc-changes-file-indent" />{chatFileIcon(row.node.name, { size: 16 })}</>}
             <span className="mc-changes-tree-name">{row.node.name}</span>
             {row.node.kind === "file" && <FileCounts entry={row.node.entry} />}
           </button>)}

@@ -74,7 +74,7 @@
 }
 
 .command-palette-option {
-  width: 100%;
+  width: calc(100% - 10px);
   margin-inline: 5px;
   padding: 8px 11px;
   display: flex;
@@ -83,8 +83,8 @@
   border: 0;
   border-radius: 10px;
   background: transparent;
-  color: var(--text-primary);
-  opacity: 0.78;
+  color: var(--text-secondary);
+  opacity: 1;
   outline: none;
   cursor: var(--cursor-interaction, pointer);
   text-align: left;
@@ -96,19 +96,19 @@
 
 .command-palette-option:hover:not([aria-selected="true"]) {
   background: var(--codex-background-secondary-soft-alpha, var(--surface-hover));
-  opacity: 1;
+  color: var(--text-primary);
 }
 
 .command-palette-option[aria-selected="true"],
 .command-palette-option:focus-visible,
 #root .command-palette-option:focus-visible {
   background: var(--codex-background-secondary-soft-alpha, var(--surface-active));
-  opacity: 1;
+  color: var(--text-primary);
   outline: none;
 }
 
 .command-palette-preview {
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-family: var(--font-ui);
   font-size: var(--text-xs);
   font-weight: var(--font-ui-weight, 430);

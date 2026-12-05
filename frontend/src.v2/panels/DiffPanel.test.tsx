@@ -1935,4 +1935,76 @@ describe("Source ordinary Diff annotations", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("W10UX-10: supports batch review (Start/Add/Submit review), Dismiss confirmation, Revert skip preference, and large file Open in editor", async () => {
+    const prLinks = await import("../lib/conversation-pr-links");
+    const openWorkspace = await import("../workspace/openWorkspaceFolder");
+    prLinks.resetConversationPrLinksForTests();
+    const openFileSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
+    const patch = [
+      "diff --git a/src/batch.ts b/src/batch.ts",
+      "@@ -1,2 +1,3 @@",
+      " const a = 1;",
+      "+const b = 2;",
+      "+const c = 3;",
+    ].join("\n");
+
+    try {
+      useAppStore.setState({
+        diffReview: null,
+        gitChanges: gitFixture([{ path: "src/batch.ts", patch, additions: 2, deletions: 0 }]),
+      });
+      render(<DiffPanel />);
+      openGitFile("src/batch.ts");
+
+      // 1. Batch review: Start your review -> Add to review -> batch summary bar -> Dismiss comment confirm
+      fireEvent.click(screen.getByRole("button", { name: "评论 R2" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "评论 R2" }), { target: { value: "Batch note one" } });
+      fireEvent.click(screen.getByRole("button", { name: "开始评审" }));
+      expect(screen.getByTestId("diff-review-batch-bar").textContent).toContain("1 条待提交评论");
+
+      fireEvent.click(screen.getByRole("button", { name: "评论 R3" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "评论 R3" }), { target: { value: "Batch note two" } });
+      fireEvent.click(screen.getByRole("button", { name: "加入评审" }));
+      expect(screen.getByTestId("diff-review-batch-bar").textContent).toContain("2 条待提交评论");
+
+      // Dismiss comment prompts confirmation
+      vi.mocked(showConfirm).mockResolvedValueOnce(true);
+      fireEvent.click(screen.getAllByRole("button", { name: "隐藏评论" })[0]);
+      await waitFor(() => expect(showConfirm).toHaveBeenCalledWith(expect.objectContaining({
+        title: "要隐藏这条评审评论吗？",
+      })));
+      await waitFor(() => expect(screen.getByTestId("diff-review-batch-bar").textContent).toContain("1 条待提交评论"));
+
+      // Submit review clears batch indicator
+      fireEvent.click(screen.getByRole("button", { name: "提交评审 (1)" }));
+      expect(screen.queryByTestId("diff-review-batch-bar")).toBeNull();
+
+      // 2. Revert "Don't ask again" skips subsequent confirmation dialog
+      vi.mocked(showConfirm).mockClear();
+      prLinks.setSkipDiffRevertConfirm(true);
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "放弃 src/batch.ts 的更改" })));
+      expect(showConfirm).not.toHaveBeenCalled();
+      expect(sendClientCommandAwaitResult).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "diff.git_revert_file", path: "src/batch.ts", confirmed: true }),
+        "diff.git_revert_file",
+        { silent: true },
+      );
+
+      // 3. Large single-file Diff shows "Open in editor" card
+      const hugePatch = `diff --git a/src/huge.ts b/src/huge.ts\n@@ -1,1 +1,1600 @@\n${"+line\n".repeat(1600)}`;
+      act(() => {
+        useAppStore.setState({
+          gitChanges: gitFixture([{ path: "src/huge.ts", patch: hugePatch, additions: 1600, deletions: 0 }]),
+        });
+      });
+      const hugeCard = screen.getByTestId("diff-too-large-card");
+      expect(hugeCard.textContent).toContain("此文件差异过大");
+      fireEvent.click(within(hugeCard).getByRole("button", { name: "在编辑器中打开" }));
+      expect(openFileSpy).toHaveBeenCalledWith("src/huge.ts", "C:\\workspace");
+    } finally {
+      openFileSpy.mockRestore();
+      prLinks.resetConversationPrLinksForTests();
+    }
+  });
 });

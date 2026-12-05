@@ -533,3 +533,82 @@ it("shows submit when revisiting an earlier question after later questions are a
   });
   expect(sendChatMessage).toHaveBeenCalledTimes(1);
 });
+
+it("W10UX-12: unlocks answered question for Send update, supports @ file mention picker and dictation in freeform input", async () => {
+  vi.mocked(sendChatMessage).mockResolvedValue(true);
+  const workspaceProto = await import("../../protocol/workspace");
+  const { dictationController } = await import("../../composer/dictation-controller");
+  const searchSpy = vi.spyOn(workspaceProto, "searchWorkspaceFiles").mockResolvedValue([
+    { path: "/repo/src/app.ts", rel_path: "src/app.ts", name: "app.ts", is_dir: false },
+  ] as never);
+  let capturedInsert: ((text: string) => Promise<boolean>) | undefined;
+  const dictationSpy = vi.spyOn(dictationController, "start").mockImplementation(async (target) => {
+    if (target?.kind === "external") capturedInsert = target.insert;
+  });
+
+  try {
+    useAppStore.setState({
+      conversationId: "question-owner",
+      workingDirectory: "/repo",
+      messages: [
+        { id: "streaming-async", turnId: "async-turn", role: "assistant", content: "", artifacts: [], timestamp: 1, isStreaming: true },
+        {
+          id: "reply-initial",
+          role: "user",
+          asyncRequestId: "draft-question",
+          content: "Choice\nKeep original",
+          backendContent: formatAsyncQuestionReply([{
+            questionItemId: JSON.stringify(["request_user_input_async", "draft-question", 0]),
+            question: "Choice",
+            answer: "Keep original",
+          }]),
+          artifacts: [],
+          timestamp: 2,
+          deliveryStatus: "sent",
+        },
+      ],
+    });
+
+    render(
+      <AsyncUserMessage
+        message={questionMessage}
+        conversationId="question-owner"
+        turnId="async-turn"
+        turnActive
+        readOnly={false}
+      />,
+    );
+
+    // Initially unmodified answered question shows disabled "已回答", while options are unlocked
+    expect((screen.getByRole("button", { name: "已回答" }) as HTMLButtonElement).disabled).toBe(true);
+    const changeScope = screen.getByRole("radio", { name: "Change scope" }) as HTMLButtonElement;
+    expect(changeScope.disabled).toBe(false);
+
+    // Selecting a different option unlocks "发送更新" and resends the updated answer explicitly
+    fireEvent.click(changeScope);
+    const updateBtn = screen.getByRole("button", { name: "发送更新" }) as HTMLButtonElement;
+    expect(updateBtn.disabled).toBe(false);
+    fireEvent.click(updateBtn);
+    await waitFor(() => expect(sendChatMessage).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(sendChatMessage).mock.calls[0][0].displayContent).toBe("Choice\nChange scope");
+
+    // Switching to Other freeform supports @ mention insertion and voice dictation
+    fireEvent.click(screen.getByRole("radio", { name: "其他" }));
+    const textarea = screen.getByRole("textbox", { name: "Choice" }) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Check @app", selectionStart: 10 } });
+    const mentionMenu = await screen.findByTestId("async-user-mention-menu");
+    fireEvent.click(within(mentionMenu).getByRole("option", { name: "src/app.ts" }));
+    expect(textarea.value).toContain("@src/app.ts ");
+
+    fireEvent.click(screen.getByTestId("async-user-dictation-btn"));
+    expect(dictationSpy).toHaveBeenCalledTimes(1);
+    expect(capturedInsert).toBeTypeOf("function");
+    await act(async () => {
+      await capturedInsert!("please verify");
+    });
+    expect((screen.getByRole("textbox", { name: "Choice" }) as HTMLTextAreaElement).value).toContain("please verify");
+  } finally {
+    searchSpy.mockRestore();
+    dictationSpy.mockRestore();
+  }
+});

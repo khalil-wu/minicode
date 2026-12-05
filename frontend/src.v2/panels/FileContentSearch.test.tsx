@@ -275,4 +275,27 @@ describe("directory picking on the original Source", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(input.value).toBe("second history");
   });
+
+  it("W7CSS-06: isolates file content search rows from CommandPalette option styling and preserves focus-visible ring", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const css = readFileSync(resolve(process.cwd(), "src.v2/panels/FileContentSearch.css"), "utf8");
+    expect(css).toContain(".mc-file-content-search-option");
+    expect(css).toContain(":focus-visible");
+    expect(css).toContain("margin:0");
+
+    mocks.search.mockImplementation(() => events({ type: "match", match: line }, done));
+    render(<FileContentSearch target={target} />);
+    const matchOption = await screen.findByRole("option", { name: `${line.path}:3` });
+    expect(matchOption.classList.contains("mc-file-content-search-option")).toBe(true);
+    expect(matchOption.classList.contains("command-palette-option")).toBe(false);
+
+    const key = fileContentSearchHistoryKey("local", [owner.executionCwd]);
+    useFileContentSearchHistory.getState().remember(key, "saved query", "", true);
+    cleanup();
+    render(<FileContentSearch target={{ owner, root: owner.executionCwd }} />);
+    const historyOption = screen.getByRole("option", { name: "saved query" });
+    expect(historyOption.classList.contains("mc-file-content-search-option")).toBe(true);
+    expect(historyOption.classList.contains("command-palette-option")).toBe(false);
+  });
 });

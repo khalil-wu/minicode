@@ -1,4 +1,4 @@
-import { Cpu, GitPullRequest } from "../lib/icons";
+import { Check, Cpu, GitPullRequest } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { CalendarCheck, CalendarCheckFill, Folder, House, HouseOutline, MoreHorizontal, Plugin, PluginFill } from "../lib/codex-source-icons";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores";
 import { visitNavigationRoot } from "../lib/page-navigation";
 import { openCodeReview } from "../lib/code-review-navigation";
+import { markAllAutomationsRead, useAutomationsReadAt, useAutomationsUnreadCount } from "../lib/automations-navigation";
 import { ContextMenu } from "../components/ContextMenu";
 import { desktop, type DesktopPetState } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
@@ -13,11 +14,22 @@ import { ProfileAccountMenu } from "./AccountMenu";
 import "./ShellMenus.css";
 
 export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => void }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const activeRoot = useAppStore(state => state.pageNavigation.activeRoot);
   const appMode = useAppStore(state => state.appMode);
   const settingsOpen = useAppStore(state => state.settingsOpen);
   const modelsOpen = useAppStore(state => state.modelsOpen);
+  const explicitAutomationUnread = useAutomationsUnreadCount();
+  const automationsReadAt = useAutomationsReadAt();
+  const latestScheduledTaskRunMs = useAppStore(state =>
+    state.scheduledTasks.reduce((latest, task) => {
+      const lastRunMs = task.last_run_at ? Date.parse(task.last_run_at) : 0;
+      return Number.isFinite(lastRunMs) && lastRunMs > latest ? lastRunMs : latest;
+    }, 0),
+  );
+  const hasScheduledTaskUnread = latestScheduledTaskRunMs > automationsReadAt;
+  const hasUnreadAutomations = explicitAutomationUnread > 0 || hasScheduledTaskUnread;
   const railDestination = settingsOpen
     ? null
     : modelsOpen
@@ -29,6 +41,7 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
   const AutomationsIcon = railDestination === "automations" ? CalendarCheckFill : CalendarCheck;
   const PluginsIcon = railDestination === "plugins" ? PluginFill : Plugin;
   const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
+  const [automationsMenu, setAutomationsMenu] = useState<{ x: number; y: number } | null>(null);
   const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number } | null>(null);
   const profileTrigger = useRef<HTMLButtonElement>(null);
   const pets = desktop()?.pets;
@@ -54,7 +67,37 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
   }}>
     <div className="mc-navigation-rail-main">
       <button type="button" title={tr("首页")} aria-label={tr("首页")} aria-current={railDestination === "home" ? "page" : undefined} onClick={() => visitNavigationRoot("home")}><HomeIcon size={20} /></button>
-      <button type="button" title={tr("定时任务")} aria-label={tr("定时任务")} aria-current={railDestination === "automations" ? "page" : undefined} onClick={() => visitNavigationRoot("automations")}><AutomationsIcon size={20} /></button>
+      <button
+        type="button"
+        title={tr("定时任务")}
+        aria-label={tr("定时任务")}
+        aria-current={railDestination === "automations" ? "page" : undefined}
+        data-unread={hasUnreadAutomations ? "true" : undefined}
+        onClick={() => visitNavigationRoot("automations")}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setMoreMenu(null);
+          setSettingsMenu(null);
+          setAutomationsMenu({ x: event.clientX, y: event.clientY });
+        }}
+      >
+        <AutomationsIcon size={20} />
+        {hasUnreadAutomations && <span className="mc-rail-unread-dot" aria-hidden="true" />}
+      </button>
+      {automationsMenu && (
+        <ContextMenu
+          position={automationsMenu}
+          onClose={() => setAutomationsMenu(null)}
+          items={[
+            {
+              label: isEn ? "Mark all as read" : "全部标为已读",
+              icon: <Check size={15} />,
+              disabled: !hasUnreadAutomations,
+              onClick: () => markAllAutomationsRead(Math.max(Date.now(), latestScheduledTaskRunMs)),
+            },
+          ]}
+        />
+      )}
       <button type="button" title={tr("插件")} aria-label={tr("插件")} aria-current={railDestination === "plugins" ? "page" : undefined} onClick={() => visitNavigationRoot("plugins")}><PluginsIcon size={20} /></button>
       <div className="mc-navigation-rail-more">
         <button type="button" title={tr("探索")} aria-label={tr("探索")} aria-current={railDestination === "projects" || railDestination === "models" ? "page" : undefined} aria-haspopup="menu" aria-expanded={Boolean(moreMenu)} onClick={(event) => { const bounds = event.currentTarget.getBoundingClientRect(); setSettingsMenu(null); setMoreMenu(moreMenu ? null : { x: bounds.right + 4, y: bounds.top }); }}><MoreHorizontal size={20} /></button>

@@ -265,7 +265,17 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
   background: light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, var(--text-primary) 16%, transparent));
   opacity: 1;
 }
-.mc-navigation-rail button > svg { position: relative; width: 20px; height: 20px; stroke-width: var(--mc-icon-stroke); }
+.mc-navigation-rail button > svg { position: relative; width: 20px; height: 20px; }
+.mc-rail-unread-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent-primary, #3566F0);
+  pointer-events: none;
+}
 .mc-rail-divider { width: 22px; height: 1px; background: var(--border-subtle); margin: 2px 0; }
 .mc-titlebar-menus { display: flex; align-items: center; gap: 2px; padding-inline: 4px 8px; -webkit-app-region: no-drag; }
 .mc-titlebar-menus > button { flex: 0 0 auto; white-space: nowrap; padding: 4px 10px; border: 1px solid transparent; border-radius: 10px; color: var(--text-muted); font-size: var(--text-sm); font-weight: var(--fw-regular); line-height: 1; }
