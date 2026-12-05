@@ -1,8 +1,53 @@
 """Public codex-prompts realtime fragments from the frozen Source checkout."""
 from pathlib import Path
 import getpass
+import os
 
 BACKEND_PROMPT = (Path(__file__).parents[1] / "agent" / "codex_prompt_resources" / "realtime-backend.md").read_text(encoding="utf-8").rstrip()
+DEFAULT_USER_FIRST_NAME = "there"
+
+
+def _os_realname() -> str:
+    if os.name == "posix":
+        try:
+            import pwd
+
+            gecos = pwd.getpwuid(os.getuid()).pw_gecos
+            return str(gecos or "").split(",", 1)[0].strip()
+        except Exception:
+            return ""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            size = ctypes.c_ulong(0)
+            name_display = 3  # NameDisplay
+            ctypes.windll.secur32.GetUserNameExW(name_display, None, ctypes.byref(size))
+            if size.value > 0:
+                buf = ctypes.create_unicode_buffer(size.value)
+                if ctypes.windll.secur32.GetUserNameExW(name_display, buf, ctypes.byref(size)):
+                    return str(buf.value or "").strip()
+        except Exception:
+            return ""
+    return ""
+
+
+def _current_user_first_name() -> str:
+    candidates: list[str] = []
+    realname = _os_realname()
+    if realname:
+        candidates.append(realname)
+    try:
+        username = getpass.getuser()
+    except Exception:
+        username = ""
+    if username:
+        candidates.append(username)
+    for candidate in candidates:
+        parts = str(candidate).split()
+        if parts and parts[0]:
+            return parts[0]
+    return DEFAULT_USER_FIRST_NAME
 
 
 def backend_prompt(start, config):
@@ -10,8 +55,7 @@ def backend_prompt(start, config):
         return config.prompt
     if "prompt" in start.model_fields_set:
         return start.prompt or ""
-    name = getpass.getuser().split()[0]
-    return BACKEND_PROMPT.replace("{{ user_first_name }}", name)
+    return BACKEND_PROMPT.replace("{{ user_first_name }}", _current_user_first_name())
 
 START_INSTRUCTIONS = """Realtime conversation started.
 

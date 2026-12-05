@@ -158,7 +158,7 @@ class LocalExecutorProcess:
     async def _start(self, argv: list[str], cwd: str, arg0: str | None) -> None:
         native_cwd = local_path(cwd)
         executable = list(argv)
-        if arg0 is not None:
+        if arg0 is not None and os.name != "nt":
             executable = [sys.executable, "-I", "-S", str(Path(__file__).with_name("executor_process_shim.py")),
                 json.dumps(argv, ensure_ascii=True), arg0]
         flags, created = None, None

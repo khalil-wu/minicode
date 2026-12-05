@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
+
+_FENCED_BLOCK_RE = re.compile(r"^(```|~~~)[^\n]*\n([\s\S]*?)\n?\1$")
+_ESCAPE_TAG_RE = re.compile(r"^<escape>([\s\S]*?)</escape>$", flags=re.I)
 
 
 def heartbeat_user_message(automation_id: str, current_time_iso: str, prompt: str) -> str:
@@ -34,6 +38,72 @@ def heartbeat_assistant_message(text: str, *, heartbeat: bool) -> dict[str, Any]
             "notification_message": notification_message or None}
 
 
+def _match_skip_sentinel_literal(candidate: str) -> dict[str, Any] | None:
+    trimmed = candidate.strip()
+    if not trimmed:
+        return None
+    if re.fullmatch(r"::\s*SKIP_COMPLETION\s*::", trimmed):
+        return {"type": "skip_completion"}
+    if trimmed == "skip_notification":
+        return {"type": "skip_notification"}
+    if trimmed.startswith("{") and trimmed.endswith("}"):
+        try:
+            parsed = json.loads(trimmed)
+        except ValueError:
+            return None
+        if not isinstance(parsed, dict) or parsed.get("type") != "skip_notification":
+            return None
+        if not set(parsed.keys()) <= {"type", "reason"}:
+            return None
+        if "reason" in parsed:
+            reason = parsed["reason"]
+            if not isinstance(reason, str) or not reason.strip():
+                return None
+            return {"type": "skip_notification", "reason": reason}
+        return {"type": "skip_notification"}
+    return None
+
+
+def _unwrap_once(value: str) -> str | None:
+    trimmed = value.strip()
+    fence = _FENCED_BLOCK_RE.fullmatch(trimmed)
+    if fence is not None:
+        return fence.group(2).strip()
+    escape_tag = _ESCAPE_TAG_RE.fullmatch(trimmed)
+    if escape_tag is not None:
+        return escape_tag.group(1).strip()
+    if len(trimmed) >= 2 and trimmed.startswith("`") and trimmed.endswith("`") and "`" not in trimmed[1:-1]:
+        return trimmed[1:-1].strip()
+    if len(trimmed) >= 2 and trimmed.startswith('"') and trimmed.endswith('"'):
+        try:
+            decoded = json.loads(trimmed)
+        except ValueError:
+            return None
+        if isinstance(decoded, str):
+            return decoded.strip()
+    return None
+
+
+def parse_skip_notification_sentinel(text: str | None, *, allow_wrapped: bool = False) -> dict[str, Any] | None:
+    """Match Codex 26.1120 AuIy.x3: :: SKIP_COMPLETION :: and skip_notification sentinels."""
+    if not isinstance(text, str):
+        return None
+    unwrapped_cdata = re.fullmatch(r"<!\[CDATA\[([\s\S]*)\]\]>", text.strip())
+    current = (unwrapped_cdata[1] if unwrapped_cdata else text).strip()
+    matched = _match_skip_sentinel_literal(current)
+    if matched is not None or not allow_wrapped:
+        return matched
+    for _ in range(4):
+        inner = _unwrap_once(current)
+        if inner is None or inner == current:
+            break
+        current = inner
+        matched = _match_skip_sentinel_literal(current)
+        if matched is not None:
+            return matched
+    return None
+
+
 def completion_notification(
     *, status: str, last_agent_message: str | None, thread_source: str = "user",
     automation_kind: str | None = None, notification_policy: str | None = None,
@@ -46,8 +116,10 @@ def completion_notification(
     if notification_policy == "failed_runs_only":
         decision = "DONT_NOTIFY" if status == "completed" else "NOTIFY"
     text = (heartbeat["notification_message"] or heartbeat["visible_text"]) if heartbeat is not None else last_agent_message
-    unwrapped = re.fullmatch(r"<!\[CDATA\[ ([\s\S]*) \]\]>", text) if text is not None else None
-    skipped = text is not None and re.fullmatch(r"::\s*SKIP_COMPLETION\s*::", (unwrapped[1] if unwrapped else text).strip()) is not None
+    sentinel = parse_skip_notification_sentinel(text, allow_wrapped=automation_kind is not None)
+    skipped = sentinel is not None
+    if decision is None and status == "completed" and skipped:
+        decision = "DONT_NOTIFY"
     quiet = decision == "DONT_NOTIFY" or skipped and status == "completed"
     return {
         "thread_source": thread_source, "automation_kind": automation_kind,
