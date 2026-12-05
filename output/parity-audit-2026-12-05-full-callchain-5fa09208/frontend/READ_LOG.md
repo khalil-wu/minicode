@@ -266,3 +266,32 @@
 - 原版本批已读679632字符0–15000、22000–35000及673030字符132000–145000，新增SHA见ISSUES和probe；不是整包全读。Hooks候选已读原版383534字符0–5000（按host/cwd为key重挂）与154206字符0–10000实际批准mutate、136096字符24000–29000、34597字符40500–43000；本地hook_settings_service完整只读，后端未知key/hash会拒绝，不能夸大为跨工作区信任绕过；此候选尚未登记。
 - 本批新增4记录后269 records/222 unique：196 read-not-compared、1 compared、25 partial，即197完整阅读；2166清单仍1944项无记录。最新222份SHA与read_ranges复核零差异。前端登记31处未修复，FE031待主审独立复核；不宣称全部覆盖或全部消费者执行。
 - 应主审第九批提交要求，本批登记完成后冻结frontend审计目录写入；仅继续只读下一组，待解冻后核SHA再补录。产品、现有WIP和Git写操作保持未触碰。
+
+## 批次 FE-28 · 冻结期听写全链和钩子父级生命周期补录
+
+- 主审第九批d56d9e5f提交并解冻后，核对项目目录、同一任务分支、HEAD与空暂存区。补录冻结期8份完整读取：VoiceInput337、dictation-controller920、useVoiceService44、dictation-preferences84、protocol/voice112、ChatPane638、ComposerHooksReviewBanner.css284、realtime.css4；读取结束保存的SHA全部复算一致。CSS未视觉对照，全部保持read-not-compared。
+- ComposerExtendedModals仅1–440，WorkbenchShell90–150、MainSlots530–610、ui-slice790–850、HooksTab.test335–420、VoiceInput.test510–552及既有chat-slice850–965为局部，不据关键词命中冒领全读。测试仅读未运行。ChatPane最初输出截断已通过重新分段1–100、101–280、281–479、480–638补齐。
+- Hooks候选核到ChatPane→Composer→Banner没有workspace key，聊天切换实际更新workingDirectory；原版383534的ComposerHookReview按[host,cwd] key重挂。后端discovery558–564的项目key包含source_path，hook_settings_service未知key/hash均拒绝，因此旧snapshot只能先登记为UI owner候选，不能称跨项目信任写入。本批未新登记issue。
+- 听写lastTranscript候选暂不认定：旧170明确要求保留上次转写字幕，VoiceInput测试510–552也明确验证权限错误中重插上次文字。已读原版132120字符22000–28000的tVIY recovery、730238字符52000–59000、852088字符502000–506000；仍需区分原版当前recording恢复与历史字幕功能，不能单凭未清零报错。
+- 本批追加15记录后284 records/236 unique：204 read-not-compared、1 compared、31 partial，即205完整阅读；2166清单仍1930项无记录。前端31处未修，FE031主审独立复核通过。只写本域审计，无产品改动、Git写、构建或测试套件。
+
+## 批次 FE-29 · 钩子审查实际工作区生命周期复现
+
+- FE032登记旧W11UI-10遗漏的workspace生命周期：A→B加载窗口仍可新开旧A审查并用B root提交A key；旧A审批回执也会暂时替换已显示的B pending。生产后端真实coroutine未知key拒绝、0 writes，明确不主张信任绕过或永久隐藏。
+- 本地完整Banner使用内存React hook/memo/JSX/fetch fixture执行，原版完整W3Gk模块只执行导出ComposerHookReview得到实际[host,cwd] key，原版XrsZ批准consumer已读。父级ChatModeShell/ChatPane/Composer无owner key、store聊天切root真实可达；没有React DOM、远端请求、设置写入、Hook执行或截图。探针初轮fixture useCallback上下文错误已修正，最终两时序及GET恢复正控通过。主审已收到待独立复核。
+- 持续主清单阅读：ComposerExtendedModals续读441–840，合计仅1–840/1642，保持partial；其余802行未冒领全读。审批参考新增完整W3Gk执行边界73–2707；已有154206字符0–10000真实dialog读范围未扩为整包。
+- 本批8条既有文件续证后292 records/236 unique：204 read-not-compared、1 compared、31 partial，205完整、1930无记录；最新236份SHA/ranges全部通过。前端登记32处未修。仅本域output写入，无产品修改、Git写、测试套件或构建。
+
+## 批次 FE-30 · Composer 扩展面板和项目目标全文
+
+- ComposerExtendedModals续完841–1642，连同既有1–840升级为完整阅读；完整读取ProjectScopePicker643、EffortTrackEffects281、PromptHistoryOverlay118，其中PromptHistoryOverlay为既有文件重读，四份SHA均已保存。全为read-not-compared，shader未实渲染对比，不以源码存在冒领视觉验收。
+- memory卡当前thread显示/回执是待核：前端已存conversation.memoryMode但卡只从global/draft初始化；原版852088字符255000–264000真实dY会读thread atom且失败回滚，仍需atom真实上游producer及隔离探针。生成中后端可能拒绝的源码已读，但尚未登记issue；useMemories锁定/状态是另分支，未把关键词相近当作同一完整验证。
+- 项目目标、草图导出、SSH诊断、提示条实际入口均已读，后续比较仍继续。已知设置页/旧报告验收只作为去重线索，需匹配当前真实消费者。
+- 本批4记录后296 records/238 unique：207 read-not-compared、1 compared、30 partial，即208完整阅读；2166清单仍1928项无记录。前端32处未修，FE032由主审独立复核中。产品与Git写操作不变，无构建/测试套件。
+
+### FE-30b · 第十批冻结与已读消费者补录
+
+- 主审独立读取并复跑FE032通过；范围保持旧快照、无效审批与短暂隐藏，明确无跨工作区信任绕过、无永久隐藏。ISSUES状态已补齐，前端登记32处均未修复。
+- 补录已读sessionEvents280–325、noticeEvents115–159、Composer2135–2162/2270–2315、types1545–1572、chat-slice1000–1040、Composer.test1505–1570及runtime-commands460–525；后者确认/memories实际事件producer。保留历史ranges，全部仅局部阅读，memory候选尚无定项。noticeEvents原读取请求到165而文件止于159，登记脚本有效范围检查拦下后按真实159修正；先成功的一条sessionEvents保留，未重复计数。
+- 本批7记录后303 records/242 unique：207 read-not-compared、1 compared、34 partial，即208完整阅读；2166分配清单仍1924项无记录。FE30时238份最新SHA/ranges先复核无误；本批冻结前复核最新242份和diff格式。
+- 按主审要求，此记录后冻结frontend/所有写入含probe结果，只读下一组，未落盘的新读取不计上述覆盖。仅本域output写入，无产品、WIP或Git写操作，无构建/测试套件。

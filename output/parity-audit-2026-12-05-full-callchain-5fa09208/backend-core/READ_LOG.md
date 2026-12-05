@@ -301,3 +301,29 @@
 - 纠正批33/34对旧SKL06范围的笼统描述：其已修本地model_catalog.py，并不等于Bedrock/GCP/source metadata目录所有6.1-terra遗漏均已归入旧项。该云目录候选尚未完成真实消费者核验，不开新项。
 - model_catalog_json全局残留候选：真实本域临时settings.json→load_config→ModelRuntime，冷启无目录272000，配置目录120000，移除目录配置后AppConfig.custom_model_catalog为空但llm/runtime仍120000；无mock、临时文件自动清理。参考显示目录跟随config/owner，尚待后批细化真实消费者、正式探针与旧W11RPC-11去重，不计issue；未写新探针文件。response debug容错及非HTTP诊断等差异同样不先立项。
 - 本批新增11条coverage，共349条、263最新路径、234全文，其中assigned231/545；仍16净新CORE+14旧子项=30unchecked。按主审第九批要求，完成登记及校验后冻结本域输出写入；冻结期只读，产品始终未改。
+
+
+## 批次 36：配置目录归属与LLM基础/Anthropic主线
+
+- 第九批d56d9e5ff81578107953aa83919cac8fee8bfb6d后解冻，cwd/分支/HEAD/暂存已核对。补记冻结期实际全文base1475、model_runtime_definitions1227、anthropic_protocol1447、anthropic_adapter2443；adapter1200–1280补首轮中段截断。model_metadata39复读；model_runtime连续读到2037，后段仍只有已登记局部，未升级全文。其余跨域调用者精确范围见coverage。
+- reference models-manager/model_info.rs全文160，protocol/openai_models490–535局部；provider375–415/695–760局部配合此前catalog owner参考。三个JSON结构比对发现4模型supports_reasoning_effort_updates本地false/reference省略，经serde(default)确认等价，排除候选；source-context-model-capabilities.json长单行提示首读截断，只记1–6，不将哈希比较11个模型相同等于阅读全文。
+- 旧W11RPC-11只续证model_catalog_json归属/移除：可信项目真实配置→预算/runtime/factory/draft六例，无mock。无目录B跟随A120000和C240000，A删除配置后也残留；冷启B272000及两显式目录为正控。目录fixture复制完整当前reference记录，仅改限制，避免拿参考不接受的伪输入验证。probe与JSON已保存；无HTTP/RPC/UI/完整回合。
+- 6.1-terra三个metadata遗漏已追至source_spawn_version、request verbosity/service tier与NodeREPL来源门控，但尚未动态验证，不先升P1或登记新ID；云目录遗漏同理。Anthropic与全部runtime分支的对应reference还未完成，全文仍read-not-compared。
+- 当前368条coverage、271最新路径、238全文，其中assigned235/545；16净新CORE+15旧ID子项=31unchecked。产品未改，只写本域审计/新probe。
+
+
+## 批次 37：ModelRuntime全文补齐
+
+- 新补2106–2359、2571–2990、2991–3504及3686–3851，合并此前1–2037、2038–2105、2360–2570、3505–3685，model_runtime3851行现已完整逐段读完；完整参考分支仍未逐项比较，status保持read-not-compared。
+- 修正批36文字计数：model_metadata实际39行、reference model_info160行，coverage范围以实际EOF已正确。无新增正式问题；source metadata请求选项候选正在追create_session_llm→wire消费者。
+- 现369条coverage、271最新路径、239全文、assigned236/545；仍16净新CORE+15旧子项=31unchecked。仅本域output改动。
+
+
+## 批次 38：Terra请求元数据实际wire消费
+
+- 从source request能力到factory/session policy及adapter2995–3045真实wire选项逐段核对；factory600–769补读，其余同SHA全文复核保留历史范围。reference models目录350–390/510–522、core/client1250–1300、protocol/openai_models1140–1165仅精确局部，不计完整大文件。
+- CORE017净新P2：gpt-6.1-terra独立请求能力目录缺项，配置verbosity high/priority两主侧HTTP皆丢。sol两字段正控、unknown两字段省略正控，3模型6请求真实loopback探针完成；旧SKL06基础上下文500000/872000明确仍正确。首次内存fixture漏model_override已改正确入口，不归因产品。
+- 另两metadata的spawn/NodeREPL helper与云模型名单遗漏仅候选，没有借本probe宣称实际审批绕过、全Agent或外部服务影响。本轮scope和旧SKL06去重详ISSUES；无产品编辑。
+- 当前376条coverage、271最新路径、239全文、assigned236/545；17净新CORE+15旧ID子项=32unchecked。
+- 第十批提交前主审独立阅读并复跑catalog六例、Terra六次TCP请求，两端消费者通过复核；主审另补reference core/client1295–1316确认responses_lite仍保留text/service_tier。该参考补读归主审，不虚计本域逐行阅读。其他Terra metadata/cloud能力仍仅候选。
+- 按主审要求完成状态登记、覆盖统计与SHA/range校验后冻结backend-core目录全部写入（含probe结果），提交后等待显式解冻；冻结期仅只读，产品无编辑。

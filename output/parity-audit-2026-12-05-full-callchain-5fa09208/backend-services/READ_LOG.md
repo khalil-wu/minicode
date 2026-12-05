@@ -105,3 +105,12 @@
 - SVC014：HTTP/MCP生产handler和真实隔离repository执行3个场景，只写公开历史而无运行时调用、异步任务或队列；source self-send负控正确。现装完整QhQG/whfw/KBsB和follow-up准备函数动态执行到内存协调器边界，两组都有结构化toolOutput提交，拒绝正确向上传播。两端创建消费者及Rust动态工具TurnStart实际链已读，具体范围见问题报告。
 - 本地probe首次负控写错ERR_SELF_SEND名称，参考probe首次disposal fixture未抛栈中error；分别修正探针后通过，不计产品问题。无真实用户消息、网络模型、UI或产品文件写入。
 - 根独立复核FE029/030和旧PAC/GCP消费者子项，具体两端范围与受控验证写根REVIEW_LOG；全文阅读状态仍read-not-compared，等待/交接/其他app tools行为继续逐支核对。
+
+
+## 批次 14：实际等待状态、Hook设置与交接服务全文
+
+- 完整逐段读取turn_wait_state122、hook_settings_service217、conversation_worktree_handoff_service476；跨域完整读取ComposerHooksReviewBanner396、desktop/browser-bookmarks216。分别核交互lane、registry/hash/配置写入、Git快照与交接preflight/恢复操作、组件owner生命周期、书签真实持久化。所有全文仍read-not-compared，未把对应issue确认等同所有分支对齐。
+- Rust dynamic_tools791–1105的真实wait分支完整读取；现装337991完整rX/helper46670–60629、分发111141起至wait分支结束、400187完整SqiK2159331–2160728均实际输出读取。MCYz整模块/泛化O属性搜索曾输出截断，只把实际wait schema附近与精确再次输出范围当证据，不登记整个模块已读。
+- SVC015通过真实隔离repo、HTTP handler、运行注册、approval_handler和部分投影提交验证；参考完整等待类内存事件验证。正文例从初版append样本加强为实际commit_turn_projection(partial=True)，复跑仍提前唤醒；没有以手塞record.status制造差异。6本地/5参考情形的验证边界见ISSUES。
+- 继续读取交接WS preflight/execute2666–2785与runtime blocker220–267；服务只做preflight的候选仍需真实执行参考与受控入口确认，尚未登记。run_manager、approval_runtime、agent_runner只计实际片段，run_manager cleanup定义漏的一行已补读，不虚计全文。
+- 第十批根复核FE032、DESK018、model_catalog归属、CORE017两端消费者及probe已读后复跑。源码、内存React/JSX/原生session边界与真实HTTP分开记录；无真实UI截图、用户会话、书签或设置变更。详根REVIEW_LOG。

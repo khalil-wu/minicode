@@ -2,6 +2,18 @@
 
 本域从上传解析、附件存储及 LaTeX 编译调用链开始逐文件审阅。逐文件状态见 `coverage.jsonl`；完整阅读但尚未完成两端参考比对的文件保留 `read-not-compared`，不计作已对齐。
 
+## AUDIT261205-SVC-015 — wait_threads 没有接入实时运行/交互状态，等待及唤醒条件不一致
+
+- **优先级/状态**：P2；两端源码与生产方法受控执行确认。旧 `AUDIT261204-W10APP-01` 的实际等待语义部分重开，关联 W10APP-03，不重复计算 SVC014 的消息准入/执行缺口。
+- **触发与结果**：目标已有真实注册运行但尚无 afterCursor，指定非零 timeout 仍立即以 `idle` 返回；真实审批/提问future已登记，快照仍 `needsApproval=false/needsUserInput=false`；若持久cursor没有变化，携带上次cursor会等到超时；运行中的 commentary 部分投影更新 cursor 时，等待反而提前结束。省略 timeoutMs 默认为0，也与参考默认120000不一致。影响是观察方无法据此可靠等到完成或需注意状态。
+- **本地调用链与根因**：内置插件 `server.mjs:85,217–245,429–436` 将 wait 送到后端，`routes_app_tools.py:39–67` → `codex_app_tools_service.py:730–780`。`:479–514` 从 ConversationRecord 取不存在的 `status/pending_approval/pending_user_input`，默认 idle/false；record完整定义 `conversations/models.py:309–379` 没有这些运行字段。真正运行所有者是 `SessionRunManager.register/running_task_for`（`run_manager.py:1017–1073`），交互等待由 `approval_runtime.py:697–825` 的真实 approval_handler 登记到 `TurnWaitState` 独立lane。wait既未查询这些owner，也未订阅它们；`:755–766`把任意cursor变化当作ready，cursor仅由消息数/末项ID/updatedAt组成。
+- **实际部分投影生产者**：`agent_runner.py:6370–6513` 在回合未结束时构造 `terminal_status=partial, termination_reason=run_in_progress`，经带context_delta的 `commit_turn_projection(partial=True)` 发布；`:6608–6660,6998–7000`等事件入口会请求这条持久化链。`repository.py:1383–1520`会更新transcript和updatedAt；wait未检查partial状态。不能用“正文已保存”推断回合完成。
+- **现装 Desktop 实际参考**：26.1123 `337991.769b9ee7ca.js` SHA-256 `7bfeec515fbe39fab6b31f9b5fe054c9df6a2b598a034bfd0a0d1fd93ac1d5be`，工具分发111141起验证targets并以 `timeoutMs ?? 120000` 调用rX，实际host adapter使用 `readThreadActivity` 与 `turn/completed/thread/status/changed`订阅。完整rX及helper UTF-16范围46670–60629：运行中无flag继续等；审批/输入activeFlags唤醒；commentary虽改revision却不满足rQ终止谓词；按host/thread存projection、处理host更换/删除/取消。`400187.2ef54b8a93.js`完整SqiK2159331–2160728负责turn摘要，SHA同SVC014。这里范围为UTF-16且末端不含，不冒称完整bundle核尽。
+- **codex-src 对照**：`tui/src/dynamic_tools.rs:791–1105`实际read_thread、ThreadTurnsList和ThreadItemsList读取状态，943–971按ThreadStatus/TurnStatus/activeFlags判定，1093订阅status_updates。普通Active无flag不因为新正文而醒；默认使用MAX_WAIT_TIMEOUT_MS。Desktop和TUI对已交付终态的细节不完全相同，本项只登记两者共有的实时状态/正常运行等待缺口及默认值。
+- **受控验证**：[本地探针](probe_wait_threads_runtime.py)及[结果](probe_wait_threads_runtime.json)用真实隔离repo、HTTP handler、完整SessionRunManager注册Event等待任务、实际approval_handler建立审批/输入future、真实partial投影提交。6例含旧cursor无变化超时正控，均符合上述错误/正确边界；完整事件路径若同时落盘改变cursor，可能因任意变化而提前醒，但仍无法报告真实交互状态，不把所有审批都描述为必然超时；未在record上人为伪造status字段。鉴权、仓储owner查找、UI通知为fixture；无真实Agent/provider、WebSocket连接或用户会话。commentary样本直接进入生产partial提交方法，闭包事件调度本轮只读源码，未称整段Agent运行。
+- **参考验证**：[参考探针](probe_wait_threads_reference.cjs)及[结果](probe_wait_threads_reference.json)执行完整现装rX/helper/SqiK，host活动数据、订阅事件、promise依赖和ID生成用内存fixture。5例中活动/正文变化等到受控超时，审批与输入事件正确唤醒；省略timeout在25ms时仍pending后显式abort，120000值来自实际源码，未等待120秒或运行真实参考窗口。完成turn payload分支、远程host、用户新输入取消、旧final正文去重等仍待独立核验，不以这5例宣称整项功能已穷尽。
+- **旧账与验收**：旧61报告79明确首个完成/需审批/需输入即唤醒；主账1159据Gate131标闭环，但131第13行只证明真实仓储调用零异常，没有运行中或交互等待语义证据。验收需从实际运行owner观察状态，带cursor时仍能捕获新审批/提问；commentary与partial落盘继续等待，真正终态可醒，默认和显式timeout均遵循接口合同。只mock record.status或只验返回结构不能关闭本子项。没有真实界面截图，本条保留源码和方法执行证据。
+
 ## AUDIT261205-SVC-001 — LaTeX 编译没有参考实现的文件系统沙箱，旧 W6BE2-02 需部分重开
 
 - **优先级/状态**：P1；当前代码与真实本地编译均确认；关联旧 `AUDIT261204-W6BE2-02`，作为既有安全边界未完全闭合的复核问题，不重复计为全新能力。

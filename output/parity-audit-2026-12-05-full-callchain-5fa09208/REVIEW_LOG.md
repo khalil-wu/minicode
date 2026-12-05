@@ -190,3 +190,22 @@
 - 主分配未记录：frontend1944/2166、core302/545、services1723/1827、desktop0/383。desktop主分配337 read-not-compared+46resource，文本实际全文368，3大文本只结构检查、12binary资源检查；0未记录仍不代表所有行为/参考分支核完。
 - 所有最新coverage SHA、必填字段及已登记范围通过；62份JSON有效，258个真实Markdown本地链接存在，git diff --check通过。第三方公告存在form-feed，行范围按既有Unicode splitlines口径校验，不把bytes.splitlines计数差异误报为越界；正则示例中的括号不是Markdown链接。只读审计不运行无关产品构建。
 - 只精确暂存本审计目录14个既有文档/coverage与16个新增已确认probe/结果，共30文件。开工与提交前核对目录/分支/HEAD/工作树/暂存区，保留产品WIP、旧账修改、其他测试/数据与诊断包。三agent冻结写入期间继续只读下一组，提交后解冻；不推送、不创建PR。
+
+
+## 第十批根独立复核：运行状态、配置归属和持久化消费者
+
+- 开工目录/任务分支/HEAD/工作树/暂存区重新核对，HEAD d56d9e5f，暂存区空；已有产品WIP和旧账本修改保留。三个agent各自独占输出，本批提交冻结只限制审计写入，继续只读后续范围。
+- SVC015：service450–514/710–780、实际路由/插件链已核；models已有全文，本轮复读309–420，run_manager1–180/1000–1100/1145–1265/1458–1575、approval_runtime1–110/650–825/1250–1290、TurnWaitState122全文，以及agent_runner6370–6535/6608–6660/6815–6875/6978–7010生产partial提交均读。真实HTTP→wait，真实register和approval_handler，真实partial commit；6例重现运行idle误报、漏交互唤醒、commentary误醒、默认零等待，旧cursor超时正控正常。先前append样本已替换为生产partial提交并重跑。现装337991完整rX/helper46670–60629、分发111141起等待分支与400187完整SqiK2159331–2160728已读并执行5例。Rust dynamic_tools791–1105逐段读取。运行任务和host事件为明确fixture，没启动Agent/桌面窗口或编译Rust。
+- model_catalog旧W11RPC-11：完整probe读后复跑6例。本地config551–570/1507–1525、catalog244–301、config_helpers835–878、runtime248–280、definitions1025–1090、factory515–595、draft1–78真实消费已核。reference config2310–2350/4390–4406、thread_manager1100–1132/catalog140–178、provider701–726、manager497–520实际owner与StaticModelsManager均读。A/B/C真实可信配置文件轮流加载，五消费者随最后进程目录变化，删除配置仍残留。无mock生产函数、外部provider或真实用户设置；其余四个旧配置键不重开。
+- DESK018：完整probe、desktop store216全文、本地管理页1–180/140–310、helper1–240实际输出可见范围、BrowserPanel719–756、Integration147–153已读；helper中一次截断不计全文。原版main xU/xq/x$/xV1143937–1153403完整、140694 editor21800–24500/manager35000–39700、135964 dispatcher/RFUB7000–11300均核。复跑编辑和JSON导入同步后丢失，新增/删除正控保留；原版实际native.update后新service重读保留。原生session/localStorage/文件系统均内存fixture，未声称原版JSON导入按钮或实际UI测试。
+- FE032：完整probe/Banner396全文、后端Hook service217全文、ChatPane610–638、Composer2720–2740、Workbench122–128/440–455、切聊天928–952已核。现装383534全模块约0–7000含W3Gk真实按[host,cwd]key重挂，154206 0–10500的XrsZ实际mutation已读。复跑两种时序：新root配旧key被真实后端AST协程拒绝且0 writes；旧回执短时隐藏新root待审，随后GET恢复。React hooks/JSX/fetch及registry/config-write为fixture，非原生UI、信任绕过或永久隐藏。
+- CORE017：完整probe读后复跑三模型主/侧6请求；本地policy130–178、factory678–695/750–775、adapter2990–3045实际策略消费已核。reference models350–395/510–526、client1243–1348/2020–2065/2218–2247、openai_models1140–1168确认Terra的verbosity/priority正常进入请求，即使use_responses_lite仍经同builder；本地两项缺失。Sol和未知模型正控，Terra基础500000/872000目录修复正控保留。loopback真实HTTP/SSE、合成完成数据，没有外部模型、完整Agent或NodeREPL审批消费者，其他metadata仍候选。
+- 本域新增全文handoff服务476行和WS实际execute入口已读，服务只返回ready的候选留下一批；memory、浏览器iframe导航候选亦未混入本批。没有相符的真实UI图片，不伪造截图。
+
+## 第十批提交前校验
+
+- 主表97处：30旧遗漏、2漏子场景、65旧项部分重开；6 P1、88 P2、3 P3。四域FE32、CORE17+15旧子项、DESK18、SVC15共97，本批增加5处已独立复核证据。旧总账状态不改写。
+- 冻结后coverage：frontend303 records/242路径（207 read-not-compared、1 compared、34partial；208单区间全文），core376/271（251 read-not-compared、20partial；239单区间全文），services177/158（141 read-not-compared、17partial），desktop550/477（366 read-not-compared、65partial、46resource-reviewed）。跨域去重1079，含参考/片段，不代表1079文件已对齐。
+- 主分配未记录frontend1924/2166、core296/545、services1716/1827、desktop0/383；desktop主分配文本全文368，3大文本仅结构、12binary仅资源。4921项仍远未核尽，全文和逐参考行为完成分别统计。
+- 最新coverage SHA、必填字段、行范围全通过；68份JSON可解析，276个真实Markdown本地链接存在，主表计数/优先级对账通过。第三方form-feed按既有Unicode splitlines口径，行内代码正则不误判链接。只读审计不跑无关产品构建。
+- 精确提交本审计目录14个既有文档/coverage和12个新增已确认探针/结果，共26文件；所有临时repo/config fixtures均自动清理。提交前后核对cwd/branch/HEAD/工作树/暂存区，保留产品WIP、旧账修改、他人测试与运行数据。三域提交后解冻继续，不推送、不创建PR。

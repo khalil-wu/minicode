@@ -278,3 +278,11 @@
 - 当前原版UI24737745500–48500实际submit带timeRange；main完整Pl1178912–1182554和lD489834–490274，以及browsingHistory实际注册3691594–3692804已显示，不把browserPreferences另一个alltime入口混用。上述显示范围以PythonUnicode codepoint计，探针另记录JS UTF16offset；本次关键Pl/lD两者数值相同，仍保留单位。
 - references/desk017-memory-probe.cjs及result.json执行本地完整manager与原版完整Pl/lD，原生/fallback最近范围、allTime正控均通过参数断言。依赖与session为内存fixture，无真实Chromium、窗口、数据清理、网络、音频、输入或产品文件写入。动态证据限真实方法调用参数，旧存储被删为API合同与源码推导，未用模拟存储删除冒充原生验证；待主审独立复核。
 - 跨域辅助：FE029 queue-sidechat旧W10FW3-06漏子场景已反馈；frontend hooks审批跨workspace候选与音色oscillator试听候选仅协助旧账检索，未确认为desktop新问题。旧W11UI-29明确含音色试听、170/170b闭合仅验证voice payload/Appshots，建议peer完成原版实际消费者后按部分重开处理。
+
+## 批次 33：书签管理真实写入链与冻结期只读补记
+
+- 第九批d56d9e5ff81578107953aa83919cac8fee8bfb6d后主审解除冻结，已重新核对目录、任务分支、HEAD、工作树和空暂存区；产品及测试WIP未触碰。仅本desktop审计目录新增DESK018记录与探针。主分配计数仍337 read-not-compared、46resource-reviewed、0partial/未记录，文本全文368，不是全量功能已比较。
+- DESK017主审已独立复核真实双端链与Electron类型合同并复跑参数探针；状态已更新，原生删除仍严格标源码推导。DESK018确认书签管理编辑/JSON导入只写前端缓存，桌面同步覆盖；限定W8FE1-14管理持久化子项重开并关联W10SF2-03双存储，新增/删除和Profile导入已接线部分不重复。旧51完整相关357–374、69-self-gate117–134、174全文以及实际旧测试610–623已读，frontend确认无重复。
+- 跨域全文BrowserBookmarksSettings、panels/browserBookmarks，desktop/browser-bookmarks全文重读；BrowserIntegrationTab125–158、BrowserPanel710–755、preload/IPC/main真实存储初始化与桥接已显示。原版完整xU/xq/x$/xV1143937–1153403、UI14069421800–24500/33300–39700、1359647000–11300实际gate→dispatcher→appServices消费已读。UI搜索命中不当全文；原版native文件存储内部未执行/未假称全量原生阅读。
+- references/desk018-memory-probe.cjs/result.json执行精确AST生产edit/import/persist/add/delete回调、完整本地helper/store和完整原版服务/model。edit成功后重读恢复旧title、JSON导入成功后消失，add/delete正控正常；原版title编辑确实native.update且新service重读保留。依赖全部memory fixture，无真实书签文件、窗口、网络、输入。JSON导入是MiniCode现有额外入口，只作为相同丢写根因的本地复现，不声称原版也有JSON导入。
+- 冻结期mini-quick-chat529、preload48全文重读，main112–143实际注入读出；继续追原版快捷键/焦点/路由生命周期，不根据旧测试名视作对齐。辅助frontend听写候选去重：旧170 W15B-HOLD-03明确可保留上次字幕，170b只核插入能力，提醒不得单凭lastTranscript未清零认定串录音缺陷；尚无desktop新项。

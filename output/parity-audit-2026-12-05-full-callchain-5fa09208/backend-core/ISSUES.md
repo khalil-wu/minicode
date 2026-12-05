@@ -23,7 +23,11 @@
 
 - [ ] `[AUDIT261205-CORE-016]` [P2] auto_review.timeout_ms 已解析但审查总截止时间固定90秒；20ms配置仍在100ms模型响应后批准，0也未关闭审查截止时间。
 
+- [ ] `[AUDIT261205-CORE-017]` [P2] gpt-6.1-terra缺少请求能力目录，已配置的verbosity和priority档位在真实主/侧Responses请求中被静默丢弃；基础模型上下文目录已修。
+
 ## 旧项重开（不计入净新项）
+
+- [ ] `[AUDIT261204-W11RPC-11]` [P2] 仅补model_catalog_json归属/移除子项：一个项目加载的目录写入进程全局，无目录的其他项目及删除配置后的本项目仍使用其上下文窗口；真实预算、runtime、adapter与草稿选择一起串用。
 
 - [ ] `[AUDIT261204-W8RS1-03]` [P2] 仅补GCP credentialFile运行时消费者：所选文件已存入配置但认证命令未收到GOOGLE_APPLICATION_CREDENTIALS覆盖，真实主/侧请求仍使用环境凭据或默认ADC；其他云向导/恢复通知不重开。
 
@@ -664,3 +668,58 @@ Reviewer回答由ControlledRuntime注入固定deny，父子harness、service、�
 **去重**：旧报告48 W8RS1-03纳入account/gcp/setup的credentialFile配置；Gate168:13仅验证相对路径拒绝及通知listener后把整项核销。本次仅续证已存配置到推理消费者断链，不重新声称RPC不存在、不重开Bedrock向导或恢复通知。该子项未见本轮services账重复。
 
 **验收**：显式credential_file在新建和刷新认证命令时覆盖ambient变量，省略时保持ambient/default行为；真实主/侧请求使用同一所选凭据owner，setup验证与后续推理保持一致。
+
+
+## AUDIT261204-W11RPC-11 — 自定义模型目录跨配置归属残留
+
+**状态：旧ID仅model_catalog_json归属/移除子项续证，P2；6例真实配置与消费者探针完成，根审独立阅读并复跑通过。**
+
+**触发与影响**：同一宿主进程先读取项目A的合法`model_catalog_json`，再读取未配置目录的项目B；或者从A移除此配置后重读。B和移除后的A都继续使用A的模型上下文窗口。随后项目C加载不同目录，B又转而使用C的窗口。实测所有新建配置预算、ModelRuntime模型、factory adapter能力和草稿选择响应一致受影响；未运行模型请求或压缩，不宣称已观察到400/对话丢失。
+
+**参考契约**：`core/src/config/mod.rs:2317–2347,4399`将目录加载进当前Config；`core/src/thread_manager.rs:1113–1120`将该配置自己的目录交给`ThreadModelCatalog.for_config`。`core/src/thread_manager/model_catalog.rs:150–171`只有相同provider、目录、auth owner等条件才复用，否则以调用者目录构造manager；`model-provider/src/provider.rs:709–719`及`models-manager/src/manager.rs:504–515`将明确目录封装在独立StaticModelsManager，而非进程全局覆盖。这里比较的是配置自己的catalog选择，不误报reference对子线程继承启动目录的有意fallback。
+
+**当前真实链**：`backend/config.py:551–570`有目录时调用全局register，无目录则直接返回空；`backend/llm/model_catalog.py:244–257,273–301`把目录写入全局字典并供全部查找使用，clear函数没有生产调用。`backend/config_helpers.py:158,842–872`因此为其他配置返回旧目录的上下文/档位。`backend/config.py:1507–1525`将错误窗口用于TokenBudget；`model_runtime.py:258–273`及`model_runtime_definitions.py:1031–1086`用同一元数据构造实际模型；`llm_adapter_factory.py:527–587`交给adapter。`draft_model_selection_service.py:18–23,69–75`虽新建专用runtime，仍先加载同一个全局目录，所以隔离意图没有贯穿消费者。
+
+**动态证据**：`probe_model_catalog_owner.py/.json`使用三个本域临时工作区及真实受信任项目配置，目录fixture从当前reference完整ModelInfo复制，只修改context/max上下文限制，未使用仅本地接受的缺字段伪目录。六例均符合复现断言：
+
+| 场景 | 自己有目录 | 期望窗口 | 五个生产消费者实际窗口 | 结果 |
+| --- | --- | ---: | ---: | --- |
+| 冷启B | 无 | 272000 | 272000 | 正控 |
+| 加载A目录 | 有 | 120000 | 120000 | 正控 |
+| A之后读取B | 无 | 272000 | 120000 | 差异 |
+| A移除目录后重读 | 无 | 272000 | 120000 | 差异 |
+| 加载C目录 | 有 | 240000 | 240000 | 正控 |
+| C之后读取B | 无 | 272000 | 240000 | 差异 |
+
+五个消费者是AppConfig.llm、AppConfig.token_budget.total、ModelRuntime.get_model、实际factory生成adapter.capabilities以及draft_model_selection返回值。零mock；无provider HTTP、AppServer RPC、浏览器或完整Agent回合。目录/state文件全部在本域output临时目录内并自动清理。
+
+**去重**：报告70 W11RPC-11已包括model_catalog_json运行时消费；Gate175只调用helper验证一次自定义slug命中，未覆盖独立owner与撤除配置。继续该ID，不重开default_permissions/openai_base_url/audio/check_for_update四键。目录schema完整性、空目录拒绝、解析失败后全局污染虽有源码线索，但未纳入本次已复现子项；基础/云模型6.1-terra遗漏为另一候选。
+
+**验收**：每个Config/ModelRuntime拥有自己的目录快照；A/B/C交错加载、刷新和删除配置后，五个实际消费者均跟随自己的有效配置，其他工作区读取不改变其上下文窗口。
+
+
+## AUDIT261205-CORE-017 — Terra请求能力目录遗漏导致选项不进入真实HTTP
+
+**状态：净新P2；3模型各主/侧请求，共6次真实loopback HTTP完成，根审独立阅读并复跑通过。**
+
+**触发与影响**：正常配置已支持的`gpt-6.1-terra`并选择`model_verbosity="high"`和`service_tier="priority"`。基础目录正确返回500000/872000窗口，但请求能力回退成未知模型，发送的Responses body没有`text.verbosity`或`service_tier`。所选输出详略和Fast档位未实际请求；未实测外部服务延迟/收费，不声称已观测质量或账单变化。
+
+**参考**：`models-manager/models.json:353–356,514–520`明确Terra支持verbosity并提供priority。`core/src/client.rs:1262–1290`依据此记录使用用户verbosity或模型默认值，构造text并过滤支持的tier；`protocol/src/openai_models.rs:1144–1148`保留模型支持的非default档位。该行为对参考的正常配置模型成立，非第一方账号限定功能。
+
+**根复核补充**：主审独立补读`core/src/client.rs:1295–1316`，确认`use_responses_lite`沿用同一请求构建并保留text/service_tier；两端实际消费者与本项边界通过复核。
+
+**当前根因与消费**：`backend/llm/source-model-request-capabilities.json`缺少Terra整条记录；`model_request_policy.py:142–150`将其回退为`support_verbosity=False, service_tiers=[]`，`:154–166`丢verbosity、`:138–139`过滤priority。`llm_adapter_factory.py:687–690,762–769`通过真实session工厂给adapter绑定该策略；`openai_adapter.py:3004–3036`因此不写两字段。基础`model_catalog.py`的Terra记录已存在，不能补该记录后就假定独立请求能力目录也完整。
+
+**动态证据**：`probe_terra_request_metadata.py/.json`从真实settings.json加载，使用生产ModelRuntime、create_session_llm、policy和OpenAIAdapter；每模型执行`simple_chat`和`stream_chat`，loopback端点记录实际收到的JSON并返回合法Responses完成。
+
+| 模型 | 参考期望两请求 | 实际两请求 | 判定 |
+| --- | --- | --- | --- |
+| gpt-6.1-sol | verbosity=high，tier=priority | 两字段都存在 | 正控 |
+| gpt-6.1-terra | verbosity=high，tier=priority | 两字段都缺失 | 差异 |
+| unknown-fixture-model | 两字段都省略 | 两字段都缺失 | 未知模型fallback正控 |
+
+未patch任何生产函数；HTTP服务器/完成文本是明确fixture；不运行外部provider、完整Agent、UI、云目录发现或NodeREPL审批消费者。首次内存fixture漏传create_session_llm的model_override，补正确调用参数后再运行正式探针，该fixture错误不是产品issue。
+
+**去重/范围**：旧SKL-06原报告18及Gate116只涉及reasoning枚举与`model_catalog.py`中Terra基本上下文/effort记录；本探针专门确认旧基本目录修复仍工作。本项是另一个`source-model-request-capabilities.json`注册点到真实wire消费者，按新ID计数、互参旧项，不把SKL-06整组重开。admission/context另外两份JSON也缺Terra，并能观察spawn版本/NodeREPL来源helper差异，但未完成实际工具注册/审批消费，本条不以此宣称安全绕过；Bedrock/GCP模型名单也不纳入本项。
+
+**验收**：请求能力目录包含当前reference的Terra记录；用户选择的verbosity与priority在真实主/侧请求中出现，未知模型的能力保守回退继续正确。
