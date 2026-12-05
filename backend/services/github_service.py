@@ -850,7 +850,7 @@ async def resolve_pull_request_thread(
         root,
         "api",
         "graphql",
-        "-F",
+        "-f",
         f"threadId={clean_id}",
         "-f",
         f"query={mutation}",

@@ -241,9 +241,12 @@ export function projectAgentViews(
   agents: SubagentState[],
   now = Date.now(),
 ): AgentView[] {
+  const visibleAgents = agents.filter(
+    (agent) => agent.role !== "message" && agent.role !== "workflow",
+  );
   const byId = new Map<string, SubagentState>();
   const childrenByParent = new Map<string, AgentLink[]>();
-  for (const agent of agents) {
+  for (const agent of visibleAgents) {
     for (const id of [agent.id, agent.taskId]) {
       if (id && !byId.has(id)) byId.set(id, agent);
     }
@@ -259,8 +262,20 @@ export function projectAgentViews(
     const agent = resolve(id);
     return agent ? [agentLink(agent)] : [];
   });
-  return [...agents]
-    .filter((agent) => agent.role !== "message" && agent.role !== "workflow")
+  const childrenFor = (source: SubagentState): AgentLink[] => {
+    const seen = new Set<string>();
+    const collected: AgentLink[] = [];
+    for (const parentKey of [source.id, source.taskId]) {
+      if (!parentKey) continue;
+      for (const child of childrenByParent.get(parentKey) ?? []) {
+        if (child.id === source.id || seen.has(child.id)) continue;
+        seen.add(child.id);
+        collected.push(child);
+      }
+    }
+    return collected;
+  };
+  return [...visibleAgents]
     // Native I9iv uses source conversation recency independently of lifecycle
     // completion and status observation timestamps.
     .sort((left, right) => rank[displayStatus(left)] - rank[displayStatus(right)]
@@ -304,7 +319,7 @@ export function projectAgentViews(
         parent: parent ? agentLink(parent) : undefined,
         dependencies: links(source.dependsOn),
         blockedDependencies: links(source.blockedBy),
-        children: childrenByParent.get(source.id) ?? [],
+        children: childrenFor(source),
         awaitingPlanApproval: isLiveAgent(source) && Boolean(source.awaitingPlanApproval),
         cleanupPending,
         cleanupReason,

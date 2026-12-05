@@ -1,0 +1,12 @@
+{
+  "name": "codex-dream-memory",
+  "version": "1.0.0",
+  "description": "System-managed local memory consolidation and background dream synthesis.",
+  "skills": "./skills",
+  "interface": {
+    "displayName": "Dream Memory",
+    "shortDescription": "Background local memory consolidation",
+    "developerName": "MiniCode",
+    "category": "Productivity"
+  }
+}

@@ -90,14 +90,16 @@ def receiving_implementation(provider, receiving_os):
 
 
 def build_native_bootstrap(*, python, app_access, native_source=None, approval_home=None, python_module_root=None,
-        implementation=PROVIDER, native_helper=None, enabled_surfaces=("computer",), local_entry=False):
+        implementation=PROVIDER, native_helper=None, enabled_surfaces=("computer",), local_entry=False,
+        expose_turn_ended=False):
     if native_source is None and (local_entry or python_module_root is not None):
         # The local receiver already owns these packaged modules. Inlining
         # them into --eval also duplicates them inside the Windows sandbox
         # launch request, where the complete argv can exceed CreateProcess.
         options = {"python": python, "pythonModuleRoot": python_module_root,
             "appAccess": app_access, "approvalHome": approval_home, "implementation": implementation,
-            "nativeHelper": native_helper, "enabledSurfaces": list(enabled_surfaces)}
+            "nativeHelper": native_helper, "enabledSurfaces": list(enabled_surfaces),
+            "exposeTurnEnded": bool(expose_turn_ended)}
         return ("const {startNativeCua}=await import(" + json.dumps((ROOT / "native_cua_entry.mjs").as_uri())
             + ");await startNativeCua(" + json.dumps(options, separators=(",", ":")) + ");")
     session_src = ""
@@ -112,7 +114,8 @@ def build_native_bootstrap(*, python, app_access, native_source=None, approval_h
         receiver_src = _strip_py_comments(source).replace("\nfrom backend.mcp.native_cua_session import NativeCuaSession\n", "\n")
         python_prefix = "import sys;sys.path.insert(0," + repr(python_module_root) + ");" if python_module_root is not None else ""
     options = {"python": python, "pythonSource": None, "appAccess": app_access, "approvalHome": approval_home,
-        "implementation": implementation, "nativeHelper": native_helper, "enabledSurfaces": list(enabled_surfaces)}
+        "implementation": implementation, "nativeHelper": native_helper, "enabledSurfaces": list(enabled_surfaces),
+        "exposeTurnEnded": bool(expose_turn_ended)}
     parts = [
         _compact_js((ROOT / "native_cua_api.mjs").read_text(encoding="utf-8")),
         _compact_js((ROOT / "native_cua_bridge.mjs").read_text(encoding="utf-8")),
@@ -170,10 +173,11 @@ def native_cua_config(selected, attachment, app_access):
                 probe_native_macos(Path(native_helper))
             from backend.mcp.cua_approval_store import native_approval_home
             approval_home = str(native_approval_home())
+    expose_turn_ended = bool(selected.enabled_tools and "turn_ended" in selected.enabled_tools)
     bootstrap = build_native_bootstrap(python=python, app_access=app_access,
         approval_home=approval_home, python_module_root=python_module_root,
         implementation=implementation, native_helper=native_helper, enabled_surfaces=enabled_surfaces,
-        local_entry=not attachment.is_remote)
+        local_entry=not attachment.is_remote, expose_turn_ended=expose_turn_ended)
     env = {**selected.env, "CUA_REPL_ENABLED_SURFACES": ",".join(enabled_surfaces),
         **({"ELECTRON_RUN_AS_NODE": "1"} if not attachment.is_remote else {})}
     return replace(selected, args=["--expose-internals", "--input-type=module", "--eval", bootstrap], env=env)

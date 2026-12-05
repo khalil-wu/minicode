@@ -239,36 +239,14 @@ class AppServerExtendedHandlersMixin:
 
         def _scan() -> list[dict[str, Any]]:
             matches: list[dict[str, Any]] = []
-            summaries = list(self.repository.list_conversations())
-            for summary in summaries:
-                if bool(getattr(summary, "archived", False)) is not archived_filter:
-                    continue
-                title = str(getattr(summary, "title", "") or "")
-                preview = str(getattr(summary, "summary", "") or "")
-                snippet = ""
-                matched = needle in title.lower() or needle in preview.lower()
-                record = None
-                if not matched or not preview:
-                    record = self.repository.get_conversation(summary.id)
-                if not preview and record is not None:
-                    for row in getattr(record, "transcript", []):
-                        if isinstance(row, Mapping) and str(row.get("role") or "").strip().lower() == "user":
-                            first_text = _message_searchable_text(row)
-                            if first_text:
-                                preview = first_text
-                                break
-                if not matched and record is not None:
-                    for row in getattr(record, "transcript", []):
-                        if isinstance(row, Mapping):
-                            txt = _message_searchable_text(row)
-                            pos = txt.lower().find(needle)
-                            if pos >= 0:
-                                matched = True
-                                lo = max(0, pos - 40)
-                                hi = min(len(txt), pos + len(search_term) + 80)
-                                snippet = txt[lo:hi].replace("\n", " ").strip()
-                                break
-                if matched:
+            fts_search = getattr(self.repository, "search_threads_fts", None)
+            if callable(fts_search):
+                hits = fts_search(search_term, archived=archived_filter)
+                for hit in hits:
+                    summary = hit["summary"]
+                    title = str(getattr(summary, "title", "") or "")
+                    preview = str(hit.get("preview") or getattr(summary, "summary", "") or title)
+                    snippet = str(hit.get("snippet") or preview or title)
                     selection = dict(getattr(summary, "model_selection", {}) or {})
                     provider = str(selection.get("provider") or "").strip() or "openai"
                     cwd_val = str(
@@ -291,6 +269,58 @@ class AppServerExtendedHandlersMixin:
                             "snippet": snippet or preview or title,
                         }
                     )
+            else:
+                summaries = list(self.repository.list_conversations())
+                pattern = re.compile(re.escape(search_term), re.IGNORECASE)
+                find_match_fn = getattr(self.repository, "find_transcript_match", None)
+                for summary in summaries:
+                    if bool(getattr(summary, "archived", False)) is not archived_filter:
+                        continue
+                    title = str(getattr(summary, "title", "") or "")
+                    preview = str(getattr(summary, "summary", "") or "")
+                    snippet = ""
+                    matched = needle in title.lower() or needle in preview.lower()
+                    if not matched and callable(find_match_fn):
+                        hit = find_match_fn(summary.id, pattern)
+                        if hit is not None:
+                            matched = True
+                            snippet = str(hit.get("snippet") or "")
+                    elif not matched and hasattr(self.repository, "get_conversation"):
+                        record = self.repository.get_conversation(summary.id)
+                        if record is not None:
+                            for row in getattr(record, "transcript", []):
+                                if isinstance(row, Mapping):
+                                    txt = _message_searchable_text(row)
+                                    pos = txt.lower().find(needle)
+                                    if pos >= 0:
+                                        matched = True
+                                        lo = max(0, pos - 40)
+                                        hi = min(len(txt), pos + len(search_term) + 80)
+                                        snippet = txt[lo:hi].replace("\n", " ").strip()
+                                        break
+                    if matched:
+                        selection = dict(getattr(summary, "model_selection", {}) or {})
+                        provider = str(selection.get("provider") or "").strip() or "openai"
+                        cwd_val = str(
+                            getattr(summary, "execution_cwd", "") or getattr(summary, "workspace_root", "") or ""
+                        )
+                        created_sec = _to_unix_sec(getattr(summary, "created_at", None))
+                        updated_sec = _to_unix_sec(getattr(summary, "updated_at", None))
+                        matches.append(
+                            {
+                                "thread": {
+                                    "id": str(summary.id),
+                                    "name": title or None,
+                                    "preview": preview or title,
+                                    "archived": bool(getattr(summary, "archived", False)),
+                                    "createdAt": created_sec,
+                                    "updatedAt": updated_sec,
+                                    "cwd": cwd_val,
+                                    "modelProvider": provider,
+                                },
+                                "snippet": snippet or preview or title,
+                            }
+                        )
             reverse = sort_dir == "desc"
             key_attr = "createdAt" if sort_key in {"createdAt", "created_at"} else "updatedAt"
             matches.sort(
@@ -1242,10 +1272,14 @@ class AppServerExtendedHandlersMixin:
             raise JsonRpcError(INVALID_PARAMS, "maxSessionAgeDays must be a positive integer")
         if isinstance(max_sessions, bool) or not isinstance(max_sessions, int) or max_sessions < 1:
             raise JsonRpcError(INVALID_PARAMS, "maxSessions must be a positive integer")
+        raw_migration_source = str(params.get("migrationSource") or "").strip().lower()
+        separate_synced_skills = raw_migration_source == "claude-code-local-skills"
         provider_ids = self._resolve_import_provider_ids(params.get("migrationSource"))
         if provider_ids is None:
             source = params.get("source")
             if isinstance(source, str) and source.strip():
+                if source.strip().lower() == "claude-code-local-skills":
+                    separate_synced_skills = True
                 provider_ids = self._resolve_import_provider_ids(source) or [source.strip()]
 
         svc = self._external_import_service()
@@ -1256,6 +1290,7 @@ class AppServerExtendedHandlersMixin:
                 include_home=include_home,
                 max_session_age_days=max_age,
                 max_sessions=max_sessions,
+                separate_synced_skills=separate_synced_skills,
             )
         )
         raw_items = list(detected.get("items") or [])
@@ -1327,6 +1362,7 @@ class AppServerExtendedHandlersMixin:
             "claude": "claude",
             "claude-code": "claude",
             "claude_code": "claude",
+            "claude-code-local-skills": "claude",
             "cursor": "cursor",
         }
         mapped = mapping.get(raw)
@@ -2131,14 +2167,47 @@ class AppServerExtendedHandlersMixin:
     async def handle_windows_sandbox_readiness(
         self, _params: dict[str, Any], _session: JsonRpcSession
     ) -> dict[str, Any]:
-        """Report Windows sandbox readiness status across platforms."""
-        import os
+        """Report Windows sandbox readiness aligned with Codex ``WindowsSandboxReadiness``.
+
+        Codex protocol enum (`codex-rs/app-server-protocol/src/protocol/v2/windows_sandbox.rs`):
+        `"ready" | "notConfigured" | "updateRequired"`.
+        """
         import sys
 
         if sys.platform != "win32":
-            return {"status": "unsupported"}
-        writable = os.access(self.default_workspace, os.W_OK)
-        return {"status": "ready" if writable else "setupRequired"}
+            return {"status": "notConfigured"}
+
+        from backend.api.routes_health import _build_sandbox_status_payload
+        from backend.sandbox.windows_native import discover_runtime
+
+        payload = await asyncio.to_thread(_build_sandbox_status_payload)
+        available = bool(payload.get("available"))
+        setup_required = bool(payload.get("setup_required"))
+        native_available = bool(payload.get("native_available"))
+        network_provisioning = payload.get("network_provisioning")
+        network_needs_setup = (
+            isinstance(network_provisioning, Mapping)
+            and network_provisioning.get("required") is True
+            and not bool(network_provisioning.get("ready"))
+        )
+        if available and not setup_required and not network_needs_setup:
+            return {"status": "ready"}
+        if native_available or network_needs_setup:
+            return {"status": "updateRequired"}
+        _runtime, reason = await asyncio.to_thread(discover_runtime)
+        reason_lower = str(reason or "").lower()
+        if any(
+            marker in reason_lower
+            for marker in (
+                "incompatible windows sandbox runtime version",
+                "owner or version",
+                "interrupted",
+                "different accounts",
+                "legacy native sandbox home",
+            )
+        ):
+            return {"status": "updateRequired"}
+        return {"status": "notConfigured"}
 
     def _uses_default_project_store(self) -> bool:
         from backend.config import DATA_ROOT

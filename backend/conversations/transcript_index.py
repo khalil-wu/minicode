@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any, BinaryIO
 from .compression import open_history_binary
-from .search import message_match
+from .search import extract_public_search_fields, message_match
 from .transcript_projection import overlay_rows
 
 
@@ -71,6 +71,20 @@ def find_match(
             if match is not None:
                 return match
     return None
+
+
+def extract_search_fields(
+    path: Path, index: list[list[Any]], *, projection: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Stream visible user/assistant rows once to populate the SQLite FTS5 index."""
+    rows, updates = overlay_rows(index, projection or {})
+    visible: list[dict[str, Any]] = []
+    with open_history_binary(path) as stream:
+        for position, row in enumerate(rows):
+            if row[1] not in {"user", "assistant"}:
+                continue
+            visible.append(updates[position] if position in updates else _read_indexed_message(stream, row))
+    return extract_public_search_fields(visible)
 
 
 def read_page(

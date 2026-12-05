@@ -277,4 +277,38 @@ describe("HTTP operation lifetime", () => {
     expect(new Headers(api.authHeaders()).get("X-MiniCode-Token")).toBe("reattached-token");
     api.resetRuntimeConfigOverrideForTests();
   });
+
+  it("W5FE1-09: clears header timeout and caller abort listener immediately for unconsumed responses and fails fast on empty artifact download params", async () => {
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"ok":true}'));
+      },
+    });
+    let fetchSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      fetchSignal = init?.signal ?? undefined;
+      return new Response(source, { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const api = await loadApi();
+    const caller = new AbortController();
+    const removeSpy = vi.spyOn(caller.signal, "removeEventListener");
+    const response = await api.fetchWithTimeout("http://example.test/mkdir", { signal: caller.signal }, {
+      timeoutMs: 30,
+      timeoutMessage: "Should not fire for unconsumed response",
+    });
+
+    // Header timer and caller listener are already cleared once headers resolve.
+    expect(removeSpy).toHaveBeenCalledWith("abort", expect.any(Function));
+    expect(source.locked).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fetchSignal?.aborted).toBe(false);
+    await response.body!.cancel();
+    removeSpy.mockRestore();
+
+    // Missing artifact download parameters fail fast without issuing fetch("").
+    fetchMock.mockClear();
+    await expect(api.fetchArtifactOriginal("", "conv-1", "art-1")).rejects.toThrow("缺少产物下载参数");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

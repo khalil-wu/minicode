@@ -57,6 +57,106 @@ export interface InlinePromptFocusDetail {
   turnId?: string;
 }
 
+interface ApprovalQueueNav {
+  items: PendingApproval[];
+  activeIndex: number;
+  onSelect: (requestId: string) => void;
+}
+
+function approvalQueueItemLabel(tr: Translate, item: PendingApproval): string {
+  if (item.networkApprovalContext?.host) return item.networkApprovalContext.host;
+  if (item.permissionRequest) {
+    return item.permissionRequest.permissions.file_system ? tr("权限") : tr("互联网访问");
+  }
+  const base = displayToolName(item.toolName);
+  const path = typeof item.args.path === "string"
+    ? item.args.path
+    : typeof item.args.file_path === "string"
+      ? item.args.file_path
+      : "";
+  if (path) {
+    const fileName = path.replaceAll("\\", "/").split("/").filter(Boolean).pop() || path;
+    return `${base} · ${fileName}`;
+  }
+  const cmd = String(item.displayCommand || item.stdinAction?.display_command || item.args.command || item.args.cmd || "").trim();
+  if (cmd) {
+    const brief = cmd.length > 28 ? `${cmd.slice(0, 28)}…` : cmd;
+    return `${base} · ${brief}`;
+  }
+  return base;
+}
+
+function ApprovalQueueSwitcher({ nav }: { nav?: ApprovalQueueNav }) {
+  const { locale } = useI18n();
+  if (!nav || nav.items.length <= 1) return null;
+  const isEn = locale === "en-US";
+  const count = nav.items.length;
+  const prevIndex = (nav.activeIndex - 1 + count) % count;
+  const nextIndex = (nav.activeIndex + 1) % count;
+  return (
+    <div className="inline-approval-queue-nav" data-testid="inline-approval-queue-nav">
+      <button
+        type="button"
+        className="inline-approval-queue-step"
+        aria-label={isEn ? "Previous pending approval" : "上一项待审批"}
+        title={isEn ? "Previous pending approval" : "上一项待审批"}
+        onClick={() => nav.onSelect(nav.items[prevIndex].requestId)}
+      >
+        ‹
+      </button>
+      <span className="inline-prompt-pending" data-testid="inline-approval-queue-counter">
+        {nav.activeIndex + 1} / {count}
+      </span>
+      <button
+        type="button"
+        className="inline-approval-queue-step"
+        aria-label={isEn ? "Next pending approval" : "下一项待审批"}
+        title={isEn ? "Next pending approval" : "下一项待审批"}
+        onClick={() => nav.onSelect(nav.items[nextIndex].requestId)}
+      >
+        ›
+      </button>
+    </div>
+  );
+}
+
+function ApprovalQueuePills({
+  currentRequestId,
+  nav,
+}: {
+  currentRequestId: string;
+  nav?: ApprovalQueueNav;
+}) {
+  const { t: tr, locale } = useI18n();
+  if (!nav || nav.items.length <= 1) return null;
+  const isEn = locale === "en-US";
+  const others = nav.items.filter((item) => item.requestId !== currentRequestId);
+  if (others.length === 0) return null;
+  return (
+    <div className="inline-approval-queue" data-testid="inline-approval-queue-list">
+      <span className="sr-only">
+        {tr("接下来：")}{others.map((item) => displayToolName(item.toolName)).join("、")}
+      </span>
+      <span className="inline-approval-queue-prefix" aria-hidden="true">{tr("接下来：")}</span>
+      {others.map((item) => {
+        const label = approvalQueueItemLabel(tr, item);
+        return (
+          <button
+            key={item.requestId}
+            type="button"
+            className="inline-approval-queue-pill"
+            data-queue-request-id={item.requestId}
+            aria-label={isEn ? `Switch to pending approval: ${label}` : `切换审阅待审批项：${label}`}
+            onClick={() => nav.onSelect(item.requestId)}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export const InlineAgentPrompt = ({ conversationId }: { conversationId?: string } = {}) => {
   const { t: tr } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -104,6 +204,19 @@ export const InlineAgentPrompt = ({ conversationId }: { conversationId?: string 
   const queuedGenericApprovals = queuedApprovals.filter((item) =>
     item.requestId !== visiblePlanApproval?.requestId && !isExitPlanModeApproval(item),
   );
+  const allGenericApprovals = allVisibleApprovals.filter((item) =>
+    item.requestId !== visiblePlanApproval?.requestId && !isExitPlanModeApproval(item),
+  );
+  const activeGenericIndex = visibleGenericApproval
+    ? Math.max(0, allGenericApprovals.findIndex((item) => item.requestId === visibleGenericApproval.requestId))
+    : 0;
+  const genericQueueNav: ApprovalQueueNav | undefined = allGenericApprovals.length > 1
+    ? {
+      items: allGenericApprovals,
+      activeIndex: activeGenericIndex,
+      onSelect: (requestId: string) => setFocusedRequestId(requestId),
+    }
+    : undefined;
 
   useEffect(() => {
     if (!focusedRequestId) return;
@@ -168,9 +281,9 @@ export const InlineAgentPrompt = ({ conversationId }: { conversationId?: string 
       {visibleDiffReview && <DiffApprovalCard key={pendingPromptKey(visibleDiffReview)} request={visibleDiffReview} />}
       {visiblePlanApproval && <PlanApprovalCard key={pendingPromptKey(visiblePlanApproval)} request={visiblePlanApproval} />}
       {visibleGenericApproval && (visibleGenericApproval.permissionRequest
-        ? <PermissionsApprovalCard key={pendingPromptKey(visibleGenericApproval)} request={visibleGenericApproval} />
-        : visibleGenericApproval.networkApprovalContext ? <NetworkApprovalCard key={pendingPromptKey(visibleGenericApproval)} request={visibleGenericApproval} />
-        : <ToolApprovalCard key={pendingPromptKey(visibleGenericApproval)} request={visibleGenericApproval} queue={queuedGenericApprovals} />)}
+        ? <PermissionsApprovalCard key={pendingPromptKey(visibleGenericApproval)} request={visibleGenericApproval} queueNav={genericQueueNav} />
+        : visibleGenericApproval.networkApprovalContext ? <NetworkApprovalCard key={pendingPromptKey(visibleGenericApproval)} request={visibleGenericApproval} queueNav={genericQueueNav} />
+        : <ToolApprovalCard key={pendingPromptKey(visibleGenericApproval)} request={visibleGenericApproval} queue={queuedGenericApprovals} queueNav={genericQueueNav} />)}
       {visibleAskUser && (visibleAskUser.planReview
         ? <SubagentPlanReviewCard key={pendingPromptKey(visibleAskUser)} request={visibleAskUser} review={visibleAskUser.planReview} />
         : visibleAskUser.requestUserInput ? <div data-request-id={visibleAskUser.requestId} data-turn-id={visibleAskUser.turnId || undefined} tabIndex={-1}><RequestUserInputCard key={JSON.stringify([visibleAskUser.conversationId, visibleAskUser.requestId,
@@ -186,7 +299,7 @@ export const InlineAgentPrompt = ({ conversationId }: { conversationId?: string 
   );
 };
 
-const PermissionsApprovalCard = ({ request }: { request: PendingApproval }) => {
+const PermissionsApprovalCard = ({ request, queueNav }: { request: PendingApproval; queueNav?: ApprovalQueueNav }) => {
   const { t: tr, locale } = useI18n();
   const [localResponding, setResponding] = useState(false);
   const responding = localResponding || request.status === "submitted";
@@ -224,10 +337,15 @@ const PermissionsApprovalCard = ({ request }: { request: PendingApproval }) => {
     }
   };
   return <section className="inline-approval-bar" aria-label="Agent is waiting for input" aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
-    <div className="inline-approval-heading"><Hand size={18} aria-hidden="true" /><span>{fileSystem ? tr("权限") : tr("互联网访问")}</span></div>
+    <div className="inline-approval-heading">
+      <Hand size={18} aria-hidden="true" />
+      <span>{fileSystem ? tr("权限") : tr("互联网访问")}</span>
+      <ApprovalQueueSwitcher nav={queueNav} />
+    </div>
     <div className="inline-approval-main">
       <div className="inline-prompt-title">{tr("允许 {v0}", { v0: actor })} {conjunction(actions)}{locale === "en-US" ? "?" : "？"}</div>
       {request.permissionRequest!.reason && <div className="inline-prompt-subtitle">{request.permissionRequest!.reason}</div>}
+      <ApprovalQueuePills currentRequestId={request.requestId} nav={queueNav} />
       {request.status === "error" && request.error && <div role="alert" className="inline-prompt-error">{request.error}</div>}
     </div>
     <ApprovalActions responding={responding} onDeny={() => void respond(false)} onAllow={() => void respond(true)}
@@ -235,7 +353,7 @@ const PermissionsApprovalCard = ({ request }: { request: PendingApproval }) => {
   </section>;
 };
 
-const NetworkApprovalCard = ({ request }: { request: PendingApproval }) => {
+const NetworkApprovalCard = ({ request, queueNav }: { request: PendingApproval; queueNav?: ApprovalQueueNav }) => {
   const { t: tr } = useI18n();
   const [localResponding, setResponding] = useState(false);
   const responding = localResponding || request.status === "submitted";
@@ -261,12 +379,17 @@ const NetworkApprovalCard = ({ request }: { request: PendingApproval }) => {
     }
   };
   return <section className="inline-approval-bar inline-native-network-approval" aria-label="Agent is waiting for input" aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
-    <div className="inline-approval-heading"><NativeApprovalSourceIcon kind="hand" /><span>{tr("互联网访问")}</span></div>
+    <div className="inline-approval-heading">
+      <NativeApprovalSourceIcon kind="hand" />
+      <span>{tr("互联网访问")}</span>
+      <ApprovalQueueSwitcher nav={queueNav} />
+    </div>
     <div className="inline-approval-main" role="alert" aria-atomic="true">
       <div className="inline-prompt-title">{titleBefore}{url
         ? <a href={url} onClick={event => { event.preventDefault(); void openPreferredWebLink(url, request.conversationId); }}>{url}</a>
         : context.host}{titleAfter}</div>
       <div className="inline-prompt-subtitle">{tr("{host} 不在当前网络允许列表中", { host: context.host })}</div>
+      <ApprovalQueuePills currentRequestId={request.requestId} nav={queueNav} />
       {request.status === "error" && request.error && <div role="alert" className="inline-prompt-error">{request.error}</div>}
     </div>
     <ApprovalActions responding={responding} onDeny={() => void respond("abort")}
@@ -276,7 +399,7 @@ const NetworkApprovalCard = ({ request }: { request: PendingApproval }) => {
   </section>;
 };
 
-const ToolApprovalCard = ({ request, queue }: { request: PendingApproval; queue: PendingApproval[] }) => {
+const ToolApprovalCard = ({ request, queue, queueNav }: { request: PendingApproval; queue: PendingApproval[]; queueNav?: ApprovalQueueNav }) => {
   const { t: tr } = useI18n();
   const [localResponding, setResponding] = useState(false);
   const responding = localResponding || request.status === "submitted";
@@ -357,9 +480,14 @@ const ToolApprovalCard = ({ request, queue }: { request: PendingApproval; queue:
     const prefixLabel = prefixDecision
       ? sourceApprovalPrefix(prefixDecision.approved_execpolicy_amendment.proposed_execpolicy_amendment) : null;
     return <section className="inline-approval-bar inline-native-command-approval" aria-label="Agent is waiting for input" aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
-      <div className="inline-approval-heading"><NativeApprovalSourceIcon kind="terminal" /><span>{tr("终端")}</span></div>
+      <div className="inline-approval-heading">
+        <NativeApprovalSourceIcon kind="terminal" />
+        <span>{tr("终端")}</span>
+        <ApprovalQueueSwitcher nav={queueNav} />
+      </div>
       <div className="inline-approval-main" role="alert" aria-atomic="true">
         <div className="inline-prompt-title">{title}</div>
+        <ApprovalQueuePills currentRequestId={request.requestId} nav={queueNav} />
         {request.status === "error" && request.error && <div role="alert" className="inline-prompt-error">{request.error}</div>}
       </div>
       <NativeCommandApprovalPreview command={request.displayCommand!} />
@@ -383,7 +511,11 @@ const ToolApprovalCard = ({ request, queue }: { request: PendingApproval; queue:
       <div className="inline-approval-heading">
         <Hand size={18} aria-hidden="true" />
         <span>{tr("权限")}</span>
-        {total > 1 && <span className="inline-prompt-pending">{total} {tr("项待处理")}</span>}
+        {queueNav ? (
+          <ApprovalQueueSwitcher nav={queueNav} />
+        ) : total > 1 ? (
+          <span className="inline-prompt-pending">{total} {tr("项待处理")}</span>
+        ) : null}
       </div>
 
       <div className="inline-approval-main">
@@ -469,11 +601,13 @@ const ToolApprovalCard = ({ request, queue }: { request: PendingApproval; queue:
           <pre className="inline-approval-command" aria-label={tr("即将运行的命令")}>{commandText}</pre>
         )}
 
-        {queue.length > 0 && (
+        {queueNav ? (
+          <ApprovalQueuePills currentRequestId={request.requestId} nav={queueNav} />
+        ) : queue.length > 0 ? (
           <div className="inline-approval-queue">
             {tr("接下来：")}{queue.map((item) => displayToolName(item.toolName)).join("、")}
           </div>
-        )}
+        ) : null}
         {request.status === "error" && request.error && (
           <div role="alert" className="inline-prompt-error">{request.error}</div>
         )}

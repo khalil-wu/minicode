@@ -1686,15 +1686,14 @@ describe("Source ordinary Diff annotations", () => {
     expect(screen.queryByRole("button", { name: "评论", exact: true })).toBeNull();
   });
 
-  it("keeps an old approval draft bound to its original request when another request takes the view", () => {
+  it("keeps approval drafts isolated from global diff-comment-storage when another request takes the view", () => {
     useAppStore.setState({ diffReview: { ...review(), mode: "approval", status: "pending" } }); render(<DiffPanel />);
     fireEvent.click(screen.getByRole("button", { name: "评论 R200" }));
     fireEvent.change(screen.getByRole("textbox", { name: "评论 R200" }), { target: { value: "Only for the first request" } });
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
     act(() => useAppStore.setState({ diffReview: { ...review(), requestId: "replacement-request", mode: "approval", status: "pending" } }));
     expect(screen.queryByRole("textbox", { name: "评论 R200" })).toBeNull();
-    expect(Object.values(readDiffCommentState("conv-diff").drafts).map(draft => draft.text)).toEqual(["Only for the first request"]);
-    act(() => useAppStore.setState({ diffReview: { ...review(), mode: "approval", status: "pending" } }));
-    expect((screen.getByRole("textbox", { name: "评论 R200" }) as HTMLTextAreaElement).value).toBe("Only for the first request");
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
   });
 
   it("restores unsaved comments after switching conversations and after switching Diff sources", () => {
@@ -1934,5 +1933,132 @@ describe("Source ordinary Diff annotations", () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it("W10UX-10: supports batch review (Start/Add/Submit review), Dismiss confirmation, Revert skip preference, and large file Open in editor", async () => {
+    const prLinks = await import("../lib/conversation-pr-links");
+    const openWorkspace = await import("../workspace/openWorkspaceFolder");
+    prLinks.resetConversationPrLinksForTests();
+    const openFileSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
+    const patch = [
+      "diff --git a/src/batch.ts b/src/batch.ts",
+      "@@ -1,2 +1,3 @@",
+      " const a = 1;",
+      "+const b = 2;",
+      "+const c = 3;",
+    ].join("\n");
+
+    try {
+      useAppStore.setState({
+        diffReview: null,
+        gitChanges: gitFixture([{ path: "src/batch.ts", patch, additions: 2, deletions: 0 }]),
+      });
+      render(<DiffPanel />);
+      openGitFile("src/batch.ts");
+
+      // 1. Batch review: Start your review -> Add to review -> batch summary bar -> Dismiss comment confirm
+      fireEvent.click(screen.getByRole("button", { name: "评论 R2" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "评论 R2" }), { target: { value: "Batch note one" } });
+      fireEvent.click(screen.getByRole("button", { name: "开始评审" }));
+      expect(screen.getByTestId("diff-review-batch-bar").textContent).toContain("1 条待提交评论");
+
+      fireEvent.click(screen.getByRole("button", { name: "评论 R3" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "评论 R3" }), { target: { value: "Batch note two" } });
+      fireEvent.click(screen.getByRole("button", { name: "加入评审" }));
+      expect(screen.getByTestId("diff-review-batch-bar").textContent).toContain("2 条待提交评论");
+
+      // Dismiss comment prompts confirmation
+      vi.mocked(showConfirm).mockResolvedValueOnce(true);
+      fireEvent.click(screen.getAllByRole("button", { name: "隐藏评论" })[0]);
+      await waitFor(() => expect(showConfirm).toHaveBeenCalledWith(expect.objectContaining({
+        title: "要隐藏这条评审评论吗？",
+      })));
+      await waitFor(() => expect(screen.getByTestId("diff-review-batch-bar").textContent).toContain("1 条待提交评论"));
+
+      // Submit review clears batch indicator
+      fireEvent.click(screen.getByRole("button", { name: "提交评审 (1)" }));
+      expect(screen.queryByTestId("diff-review-batch-bar")).toBeNull();
+
+      // 2. Revert "Don't ask again" skips subsequent confirmation dialog
+      vi.mocked(showConfirm).mockClear();
+      prLinks.setSkipDiffRevertConfirm(true);
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "放弃 src/batch.ts 的更改" })));
+      expect(showConfirm).not.toHaveBeenCalled();
+      expect(sendClientCommandAwaitResult).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "diff.git_revert_file", path: "src/batch.ts", confirmed: true }),
+        "diff.git_revert_file",
+        { silent: true },
+      );
+
+      // 3. Large single-file Diff shows "Open in editor" card
+      const hugePatch = `diff --git a/src/huge.ts b/src/huge.ts\n@@ -1,1 +1,1600 @@\n${"+line\n".repeat(1600)}`;
+      act(() => {
+        useAppStore.setState({
+          gitChanges: gitFixture([{ path: "src/huge.ts", patch: hugePatch, additions: 1600, deletions: 0 }]),
+        });
+      });
+      const hugeCard = screen.getByTestId("diff-too-large-card");
+      expect(hugeCard.textContent).toContain("此文件差异过大");
+      fireEvent.click(within(hugeCard).getByRole("button", { name: "在编辑器中打开" }));
+      expect(openFileSpy).toHaveBeenCalledWith("src/huge.ts", "C:\\workspace");
+    } finally {
+      openFileSpy.mockRestore();
+      prLinks.resetConversationPrLinksForTests();
+    }
+  });
+
+  it("W10FW12A-01: releases approval draft cleanly on synchronous clearDiffReview unmount without polluting global diff-comment-storage", () => {
+    const patch = "diff --git a/src/approval-leak.ts b/src/approval-leak.ts\n@@ -1 +1 @@\n-old\n+new";
+    useAppStore.setState({
+      conversationId: "conv-diff",
+      workingDirectory: "C:\\workspace",
+      diffReview: {
+        requestId: "approval-sync-clear",
+        conversationId: "conv-diff",
+        workspaceRoot: "C:\\workspace",
+        toolName: "edit_file",
+        diff: patch,
+        files: [{ path: "src/approval-leak.ts", patch }],
+        selectedPath: "src/approval-leak.ts",
+        status: "pending",
+        mode: "approval",
+        fileDecisions: {},
+        lineComments: [],
+      },
+    });
+    render(<DiffPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "评论 R1" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "评论 R1" }), { target: { value: "Transient approval note" } });
+    expect((screen.getByRole("textbox", { name: "评论 R1" }) as HTMLTextAreaElement).value).toBe("Transient approval note");
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
+
+    // Synchronously unmount <ActiveReviewTab /> via clearDiffReview (same path as InlineAgentPrompt approval completion).
+    act(() => {
+      useAppStore.getState().updateDiffReviewStatus("approval-sync-clear", { status: "approved", error: undefined });
+      useAppStore.getState().clearDiffReview("approval-sync-clear");
+    });
+    expect(screen.queryByRole("textbox", { name: "评论 R1" })).toBeNull();
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
+
+    // Re-opening the same file in a fresh approval request (or even the same requestId) starts clean with 0 stale drafts.
+    act(() => {
+      useAppStore.setState({
+        diffReview: {
+          requestId: "approval-sync-clear",
+          conversationId: "conv-diff",
+          workspaceRoot: "C:\\workspace",
+          toolName: "edit_file",
+          diff: patch,
+          files: [{ path: "src/approval-leak.ts", patch }],
+          selectedPath: "src/approval-leak.ts",
+          status: "pending",
+          mode: "approval",
+          fileDecisions: {},
+          lineComments: [],
+        },
+      });
+    });
+    expect(screen.queryByRole("textbox", { name: "评论 R1" })).toBeNull();
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
   });
 });

@@ -112,11 +112,19 @@ class EmbeddedBrowserExecution:
             and not isinstance(result, asyncio.CancelledError)]
         if errors:
             raise BaseExceptionGroup("Owned browser operations did not settle successfully", errors)
+        release_errors: list[Exception] = []
         for endpoint, headers, owner in self.scopes.values():
-            async with httpx.AsyncClient(timeout=BROWSER_OPERATION_SECONDS, follow_redirects=False, trust_env=False) as client:
-                response = await client.post(f"{endpoint.rstrip('/')}/v1/session-control", headers=headers,
-                    json={**owner, "action": "release", "agent_control_id": self.control_id, "agent_turn_id": self.turn_id})
-                response.raise_for_status()
-                result = response.json()
-                if result["ok"] is not True:
-                    raise RuntimeError(result["error"])
+            try:
+                async with httpx.AsyncClient(timeout=BROWSER_OPERATION_SECONDS, follow_redirects=False, trust_env=False) as client:
+                    response = await client.post(f"{endpoint.rstrip('/')}/v1/session-control", headers=headers,
+                        json={**owner, "action": "release", "agent_control_id": self.control_id, "agent_turn_id": self.turn_id})
+                    response.raise_for_status()
+                    result = response.json()
+                    if result["ok"] is not True:
+                        raise RuntimeError(result["error"])
+            except Exception as exc:
+                release_errors.append(exc)
+        if len(release_errors) == 1:
+            raise release_errors[0]
+        if release_errors:
+            raise BaseExceptionGroup("Failed to release one or more browser control scopes", release_errors)

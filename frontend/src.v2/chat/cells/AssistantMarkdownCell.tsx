@@ -2,8 +2,10 @@ import { useI18n } from "../../i18n";
 import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, LoadingIndicator, Maximize2, MoreHorizontal, PhotoSparkle, Quote, RefreshCw, X } from "../../lib/icons";
 import { fileIcon } from "../../lib/file-icons";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type React from "react";
-import type { AssistantMarkdownCellState, AssistantReplyAttachment } from "./cellTypes";
+import type { AssistantMarkdownCellState, AssistantReplyAttachment, HookOutputKind, HookRunOutcome, TurnHookDiagnosticEntry } from "./cellTypes";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { ArtifactPreview, ProgressContentBlock } from "../../stores/types";
 import { MarkdownRenderer, projectStandaloneFileResources } from "../messages/MarkdownRenderer";
 import { citationUrl } from "../citationProjection";
@@ -646,7 +648,14 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
           ]}
         />
       )}
-      {activeDiagnosticPanel && cell.turnDiagnostics && (
+      {activeDiagnosticPanel === "hooks" && cell.turnDiagnostics && (
+        <HookStatsDialogContent
+          hooks={cell.turnDiagnostics.hooks}
+          isEn={locale === "en-US"}
+          onClose={() => setActiveDiagnosticPanel(null)}
+        />
+      )}
+      {activeDiagnosticPanel && activeDiagnosticPanel !== "hooks" && cell.turnDiagnostics && (
         <div
           className="assistant-turn-diagnostics-panel"
           data-testid={`turn-diagnostics-${activeDiagnosticPanel}`}
@@ -666,11 +675,9 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
             <strong style={{ color: "var(--text-primary)" }}>
               {activeDiagnosticPanel === "autoReview"
                 ? pick("自动审阅统计", "Auto-review stats")
-                : activeDiagnosticPanel === "hooks"
-                  ? pick("Hook 统计", "Hook stats")
-                  : activeDiagnosticPanel === "memory"
-                    ? pick("记忆引用", "Memory citations")
-                    : pick("已用技能", "Skills")}
+                : activeDiagnosticPanel === "memory"
+                  ? pick("记忆引用", "Memory citations")
+                  : pick("已用技能", "Skills")}
             </strong>
             <button
               type="button"
@@ -688,17 +695,6 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
                   <span>{review.status}</span>
                   {review.riskLevel ? <span>{` · ${review.riskLevel}`}</span> : null}
                   {review.rationale ? <span>{` — ${review.rationale}`}</span> : null}
-                </li>
-              ))}
-            </ul>
-          )}
-          {activeDiagnosticPanel === "hooks" && (
-            <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 4 }}>
-              {cell.turnDiagnostics.hooks.map((hook, idx) => (
-                <li key={`${hook.title}-${idx}`}>
-                  <span>{hook.title}</span>
-                  <span>{` (${hook.status})`}</span>
-                  {hook.summary ? <span>{` — ${hook.summary}`}</span> : null}
                 </li>
               ))}
             </ul>
@@ -729,6 +725,298 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
     </div>
   );
 });
+
+function normalizeHookOutcome(hook: TurnHookDiagnosticEntry): HookRunOutcome {
+  if (hook.outcome) return hook.outcome;
+  const signal = `${hook.status} ${hook.summary || ""}`.toLowerCase();
+  if (/\b(block|blocked|deny|denied)\b/.test(signal)) return "blocked";
+  if (/\b(stop|stopped|cancel|cancelled|canceled)\b/.test(signal)) return "stopped";
+  if (hook.status === "failed" || /\b(fail|failed|error)\b/.test(signal)) return "failed";
+  return "completed";
+}
+
+function formatHookSourceLabel(source: string | undefined, isEn: boolean): string {
+  const norm = (source || "project").toLowerCase();
+  if (norm === "admin" || norm === "managed") return isEn ? "Admin" : "管理员";
+  if (norm === "user") return isEn ? "User" : "用户";
+  if (norm === "plugin") return isEn ? "Plugin" : "插件";
+  if (norm === "session" || norm === "session_flags") return isEn ? "Session" : "会话";
+  return isEn ? "Project" : "项目";
+}
+
+function formatHookOutcomeLabel(outcome: HookRunOutcome, isEn: boolean): string {
+  if (outcome === "blocked") return isEn ? "Blocked" : "已拦截";
+  if (outcome === "failed") return isEn ? "Failed" : "失败";
+  if (outcome === "stopped") return isEn ? "Stopped" : "已停止";
+  return isEn ? "Completed" : "已完成";
+}
+
+function formatHookOutputKindLabel(kind: HookOutputKind, isEn: boolean): string {
+  if (kind === "message") return isEn ? "Message" : "消息";
+  if (kind === "feedback") return isEn ? "Feedback" : "反馈";
+  if (kind === "error") return isEn ? "Error" : "错误";
+  if (kind === "stop_reason") return isEn ? "Stop reason" : "停止原因";
+  return isEn ? "Output" : "输出";
+}
+
+function HookStatsDialogContent({
+  hooks,
+  isEn,
+  onClose,
+}: {
+  hooks: readonly TurnHookDiagnosticEntry[];
+  isEn: boolean;
+  onClose: () => void;
+}) {
+  const titleId = useId();
+  const dialogRef = useFocusTrap(true);
+  const [expandedIndices, setExpandedIndices] = useState<Set<number>>(() => new Set(hooks.length > 0 ? [0] : []));
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose]);
+
+  const normalized = hooks.map((hook) => {
+    const outcome = normalizeHookOutcome(hook);
+    const outputs = hook.outputs?.length
+      ? hook.outputs
+      : hook.summary
+        ? [{ kind: (outcome === "failed" ? "error" : outcome === "blocked" ? "feedback" : "message") as HookOutputKind, text: hook.summary }]
+        : [];
+    return { hook, outcome, outputs };
+  });
+  const totalRuns = normalized.length;
+  const blockedCount = normalized.filter((item) => item.outcome === "blocked").length;
+  const failedCount = normalized.filter((item) => item.outcome === "failed").length;
+
+  const toggleIndex = (idx: number) => {
+    setExpandedIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  };
+
+  return createPortal(
+    <div
+      className="mc-hook-stats-backdrop"
+      role="presentation"
+      onClick={onClose}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 1200,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "color-mix(in oklab, black 45%, transparent)",
+        padding: 16,
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        data-testid="turn-diagnostics-hooks"
+        tabIndex={-1}
+        onClick={(event) => event.stopPropagation()}
+        style={{
+          width: "min(720px, 100%)",
+          maxHeight: "82vh",
+          overflow: "auto",
+          borderRadius: "var(--radius-lg, 12px)",
+          border: "1px solid var(--border-subtle)",
+          background: "var(--surface-panel, var(--surface-base))",
+          color: "var(--text-primary)",
+          padding: 20,
+          display: "grid",
+          gap: 14,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <h2 id={titleId} style={{ margin: 0, fontSize: "var(--text-md)", fontWeight: "var(--fw-semibold)" }}>
+            {isEn ? "Hook stats" : "Hook 运行统计"}
+          </h2>
+          <button
+            type="button"
+            className="btn-ghost mc-icon-button mc-icon-button-compact"
+            aria-label={isEn ? "Close" : "关闭"}
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div
+          data-testid="hook-stats-summary-cards"
+          style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}
+        >
+          <div style={{ padding: "10px 12px", borderRadius: "var(--radius-md, 8px)", border: "1px solid var(--border-subtle)", background: "var(--surface-soft)" }}>
+            <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{isEn ? "Runs" : "运行次数"}</div>
+            <div data-testid="hook-stats-runs-count" style={{ fontSize: "var(--text-lg)", fontWeight: "var(--fw-semibold)" }}>{totalRuns}</div>
+          </div>
+          <div style={{ padding: "10px 12px", borderRadius: "var(--radius-md, 8px)", border: "1px solid var(--border-subtle)", background: "var(--surface-soft)" }}>
+            <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{isEn ? "Blocked" : "已拦截"}</div>
+            <div
+              data-testid="hook-stats-blocked-count"
+              style={{
+                fontSize: "var(--text-lg)",
+                fontWeight: "var(--fw-semibold)",
+                color: blockedCount > 0 ? "var(--state-warning)" : "var(--text-primary)",
+              }}
+            >
+              {blockedCount}
+            </div>
+          </div>
+          <div style={{ padding: "10px 12px", borderRadius: "var(--radius-md, 8px)", border: "1px solid var(--border-subtle)", background: "var(--surface-soft)" }}>
+            <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{isEn ? "Failed" : "失败"}</div>
+            <div
+              data-testid="hook-stats-failed-count"
+              style={{
+                fontSize: "var(--text-lg)",
+                fontWeight: "var(--fw-semibold)",
+                color: failedCount > 0 ? "var(--state-warning)" : "var(--text-primary)",
+              }}
+            >
+              {failedCount}
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gap: 8 }}>
+          <h3 style={{ margin: 0, fontSize: "var(--text-xs)", fontWeight: "var(--fw-semibold)", color: "var(--text-secondary)", textTransform: "uppercase" }}>
+            {isEn ? "Run history" : "运行历史"}
+          </h3>
+          {normalized.map(({ hook, outcome, outputs }, idx) => {
+            const expanded = expandedIndices.has(idx);
+            const highlighted = outcome === "blocked" || outcome === "failed";
+            return (
+              <div
+                key={`${hook.title}-${idx}`}
+                data-hook-outcome={outcome}
+                style={{
+                  borderRadius: "var(--radius-md, 8px)",
+                  border: highlighted
+                    ? "1px solid color-mix(in oklab, var(--state-warning) 55%, var(--border-subtle))"
+                    : "1px solid var(--border-subtle)",
+                  background: "var(--surface-soft)",
+                  overflow: "hidden",
+                }}
+              >
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => toggleIndex(idx)}
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "9px 12px",
+                    border: 0,
+                    background: "transparent",
+                    color: "var(--text-primary)",
+                    fontSize: "var(--text-xs)",
+                    cursor: "pointer",
+                    textAlign: "left",
+                  }}
+                >
+                  {expanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+                  <strong style={{ fontWeight: "var(--fw-semibold)" }}>{hook.eventName || hook.title}</strong>
+                  <span
+                    style={{
+                      padding: "1px 6px",
+                      borderRadius: 9999,
+                      border: "1px solid var(--border-subtle)",
+                      fontSize: 10.5,
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    {formatHookSourceLabel(hook.source, isEn)}
+                  </span>
+                  <span
+                    data-testid={`hook-outcome-badge-${idx}`}
+                    style={{
+                      marginInlineStart: "auto",
+                      padding: "1px 7px",
+                      borderRadius: 9999,
+                      fontSize: 10.5,
+                      fontWeight: "var(--fw-medium)",
+                      background: highlighted
+                        ? "color-mix(in oklab, var(--state-warning) 18%, transparent)"
+                        : outcome === "stopped"
+                          ? "color-mix(in oklab, var(--text-muted) 15%, transparent)"
+                          : "color-mix(in oklab, var(--state-success) 16%, transparent)",
+                      color: highlighted
+                        ? "var(--state-warning)"
+                        : outcome === "stopped"
+                          ? "var(--text-secondary)"
+                          : "var(--state-success)",
+                    }}
+                  >
+                    {formatHookOutcomeLabel(outcome, isEn)}
+                  </span>
+                </button>
+                {expanded && (
+                  <div
+                    style={{
+                      borderTop: "1px solid var(--border-subtle)",
+                      padding: "8px 12px 10px",
+                      display: "grid",
+                      gap: 6,
+                      fontSize: "var(--text-xs)",
+                    }}
+                  >
+                    {outputs.length === 0 ? (
+                      <div style={{ color: "var(--text-muted)" }}>
+                        {isEn ? "No output produced" : "未产生输出"}
+                      </div>
+                    ) : (
+                      outputs.map((entry, outIdx) => (
+                        <div key={outIdx} data-hook-output-kind={entry.kind} style={{ display: "grid", gap: 2 }}>
+                          <span style={{ color: "var(--text-muted)", fontWeight: "var(--fw-medium)" }}>
+                            {formatHookOutputKindLabel(entry.kind, isEn)}
+                          </span>
+                          <pre
+                            style={{
+                              margin: 0,
+                              padding: "6px 8px",
+                              borderRadius: "var(--radius-sm, 6px)",
+                              background: "var(--surface-base)",
+                              border: "1px solid var(--border-subtle)",
+                              whiteSpace: "pre-wrap",
+                              wordBreak: "break-word",
+                              fontFamily: "var(--font-mono)",
+                              fontSize: 11.5,
+                              color: "var(--text-primary)",
+                            }}
+                          >
+                            {entry.text}
+                          </pre>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
 
 function safeInlineImageUrl(artifact: ArtifactPreview): string {
   return inlineImageResourceUrl(artifact.url);

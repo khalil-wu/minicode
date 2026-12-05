@@ -208,7 +208,7 @@ const SortableSectionItemRow = ({
         const target = event.target as HTMLElement;
         if (itemKey.startsWith("project:")
           && target.closest(".mc-workspace-group-toggle, .mc-sidebar-section-toggle") !== event.currentTarget.querySelector("button")) return;
-        if (!target.closest(".session-row-actions, .session-row-pin, .session-row-archive, .mc-workspace-new-session, input")) {
+        if (!target.closest(".session-row-actions, .session-row-pin, .session-row-archive, .session-row-reference, .mc-workspace-new-session, input")) {
           listeners?.onPointerDown?.(event);
         }
       }}

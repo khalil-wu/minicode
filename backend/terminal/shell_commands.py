@@ -4,6 +4,8 @@ import sys
 
 
 _POWERSHELL_COMMAND_SEPARATORS = frozenset({";", "|", "&", "\n", "\r"})
+_POWERSHELL_COMMAND_OPENERS = frozenset({";", "|", "&", "\n", "\r", "(", "{"})
+_POWERSHELL_TOKEN_BOUNDARIES = frozenset({";", "|", "&", ")", "}", "\n", "\r"})
 _POWERSHELL_EXECUTABLE_SUFFIXES = (".exe", ".com", ".cmd", ".bat", ".ps1")
 
 
@@ -156,7 +158,7 @@ def _replace_windows_bare_curl_commands(command: str) -> str:
             index += 1
             continue
 
-        if character in _POWERSHELL_COMMAND_SEPARATORS:
+        if character in _POWERSHELL_COMMAND_OPENERS:
             command_position = True
             output.append(character)
             index += 1
@@ -169,7 +171,7 @@ def _replace_windows_bare_curl_commands(command: str) -> str:
 
         if command_position and command[index:index + 4].casefold() == "curl":
             token_end = index + 4
-            if token_end == length or command[token_end].isspace():
+            if token_end == length or command[token_end].isspace() or command[token_end] in _POWERSHELL_TOKEN_BOUNDARIES:
                 output.append("curl.exe")
                 index = token_end
                 command_position = False

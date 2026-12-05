@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
-export function createNativeCuaExtension({ send, python, pythonSource, apiModule, appAccess, approvalHome, implementation, nativeHelper, enabledSurfaces }) {
+export function createNativeCuaExtension({ send, python, pythonSource, apiModule, appAccess, approvalHome, implementation, nativeHelper, enabledSurfaces, exposeTurnEnded = false }) {
   const computerEnabled = enabledSurfaces.includes('computer'), browserEnabled = enabledSurfaces.includes('browser');
   const receiving = computerEnabled ? { 'minicode-win32': { platform: 'win32', label: 'Windows' },
     'minicode-macos': { platform: 'darwin', label: 'macOS' } }[implementation] : {};
@@ -131,6 +131,22 @@ export function createNativeCuaExtension({ send, python, pythonSource, apiModule
     instructions: (computerEnabled ? 'Independent ' + label + ' computer control through cua.getState() and cua.getApp({window_id}). Start with cua.getState() for the actual API documentation.' : 'Start with cua.getState() for the actual Embedded Browser state and API documentation.')
       + (browserEnabled ? ' MiniCode Embedded Browser tabs are available through cua.getBrowser({id:"iab"}), cua.getTab(id,{browser:"iab"}), cua.createBrowserTab("iab", url?), browser.tabs.new()/selected()/list()/get(id), and tab.goto(url)/close(), with the actual host invocation and browser policy.' : ''),
     workerData: { apiModule, implementation, enabledSurfaces },
+    extraTools: exposeTurnEnded ? [
+      {
+        name: 'turn_ended',
+        description: 'Release active Computer Use turn locks and resources when a turn finishes or is interrupted.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            hook_event_name: { type: 'string' },
+            session_id: { type: 'string' },
+            turn_id: { type: 'string' },
+          },
+          additionalProperties: true,
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+    ] : [],
     async initialize() { if (computerEnabled) await receivingHelper(); },
     acceptResponse(message) {
       const waiter = approvals.get(message.id);
@@ -175,6 +191,23 @@ export function createNativeCuaExtension({ send, python, pythonSource, apiModule
       if (name === '__minicode_close_cua_thread') {
         await this.close();
         return { content: [], isError: false, structuredContent: { closed: true } };
+      }
+      if (name === 'turn_ended') {
+        const sessionId = String(args?.session_id || args?.sessionId || '').trim();
+        const turnId = String(args?.turn_id || args?.turnId || '').trim();
+        if (!computerEnabled || !sessionId || !turnId) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: true, closed: false }) }], isError: false, structuredContent: { ok: true, closed: false } };
+        }
+        if (helper?.pending.size) {
+          const active = [...helper.pending.values()].some(call => call.owner.session_id === sessionId && call.owner.turn_id === turnId);
+          if (!active) {
+            return { content: [{ type: 'text', text: JSON.stringify({ ok: true, closed: false }) }], isError: false, structuredContent: { ok: true, closed: false } };
+          }
+          await stopHelper(`turn_ended hook (${args?.hook_event_name || 'Stop'})`);
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: true, closed: true }) }], isError: false, structuredContent: { ok: true, closed: true } };
+        }
+        const closed = await endTurn({ session_id: sessionId, turn_id: turnId });
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, closed: Boolean(closed) }) }], isError: false, structuredContent: { ok: true, closed: Boolean(closed) } };
       }
       if (name !== '__minicode_close_cua_turn') return undefined;
       if (!computerEnabled) return { content: [], isError: false, structuredContent: { closed: true } };

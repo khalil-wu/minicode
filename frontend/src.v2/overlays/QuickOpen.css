@@ -91,8 +91,8 @@
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-primary);
-  opacity: 0.78;
+  color: var(--text-secondary);
+  opacity: 1;
   outline: none;
   cursor: var(--cursor-interaction, pointer);
   text-align: left;
@@ -104,14 +104,14 @@
 
 .quick-open-option:hover:not([aria-selected="true"]) {
   background: var(--codex-background-secondary-soft-alpha, var(--surface-hover));
-  opacity: 1;
+  color: var(--text-primary);
 }
 
 .quick-open-option[aria-selected="true"],
 .quick-open-option:focus-visible,
 #root .quick-open-option:focus-visible {
   background: var(--codex-background-secondary-soft-alpha, var(--surface-active));
-  opacity: 1;
+  color: var(--text-primary);
   outline: none;
 }
 
@@ -129,7 +129,7 @@
 
 .quick-open-option-path {
   display: block;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 16px;

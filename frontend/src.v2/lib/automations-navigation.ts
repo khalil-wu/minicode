@@ -109,6 +109,38 @@ export const removeThreadAutomationEditor = (id: string) => publish(editors.filt
 export const renameThreadAutomationEditor = (id: string, title: string) => publish(editors.map(editor => editor.id === id ? { ...editor, title } : editor));
 export const saveThreadAutomationEditor = (id: string, task: ScheduledTaskEntry) => publish(editors.map(editor => editor.id === id ? { ...editor, task } : editor));
 
+const AUTOMATIONS_READ_AT_KEY = "minicode.automations.readAt";
+let automationsUnreadCount = 0;
+let automationsReadAt = (() => {
+  try {
+    const raw = typeof localStorage !== "undefined" ? Number(localStorage.getItem(AUTOMATIONS_READ_AT_KEY) || "0") : 0;
+    return Number.isFinite(raw) ? raw : 0;
+  } catch {
+    return 0;
+  }
+})();
+
+export const getAutomationsUnreadCount = () => automationsUnreadCount;
+export const getAutomationsReadAt = () => automationsReadAt;
+export const setAutomationsUnreadCount = (count: number) => {
+  const next = Math.max(0, Math.floor(count));
+  if (next === automationsUnreadCount) return;
+  automationsUnreadCount = next;
+  listeners.forEach(listener => listener());
+};
+export const markAllAutomationsRead = (timestamp = Date.now()) => {
+  automationsReadAt = Math.max(automationsReadAt, timestamp);
+  automationsUnreadCount = 0;
+  try {
+    localStorage.setItem(AUTOMATIONS_READ_AT_KEY, String(automationsReadAt));
+  } catch {
+    // ignore storage errors in restricted environments
+  }
+  listeners.forEach(listener => listener());
+};
+export const useAutomationsUnreadCount = () => useSyncExternalStore(subscribe, getAutomationsUnreadCount);
+export const useAutomationsReadAt = () => useSyncExternalStore(subscribe, getAutomationsReadAt);
+
 const schedulerChangeListeners = new Set<() => void>();
 export const publishSchedulerChange = () => {
   schedulerChangeListeners.forEach(listener => listener());

@@ -172,9 +172,18 @@ class NodeReplCompanions:
         command = (os.environ.get("MINICODE_EDITOR_NODE") or shutil.which("node")) if not attachment.is_remote else "node"
         if command is None:
             return None
+        artifact_socket = (os.environ.get("MINICODE_ARTIFACT_SESSION_SOCKET") or "").strip() if not attachment.is_remote else ""
+        artifact_token = (os.environ.get("MINICODE_ARTIFACT_SESSION_MCP_TOKEN") or "").strip() if not attachment.is_remote else ""
+        artifact_generation = (os.environ.get("MINICODE_ARTIFACT_SESSION_GENERATION") or "").strip() if not attachment.is_remote else ""
+        artifact_identity = (
+            [artifact_socket, artifact_generation, hashlib.sha256(artifact_token.encode("utf-8")).hexdigest()[:16]]
+            if artifact_socket and artifact_token
+            else None
+        )
         identity = json.dumps([id(attachment.environment), attachment.permission_scope.identity(),
             _env_policy(attachment), attachment.config.mcp_policy, network.identity() if network is not None else None,
-            feature_flags.enabled("mcp_roots") if feature_flags is not None else None, requires_read_only_tools],
+            feature_flags.enabled("mcp_roots") if feature_flags is not None else None, requires_read_only_tools,
+            artifact_identity],
             sort_keys=True, ensure_ascii=False)
         key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
         # CreateProcess limits the complete Windows command line to 32,767
@@ -185,9 +194,15 @@ class NodeReplCompanions:
         bootstrap = ("await import('data:text/javascript;base64,' + "
             "(await import('node:zlib')).gunzipSync(Buffer.from('" + source
             + "', 'base64')).toString('base64'))")
+        node_env = {"ELECTRON_RUN_AS_NODE": "1"} if not attachment.is_remote else {}
+        if artifact_socket and artifact_token:
+            node_env["MINICODE_ARTIFACT_SESSION_SOCKET"] = artifact_socket
+            node_env["MINICODE_ARTIFACT_SESSION_MCP_TOKEN"] = artifact_token
+            if artifact_generation:
+                node_env["MINICODE_ARTIFACT_SESSION_GENERATION"] = artifact_generation
         config = MCPServerConfig("node_repl", command=command,
             args=["--expose-internals", "--input-type=module", "--eval", bootstrap],
-            env={"ELECTRON_RUN_AS_NODE": "1"} if not attachment.is_remote else {},
+            env=node_env,
             cwd=attachment.selection.cwd, source=SOURCE_PREFIX + key,
             environment_id=attachment.selection.environment_id)
         async with self.lock:

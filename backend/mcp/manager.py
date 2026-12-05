@@ -1134,6 +1134,19 @@ class MCPServerManager:
                         if is_cua_declaration(str(name), config.env):
                             config = replace(config, name="cua_repl", plugin_id=plugin_id,
                                 plugin_server_name=str(name), config_path=str(manifest_path))
+                        if name == "codex_app":
+                            from backend.mcp.codex_app_tools import apply_codex_app_runtime_policy
+
+                            is_ephemeral = bool(
+                                config_stack is not None
+                                and isinstance(getattr(config_stack, "effective_config", lambda: {})(), Mapping)
+                                and (config_stack.effective_config() or {}).get("ephemeral")
+                            )
+                            config = apply_codex_app_runtime_policy(
+                                config,
+                                ephemeral=is_ephemeral,
+                                is_remote=False,
+                            )
                         configs.append(config)
         return configs
 

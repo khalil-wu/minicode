@@ -108,10 +108,13 @@ it("keeps profile settings and the nested Help menu on the real source destinati
   help.focus(); fireEvent.keyDown(help, { key: "ArrowRight" });
   expect(screen.getByRole("menuitem", { name: "新增内容" })).toBe(document.activeElement);
   expect(screen.getByRole("menuitem", { name: "新增内容" }).querySelector('[data-menu-source-icon="whats-new"]')).toBeTruthy();
+  expect(screen.getByTestId("whats-new-timeline").querySelectorAll("[data-changelog-version]").length).toBe(3);
   expect(screen.getByRole("menuitem", { name: "键盘快捷键" }).querySelector('[data-menu-source-icon="shortcuts"]')).toBeTruthy();
   expect(screen.getByRole("menuitem", { name: "使用指南" }).querySelector('[data-menu-source-icon="guide"]')).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "使用指南" }));
-  expect(fixture.openLink).toHaveBeenCalledExactlyOnceWith("https://learn.chatgpt.com/docs/quickstart");
+  expect(fixture.openLink).not.toHaveBeenCalled();
+  expect(screen.getByTestId("quickstart-guide-dialog")).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape" });
   expect(useAppStore.getState().draft).toBe("Original chat draft");
 });
 
@@ -471,5 +474,84 @@ describe("ProfileAccountMenu env credential IME composition guard", () => {
     expect(verifyBtn.disabled).toBe(false);
     fireEvent.click(verifyBtn);
     await waitFor(() => expect(writeCalls(fetchMock).some(([u]) => String(u).endsWith("/refresh"))).toBe(true));
+  });
+});
+
+describe("W10ICO-06: Automations unread dot and HeaderBar 3-state sidebar collapse icon", () => {
+  it("shows Automations unread dot and clears it via right-click Mark all as read", async () => {
+    const { setAutomationsUnreadCount, markAllAutomationsRead } = await import("../lib/automations-navigation");
+    markAllAutomationsRead(0);
+    setAutomationsUnreadCount(2);
+    useAppStore.setState({
+      scheduledTasks: [{
+        id: "sched-1",
+        name: "Nightly audit",
+        prompt: "Run audit",
+        cron: "0 2 * * *",
+        enabled: true,
+        last_run_at: new Date(Date.now() + 60_000).toISOString(),
+      } as never],
+    });
+
+    render(<NavigationRail />);
+    const automationsBtn = screen.getByRole("button", { name: "定时任务" });
+    expect(automationsBtn.getAttribute("data-unread")).toBe("true");
+    expect(automationsBtn.querySelector(".mc-rail-unread-dot")).toBeTruthy();
+
+    fireEvent.contextMenu(automationsBtn);
+    const markRead = await screen.findByRole("menuitem", { name: "全部标为已读" });
+    fireEvent.click(markRead);
+
+    await waitFor(() => expect(automationsBtn.getAttribute("data-unread")).toBeNull());
+    expect(automationsBtn.querySelector(".mc-rail-unread-dot")).toBeNull();
+  });
+
+  it("renders 3-state sidebar toggle icon in HeaderBar (open / hidden / hidden with unread badge)", async () => {
+    const { HeaderBar } = await import("./HeaderBar");
+    useAppStore.setState({
+      conversationId: "conv-current",
+      conversations: [
+        { id: "conv-current", title: "Current", workspaceRoot: "/repo" },
+        { id: "conv-unread", title: "Background", workspaceRoot: "/repo", hasUnreadTurn: true },
+      ],
+    });
+
+    const view = render(
+      <HeaderBar
+        leftPanelAvailable
+        leftPanelOpen
+        rightPanelAvailable={false}
+        rightPanelOpen={false}
+        onToggleLeftPanel={() => {}}
+        onToggleRightPanel={() => {}}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "收起左侧栏" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("sidebar-light-16");
+
+    view.rerender(
+      <HeaderBar
+        leftPanelAvailable
+        leftPanelOpen={false}
+        rightPanelAvailable={false}
+        rightPanelOpen={false}
+        onToggleLeftPanel={() => {}}
+        onToggleRightPanel={() => {}}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "打开左侧栏（有未读活动）" }).querySelector("svg")?.getAttribute("data-source-icon"),
+    ).toBe("sidebar-hidden-badge-light-16");
+
+    act(() => {
+      useAppStore.setState({
+        conversations: [
+          { id: "conv-current", title: "Current", workspaceRoot: "/repo" },
+          { id: "conv-unread", title: "Background", workspaceRoot: "/repo", hasUnreadTurn: false },
+        ],
+      });
+    });
+    expect(
+      screen.getByRole("button", { name: "打开左侧栏" }).querySelector("svg")?.getAttribute("data-source-icon"),
+    ).toBe("sidebar-hidden-light-16");
   });
 });

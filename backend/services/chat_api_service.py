@@ -25,6 +25,7 @@ from backend.agent.run_context import RunContext
 from backend.agent.turn_input import ScheduledInputCommand, TurnInputQueue
 from backend.agent.state import AgentState
 from backend.agent.context import ContextBuilder
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.artifact.store import ArtifactStore
 from backend.artifact.media import AUDIO_MEDIA_EXTENSIONS
 from backend.config import load_config
@@ -81,13 +82,19 @@ def _bind_rest_turn_input_owner(run_context: RunContext, repository: Any, conver
         }
         admissions[item.user_message_id] = admission
         snapshot["turn_admissions"] = admissions
-        committed = repository.commit_turn_admission(conversation_id, user_message={
-            "id": item.user_message_id, "role": "user", "content": command.public_content,
-            "timestamp": datetime.now(UTC).isoformat(),
-            "metadata": {"source": "scheduled_task", "scheduled_task_id": command.task_id,
-                "scheduled_run_id": command.scheduled_run_id},
-            "steered": True, "steer_target_message_id": item.target_message_id,
-        }, context_snapshot=snapshot, expected_revision=run_context.conversation_revision)
+        committed = await to_thread_cancel_safe(
+            repository.commit_turn_admission,
+            conversation_id,
+            user_message={
+                "id": item.user_message_id, "role": "user", "content": command.public_content,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "metadata": {"source": "scheduled_task", "scheduled_task_id": command.task_id,
+                    "scheduled_run_id": command.scheduled_run_id},
+                "steered": True, "steer_target_message_id": item.target_message_id,
+            },
+            context_snapshot=snapshot,
+            expected_revision=run_context.conversation_revision,
+        )
         if committed is None:
             raise RuntimeError("The conversation disappeared before its host input was saved")
         run_context.conversation_revision = committed.revision
@@ -346,14 +353,18 @@ async def run_owned_rest_chat(
 
         repository = run_context.conversation_repository or ConversationRepository()
         run_context.conversation_repository = repository
-        owner = repository.get_conversation(conversation_id)
+        owner = await to_thread_cancel_safe(repository.get_conversation, conversation_id)
         if owner is not None:
             if conversation_snapshot is None:
                 conversation_snapshot = owner.context_snapshot
             if run_context.conversation_revision is None:
                 run_context.conversation_revision = owner.revision
         if owner is not None and workspace_root is None:
-            owner = repository.bind_execution_cwd(owner.id, owner.execution_cwd or str(Path.cwd()))
+            owner = await to_thread_cancel_safe(
+                repository.bind_execution_cwd,
+                owner.id,
+                owner.execution_cwd or str(Path.cwd()),
+            )
             workspace_root = Path(owner.execution_cwd)
     config = load_config(cwd=workspace_root)
     if owner is not None and automation_kind == "heartbeat" and owner.model_selection:
@@ -361,8 +372,14 @@ async def run_owned_rest_chat(
         config = replace(config, llm=replace(config.llm, **selection))
     elif automation_kind == "cron" and model_selection:
         config = replace(config, llm=replace(config.llm, **model_selection))
-        owner = repository.update_model_selection(owner.id, provider=config.llm.provider, model=config.llm.model,
-            reasoning_effort=config.llm.reasoning_effort, selection_mode="model")
+        owner = await to_thread_cancel_safe(
+            repository.update_model_selection,
+            owner.id,
+            provider=config.llm.provider,
+            model=config.llm.model,
+            reasoning_effort=config.llm.reasoning_effort,
+            selection_mode="model",
+        )
         run_context.conversation_revision = owner.revision
     run_context.active_final_output_json_schema = config.model_request_policy.final_output_json_schema if config.model_request_policy is not None else None
 

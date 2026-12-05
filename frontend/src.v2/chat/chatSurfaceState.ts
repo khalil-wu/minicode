@@ -950,10 +950,34 @@ function buildTurn(
       } else if (cell.kind === "activity") {
         for (const review of cell.automaticApprovalReviews ?? []) recordReview(review);
         if (cell.activityKind === "hook" || cell.hook) {
+          const title = cell.hook?.title || cell.title || "Hook";
+          const summary = cell.hook?.summary || cell.subtitle;
+          const reason = cell.hook?.reason;
+          const content = cell.hook?.content;
+          const lowerSignal = `${cell.status} ${summary || ""} ${reason || ""}`.toLowerCase();
+          const outcome = cell.hook?.outcome
+            ?? (/\b(block|blocked|deny|denied|prevented)\b/.test(lowerSignal)
+              ? "blocked"
+              : /\b(stop|stopped|cancel|cancelled|canceled)\b/.test(lowerSignal)
+                ? "stopped"
+                : cell.status === "failed" || /\b(fail|failed|error)\b/.test(lowerSignal)
+                  ? "failed"
+                  : "completed");
+          const outputs = cell.hook?.outputs?.length
+            ? cell.hook.outputs
+            : [
+                ...(summary ? [{ kind: outcome === "blocked" ? "feedback" as const : "message" as const, text: summary }] : []),
+                ...(reason ? [{ kind: outcome === "stopped" ? "stop_reason" as const : outcome === "failed" ? "error" as const : "feedback" as const, text: reason }] : []),
+                ...(content && content !== summary ? [{ kind: "output" as const, text: content }] : []),
+              ];
           hooks.push({
-            title: cell.hook?.title || cell.title || "Hook",
-            summary: cell.hook?.summary || cell.subtitle,
+            title,
+            summary,
             status: cell.status,
+            eventName: cell.hook?.eventName || title,
+            source: cell.hook?.source || cell.hook?.sourceLevel || "project",
+            outcome,
+            outputs,
           });
         }
         if (cell.activityKind === "skill" || cell.skill) {

@@ -431,4 +431,37 @@ describe("ToolCallCard", () => {
     }
   });
 
+  it("W7FE1-05: handles null/malformed JSON and missing args safely in request_user_input without throwing or rendering blank output", () => {
+    // 1. text === "null" with missing args.questions falls back to ToolResultText instead of throwing TypeError.
+    const { unmount: unmountNull } = render(React.createElement(ToolCallCard, {
+      viewMode: "verbose",
+      record: {
+        id: "req-null",
+        name: "request_user_input",
+        args: undefined as unknown as Record<string, unknown>,
+        status: "success",
+        summary: "null",
+        startedAt: 1,
+      },
+    }));
+    expect(screen.getByText("null")).toBeTruthy();
+    unmountNull();
+
+    // 2. Malformed non-array answers entry does not crash .join() and preserves raw fallback when questions missing.
+    const { unmount: unmountMalformed } = render(React.createElement(ToolCallCard, {
+      viewMode: "verbose",
+      record: {
+        id: "req-malformed",
+        name: "request_user_input",
+        args: { questions: [{ id: "q1", question: "Pick one" }] },
+        status: "success",
+        summary: JSON.stringify({ answers: { q1: { answers: "Custom string" } } }),
+        startedAt: 1,
+      },
+    }));
+    expect(screen.getByText("Pick one")).toBeTruthy();
+    expect(screen.getByText("Custom string")).toBeTruthy();
+    unmountMalformed();
+  });
+
 });

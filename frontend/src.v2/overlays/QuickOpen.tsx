@@ -64,7 +64,7 @@ function parseQuickOpenQuery(rawQuery: string): QuickOpenParsed {
 }
 
 export const QuickOpen = () => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const appMode = useAppStore((s) => s.appMode);
   const visible = useAppStore((s) => s.quickOpenVisible);
   const storeResults = useAppStore((s) => s.quickOpenResults);
@@ -309,11 +309,24 @@ export const QuickOpen = () => {
               }
             }
           }}
-          placeholder={tr("搜索文件…")}
+          placeholder={locale === "en-US"
+            ? "Search files, or type > commands, @ symbols, # workspace symbols, : line"
+            : "搜索文件，或输入 > 命令、@ 符号、# 项目符号、: 行号"}
         />
         <button type="button" className="mc-icon-button mc-icon-button-compact" onClick={close} title={tr("关闭快速打开")} aria-label={tr("关闭快速打开")} style={{ width: 28, height: 28, flexShrink: 0, marginRight: 10 }}>
           <X size={16} />
         </button>
+        </div>
+        <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {storeLoading
+            ? tr("正在搜索…")
+            : isPrefixCommand
+              ? (locale === "en-US" ? "1 command action available" : "共 1 条快捷操作")
+              : results.length === 0
+                ? (searchError || (locale === "en-US" ? "No matching files" : "没有匹配文件"))
+                : (locale === "en-US"
+                  ? `${results.length} ${results.length === 1 ? "file" : "files"} available`
+                  : `共 ${results.length} 个匹配文件`)}
         </div>
         <div ref={resultsRef} id="quick-open-results" className="quick-open-results" role="listbox"
           onMouseMove={(event) => { handlePointerMoveOnList(event.clientX, event.clientY); }}>

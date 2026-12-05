@@ -594,7 +594,7 @@ test("legacy media grants migrate to independent camera and microphone consumers
   assert.equal(h.session.permissionCheck(contents, "media", "https://example.com", { mediaTypes: ["audio", "video"] }), false);
   assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites[0].settings), { camera: "allow", microphone: "block" });
   assert.throws(() => h.manager.setSitePolicy({ category: "camera", setting: "allow" }), /individual website/);
-  assert.throws(() => h.manager.setSitePolicy({ category: "ads", setting: "block" }), /Unsupported/);
+  assert.throws(() => h.manager.setSitePolicy({ category: "unknownCategory", setting: "block" }), /Unsupported/);
 });
 
 test("content policies change the actual image request, audio and protected-content consumers", async () => {
@@ -1272,7 +1272,7 @@ test("committed browser settings cross the actual preload subscription in both w
   manager.setBrowserSettings({ origin: "https://a.example/one", permission: "notifications", allowed: true });
   manager.setBrowserSettings({ origin: "https://b.example/two", permission: "geolocation", allowed: true });
   assert.deepEqual(firstChanges, secondChanges);
-  const policyDefaults = { camera: "ask", microphone: "ask", geolocation: "ask", notifications: "ask", "clipboard-read": "ask", automaticDownloads: "ask", mediaKeySystem: "allow", sound: "allow", images: "allow", javascript: "allow", popups: "block", pdfDocuments: "open-in-browser", insecureContent: "block", usb: "ask" };
+  const policyDefaults = { camera: "ask", microphone: "ask", geolocation: "ask", notifications: "ask", "clipboard-read": "ask", localNetwork: "ask", loopbackNetwork: "ask", automaticDownloads: "ask", mediaKeySystem: "allow", sound: "allow", images: "allow", javascript: "allow", popups: "block", cookies: "block", ads: "block", backgroundSync: "allow", embeddedContent: "allow", handlers: "ask", pdfDocuments: "open-in-browser", insecureContent: "block", usb: "ask" };
   assert.deepEqual(firstChanges.at(-1), { browserEnabled: true, deviceToolbarAlwaysOnNewTabs: false, promptForDownloadLocation: false, downloadDirectory: null, browserUse: browserUseSettings(), extensions: { enabled: false },
     sitePermissions: { "https://a.example": ["notifications"], "https://b.example": ["geolocation"] },
     sitePolicy: { defaults: policyDefaults, devices: [], origins: { "https://a.example": { notifications: "allow" }, "https://b.example": { geolocation: "allow" } } } });

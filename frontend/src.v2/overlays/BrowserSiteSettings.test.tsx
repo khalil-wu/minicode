@@ -163,3 +163,50 @@ it("disables pdfDocuments preference changes in guest mode", async () => {
   const trigger = screen.getByRole("button", { name: "PDF 文档，当前：在浏览器中打开 PDF", exact: true }) as HTMLButtonElement;
   expect(trigger.disabled).toBe(true);
 });
+
+it("W5FE2-06 & W11SET-06: exposes all 7 extended Codex site categories, clears recovered read errors, submits via Enter, distinguishes search empty copy, and omits empty USB card", async () => {
+  localStorage.clear();
+  state.policy = fullPolicy(false);
+  let settingsListener: (() => void) | null = null;
+  api.onSettingsChanged.mockImplementationOnce((cb: () => void) => { settingsListener = cb; return () => {}; });
+  api.getSitePolicy.mockRejectedValueOnce(new Error("Transient IPC read error"));
+
+  showWithBreadcrumb();
+  expect((await screen.findByRole("alert")).textContent).toContain("Transient IPC read error");
+
+  // Recovery read clears stale alert banner
+  settingsListener?.();
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+
+  // Permissions + content + collapsible sections include all 7 new Codex categories
+  expect(screen.getByRole("button", { name: "本地网络 询问", exact: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "第三方 Cookie 阻止", exact: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "其他权限", exact: true }));
+  expect(screen.getByRole("button", { name: "设备上的应用 询问", exact: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "其他内容设置", exact: true }));
+  expect(screen.getByRole("button", { name: "侵入性广告 阻止", exact: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "后台同步 允许", exact: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "嵌入内容 允许", exact: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "协议处理程序 询问", exact: true })).toBeTruthy();
+
+  // Search no-match distinguishes copy from empty list
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索网站权限" }), { target: { value: "no-match-domain" } });
+  expect(screen.getByText("未找到匹配的网站权限")).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索网站权限" }), { target: { value: "" } });
+
+  // Adding a site exception via Enter works inside form
+  fireEvent.click(screen.getByRole("button", { name: "摄像头 询问", exact: true }));
+  const addInput = screen.getByRole("textbox", { name: "添加网站" });
+  fireEvent.change(addInput, { target: { value: "https://enter.test" } });
+  fireEvent.submit(addInput.closest("form")!);
+  await waitFor(() => expect(api.setSitePolicy).toHaveBeenCalledWith({
+    origin: "https://enter.test",
+    category: "camera",
+    setting: "allow",
+  }));
+
+  // Empty USB devices renders text note instead of empty bordered card
+  fireEvent.click(screen.getByRole("button", { name: "网站设置", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "USB 设备 询问", exact: true }));
+  expect(screen.getByText("暂无已授权的 USB 设备。")).toBeTruthy();
+});

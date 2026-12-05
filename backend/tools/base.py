@@ -416,8 +416,24 @@ def truncate_text_head(
     )
 
 
+def _truncate_middle_chars(content: str, max_chars: int) -> str:
+    """Codex-aligned head/tail middle truncation preserving prefix and suffix."""
+    budget = max(1, int(max_chars))
+    if len(content) <= budget:
+        return content
+    omitted = len(content) - budget
+    marker = f"\n...[{omitted} chars omitted]...\n"
+    if budget <= 16:
+        return content[:budget]
+    head_chars = budget // 2
+    tail_chars = budget - head_chars
+    head = content[:head_chars]
+    tail = content[-tail_chars:] if tail_chars > 0 else ""
+    return f"{head}{marker}{tail}"
+
+
 def truncate_tool_result(content: str, max_chars: int = MAX_TOOL_RESULT_CHARS) -> str:
-    """Apply MiniCode's complete-line character and line limits."""
+    """Apply MiniCode's character and line limits with head/tail fallback for oversized single lines."""
 
     rendered, truncated_by, output_lines, total_lines, first_line_exceeds = (
         _truncate_text_head_by_chars(content, max_chars=max_chars)
@@ -425,7 +441,12 @@ def truncate_tool_result(content: str, max_chars: int = MAX_TOOL_RESULT_CHARS) -
     if truncated_by is None:
         return content
     if first_line_exceeds:
-        return f"[First line exceeds {max(1, int(max_chars))} character limit.]"
+        excerpt = _truncate_middle_chars(content, max_chars=max_chars)
+        notice = (
+            f"[Truncated: single-line content exceeded {max(1, int(max_chars))} character limit; "
+            f"showing head and tail of {len(content)} characters.]"
+        )
+        return f"{excerpt}\n\n{notice}"
     if truncated_by == "lines":
         notice = (
             f"[Truncated: showing {output_lines} of {total_lines} lines "

@@ -1441,7 +1441,12 @@ class SandboxRunner:
         env.setdefault("PYTHONUTF8", "1")
         env.setdefault("PYTHONIOENCODING", "utf-8")
         env.setdefault("PYTHONUNBUFFERED", "1")
-        env = {key: value for key, value in env.items() if key.upper() != "MINICODE_WINDOWS_SANDBOX_POLICY_SCOPE"}
+        env = {
+            key: value
+            for key, value in env.items()
+            if key.upper() != "MINICODE_WINDOWS_SANDBOX_POLICY_SCOPE"
+            and not key.upper().startswith("CODEX_SANDBOX_LAUNCH_")
+        }
         if self._env_filter is not None:
             env = self._env_filter(env)
         env.update(self._windows_launcher_env)
@@ -1484,18 +1489,87 @@ class SandboxRunner:
             )
 
         if capability.backend == "windows-restricted-token":
-            from backend.sandbox.windows_native import _permission_profile
-            import json
+            from backend.sandbox.windows_native import (
+                LAUNCH_PAYLOAD_ENV_ARG,
+                POLICY_SCOPE_ENV,
+                _json,
+                _permission_profile,
+                encode_launch_environment,
+                needs_launch_environment,
+                scrub_launch_transport_env,
+                scrub_offline_proxy_env,
+            )
 
+            self._windows_launcher_env = {}
             runtime = capability.windows_runtime
             effective_cwd = Path(cwd or self._policy.policy_cwd or Path.cwd()).resolve()
-            request = {"codexHome": str(runtime.home), "commandCwd": str(effective_cwd),
-                "workspaceRoots": [str(root) for root in self._policy.workspace_roots],
+            events = _resolved_path_events(resolved)
+            deny_read = list(
+                dict.fromkeys(
+                    str(path.resolve())
+                    for path, access in events
+                    if access is FileSystemAccessMode.DENY
+                )
+            )
+            deny_write = list(
+                dict.fromkeys(
+                    str(path.resolve())
+                    for path, access in events
+                    if access is not FileSystemAccessMode.WRITE
+                    and any(
+                        writable.is_path_writable(candidate)
+                        for writable in resolved.writable_roots
+                        if writable.root != Path(tempfile.gettempdir()).resolve()
+                        for candidate in (path, *path.parents)
+                    )
+                )
+            )
+            write_roots_override: list[str] | None = None
+            if not resolved.full_disk_write:
+                write_roots_override = [
+                    str(root.root.resolve())
+                    for root in resolved.writable_roots
+                    if root.root.resolve() != Path(tempfile.gettempdir()).resolve()
+                ]
+            child_env = {
+                key: value
+                for key, value in scrub_launch_transport_env(self._build_env()).items()
+                if key.upper() != POLICY_SCOPE_ENV
+            }
+            if not resolved.allow_network and not resolved.enforce_managed_network:
+                child_env = scrub_offline_proxy_env(child_env)
+            request: dict[str, Any] = {
+                "codexHome": str(runtime.home),
+                "commandCwd": str(effective_cwd),
+                "workspaceRoots": [str(root) for root in (self._policy.workspace_roots or (effective_cwd,))],
                 "permissionProfile": _permission_profile(resolved, effective_cwd),
-                "env": self._build_env(), "tty": tty,
-                "argv": list(argv) if argv is not None else ["cmd.exe", "/c", host_command or command]}
-            return [str(runtime.executable), "--launch-restricted-windows-sandbox",
-                json.dumps(request, ensure_ascii=False)]
+                "env": child_env,
+                "tty": tty,
+                "argv": list(argv) if argv is not None else ["cmd.exe", "/c", host_command or command],
+                "proxyEnforced": bool(resolved.enforce_managed_network),
+                "readRootsIncludePlatformDefaults": bool(resolved.include_platform_defaults),
+                "denyReadPathsOverride": deny_read,
+                "denyWritePathsOverride": deny_write,
+                "allowNetwork": bool(resolved.allow_network),
+                "isolateTemp": True,
+            }
+            if resolved.network_proxy_restricting_sid:
+                request["networkProxyRestrictingSid"] = resolved.network_proxy_restricting_sid
+            if write_roots_override is not None:
+                request["writeRootsOverride"] = write_roots_override
+            payload = _json(request)
+            if needs_launch_environment(payload):
+                self._windows_launcher_env = encode_launch_environment(payload)
+                return [
+                    str(runtime.executable),
+                    "--launch-restricted-windows-sandbox",
+                    LAUNCH_PAYLOAD_ENV_ARG,
+                ]
+            return [
+                str(runtime.executable),
+                "--launch-restricted-windows-sandbox",
+                payload,
+            ]
 
         if capability.backend == "bubblewrap":
             ready_path = self._prepare_bubblewrap_mount_targets(resolved)
@@ -1560,8 +1634,13 @@ class SandboxRunner:
             )
 
         if capability.backend == "windows-elevated-wfp":
-            from backend.sandbox.windows_native import command_launcher_env, prepare_command
+            from backend.sandbox.windows_native import (
+                command_launcher_env,
+                pack_wrapper_args_for_launch,
+                prepare_command,
+            )
 
+            self._windows_launcher_env = {}
             effective_cwd = (
                 Path(cwd).expanduser().resolve()
                 if cwd
@@ -1599,7 +1678,10 @@ class SandboxRunner:
             self._windows_private_desktop = desktop
             self._windows_native_temp_dir = private_temp
             self._windows_native_cwd = effective_cwd
-            self._windows_launcher_env = command_launcher_env(wrapped, private_temp)
+            launcher_env = dict(command_launcher_env(wrapped, private_temp))
+            wrapped, transport_env = pack_wrapper_args_for_launch(wrapped)
+            launcher_env.update(transport_env)
+            self._windows_launcher_env = launcher_env
             return wrapped
 
         raise SandboxUnavailableError(

@@ -1,14 +1,14 @@
 import { useI18n, type Translate } from "../i18n";
-import { Archive, AtSign, BarChart3, Brain, Bug, Cpu, DollarSign, Download, File, FileText, Folder,
-  Gauge, History, Info, Layers, ListChecks, MessageCirclePlus, Paperclip,
+import { Archive, AtSign, BarChart3, Brain, Bug, Code2, Cpu, DollarSign, Download, File, FileText, Folder,
+  Gauge, GitBranch, History, Info, Laptop, Layers, ListChecks, MessageCircle, MessageCirclePlus, Paperclip,
   Plugin, RefreshCw, ShieldAlert, ShieldCheck, Skills, Target, Trash2 } from "../lib/icons";
-import { fileIcon } from "../lib/file-icons";
+import { chatFileIcon } from "../lib/chat-file-icons";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { isDesktop, fsListTree, fsSearchFiles } from "../desktop/runtime";
 import { useAppStore } from "../stores";
 import { listWorkspaceTree, searchWorkspaceFiles } from "../protocol/workspace";
 import { fuzzyFilter } from "../lib/fuzzy-match";
-import { buildRuntimeSlashArgMenuItems, buildRuntimeSlashMenuItems, isRuntimeSlashSkillPicker } from "../lib/runtime-commands";
+import { buildRuntimeSlashArgMenuItems, buildRuntimeSlashMenuItems, isRuntimeSlashSkillPicker, mergeFrontendContextSlashCommands } from "../lib/runtime-commands";
 import { mentionSearchCache, mentionTreeCache, type MentionFileItem } from "./mentionCache";
 import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
 import { useComposerPlugins } from "./useComposerPlugins";
@@ -116,7 +116,8 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
   const selectedSkillKeys = new Set(selectedSkills.map((skill) => skillKey(skill.path, skill.name)));
 
   // Slash commands and explicit skill picker
-  const slashBaseItems: MenuItem[] = buildRuntimeSlashMenuItems(storeCommands)
+  const mergedCommands = mergeFrontendContextSlashCommands(storeCommands);
+  const slashBaseItems: MenuItem[] = buildRuntimeSlashMenuItems(mergedCommands)
     .filter(item => item.name !== "/approve" || hasGuardianDenials || storeCommands.find(command => command.name === "approve")?.source !== "builtin")
     .filter(item => item.name !== "/review" || emptyReviewComposer || !storeCommands.some(command => command.name === "review" && command.source === "builtin"))
     .map((item) => ({
@@ -776,7 +777,7 @@ const activeBadgeStyle: React.CSSProperties = {
 function renderMenuIcon(item: MenuItem, workspaceRoot: string, command?: SlashCommand) {
   if (item.leading) return item.leading.icon;
   if (item.type === "folder") return <Folder size={16} />;
-  if (item.type === "file") return fileIcon(item.name || item.path || "file", { size: 16, className: "composer-context-icon-svg" });
+  if (item.type === "file") return chatFileIcon(item.name || item.path || "file", { size: 16, className: "composer-context-icon-svg" });
   if (item.type === "skill") return <ComposerReferenceIcon reference={{ kind: "skill", name: item.name, icon: item.icon }} workspaceRoot={workspaceRoot} size={16} />;
   if (item.reference) return <ComposerReferenceIcon reference={item.reference} workspaceRoot={workspaceRoot} size={16} />;
   if (item.type === "argument") return <AtSign size={14} />;
@@ -793,6 +794,7 @@ const commandIcons: Record<string, typeof Archive> = {
   plan: ListChecks, effort: Brain, permissions: ShieldCheck, bypass: ShieldAlert, approve: ShieldCheck,
   skill: Skills, skills: Skills, plugins: Plugin, goal: Target, memory: Brain, tasks: ListChecks,
   usage: BarChart3, context: Layers, cost: DollarSign, clear: Trash2, export: Download, help: Info, resume: History,
+  local: Laptop, worktree: GitBranch, project: Folder, chat: MessageCircle, ide: Code2,
 };
 
 function CompactCommandIcon() {

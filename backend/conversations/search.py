@@ -48,3 +48,36 @@ def message_match(message: dict[str, Any], pattern: re.Pattern[str]) -> dict[str
     start, end = max(0, match.start() - 48), min(len(text), match.end() + 96)
     return {"message_id": message["id"],
             "snippet": ("... " if start else "") + text[start:end].strip() + (" ..." if end < len(text) else "")}
+
+
+def extract_public_search_fields(messages: Any) -> tuple[str, str]:
+    """Extract `(first_user_text, public_body)` using the exact public search projection."""
+    first_user = ""
+    parts: list[str] = []
+    if not messages:
+        return first_user, ""
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        raw = conversation_message_text(message)
+        if not raw:
+            continue
+        cleaned = " ".join(public_text(raw, max_chars=len(raw)).split())
+        if not cleaned:
+            continue
+        if not first_user and message.get("role") == "user":
+            first_user = cleaned[:512]
+        parts.append(cleaned)
+    return first_user, "\n".join(parts)
+
+
+def extract_search_snippet(text: str, needle: str, *, radius_before: int = 40, radius_after: int = 80) -> str:
+    """Return a concise single-line excerpt centered around the first case-insensitive match."""
+    if not text or not needle:
+        return ""
+    pos = text.lower().find(needle.lower())
+    if pos < 0:
+        return ""
+    lo = max(0, pos - radius_before)
+    hi = min(len(text), pos + len(needle) + radius_after)
+    return text[lo:hi].replace("\n", " ").strip()

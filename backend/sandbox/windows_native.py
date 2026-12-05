@@ -24,13 +24,29 @@ from typing import Any, Iterable, Mapping
 
 from backend.config import DATA_ROOT, PROJECT_ROOT, STATE_ROOT
 from backend.runtime_env import sanitized_subprocess_env
-from backend.sandbox.policy import ResolvedSandboxPolicy
+from backend.sandbox.policy import ResolvedSandboxPolicy, SandboxEnforcement
 
 
 _RUNNER_ENV = "MINICODE_WINDOWS_SANDBOX_EXECUTABLE"
 _HOME_ENV = "MINICODE_WINDOWS_SANDBOX_HOME"
 _APP_RESOURCES_ENV = "MINICODE_APP_RESOURCES_DIR"
 POLICY_SCOPE_ENV = "MINICODE_WINDOWS_SANDBOX_POLICY_SCOPE"
+LAUNCH_PAYLOAD_ENV_ARG = "--launch-payload-env"
+LAUNCH_ENV_PREFIX = "CODEX_SANDBOX_LAUNCH_"
+LAUNCH_ENV_COUNT = "CODEX_SANDBOX_LAUNCH_COUNT"
+LAUNCH_ENV_BYTES = "CODEX_SANDBOX_LAUNCH_BYTES"
+LAUNCH_ENV_CHUNK_BYTES = 16 * 1024
+LAUNCH_ENV_MAX_BYTES = 16 * 1024 * 1024
+LAUNCH_ENV_MAX_CHUNKS = LAUNCH_ENV_MAX_BYTES // (LAUNCH_ENV_CHUNK_BYTES - 3) + 1
+LAUNCH_ENV_UTF16_THRESHOLD = 24_000
+_OFFLINE_SCRUB_ENV_KEYS = frozenset({
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "CODEX_WINDOWS_SANDBOX_PROXY_PORTS",
+    "MINICODE_WINDOWS_SANDBOX_PROXY_PORTS",
+})
 _PRIVATE_DESKTOP_PREFIX = "MiniCodeSandboxDesktop-"
 _RUNTIME_VERSION = "minicode-windows-sandbox 0.158.0-alpha.2.1 owner-v3"
 _DESKTOP_ALL_ACCESS = 0x000F01FF
@@ -290,27 +306,164 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def _permission_profile(resolved: ResolvedSandboxPolicy, cwd: Path) -> dict[str, Any]:
-    entries: dict[str, dict[str, Any]] = {}
-    precedence = {"read": 0, "write": 1, "deny": 2}
-    for entry in resolved.entries:
-        if entry.path.kind == "special":
-            value = {"kind": entry.path.value.value}
-            if entry.path.subpath is not None:
-                value["subpath"] = entry.path.subpath
-            path = {"type": "special", "value": value}
-        elif entry.path.kind == "glob_pattern":
-            path = {"type": "glob_pattern", "pattern": str(entry.path.value)}
+def is_launch_transport_env_key(key: str) -> bool:
+    """Whether ``key`` belongs to the Codex Windows sandbox launch transport namespace."""
+    return str(key or "").upper().startswith(LAUNCH_ENV_PREFIX)
+
+
+def needs_launch_environment(payload: str) -> bool:
+    """Mirror Codex ``launch_environment::needs_environment`` (>24,000 UTF-16 code units)."""
+    return len(payload.encode("utf-16-le")) // 2 > LAUNCH_ENV_UTF16_THRESHOLD
+
+
+def scrub_launch_transport_env(env: Mapping[str, str]) -> dict[str, str]:
+    """Strip launcher-only transport variables so they never leak into the workload env."""
+    return {
+        key: value
+        for key, value in env.items()
+        if not is_launch_transport_env_key(key)
+    }
+
+
+def scrub_offline_proxy_env(env: Mapping[str, str]) -> dict[str, str]:
+    """Remove host proxy overrides so Codex 127.0.0.1:9 offline blackhole cannot be bypassed."""
+    return {
+        key: value
+        for key, value in env.items()
+        if key.upper() not in _OFFLINE_SCRUB_ENV_KEYS
+    }
+
+
+def encode_launch_environment(payload: str) -> dict[str, str]:
+    """Split a UTF-8 launch payload into bounded 16 KiB ``CODEX_SANDBOX_LAUNCH_*`` env vars."""
+    if "\x00" in payload:
+        raise ValueError("sandbox launch payload contains a NUL")
+    raw_bytes = payload.encode("utf-8")
+    total_bytes = len(raw_bytes)
+    if total_bytes == 0 or total_bytes > LAUNCH_ENV_MAX_BYTES:
+        raise ValueError(
+            f"sandbox launch payload must contain 1..={LAUNCH_ENV_MAX_BYTES} bytes"
+        )
+    chunks: list[str] = []
+    start = 0
+    while start < total_bytes:
+        end = min(start + LAUNCH_ENV_CHUNK_BYTES, total_bytes)
+        while end > start and end < total_bytes and (raw_bytes[end] & 0xC0) == 0x80:
+            end -= 1
+        if end <= start:
+            raise ValueError("sandbox launch payload chunk boundary error")
+        chunks.append(raw_bytes[start:end].decode("utf-8"))
+        start = end
+    if len(chunks) > LAUNCH_ENV_MAX_CHUNKS:
+        raise ValueError("sandbox launch payload has too many chunks")
+    encoded: dict[str, str] = {
+        LAUNCH_ENV_COUNT: str(len(chunks)),
+        LAUNCH_ENV_BYTES: str(total_bytes),
+    }
+    for index, chunk in enumerate(chunks):
+        encoded[f"{LAUNCH_ENV_PREFIX}{index}"] = chunk
+    return encoded
+
+
+def decode_launch_environment(env: Mapping[str, str]) -> str:
+    """Reconstruct a payload encoded by :func:`encode_launch_environment`."""
+    encoded: dict[str, str] = {}
+    for key, value in env.items():
+        if not is_launch_transport_env_key(key):
+            continue
+        upper = key.upper()
+        if upper == LAUNCH_ENV_COUNT:
+            canonical = LAUNCH_ENV_COUNT
+        elif upper == LAUNCH_ENV_BYTES:
+            canonical = LAUNCH_ENV_BYTES
         else:
-            raw = Path(entry.path.value)
-            absolute = raw if raw.is_absolute() else cwd / raw
-            path = {"type": "path", "path": str(absolute.resolve())}
-        key = _json(path)
-        if key not in entries or precedence[entry.access.value] > precedence[entries[key]["access"]]:
-            entries[key] = {"path": path, "access": entry.access.value}
-    file_system: dict[str, Any] = {"type": "restricted", "entries": list(entries.values())}
-    if resolved.glob_scan_max_depth:
-        file_system["glob_scan_max_depth"] = resolved.glob_scan_max_depth
+            canonical = f"{LAUNCH_ENV_PREFIX}{key[len(LAUNCH_ENV_PREFIX):]}"
+        if (
+            len(encoded) >= LAUNCH_ENV_MAX_CHUNKS + 2
+            or len(canonical) > len(LAUNCH_ENV_PREFIX) + 32
+            or len(value.encode("utf-8")) > LAUNCH_ENV_CHUNK_BYTES
+        ):
+            raise ValueError("oversized sandbox launch environment")
+        if canonical in encoded:
+            raise ValueError("duplicate sandbox launch environment variables")
+        encoded[canonical] = value
+    if LAUNCH_ENV_COUNT not in encoded:
+        raise ValueError("missing sandbox launch chunk count")
+    if LAUNCH_ENV_BYTES not in encoded:
+        raise ValueError("missing sandbox launch payload length")
+    count = int(encoded[LAUNCH_ENV_COUNT])
+    length = int(encoded[LAUNCH_ENV_BYTES])
+    if not (1 <= count <= LAUNCH_ENV_MAX_CHUNKS) or length > LAUNCH_ENV_MAX_BYTES:
+        raise ValueError("invalid sandbox launch payload size")
+    if len(encoded) != count + 2:
+        raise ValueError("unexpected sandbox launch environment variables")
+    parts: list[str] = []
+    seen_bytes = 0
+    for index in range(count):
+        chunk_key = f"{LAUNCH_ENV_PREFIX}{index}"
+        if chunk_key not in encoded:
+            raise ValueError("missing sandbox launch chunk")
+        chunk = encoded[chunk_key]
+        if not chunk:
+            raise ValueError("invalid sandbox launch chunk size")
+        seen_bytes += len(chunk.encode("utf-8"))
+        if seen_bytes > length:
+            raise ValueError("sandbox launch payload length mismatch")
+        parts.append(chunk)
+    if seen_bytes != length:
+        raise ValueError("sandbox launch payload length mismatch")
+    return "".join(parts)
+
+
+def pack_wrapper_args_for_launch(args: list[str]) -> tuple[list[str], dict[str, str]]:
+    """Transport oversized ``--run-as-windows-sandbox`` argv via ``--launch-payload-env``."""
+    if len(args) >= 2 and args[1] == "--run-as-windows-sandbox":
+        if len(args) == 3 and args[2] == LAUNCH_PAYLOAD_ENV_ARG:
+            return args, {}
+        payload = _json(args[2:])
+        if needs_launch_environment(payload):
+            return [args[0], args[1], LAUNCH_PAYLOAD_ENV_ARG], encode_launch_environment(payload)
+    return args, {}
+
+
+def _permission_profile(resolved: ResolvedSandboxPolicy, cwd: Path) -> dict[str, Any]:
+    if resolved.enforcement is SandboxEnforcement.DISABLED:
+        return {"type": "disabled"}
+    if resolved.enforcement is SandboxEnforcement.EXTERNAL:
+        return {
+            "type": "external",
+            "network": "enabled" if resolved.allow_network else "restricted",
+        }
+    if (
+        resolved.full_disk_read
+        and resolved.full_disk_write
+        and not resolved.entries
+        and not resolved.unreadable_roots
+        and not resolved.unreadable_globs
+    ):
+        file_system: dict[str, Any] = {"type": "unrestricted"}
+    else:
+        entries: dict[str, dict[str, Any]] = {}
+        # More restrictive protection always wins on exact-path conflicts: deny > read > write.
+        precedence = {"write": 0, "read": 1, "deny": 2}
+        for entry in resolved.entries:
+            if entry.path.kind == "special":
+                value = {"kind": entry.path.value.value}
+                if entry.path.subpath is not None:
+                    value["subpath"] = entry.path.subpath
+                path = {"type": "special", "value": value}
+            elif entry.path.kind == "glob_pattern":
+                path = {"type": "glob_pattern", "pattern": str(entry.path.value)}
+            else:
+                raw = Path(entry.path.value)
+                absolute = raw if raw.is_absolute() else cwd / raw
+                path = {"type": "path", "path": str(absolute.resolve())}
+            key = _json(path)
+            if key not in entries or precedence[entry.access.value] > precedence[entries[key]["access"]]:
+                entries[key] = {"path": path, "access": entry.access.value}
+        file_system = {"type": "restricted", "entries": list(entries.values())}
+        if resolved.glob_scan_max_depth:
+            file_system["glob_scan_max_depth"] = resolved.glob_scan_max_depth
     return {
         "type": "managed",
         "file_system": file_system,
@@ -321,7 +474,9 @@ def _permission_profile(resolved: ResolvedSandboxPolicy, cwd: Path) -> dict[str,
 def command_launcher_env(args: list[str], private_temp: Path) -> dict[str, str]:
     """Keep policy-specific capability identities out of the workload environment."""
     profile = json.loads(args[args.index("--permission-profile") + 1])
-    profile["file_system"]["entries"].sort(key=_json)
+    file_system = profile.get("file_system")
+    if isinstance(file_system, dict) and isinstance(file_system.get("entries"), list):
+        file_system["entries"].sort(key=_json)
     roots = json.loads(args[args.index("--write-roots-json") + 1])
     scope = {
         "profile": profile,
@@ -397,16 +552,13 @@ def prepare_command(
         ]
         write_roots.append(str(private_temp.resolve()))
         profile = _permission_profile(resolved, cwd)
-        child_env = {key: value for key, value in env.items() if key.upper() != POLICY_SCOPE_ENV}
+        child_env = {
+            key: value
+            for key, value in scrub_launch_transport_env(env).items()
+            if key.upper() != POLICY_SCOPE_ENV
+        }
         if not resolved.allow_network and not resolved.enforce_managed_network:
-            child_env = {
-                key: value for key, value in child_env.items()
-                if key.upper() not in {
-                    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-                    "CODEX_WINDOWS_SANDBOX_PROXY_PORTS",
-                    "MINICODE_WINDOWS_SANDBOX_PROXY_PORTS",
-                }
-            }
+            child_env = scrub_offline_proxy_env(child_env)
         child_env.update({"TEMP": str(private_temp), "TMP": str(private_temp)})
         args = [
             str(runtime.executable), "--run-as-windows-sandbox",
@@ -490,10 +642,13 @@ def cleanup_private_temp(
         "--write-roots-json", _json([str(target)]),
         "--", *_powershell_argv(command),
     ]
+    args, transport_env = pack_wrapper_args_for_launch(args)
+    cleanup_env = sanitized_subprocess_env()
+    cleanup_env.update(transport_env)
     completed = subprocess.run(
         args,
         cwd=cwd,
-        env=sanitized_subprocess_env(),
+        env=cleanup_env,
         capture_output=True,
         timeout=30,
     )

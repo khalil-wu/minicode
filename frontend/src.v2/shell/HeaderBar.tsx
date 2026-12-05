@@ -12,6 +12,8 @@ import {
   PictureInPicture2,
   Pin,
   Search,
+  SidebarHidden,
+  SidebarHiddenBadge,
   Square,
   Copy,
   SquarePen,
@@ -108,6 +110,13 @@ export const HeaderBar = ({
   }, tr);
   const projectName = workingDirectory.split(/[\\/]/).filter(Boolean).pop() || "MiniCode";
   const activeConversationId = useAppStore((state) => state.pendingConversationSwitchId || state.conversationId || null);
+  const hasUnreadSidebarActivity = useAppStore((state) =>
+    state.conversations.some((conversation) => (
+      conversation.id !== (state.pendingConversationSwitchId || state.conversationId)
+      && !conversation.archived
+      && (Boolean(conversation.hasUnreadTurn) || conversation.sessionStatus === "waiting")
+    )),
+  );
   const archivedPreviewTitle = useArchivedPreviewStore((state) => state.conversation?.title);
   const activeConversationTitle = useAppStore((state) =>
     state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.title);
@@ -138,8 +147,24 @@ export const HeaderBar = ({
   }, [computedWindowTitle]);
   const { canGoBack, canGoForward } = usePageHistory();
   useEffect(() => {
-    const back = () => navigatePageHistory(-1);
-    const forward = () => navigatePageHistory(1);
+    const back = () => {
+      const state = useAppStore.getState();
+      const isCode = state.appMode === "code" && !(state.settingsOpen || state.modelsOpen);
+      if (isCode && useWorkbenchStatusStore.getState().editorSnapshot?.canGoBack) {
+        window.dispatchEvent(new Event("editor:navigate-back"));
+        return;
+      }
+      navigatePageHistory(-1);
+    };
+    const forward = () => {
+      const state = useAppStore.getState();
+      const isCode = state.appMode === "code" && !(state.settingsOpen || state.modelsOpen);
+      if (isCode && useWorkbenchStatusStore.getState().editorSnapshot?.canGoForward) {
+        window.dispatchEvent(new Event("editor:navigate-forward"));
+        return;
+      }
+      navigatePageHistory(1);
+    };
     window.addEventListener("navigate-back", back);
     window.addEventListener("navigate-forward", forward);
     return () => { window.removeEventListener("navigate-back", back); window.removeEventListener("navigate-forward", forward); };
@@ -236,13 +261,21 @@ export const HeaderBar = ({
       <div className="mc-header-start" style={nativeTitlebar ? { minWidth: leadingWidth } : undefined}>
         {leftPanelAvailable && (
           <IconButton
-            label={leftPanelOpen ? tr("收起左侧栏") : tr("打开左侧栏")}
+            label={leftPanelOpen
+              ? tr("收起左侧栏")
+              : hasUnreadSidebarActivity
+                ? (isEn ? "Open sidebar (unread activity)" : "打开左侧栏（有未读活动）")
+                : tr("打开左侧栏")}
             onClick={onToggleLeftPanel}
             active={leftPanelOpen}
             ariaControls={leftPanelControls}
             expanded={leftPanelOpen}
           >
-            <PanelLeft />
+            {leftPanelOpen
+              ? <PanelLeft size={16} />
+              : hasUnreadSidebarActivity
+                ? <SidebarHiddenBadge size={16} />
+                : <SidebarHidden size={16} />}
           </IconButton>
         )}
         {nativeTitlebar && leftPanelAvailable && !leftPanelOpen && !isCodeChrome && (
@@ -324,8 +357,16 @@ export const HeaderBar = ({
               ref={sideChatFallbackButtonRef}
               className="mc-code-command-center"
               data-testid="code-command-center"
-              aria-label={tr("命令面板")}
-              title={quickOpenShortcut ? `${tr("快速打开文件")} · ${quickOpenShortcut}` : tr("快速打开文件")}
+              aria-label={isEn ? `Command Center (${projectName})` : `${tr("命令面板")}（${projectName}）`}
+              title={
+                quickOpenShortcut
+                  ? (isEn
+                    ? `Search ${projectName} (files, > commands, @ symbols, # workspace symbols, : line) · ${quickOpenShortcut}`
+                    : `在 ${projectName} 中搜索文件，或输入 > 命令、@ 符号、# 项目符号、: 行号 · ${quickOpenShortcut}`)
+                  : (isEn
+                    ? `Search ${projectName} (files, > commands, @ symbols, # workspace symbols, : line)`
+                    : `在 ${projectName} 中搜索文件，或输入 > 命令、@ 符号、# 项目符号、: 行号`)
+              }
               onClick={() => toggleQuickOpen()}
             >
               <Search size={13} aria-hidden="true" />

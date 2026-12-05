@@ -159,7 +159,7 @@ export function TestExplorerPanel({
         />
         <button
           type="button"
-          className="mc-icon-btn"
+          className="mc-icon-button mc-icon-button-compact"
           aria-label={tr("刷新测试列表")}
           title={tr("刷新测试列表")}
           onClick={() => { void loadSuites(); }}
@@ -233,7 +233,7 @@ export function TestExplorerPanel({
                   <kbd className="mc-kbd" style={{ color: "var(--text-muted)" }}>{suite.framework}</kbd>
                   <button
                     type="button"
-                    className="mc-icon-btn"
+                    className="mc-icon-button mc-icon-button-compact"
                     aria-label={tr("打开测试文件 {v0}", { v0: suite.path })}
                     title={tr("打开测试文件 {v0}", { v0: suite.path })}
                     onClick={() => openSourceLocation(suite.path)}
@@ -242,7 +242,7 @@ export function TestExplorerPanel({
                   </button>
                   <button
                     type="button"
-                    className="mc-icon-btn"
+                    className="mc-icon-button mc-icon-button-compact"
                     aria-label={tr("运行测试文件 {v0}", { v0: suite.path })}
                     title={tr("运行测试文件 {v0}", { v0: suite.path })}
                     onClick={() => { void runStructured(suite.framework, suite.path); }}
@@ -251,7 +251,7 @@ export function TestExplorerPanel({
                   </button>
                   <button
                     type="button"
-                    className="mc-icon-btn"
+                    className="mc-icon-button mc-icon-button-compact"
                     aria-label={tr("在终端运行 {v0}", { v0: suite.path })}
                     title={tr("在终端运行 {v0}", { v0: suite.path })}
                     onClick={() => runInTerminal(suite.command)}
@@ -292,7 +292,7 @@ export function TestExplorerPanel({
                       </span>
                       <button
                         type="button"
-                        className="mc-icon-btn"
+                        className="mc-icon-button mc-icon-button-compact"
                         aria-label={tr("运行测试用例 {v0}", { v0: tc.name })}
                         title={tr("运行测试用例 {v0}", { v0: tc.name })}
                         onClick={() => { void runStructured(suite.framework, suite.path, tc.name); }}

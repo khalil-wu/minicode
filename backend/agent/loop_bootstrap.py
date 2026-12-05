@@ -731,6 +731,9 @@ async def _bootstrap_agent_loop_impl(
         from backend.mcp.node_repl import register_node_companion
 
         await register_node_companion(run_context, request.tool_registry, agent_session, execution=run_context.model_execution)
+        from backend.mcp.artifact_template_picker import register_artifact_template_picker
+
+        await register_artifact_template_picker(run_context, request.tool_registry, execution=run_context.model_execution)
         from backend.mcp.cua_repl import register_cua_companion
 
         await register_cua_companion(run_context, agent_session, execution=run_context.model_execution)

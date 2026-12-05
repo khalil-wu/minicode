@@ -558,4 +558,86 @@ describe("new source chat action chains", () => {
     fireEvent(window, new Event("copy-session-id"));
     await waitFor(() => expect(mocks.copy).toHaveBeenCalledWith("A", "会话 ID", "已复制会话 ID"));
   });
+
+  it("W5FE1-12: treats navigating to Home/New Chat after archive landing as user navigation and preserves section metadata on pin redo", async () => {
+    // 1. Archive active chat A -> lands on B -> user clicks New Chat (conversationId: null) -> Undo must NOT yank back to A.
+    const switchSpy = vi.fn();
+    const originalSwitch = useAppStore.getState().requestConversationSwitch;
+    useAppStore.setState({ requestConversationSwitch: switchSpy, isStreaming: false, conversationStreaming: {} });
+    try {
+      mocks.send.mockImplementationOnce(async () => {
+        useAppStore.setState({ conversationId: "B" });
+        return { type: "command.result", level: "success", data: {} };
+      });
+      await executeThreadAction("archiveThread", captureThreadActionOwner()!);
+      act(() => useAppStore.setState({ conversationId: null, activeConversationDraftId: "draft-new" }));
+      expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+      await act(async () => { await waitForQueuedMessageHistory(); });
+      expect(switchSpy).not.toHaveBeenCalled();
+
+      // 2. Pin from custom section -> Undo restores section -> Redo preserves ordering/guards deleted conversation.
+      useAppStore.setState({
+        conversationId: "A",
+        conversations: [
+          { id: "A", title: "Chat A", workspaceRoot: "C:/project/A", updatedAt: "today", pinned: false },
+          { id: "B", title: "Chat B", workspaceRoot: "C:/project/B", updatedAt: "today", pinned: true },
+        ],
+        pinnedConversationIds: ["B"],
+      });
+      mocks.send.mockReset();
+      mocks.send
+        .mockResolvedValueOnce({
+          type: "command.result",
+          level: "success",
+          data: { previous_section_id: "sec-custom", previous_section_item_keys: ["conv:A", "conv:C"] },
+        })
+        .mockResolvedValueOnce({ type: "command.result", level: "success", data: {} })
+        .mockResolvedValueOnce({ type: "command.result", level: "success", data: {} });
+
+      await executeThreadAction("toggleThreadPin", captureThreadActionOwner()!);
+      useAppStore.setState({
+        conversations: [
+          { id: "A", title: "Chat A", workspaceRoot: "C:/project/A", updatedAt: "today", pinned: true },
+          { id: "B", title: "Chat B", workspaceRoot: "C:/project/B", updatedAt: "today", pinned: true },
+        ],
+        pinnedConversationIds: ["A", "B"],
+      });
+      expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+      await act(async () => { await waitForQueuedMessageHistory(); });
+      expect(mocks.send).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          type: "conversation.pin.set",
+          conversation_id: "A",
+          pinned: false,
+          restore_section_id: "sec-custom",
+          previous_section_item_keys: ["conv:A", "conv:C"],
+        }),
+        "conversation.pin.set",
+      );
+
+      // Redo re-pins A at its remembered position before B.
+      useAppStore.setState({ pinnedConversationIds: ["B"] });
+      expect(dispatchQueuedMessageHistory("redo")).toBe(true);
+      await act(async () => { await waitForQueuedMessageHistory(); });
+      expect(mocks.send).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({
+          type: "conversation.pin.set",
+          conversation_id: "A",
+          pinned: true,
+          before_conversation_id: "B",
+        }),
+        "conversation.pin.set",
+      );
+
+      // If A is deleted before a subsequent undo, undo must reject cleanly without issuing pin command.
+      useAppStore.setState({ conversations: [{ id: "B", title: "Chat B", workspaceRoot: "C:/project/B", updatedAt: "today", pinned: true }] });
+      expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+      await act(async () => { await waitForQueuedMessageHistory(); });
+      expect(mocks.send).toHaveBeenCalledTimes(3);
+    } finally {
+      useAppStore.setState({ requestConversationSwitch: originalSwitch });
+    }
+  });
 });

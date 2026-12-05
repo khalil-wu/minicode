@@ -1148,6 +1148,7 @@ const CommandPaletteActions = ({
           ref={inputRef}
           className="command-palette-input"
           role="combobox"
+          aria-label={locale === "en-US" ? "Search commands or chats" : "搜索命令或会话"}
           aria-expanded="true"
           aria-controls="command-palette-listbox"
           aria-activedescendant={activeOptionId}
@@ -1241,6 +1242,15 @@ const CommandPaletteActions = ({
             </button>
           </div>
         )}
+        <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {bodySearch.loading
+            ? (locale === "en-US" ? "Searching…" : "正在搜索…")
+            : filtered.length === 0
+              ? (locale === "en-US" ? "No matching results" : "没有匹配结果")
+              : (locale === "en-US"
+                ? `${filtered.length} ${filtered.length === 1 ? "result" : "results"} available`
+                : `共 ${filtered.length} 条匹配结果`)}
+        </div>
         <div
           ref={listRef}
           id="command-palette-listbox"

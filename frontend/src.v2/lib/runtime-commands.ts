@@ -14,12 +14,31 @@ type SendUserMessage = (content: string) => Promise<boolean>;
 
 export type RuntimeCommandState = {
   conversationId?: string | null;
+  appMode?: "cowork" | "code" | "chat";
   agentMode?: "build" | "plan" | "review" | "explore";
   permissionMode?: "confirm" | "plan" | "auto" | "bypass";
   availableSkills?: SkillInfo[];
   workingDirectory?: string;
+  isGitRepo?: boolean;
+  gitChanges?: { isGitRepo?: boolean };
+  workspaceGit?: {
+    branch?: string;
+    isWorktree?: boolean;
+    currentPath?: string;
+    mainRepoPath?: string | null;
+  } | null;
+  conversations?: Array<{
+    id: string;
+    title: string;
+    gitBranch?: string;
+    worktreePath?: string;
+    gitIsolated?: boolean;
+    workspaceRoot?: string;
+    archived?: boolean;
+  }>;
   slashCommands?: SlashCommand[];
   skillsMarketplaceOpen?: boolean;
+  setAppMode?: (mode: "cowork" | "code" | "chat") => void;
   addSelectedSkill?: (skill: Omit<SkillContextRef, "kind">) => void;
   hydrateConversationMessages?: (
     conversationId: string,
@@ -116,6 +135,55 @@ const findRuntimeSlashCommand = (command: string, slashCommands: SlashCommand[])
     item.name.toLowerCase() === normalized ||
     item.label.toLowerCase() === `/${normalized}`,
   );
+};
+
+export const FRONTEND_CONTEXT_SLASH_COMMANDS: readonly SlashCommand[] = [
+  {
+    name: "local",
+    command: "local",
+    label: "/local",
+    description: "切换到本地工作区运行 / Switch to local workspace",
+    type: "local",
+    source: "builtin",
+  },
+  {
+    name: "worktree",
+    command: "worktree",
+    label: "/worktree",
+    description: "切换到隔离 Git Worktree 运行 / Switch to isolated Git worktree",
+    type: "local",
+    source: "builtin",
+  },
+  {
+    name: "project",
+    command: "project",
+    label: "/project",
+    description: "切换当前项目工作区 / Switch active project workspace",
+    type: "local",
+    source: "builtin",
+  },
+  {
+    name: "chat",
+    command: "chat",
+    label: "/chat",
+    description: "切换到协作聊天模式 / Switch to chat workspace mode",
+    type: "local",
+    source: "builtin",
+  },
+  {
+    name: "ide",
+    command: "ide",
+    label: "/ide",
+    description: "切换到代码编辑器工作台模式 / Switch to Code IDE workbench mode",
+    type: "local",
+    source: "builtin",
+  },
+];
+
+export const mergeFrontendContextSlashCommands = (slashCommands: SlashCommand[]): SlashCommand[] => {
+  const existing = new Set(slashCommands.map((item) => item.command.toLowerCase()));
+  const additions = FRONTEND_CONTEXT_SLASH_COMMANDS.filter((item) => !existing.has(item.command));
+  return additions.length > 0 ? [...slashCommands, ...additions] : slashCommands;
 };
 
 export const buildRuntimeSlashMenuItems = (slashCommands: SlashCommand[]): RuntimeSlashMenuItem[] => {
@@ -374,7 +442,54 @@ export const executeRuntimeSlashCommand = async (
   commandLine: string,
   deps: RuntimeSlashCommandDeps,
 ): Promise<RuntimeSlashCommandResult> => {
-  const command = commandLine.match(/^(\/[a-z0-9][a-z0-9._:-]*)/i)?.[1] ?? commandLine;
+  const parsed = parseRuntimeSlashInput(commandLine);
+  const command = parsed?.command ?? (commandLine.match(/^(\/[a-z0-9][a-z0-9._:-]*)/i)?.[1]?.toLowerCase() ?? commandLine);
+  if (command === "/project") {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("composer:open-project-picker"));
+    }
+    return result(true, "input");
+  }
+  if (command === "/chat") {
+    const state = deps.getState();
+    const targetMode = parsed?.rest.toLowerCase() === "chat" ? "chat" : "cowork";
+    state.setAppMode?.(targetMode);
+    return result(true, "input");
+  }
+  if (command === "/ide") {
+    const state = deps.getState();
+    state.setAppMode?.("code");
+    return result(true, "input");
+  }
+  if (command === "/local" || command === "/worktree") {
+    const state = deps.getState();
+    const target: "local" | "worktree" = command === "/worktree" ? "worktree" : "local";
+    const conv = state.conversationId
+      ? state.conversations?.find((item) => item.id === state.conversationId)
+      : undefined;
+    const hasGitRepo = Boolean(
+      state.isGitRepo
+      || state.gitChanges?.isGitRepo
+      || state.workspaceGit?.branch
+      || state.workspaceGit?.isWorktree
+      || conv?.gitBranch
+      || conv?.worktreePath
+      || conv?.gitIsolated,
+    );
+    if (conv && hasGitRepo && !conv.archived) {
+      const convIsWorktree = Boolean(conv.gitIsolated || conv.worktreePath);
+      const alreadyOnTarget = (target === "worktree") === convIsWorktree;
+      if (!alreadyOnTarget) {
+        const { handoffConversationWorktree } = await import("./handoff-worktree");
+        void handoffConversationWorktree(conv.id, conv.title, target);
+        return result(true, "input");
+      }
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("composer:switch-execution-target", { detail: { target } }));
+    }
+    return result(true, "input");
+  }
   const isTemplate = shouldTokenizeRuntimeSlashCommand(
     command,
     deps.getState().slashCommands ?? [],

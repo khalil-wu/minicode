@@ -108,6 +108,12 @@ class MCPToolCatalog:
                     raise ConnectionError("MCP tool list changed during catalog refresh")
         except asyncio.CancelledError as exc:
             if attempted:
+                cooldown_until = loop.time() + NOTIFICATION_REFRESH_COOLDOWN
+                self.retry_after = (
+                    min(self.retry_after, cooldown_until)
+                    if self.retry_after is not None
+                    else cooldown_until
+                )
                 self.last_error = exc
             raise
         except Exception as exc:
@@ -234,14 +240,28 @@ class MCPConnection:
     async def notify_disconnect(self, server_name: str) -> None:
         for view in tuple(self.views):
             if not view.released:
-                await view.on_disconnect(server_name)
+                try:
+                    await view.on_disconnect(server_name)
+                except Exception:
+                    logger.warning(
+                        "MCP view on_disconnect callback failed for %s",
+                        server_name,
+                        exc_info=True,
+                    )
 
     async def notify_tools_changed(self, server_name: str) -> None:
         self.tool_catalog.notify_tools_changed(invalidate_cache=any(
             view.refresh_tool_list for view in self.views if not view.released))
         for view in tuple(self.views):
             if not view.released:
-                await view.on_tools_changed(server_name)
+                try:
+                    await view.on_tools_changed(server_name)
+                except Exception:
+                    logger.warning(
+                        "MCP view on_tools_changed callback failed for %s",
+                        server_name,
+                        exc_info=True,
+                    )
 
     async def _close(self) -> None:
         self.retired = True
@@ -1025,7 +1045,10 @@ class MCPConnectionPool:
 
     async def cancel_startup(self) -> None:
         connections = set(self.connections.values()) | self._retired
-        await asyncio.gather(*(connection.cancel_startup() for connection in connections))
+        await asyncio.gather(
+            *(connection.cancel_startup() for connection in connections),
+            return_exceptions=True,
+        )
 
     async def aclose(self) -> None:
         self.closed = True

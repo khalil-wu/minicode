@@ -3,9 +3,113 @@
 import { createInterface } from 'node:readline';
 import { Worker } from 'node:worker_threads';
 import { Session } from 'node:inspector';
+import { randomUUID } from 'node:crypto';
+import net from 'node:net';
 import process from 'node:process';
 import path from 'node:path';
 import { stat } from 'node:fs/promises';
+
+const artifactSessionConfig = (() => {
+  const socketPath = (process.env.MINICODE_ARTIFACT_SESSION_SOCKET || '').trim();
+  const token = (process.env.MINICODE_ARTIFACT_SESSION_MCP_TOKEN || '').trim();
+  const generation = (process.env.MINICODE_ARTIFACT_SESSION_GENERATION || '').trim() || undefined;
+  // Strip credentials before spawning any user-code Worker thread.
+  delete process.env.MINICODE_ARTIFACT_SESSION_SOCKET;
+  delete process.env.MINICODE_ARTIFACT_SESSION_MCP_TOKEN;
+  delete process.env.MINICODE_ARTIFACT_SESSION_GENERATION;
+  return socketPath && token ? Object.freeze({ socketPath, token, generation }) : null;
+})();
+
+const ARTIFACT_ALLOWED_METHODS = new Set([
+  'host.ping',
+  'session.list',
+  'session.get',
+  'session.applyOps',
+  'session.export',
+  'session.markSaved',
+  'session.retrySync',
+]);
+const ARTIFACT_MAX_FRAME_BYTES = 8 * 1024 * 1024;
+const ARTIFACT_DEFAULT_TIMEOUT_MS = 15000;
+
+function sendArtifactSessionRpc(method, params = {}, timeoutMs = ARTIFACT_DEFAULT_TIMEOUT_MS) {
+  if (!artifactSessionConfig) {
+    const err = new Error('Artifact session host is not configured in this environment.');
+    err.code = 'ERR_HOST_UNAVAILABLE';
+    return Promise.reject(err);
+  }
+  const cleanMethod = String(method || '').trim();
+  if (!ARTIFACT_ALLOWED_METHODS.has(cleanMethod)) {
+    const err = new Error(`Artifact session method '${cleanMethod}' is not allowed from node_repl.`);
+    err.code = 'ERR_FORBIDDEN';
+    return Promise.reject(err);
+  }
+  const clampedTimeout = Math.max(100, Math.min(120000, Number.isFinite(Number(timeoutMs)) ? Math.floor(Number(timeoutMs)) : ARTIFACT_DEFAULT_TIMEOUT_MS));
+  return new Promise((resolve, reject) => {
+    const id = randomUUID();
+    const socket = net.createConnection(artifactSessionConfig.socketPath);
+    let buffer = Buffer.alloc(0);
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.end(); } catch {}
+      try { socket.destroy(); } catch {}
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => {
+      const err = new Error(`Artifact session RPC '${cleanMethod}' timed out after ${clampedTimeout}ms.`);
+      err.code = 'ERR_TIMEOUT';
+      finish(err);
+    }, clampedTimeout);
+    timer.unref?.();
+    socket.once('error', err => finish(err));
+    socket.on('data', chunk => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (buffer.length > ARTIFACT_MAX_FRAME_BYTES) {
+        const err = new Error('Artifact session host response exceeded 8 MiB frame limit.');
+        err.code = 'ERR_FRAME_TOO_LARGE';
+        finish(err);
+        return;
+      }
+      const nl = buffer.indexOf(0x0a);
+      if (nl === -1) return;
+      const line = buffer.subarray(0, nl).toString('utf8').trim();
+      try {
+        const msg = JSON.parse(line);
+        if (msg && msg.ok) {
+          finish(null, msg.result);
+        } else {
+          const err = new Error(msg?.error?.message || 'Artifact session RPC failed');
+          err.code = msg?.error?.code || 'ERR_RPC';
+          if (msg?.error?.details !== undefined) err.details = msg.error.details;
+          finish(err);
+        }
+      } catch (parseErr) {
+        finish(parseErr);
+      }
+    });
+    socket.once('close', () => {
+      if (!settled) {
+        const err = new Error('Artifact session host closed connection before replying.');
+        err.code = 'ERR_CONNECTION_CLOSED';
+        finish(err);
+      }
+    });
+    socket.once('connect', () => {
+      const payload = {
+        id,
+        token: artifactSessionConfig.token,
+        ...(artifactSessionConfig.generation ? { generation: artifactSessionConfig.generation } : {}),
+        method: cleanMethod,
+        params: params && typeof params === 'object' ? params : {},
+      };
+      socket.write(JSON.stringify(payload) + '\n');
+    });
+  });
+}
 
 const workerSource = String.raw`
 (async () => {
@@ -172,7 +276,283 @@ const userConsole = Object.freeze({ log: (...args) => nodeRepl.write(util.format
   info: (...args) => nodeRepl.write(util.format(...args)), warn: (...args) => nodeRepl.write(util.format(...args)),
   error: (...args) => nodeRepl.write(util.format(...args)), debug: (...args) => nodeRepl.write(util.format(...args)) });
 const calls = new Map();
-const rawGlobals = { nodeRepl: Object.freeze(nodeRepl), console: userConsole, __minicodeNodeImport: importModule,
+let artifactSequence = 0;
+const artifactCalls = new Map();
+parentPort.on('message', reply => {
+  if (reply.kind !== 'artifact_reply') return;
+  const waiter = artifactCalls.get(reply.id);
+  if (!waiter) return;
+  artifactCalls.delete(reply.id);
+  if (reply.error) {
+    const err = new Error(reply.error);
+    if (reply.code) err.code = reply.code;
+    if (reply.details !== undefined) err.details = reply.details;
+    waiter.reject(err);
+  } else {
+    waiter.resolve(reply.result);
+  }
+});
+function callArtifactHost(method, params = {}, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const call = executions.getStore();
+    if (!call || call.completed) {
+      reject(new Error('artifactSession requires its original active js execution'));
+      return;
+    }
+    const id = ++artifactSequence;
+    artifactCalls.set(id, { resolve, reject });
+    parentPort.postMessage({
+      kind: 'artifact_request',
+      id,
+      method,
+      params: params && typeof params === 'object' ? params : {},
+      timeoutMs,
+      executionId: call.id,
+      requestId: call.requestId,
+    });
+  });
+}
+function createWorkbookHelper(getSession, queueOp) {
+  const resolveSheetId = (sheetId) => {
+    if (typeof sheetId === 'string' && sheetId.trim()) return sheetId.trim();
+    const state = getSession()?.state;
+    return state?.activeSheetId || state?.sheets?.[0]?.id || 'sheet-1';
+  };
+  return {
+    get sheets() { return getSession()?.state?.sheets || []; },
+    get activeSheetId() { return getSession()?.state?.activeSheetId || null; },
+    getSheet(idOrName) {
+      const sheets = getSession()?.state?.sheets || [];
+      if (!idOrName) return sheets.find(s => s.id === getSession()?.state?.activeSheetId) || sheets[0] || null;
+      return sheets.find(s => s.id === idOrName || s.name === idOrName) || null;
+    },
+    addSheet(name, sheetId) {
+      return queueOp({ type: 'sheet.add', ...(name ? { name } : {}), ...(sheetId ? { sheetId } : {}) });
+    },
+    renameSheet(sheetId, name) {
+      return queueOp({ type: 'sheet.rename', sheetId: resolveSheetId(sheetId), name });
+    },
+    deleteSheet(sheetId) {
+      return queueOp({ type: 'sheet.delete', sheetId: resolveSheetId(sheetId) });
+    },
+    reorderSheets(order) {
+      return queueOp({ type: 'sheet.reorder', order });
+    },
+    setCell(cell, valueOrFormula, options = {}) {
+      const opts = typeof options === 'string' ? { sheetId: options } : (options || {});
+      const isFormula = typeof valueOrFormula === 'string' && valueOrFormula.trim().startsWith('=');
+      return queueOp({
+        type: 'cell.set',
+        sheetId: resolveSheetId(opts.sheetId),
+        cell,
+        ...(isFormula ? { formula: valueOrFormula.trim() } : { value: valueOrFormula }),
+        ...(opts.formula ? { formula: opts.formula } : {}),
+        ...(opts.style ? { style: opts.style } : {}),
+      });
+    },
+    setFormula(cell, formula, options = {}) {
+      const opts = typeof options === 'string' ? { sheetId: options } : (options || {});
+      const normalized = typeof formula === 'string' && !formula.trim().startsWith('=') ? '=' + formula.trim() : formula;
+      return queueOp({
+        type: 'cell.set',
+        sheetId: resolveSheetId(opts.sheetId),
+        cell,
+        formula: normalized,
+        ...(opts.style ? { style: opts.style } : {}),
+      });
+    },
+    clearCell(cell, sheetId) {
+      return queueOp({ type: 'cell.clear', sheetId: resolveSheetId(sheetId), cell });
+    },
+    styleCell(cell, style, sheetId) {
+      return queueOp({ type: 'cell.style', sheetId: resolveSheetId(sheetId), cell, style });
+    },
+    upsertChart(chart, sheetId) {
+      return queueOp({ type: 'chart.upsert', sheetId: resolveSheetId(sheetId), chart });
+    },
+    deleteChart(chartId, sheetId) {
+      return queueOp({ type: 'chart.delete', sheetId: resolveSheetId(sheetId), chartId });
+    },
+    upsertObject(object, sheetId) {
+      return queueOp({ type: 'object.upsert', sheetId: resolveSheetId(sheetId), object });
+    },
+    deleteObject(objectId, sheetId) {
+      return queueOp({ type: 'object.delete', sheetId: resolveSheetId(sheetId), objectId });
+    },
+  };
+}
+function createPresentationHelper(getSession, queueOp) {
+  const resolveSlideId = (slideId) => {
+    if (typeof slideId === 'string' && slideId.trim()) return slideId.trim();
+    const state = getSession()?.state;
+    return state?.activeSlideId || state?.slides?.[0]?.id || 'slide-1';
+  };
+  return {
+    get slides() { return getSession()?.state?.slides || []; },
+    get activeSlideId() { return getSession()?.state?.activeSlideId || null; },
+    getSlide(slideId) {
+      const slides = getSession()?.state?.slides || [];
+      if (!slideId) return slides.find(s => s.id === getSession()?.state?.activeSlideId) || slides[0] || null;
+      return slides.find(s => s.id === slideId) || null;
+    },
+    addSlide(options = {}) {
+      return queueOp({ type: 'slide.add', ...(options && typeof options === 'object' ? options : {}) });
+    },
+    deleteSlide(slideId) {
+      return queueOp({ type: 'slide.delete', slideId: resolveSlideId(slideId) });
+    },
+    reorderSlides(order) {
+      return queueOp({ type: 'slide.reorder', order });
+    },
+    setSpeakerNotes(slideId, speakerNotes) {
+      return queueOp({ type: 'slide.setSpeakerNotes', slideId: resolveSlideId(slideId), speakerNotes });
+    },
+    updateBackground(slideId, background) {
+      return queueOp({ type: 'slide.updateBackground', slideId: resolveSlideId(slideId), background });
+    },
+    upsertElement(slideId, element) {
+      return queueOp({ type: 'element.upsert', slideId: resolveSlideId(slideId), element });
+    },
+    deleteElement(slideId, elementId) {
+      return queueOp({ type: 'element.delete', slideId: resolveSlideId(slideId), elementId });
+    },
+  };
+}
+function createDocumentHelper(getSession, queueOp) {
+  return {
+    get blocks() { return getSession()?.state?.blocks || []; },
+    upsertBlock(block) {
+      return queueOp({ type: 'block.upsert', ...(block && typeof block === 'object' ? block : { text: String(block ?? '') }) });
+    },
+  };
+}
+const rawArtifactSession = Object.freeze({
+  get available() { return Boolean(workerData.artifactSessionAvailable); },
+  ping() { return callArtifactHost('host.ping', {}); },
+  list() { return callArtifactHost('session.list', {}); },
+  get(sessionId) { return callArtifactHost('session.get', { sessionId }); },
+  applyOps(sessionId, ops, options = {}) {
+    return callArtifactHost('session.applyOps', {
+      sessionId,
+      ops,
+      ...(options?.actorId ? { actorId: options.actorId } : {}),
+      ...(Number.isInteger(options?.baseLamport) ? { baseLamport: options.baseLamport } : {}),
+    });
+  },
+  export(sessionId, format) {
+    return callArtifactHost('session.export', { sessionId, ...(format ? { format } : {}) });
+  },
+  markSaved(sessionId) { return callArtifactHost('session.markSaved', { sessionId }); },
+  retrySync(sessionId) { return callArtifactHost('session.retrySync', { sessionId }); },
+  async run(callback, options = {}) {
+    if (typeof callback !== 'function') {
+      throw new TypeError('artifactSession.run(fn, options) requires a callback function');
+    }
+    const opts = options && typeof options === 'object' ? options : {};
+    const requestedType = typeof opts.artifactType === 'string' && opts.artifactType.trim()
+      ? opts.artifactType.trim().toLowerCase()
+      : null;
+    let targetId = typeof opts.sessionId === 'string' && opts.sessionId.trim()
+      ? opts.sessionId.trim()
+      : null;
+    if (!targetId) {
+      const meta = executions.getStore()?.meta || {};
+      if (typeof meta.artifactSessionId === 'string' && meta.artifactSessionId.trim()) {
+        targetId = meta.artifactSessionId.trim();
+      }
+    }
+    let currentSession;
+    if (targetId) {
+      currentSession = await callArtifactHost('session.get', { sessionId: targetId });
+      if (requestedType && currentSession.artifactType !== requestedType) {
+        const err = new Error('Artifact session ' + JSON.stringify(targetId) + ' is ' + JSON.stringify(currentSession.artifactType) + ', expected ' + JSON.stringify(requestedType) + '.');
+        err.code = 'ERR_INVALID_ARTIFACT_TYPE';
+        throw err;
+      }
+    } else {
+      const listed = await callArtifactHost('session.list', {});
+      const candidates = requestedType
+        ? listed.filter(item => item.artifactType === requestedType)
+        : listed;
+      if (candidates.length === 0) {
+        const err = new Error(requestedType
+          ? 'No active ' + JSON.stringify(requestedType) + ' artifact session is open.'
+          : 'No active artifact session is open.');
+        err.code = 'ERR_SESSION_NOT_FOUND';
+        throw err;
+      }
+      if (candidates.length > 1) {
+        const err = new Error('Multiple active artifact sessions found (' + candidates.map(c => c.sessionId).join(', ') + '); pass { sessionId } explicitly.');
+        err.code = 'ERR_AMBIGUOUS_SESSION';
+        throw err;
+      }
+      currentSession = await callArtifactHost('session.get', { sessionId: candidates[0].sessionId });
+    }
+    const queuedOps = [];
+    let appliedCount = 0;
+    let lastPatch = null;
+    const queueOp = (op) => {
+      queuedOps.push(op);
+      return op;
+    };
+    const flush = async () => {
+      if (queuedOps.length === 0) return null;
+      const batch = queuedOps.splice(0, queuedOps.length);
+      const patch = await callArtifactHost('session.applyOps', {
+        sessionId: currentSession.sessionId,
+        ops: batch,
+        actorId: typeof opts.actorId === 'string' && opts.actorId.trim() ? opts.actorId.trim() : 'mcp:node_repl',
+      });
+      if (patch?.snapshot) currentSession = patch.snapshot;
+      appliedCount += batch.length;
+      lastPatch = patch;
+      return patch;
+    };
+    const getSession = () => currentSession;
+    const ctx = {
+      get session() { return currentSession; },
+      get state() { return currentSession.state; },
+      ops: queuedOps,
+      queueOp,
+      flush,
+      exportSession: (format) => callArtifactHost('session.export', { sessionId: currentSession.sessionId, ...(format ? { format } : {}) }),
+      markSaved: () => callArtifactHost('session.markSaved', { sessionId: currentSession.sessionId }),
+      retrySync: async () => {
+        currentSession = await callArtifactHost('session.retrySync', { sessionId: currentSession.sessionId });
+        return currentSession;
+      },
+      addAnnotation: (target, comment, author) => queueOp({
+        type: 'annotation.add',
+        target,
+        comment,
+        ...(author ? { author } : {}),
+      }),
+      resolveAnnotation: (id, resolved = true) => queueOp({ type: 'annotation.resolve', id, resolved }),
+    };
+    if (currentSession.artifactType === 'spreadsheet') {
+      ctx.workbook = createWorkbookHelper(getSession, queueOp);
+    } else if (currentSession.artifactType === 'presentation') {
+      ctx.presentation = createPresentationHelper(getSession, queueOp);
+    } else {
+      ctx.document = createDocumentHelper(getSession, queueOp);
+    }
+    const callbackResult = await callback(ctx);
+    if (opts.autoFlush !== false && queuedOps.length > 0) {
+      await flush();
+    }
+    return {
+      sessionId: currentSession.sessionId,
+      artifactType: currentSession.artifactType,
+      revision: currentSession.revision,
+      dirty: currentSession.dirty,
+      appliedCount,
+      session: currentSession,
+      patch: lastPatch,
+      result: callbackResult,
+    };
+  },
+});
+const rawGlobals = { nodeRepl: Object.freeze(nodeRepl), artifactSession: rawArtifactSession, console: userConsole, __minicodeNodeImport: importModule,
   __minicodeNodeEnter: id => {
     executions.enterWith(calls.get(id));
     // Let Runtime.evaluate register its awaited execution before user code can
@@ -243,7 +623,7 @@ process.on('uncaughtExceptionMonitor', error => {
     error: error.stack || String(error) });
 });
 parentPort.on('message', message => {
-  if (message.kind === 'native_reply') return;
+  if (message.kind === 'native_reply' || message.kind === 'artifact_reply') return;
   if (message.kind === 'retire') { process.exit(0); }
   if (message.kind === 'add_module_dir') { moduleDirs.push(message.path); return; }
   if (message.kind === 'finished') {
@@ -364,7 +744,7 @@ function createKernel() {
   // its older async_hooks backend leaves a native async-id stack unbalanced.
   const execArgv = ['--expose-internals'];
   if (process.allowedNodeEnvironmentFlags.has('--experimental-async-context-frame')) execArgv.push('--experimental-async-context-frame');
-  const kernel = new Worker(workerSource, { eval: true, execArgv, workerData: { moduleDirs, extension: extension?.workerData }, stdout: true, stderr: true });
+  const kernel = new Worker(workerSource, { eval: true, execArgv, workerData: { moduleDirs, extension: extension?.workerData, artifactSessionAvailable: Boolean(artifactSessionConfig) }, stdout: true, stderr: true });
   const current = { kernel, id: String(kernel.threadId), bootstrap: deferred(), attached: deferred(),
     context: deferred(), exited: deferred(), failure: null, closed: false };
   kernels.set(current.id, current);
@@ -375,6 +755,18 @@ function createKernel() {
   });
   current.ready = Promise.all([enabled, current.context.promise]).then(([,context]) => context);
   kernel.on('message', message => {
+    if (message.kind === 'artifact_request') {
+      const execution = pending.get(message.executionId);
+      if (!execution || execution.kernel !== current || execution.requestId !== message.requestId) {
+        kernel.postMessage({ kind: 'artifact_reply', id: message.id, error: 'Artifact session request has no matching active parent execution', code: 'ERR_NO_ACTIVE_EXECUTION' });
+        return;
+      }
+      sendArtifactSessionRpc(message.method, message.params, message.timeoutMs).then(
+        result => { if (!current.closed) kernel.postMessage({ kind: 'artifact_reply', id: message.id, result }); },
+        error => { if (!current.closed) kernel.postMessage({ kind: 'artifact_reply', id: message.id, error: error.message || String(error), code: error.code || 'ERR_RPC', details: error.details }); },
+      );
+      return;
+    }
     if (message.kind === 'native_request') {
       const execution = pending.get(message.executionId);
       if (!extension || !execution || execution.kernel !== current || execution.requestId !== message.requestId) {
@@ -551,7 +943,11 @@ async function handle(request) {
     switch (request.method) {
       case 'initialize': result = { protocolVersion: params.protocolVersion || '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: extension?.name || 'MiniCode local Node companion', version: '1' }, instructions: extension?.instructions || common }; break;
       case 'ping': result = {}; break;
-      case 'tools/list': result = { tools }; break;
+      case 'tools/list': {
+        const extra = Array.isArray(extension?.extraTools) ? extension.extraTools : [];
+        result = { tools: extra.length > 0 ? [...tools, ...extra] : tools };
+        break;
+      }
       case 'tools/call': {
         const name = params.name;
         if (typeof name !== 'string' || !name) {
@@ -561,6 +957,10 @@ async function handle(request) {
         try {
           const extended = await extension?.callTool(name, params.arguments || {});
           if (extended !== undefined) { result = extended; break; }
+          if (name === 'turn_ended') {
+            result = { content: [text(JSON.stringify({ ok: true, ended: true }))], isError: false, structuredContent: { ok: true, ended: true } };
+            break;
+          }
           if (name === 'js_reset') { await resetKernel('JavaScript kernel reset by js_reset.'); result = { content: [text('JavaScript kernel reset.')] }; break; }
           if (name === 'js_add_node_module_dir') {
             const dir = params.arguments?.path;

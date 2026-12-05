@@ -2,11 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+import base64
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 import json
+import os
+import queue
+import signal
 import subprocess
 import sys
+import threading
 from typing import Any
 
 from backend.environments.config import EnvironmentSpec
@@ -18,6 +24,192 @@ from backend.permissions.native_execpolicy import packaged_execpolicy_directory
 
 SOURCE_COMMIT = "970111f6cb62cc02fe36a82ea7d71b37a2889c97"
 NetworkDecider = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+class _PersistentSyncHelper:
+    """Thread-safe persistent NDJSON client reusing one `minicode-network` process."""
+
+    def __init__(self, binary: Path, directory: Path) -> None:
+        self.binary = binary
+        self.directory = directory
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._lines: queue.Queue[bytes | None] = queue.Queue()
+        self._stderr_chunks: list[bytes] = []
+        self._seq = 0
+
+    def _kill_proc_locked(self, proc: subprocess.Popen[bytes] | None) -> None:
+        if proc is None:
+            return
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except OSError:
+            pass
+        if proc.poll() is None:
+            try:
+                if sys.platform != "win32":
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
+
+    def _start_locked(self) -> subprocess.Popen[bytes]:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        self._kill_proc_locked(self._proc)
+        self._proc = None
+        self._lines = queue.Queue()
+        self._stderr_chunks = []
+        popen_kwargs: dict[str, Any] = {
+            "cwd": self.directory,
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        else:
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen([str(self.binary)], **popen_kwargs)
+        self._proc = proc
+        lines_q = self._lines
+        stderr_buf = self._stderr_chunks
+
+        def _read_stdout() -> None:
+            assert proc.stdout is not None
+            try:
+                while True:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    lines_q.put(line)
+            except Exception:
+                pass
+            finally:
+                lines_q.put(None)
+
+        def _read_stderr() -> None:
+            assert proc.stderr is not None
+            try:
+                while True:
+                    chunk = proc.stderr.read(4096)
+                    if not chunk:
+                        break
+                    if len(stderr_buf) < 64:
+                        stderr_buf.append(chunk)
+            except Exception:
+                pass
+
+        threading.Thread(target=_read_stdout, name="minicode-network-sync-stdout", daemon=True).start()
+        threading.Thread(target=_read_stderr, name="minicode-network-sync-stderr", daemon=True).start()
+        return proc
+
+    @property
+    def pid(self) -> int | None:
+        proc = self._proc
+        return proc.pid if proc is not None and proc.poll() is None else None
+
+    def request(self, method: str, params: dict, *, timeout: float = 15.0) -> dict:
+        with self._lock:
+            last_error: Exception | None = None
+            for attempt in range(2):
+                was_running = self._proc is not None and self._proc.poll() is None
+                proc = self._start_locked()
+                self._seq += 1
+                req_id = self._seq
+                payload = (json.dumps({"id": req_id, "method": method, "params": params}, ensure_ascii=False) + "\n").encode("utf-8")
+                try:
+                    assert proc.stdin is not None
+                    proc.stdin.write(payload)
+                    proc.stdin.flush()
+                except OSError as exc:
+                    self._kill_proc_locked(proc)
+                    self._proc = None
+                    last_error = exc
+                    if was_running and attempt == 0:
+                        continue
+                    raise ExecutorProtocolError(f"Native network runtime write failed on `{method}`: {exc}") from exc
+
+                deadline = __import__("time").monotonic() + max(0.05, float(timeout))
+                while True:
+                    remaining = deadline - __import__("time").monotonic()
+                    if remaining <= 0:
+                        self._kill_proc_locked(proc)
+                        self._proc = None
+                        raise ExecutorProtocolError(f"Native network runtime timed out after {timeout}s on `{method}`")
+                    try:
+                        raw = self._lines.get(timeout=remaining)
+                    except queue.Empty as exc:
+                        self._kill_proc_locked(proc)
+                        self._proc = None
+                        raise ExecutorProtocolError(f"Native network runtime timed out after {timeout}s on `{method}`") from exc
+                    if raw is None:
+                        rc = proc.wait(timeout=2.0) if proc.poll() is None else proc.returncode
+                        stderr_text = b"".join(self._stderr_chunks).decode("utf-8", errors="replace").strip()
+                        self._kill_proc_locked(proc)
+                        self._proc = None
+                        if was_running and attempt == 0:
+                            last_error = subprocess.CalledProcessError(
+                                rc if rc is not None else -1, [str(self.binary)], stderr=stderr_text
+                            )
+                            break
+                        raise subprocess.CalledProcessError(
+                            rc if rc is not None else -1, [str(self.binary)], output=b"", stderr=stderr_text
+                        )
+                    text = raw.decode("utf-8", errors="replace").strip()
+                    if not text:
+                        continue
+                    response = json.loads(text)
+                    if "id" not in response or response.get("id") != req_id:
+                        continue
+                    if "error" in response:
+                        error = response["error"]
+                        raise ExecutorRpcError(error["code"], error["message"], error.get("data"))
+                    return response["result"]
+            assert last_error is not None
+            raise last_error
+
+    def close(self) -> None:
+        with self._lock:
+            self._kill_proc_locked(self._proc)
+            self._proc = None
+
+
+_SYNC_HELPER_POOL_LOCK = threading.Lock()
+_SYNC_HELPER_POOL: dict[tuple[str, str], _PersistentSyncHelper] = {}
+
+
+def _get_sync_helper(binary: Path, directory: Path) -> _PersistentSyncHelper:
+    key = (str(binary.resolve()), str(directory.resolve()))
+    with _SYNC_HELPER_POOL_LOCK:
+        helper = _SYNC_HELPER_POOL.get(key)
+        if helper is None:
+            helper = _PersistentSyncHelper(binary, directory)
+            _SYNC_HELPER_POOL[key] = helper
+        return helper
+
+
+def close_sync_helpers() -> None:
+    with _SYNC_HELPER_POOL_LOCK:
+        helpers = list(_SYNC_HELPER_POOL.values())
+        _SYNC_HELPER_POOL.clear()
+    for helper in helpers:
+        helper.close()
+
+
+atexit.register(close_sync_helpers)
 
 
 def packaged_network_directory() -> Path:
@@ -56,7 +248,7 @@ class _NetworkExecution:
             connection = await self.runtime.connection()
             await connection.request("network/release", {"executionId": self.execution_id}, cleanup=True)
         finally:
-            self.runtime.leases.pop(self.execution_id)
+            self.runtime.leases.pop(self.execution_id, None)
             self.runtime.deciders.pop(self.execution_id, None)
 
     async def aclose(self) -> None:
@@ -143,30 +335,43 @@ class NativeNetworkRuntime:
         else:
             self.notifications.append((method, params))
 
+    def is_available(self) -> bool:
+        return self.binary.is_file() and os.access(self.binary, os.X_OK)
+
     def _disconnect(self, _connection, error: Exception) -> None:
         self.failure = error
+        self.rpc = None
+        self.connect_task = None
 
     async def _connect(self) -> RpcConnection:
+        if not self.is_available():
+            raise FileNotFoundError(f"Native network runtime is unavailable for this platform: {self.binary}")
         transport = await open_transport(EnvironmentSpec("minicode-network-runtime", program=str(self.binary),
             cwd=self.directory))
         rpc = RpcConnection(transport, on_notification=self._notification, on_disconnect=self._disconnect,
             inbound_request=self._inbound)
         self.rpc = rpc
+        self.failure = None
         try:
             identity = await rpc.request("identity", {})
             if identity != {"identity": "minicode-network", "protocol": 1, "sourceCommit": SOURCE_COMMIT}:
                 raise ExecutorProtocolError("Native network runtime does not match the pinned Source identity")
             return rpc
         except BaseException:
+            self.rpc = None
+            self.connect_task = None
             await rpc.close()
             raise
 
     async def connection(self) -> RpcConnection:
         if self.closed:
             raise ExecutorClosed("Native network runtime is closed")
-        if self.failure is not None:
-            raise self.failure
-        if self.connect_task is None:
+        if self.connect_task is None or self.connect_task.done():
+            if self.connect_task is not None and not self.connect_task.cancelled():
+                exc = self.connect_task.exception()
+                if exc is None and self.rpc is not None and self.failure is None:
+                    return self.rpc
+            self.failure = None
             self.connect_task = asyncio.create_task(self._connect(), name="source-network-connect")
         return await asyncio.shield(self.connect_task)
 
@@ -174,16 +379,46 @@ class NativeNetworkRuntime:
         connection = await self.connection()
         return await connection.request("network/inspect", policy)
 
-    def invoke_sync(self, method: str, params: dict) -> dict:
-        result = subprocess.run([str(self.binary)], cwd=self.directory,
-            input=(json.dumps({"id": 1, "method": method, "params": params}, ensure_ascii=False) + "\n").encode("utf-8"),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0, check=True)
-        response = json.loads(result.stdout)
-        if "error" in response:
-            error = response["error"]
-            raise ExecutorRpcError(error["code"], error["message"], error.get("data"))
-        return response["result"]
+    @staticmethod
+    def _fallback_media_result(method: str, params: dict) -> dict | None:
+        if method == "media/audioTokens":
+            url = str(params.get("audioUrl") or "")
+            raw_bytes = 0
+            if url.startswith("data:") and "," in url:
+                header, data = url.split(",", 1)
+                if ";base64" in header.lower():
+                    try:
+                        raw_bytes = len(base64.b64decode(data, validate=False))
+                    except Exception:
+                        raw_bytes = len(data) * 3 // 4
+                else:
+                    raw_bytes = len(data.encode("utf-8"))
+            else:
+                raw_bytes = len(url.encode("utf-8"))
+            # Conservative fallback matching ~32 tokens/sec at typical ~16 KB/sec audio bitrate.
+            tokens = max(1, (raw_bytes + 499) // 500)
+            return {"tokens": tokens}
+        if method == "media/originalImageBytes":
+            url = str(params.get("imageUrl") or "")
+            if url.startswith("data:") and "," in url:
+                header, data = url.split(",", 1)
+                if ";base64" in header.lower():
+                    try:
+                        return {"bytes": len(base64.b64decode(data, validate=False))}
+                    except Exception:
+                        return {"bytes": len(data) * 3 // 4}
+                return {"bytes": len(data.encode("utf-8"))}
+            return {"bytes": None}
+        return None
+
+    def invoke_sync(self, method: str, params: dict, *, timeout: float = 15.0) -> dict:
+        if not self.is_available():
+            fallback = self._fallback_media_result(method, params)
+            if fallback is not None:
+                return fallback
+            raise FileNotFoundError(f"Native network runtime is unavailable for this platform: {self.binary}")
+        helper = _get_sync_helper(self.binary, self.directory)
+        return helper.request(method, params, timeout=timeout)
 
     def inspect_sync(self, policy: dict) -> dict:
         return self.invoke_sync("network/inspect", policy)

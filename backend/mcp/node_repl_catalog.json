@@ -1,9 +1,9 @@
 {
-  "instructions": "Use js for persistent Node JavaScript with top-level await and redeclarable bindings. Use dynamic import(); static imports and node:process are unavailable. nodeRepl.write(value) emits text; await nodeRepl.emitImage(dataUrl or {bytes,mimeType}) emits an image. nodeRepl.cwd, homeDir, tmpDir and requestMeta expose this execution context. This is a real Node kernel, separate from Code Mode.",
+  "instructions": "Use js for persistent Node JavaScript with top-level await and redeclarable bindings. Use dynamic import(); static imports and node:process are unavailable. nodeRepl.write(value) emits text; await nodeRepl.emitImage(dataUrl or {bytes,mimeType}) emits an image. nodeRepl.cwd, homeDir, tmpDir and requestMeta expose this execution context. When a local live workbook/presentation/document session is open, use await artifactSession.run(async ({ workbook, presentation, document, session }) => ..., { artifactType?, sessionId? }) to apply atomic CRDT edits. This is a real Node kernel, separate from Code Mode.",
   "tools": [
     {
       "name": "js",
-      "description": "Use js for persistent Node JavaScript with top-level await and redeclarable bindings. Use dynamic import(); static imports and node:process are unavailable. nodeRepl.write(value) emits text; await nodeRepl.emitImage(dataUrl or {bytes,mimeType}) emits an image. nodeRepl.cwd, homeDir, tmpDir and requestMeta expose this execution context. This is a real Node kernel, separate from Code Mode. Default timeout_ms is 30000; timeout or cancellation resets the kernel.",
+      "description": "Use js for persistent Node JavaScript with top-level await and redeclarable bindings. Use dynamic import(); static imports and node:process are unavailable. nodeRepl.write(value) emits text; await nodeRepl.emitImage(dataUrl or {bytes,mimeType}) emits an image. nodeRepl.cwd, homeDir, tmpDir and requestMeta expose this execution context. When a live artifact session is active, globalThis.artifactSession.run(async ({ workbook, presentation, document, session }) => ..., { artifactType?, sessionId? }) edits the live CRDT document atomically. This is a real Node kernel, separate from Code Mode. Default timeout_ms is 30000; timeout or cancellation resets the kernel.",
       "inputSchema": {
         "type": "object",
         "properties": {

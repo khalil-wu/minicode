@@ -563,4 +563,101 @@ describe("SessionRow hydration status", () => {
       vi.useRealTimers();
     }
   });
+
+  it("W10FW11A-02: isolates native HTML5 thread dragging from @dnd-kit PointerSensor on sortable rows via dedicated reference handle", async () => {
+    const { MINICODE_THREAD_DRAG_MIME } = await import("../composer/pastedText");
+    const { clearThreadReferences, getThreadReferences } = await import("../lib/thread-references");
+    const { useAppStore } = await import("../stores");
+
+    useAppStore.setState({ conversationId: "active-composer-owner", activeConversationDraftId: null });
+    clearThreadReferences("active-composer-owner");
+
+    const parentPointerDown = vi.fn();
+    const activatorRef = vi.fn();
+    const { container, rerender } = render(
+      <div onPointerDown={parentPointerDown}>
+        <SessionRow
+          conversation={{
+            id: "sortable-thread-1",
+            title: "Sortable Thread",
+            updatedAt: "today",
+            workspaceRoot: "/repo",
+          }}
+          sessionStatus="idle"
+          active={false}
+          menuOpen={false}
+          renaming={false}
+          renameValue=""
+          waitingLabel={null}
+          dragActivatorRef={activatorRef}
+          {...callbacks}
+        />
+      </div>,
+    );
+
+    const row = container.querySelector<HTMLElement>('[data-session-row="true"]')!;
+    // 1. Outer row MUST NOT carry native draggable when @dnd-kit dragActivatorRef is attached
+    expect(row.getAttribute("draggable")).toBeNull();
+
+    // 2. Main row pointerDown still reaches parent @dnd-kit wrapper uninterrupted
+    const mainButton = row.querySelector<HTMLButtonElement>(":scope > button")!;
+    fireEvent.pointerDown(mainButton);
+    expect(parentPointerDown).toHaveBeenCalledTimes(1);
+
+    // 3. Dedicated reference handle is natively draggable, stops pointerDown from triggering @dnd-kit,
+    //    writes thread MIME payload on dragStart, and attaches reference on click.
+    parentPointerDown.mockClear();
+    const handle = screen.getByTestId("session-row-reference-handle");
+    expect(handle.getAttribute("draggable")).toBe("true");
+    fireEvent.pointerDown(handle);
+    expect(parentPointerDown).not.toHaveBeenCalled();
+
+    const transferred = new Map<string, string>();
+    const dataTransfer = {
+      effectAllowed: "",
+      setData: (mime: string, value: string) => { transferred.set(mime, value); },
+    };
+    fireEvent.dragStart(handle, { dataTransfer });
+    expect(JSON.parse(transferred.get(MINICODE_THREAD_DRAG_MIME) || "{}")).toMatchObject({
+      threadId: "sortable-thread-1",
+      title: "Sortable Thread",
+      workspaceRoot: "/repo",
+    });
+    expect(transferred.get("text/plain")).toBe("minicode://threads/sortable-thread-1");
+
+    fireEvent.click(handle);
+    expect(getThreadReferences("active-composer-owner")).toEqual([
+      expect.objectContaining({ threadId: "sortable-thread-1", title: "Sortable Thread" }),
+    ]);
+    clearThreadReferences("active-composer-owner");
+
+    // 4. Non-sortable row (no dragActivatorRef) still permits outer native drag into composer
+    rerender(
+      <SessionRow
+        conversation={{
+          id: "plain-thread-2",
+          title: "Plain Thread",
+          updatedAt: "today",
+          workspaceRoot: "/repo",
+        }}
+        sessionStatus="idle"
+        active={false}
+        menuOpen={false}
+        renaming={false}
+        renameValue=""
+        waitingLabel={null}
+        {...callbacks}
+      />,
+    );
+    const plainRow = container.querySelector<HTMLElement>('[data-session-row="true"]')!;
+    expect(plainRow.getAttribute("draggable")).toBe("true");
+    const plainTransfer = new Map<string, string>();
+    fireEvent.dragStart(plainRow, {
+      dataTransfer: { effectAllowed: "", setData: (m: string, v: string) => { plainTransfer.set(m, v); } },
+    });
+    expect(JSON.parse(plainTransfer.get(MINICODE_THREAD_DRAG_MIME) || "{}")).toMatchObject({
+      threadId: "plain-thread-2",
+      title: "Plain Thread",
+    });
+  });
 });

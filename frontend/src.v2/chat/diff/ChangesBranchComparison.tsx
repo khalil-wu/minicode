@@ -23,14 +23,17 @@ function BranchName({ name, suffixCharacters }: { name: string; suffixCharacters
   const boundary = Math.max(0, name.length - suffixCharacters);
   useLayoutEffect(() => {
     const measure = () => {
-      const target = box.current!.querySelector<HTMLElement>("[data-tooltip-overflow-target]")!;
-      setOverflows(target.scrollWidth > target.clientWidth);
+      const target = box.current?.querySelector<HTMLElement>("[data-tooltip-overflow-target]");
+      if (!target) return;
+      const next = target.scrollWidth > target.clientWidth;
+      setOverflows(prev => (prev === next ? prev : next));
     };
     measure();
+    if (!box.current || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
-    observer.observe(box.current!);
+    observer.observe(box.current);
     return () => observer.disconnect();
-  }, [name, suffixCharacters, overflows]);
+  }, [name, suffixCharacters]);
   const text = boundary === 0
     ? <span className="mc-changes-branch-prefix" data-tooltip-overflow-target>{name}</span>
     : <span className="mc-changes-branch-suffix-layout"><span className="mc-changes-branch-prefix" data-tooltip-overflow-target>{name.slice(0, boundary)}</span>
@@ -59,6 +62,7 @@ function BranchMenu({ anchor, branches, selectedBranch, loading, error, keyboard
   const input = useRef<HTMLInputElement>(null);
   const typeahead = useRef("");
   const typeaheadTimer = useRef<number>();
+  const focusTimer = useRef<number>();
   const [query, setQuery] = useState("");
   const [position, setPosition] = useState<CSSProperties>({});
   const trimmed = query.trim();
@@ -108,18 +112,20 @@ function BranchMenu({ anchor, branches, selectedBranch, loading, error, keyboard
     document.addEventListener("keydown", escape, true);
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape, true); };
   }, [anchor, keyboardOpen, onClose]);
-  useEffect(() => () => window.clearTimeout(typeaheadTimer.current), []);
+  useEffect(() => () => {
+    window.clearTimeout(typeaheadTimer.current);
+    window.clearTimeout(focusTimer.current);
+  }, []);
 
   const searchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     event.stopPropagation();
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
       event.preventDefault(); event.currentTarget.select(); return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      // Enter in the search input selects the exact/custom branch directly and
-      // does not close the menu itself. Ordinary menu rows close on select.
-      if (searching) onSelectBranch(exact ?? trimmed);
+      if (searching) choose(exact ?? trimmed);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const items = enabledItems();
       const next = event.key === "ArrowDown" ? items[0] : items.at(-1);
@@ -144,7 +150,12 @@ function BranchMenu({ anchor, branches, selectedBranch, loading, error, keyboard
       let rotated = names.map((_, index) => names[(start + index) % names.length]);
       if (pattern.length === 1) rotated = rotated.filter(name => name !== previous);
       const match = rotated.find(name => name.toLowerCase().startsWith(pattern.toLowerCase()));
-      if (match != null && match !== previous) window.setTimeout(() => items[names.indexOf(match)].focus(), 0);
+      if (match != null && match !== previous) {
+        window.clearTimeout(focusTimer.current);
+        focusTimer.current = window.setTimeout(() => {
+          items[names.indexOf(match)]?.focus();
+        }, 0);
+      }
       if (event.key === " ") event.preventDefault();
       return;
     }
@@ -173,12 +184,14 @@ function BranchMenu({ anchor, branches, selectedBranch, loading, error, keyboard
         {showLoading ? <div className="mc-changes-branch-message" role="status"><LoaderCircle size={12} aria-hidden="true" className="mc-changes-branch-spinner" />
           {t("正在加载分支…")}</div>
           : showError ? <><div className="mc-changes-branch-section-label">{t("无法加载分支")}</div>
-            {onRetry && <button type="button" role="menuitem" onClick={() => { onRetry(); close(true); }}>{t("重试")}</button>}</>
+            {onRetry && <button type="button" role="menuitem" onClick={() => { onRetry(); }}>{t("重试")}</button>}</>
             : <>{showCustom && <button type="button" role="menuitem" data-custom-branch={trimmed} onClick={() => choose(trimmed)}>
               <span className="mc-changes-branch-menu-name">{t("使用 {branch}", { branch: trimmed })}</span></button>}
               {results?.map(branch => <button type="button" role="menuitem" key={branch} data-branch={branch}
                 data-selected={branch === selectedBranch} onClick={() => choose(branch)} onPointerMove={event => {
-                  if (event.pointerType === "mouse") event.currentTarget.focus({ preventScroll: true });
+                  if (event.pointerType === "mouse" && document.activeElement !== input.current) {
+                    event.currentTarget.focus({ preventScroll: true });
+                  }
                 }}>
                 <GitBranch size={14} aria-hidden="true" /><span className="mc-changes-branch-menu-name"><BranchName name={branch} suffixCharacters={branch.length} /></span>
                 {branch === selectedBranch && <Check size={14} aria-hidden="true" className="mc-changes-branch-selected" />}

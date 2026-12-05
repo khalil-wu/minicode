@@ -244,6 +244,9 @@ class TurnIterationRuntime:
                 from backend.mcp.node_repl import register_node_companion
 
                 await register_node_companion(run_context, self.base_tool_registry, self.agent_session, execution=snapshot)
+                from backend.mcp.artifact_template_picker import register_artifact_template_picker
+
+                await register_artifact_template_picker(run_context, self.base_tool_registry, execution=snapshot)
                 from backend.mcp.cua_repl import register_cua_companion
 
                 await register_cua_companion(run_context, self.agent_session, execution=snapshot)
@@ -740,6 +743,30 @@ class TurnIterationRuntime:
                         self.context.record_admitted_user_input(admitted_message,
                             text=boundary_input.content, turn_id=str(self.metadata["turn_id"]),
                             message_id=accepted_id, acceptance_order=order)
+                    # Capture host-authenticated sender user instructions for
+                    # cross-thread delegation deliveries (`sender_context.rs`).
+                    # Only turn-input admission runs this; ordinary tool outputs
+                    # carry `call_id != None` and can never establish provenance.
+                    delivery_candidates: list[Any] = [
+                        item
+                        for item in getattr(admitted_message, "provider_items", ())
+                        if isinstance(item, dict) and item.get("type") == "function_call_output" and item.get("call_id") is None
+                    ]
+                    host_delivery = accepted_input.get("turn_tool_output") or accepted_input.get("_guardian_delegation_delivery")
+                    if isinstance(host_delivery, dict):
+                        delivery_candidates.append(host_delivery)
+                    if delivery_candidates:
+                        from backend.agent.guardian.sender_context import capture_sender_user_messages
+
+                        receiver_id = str(getattr(self.tool_context, "conversation_id", "") or "")
+                        for delivery_item in delivery_candidates:
+                            sender_fragment = await capture_sender_user_messages(
+                                delivery_item,
+                                receiver_thread_id=receiver_id,
+                                repository=getattr(run_context, "conversation_repository", None),
+                            )
+                            if sender_fragment is not None:
+                                evidence.record_sender_messages(sender_fragment)
                 commit_turn_admission = self.metadata.get("commit_turn_admission")
                 if callable(commit_turn_admission):
                     committed = commit_turn_admission(

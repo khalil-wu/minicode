@@ -2291,7 +2291,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 .settings-import-preview { padding: 12px; }
 .settings-row > code, .settings-row-description { overflow-wrap: anywhere; }
 .settings-row > code { max-width: min(380px, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settings-general-task-path { width: 192px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-select-regular { font-weight: var(--fw-regular); }
 .settings-full-access-backdrop { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; background: var(--dialog-overlay); font-family: var(--font-ui); }
 .settings-full-access-dialog { box-sizing: border-box; width: min(520px, 92vw); padding: 20px; background: var(--menu-surface); border-radius: var(--radius-lg); box-shadow: var(--menu-shadow); }

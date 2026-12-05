@@ -7,14 +7,36 @@ const mocks = vi.hoisted(() => {
     configurable: true,
     value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   });
-  return { send: vi.fn(() => true), upload: vi.fn(),
-    awaitResult: vi.fn(async () => ({ type: "command.result", command: "interrupt", level: "success", message: "", data: {} })) };
+  return {
+    send: vi.fn(() => true),
+    upload: vi.fn(),
+    awaitResult: vi.fn(async () => ({ type: "command.result", command: "interrupt", level: "success", message: "", data: {} })),
+    handoff: vi.fn(async () => true),
+    pushToast: vi.fn(),
+    fetchWorktree: vi.fn(async () => ({ main_repo_path: "C:/main-repo" })),
+    switchWorktree: vi.fn(async () => ({ success: true })),
+    activateWorkspaceFolder: vi.fn(async () => undefined),
+  };
 });
 
 vi.mock("../protocol/ws-outbox", async (original) => ({
   ...await original<typeof import("../protocol/ws-outbox")>(),
   sendClientCommand: mocks.send,
   sendClientCommandAwaitResult: mocks.awaitResult,
+}));
+vi.mock("../lib/handoff-worktree", () => ({
+  handoffConversationWorktree: mocks.handoff,
+}));
+vi.mock("../overlays/ToastContainer", () => ({
+  pushToast: mocks.pushToast,
+}));
+vi.mock("../protocol/workspace", async (original) => ({
+  ...await original<typeof import("../protocol/workspace")>(),
+  fetchWorkspaceGitWorktree: mocks.fetchWorktree,
+  switchWorkspaceGitWorktree: mocks.switchWorktree,
+}));
+vi.mock("../workspace/openWorkspaceFolder", () => ({
+  activateWorkspaceFolder: mocks.activateWorkspaceFolder,
 }));
 vi.mock("./uploads", () => ({
   uploadComposerFiles: mocks.upload,
@@ -40,6 +62,11 @@ beforeEach(() => {
   mocks.send.mockClear();
   mocks.awaitResult.mockClear();
   mocks.upload.mockClear();
+  mocks.handoff.mockClear();
+  mocks.pushToast.mockClear();
+  mocks.fetchWorktree.mockClear();
+  mocks.switchWorktree.mockClear();
+  mocks.activateWorkspaceFolder.mockClear();
   useAppStore.setState({
     conversationId: "drop-owner",
     workingDirectory: "C:/drop-workspace",
@@ -203,5 +230,165 @@ describe("composer drag lifecycle", () => {
       turn_id: "stream-turn",
       message_id: "stream-message",
     }, "interrupt", { silent: true });
+  });
+
+  it("W10UX-07: distinguishes dragged thread and workspace file references with tri-state drop overlay and executes /chat /ide commands", async () => {
+    const { MINICODE_THREAD_DRAG_MIME, MINICODE_WORKSPACE_FILE_DRAG_MIME } = await import("./pastedText");
+    const { executeRuntimeSlashCommand } = await import("../lib/runtime-commands");
+    const { clearThreadReferences, getThreadReferences } = await import("../lib/thread-references");
+    clearThreadReferences("drop-owner");
+    const { input, composer } = renderComposer();
+
+    const threadTransfer = {
+      types: [MINICODE_THREAD_DRAG_MIME, "text/plain"],
+      files: [],
+      getData: (type: string) =>
+        type === MINICODE_THREAD_DRAG_MIME
+          ? JSON.stringify({ threadId: "conv-ref-1", title: "Auth Migration", workspaceRoot: "C:/drop-workspace" })
+          : "",
+    };
+    expect(fireEvent.dragOver(input, { dataTransfer: threadTransfer })).toBe(false);
+    expect(composer.getAttribute("data-drag-over")).toBe("true");
+    expect(composer.getAttribute("data-drag-kind")).toBe("thread");
+    expect(fireEvent.drop(composer, { dataTransfer: threadTransfer })).toBe(false);
+    expect(getThreadReferences("drop-owner")).toEqual([
+      expect.objectContaining({ threadId: "conv-ref-1", title: "Auth Migration" }),
+    ]);
+    clearThreadReferences("drop-owner");
+
+    const fileRefTransfer = {
+      types: [MINICODE_WORKSPACE_FILE_DRAG_MIME],
+      files: [],
+      getData: (type: string) =>
+        type === MINICODE_WORKSPACE_FILE_DRAG_MIME
+          ? JSON.stringify({ path: "src/index.ts", name: "index.ts", kind: "file" })
+          : "",
+    };
+    expect(fireEvent.dragOver(input, { dataTransfer: fileRefTransfer })).toBe(false);
+    expect(composer.getAttribute("data-drag-kind")).toBe("reference");
+    expect(fireEvent.drop(composer, { dataTransfer: fileRefTransfer })).toBe(false);
+    expect(useAppStore.getState().selectedMentions).toEqual([
+      expect.objectContaining({ path: "src/index.ts", name: "index.ts", kind: "file" }),
+    ]);
+
+    useAppStore.setState({ appMode: "code" });
+    const slashDeps = {
+      getState: () => useAppStore.getState(),
+      sendChatMessage: vi.fn(async () => true),
+    };
+    await expect(executeRuntimeSlashCommand("/chat", slashDeps)).resolves.toEqual({ sent: true, reset: "input" });
+    expect(useAppStore.getState().appMode).toBe("cowork");
+    await expect(executeRuntimeSlashCommand("/ide", slashDeps)).resolves.toEqual({ sent: true, reset: "input" });
+    expect(useAppStore.getState().appMode).toBe("code");
+  });
+
+  it("W10FW11A-01: Composer listens to composer:switch-execution-target for /local and /worktree across draft, active, and non-Git workspaces", async () => {
+    const { executeRuntimeSlashCommand } = await import("../lib/runtime-commands");
+    const slashDeps = {
+      getState: () => useAppStore.getState(),
+      setState: () => {},
+      sendClientCommand: mocks.send,
+      sendChatMessage: vi.fn(async () => true),
+      confirmClear: vi.fn(async () => true),
+    };
+
+    // 1. Draft in Git repo: /worktree sends real conversation.create with git_isolated: true
+    useAppStore.setState({
+      conversationId: null,
+      conversations: [],
+      workingDirectory: "C:/git-repo",
+      workspaceGit: { branch: "main", isWorktree: false, currentPath: "C:/git-repo" },
+      gitChanges: { isGitRepo: true, status: "idle", files: [], stagedCount: 0, unstagedCount: 0, untrackedCount: 0 },
+    });
+    renderComposer(false);
+
+    mocks.awaitResult.mockResolvedValueOnce({
+      type: "command.result",
+      command: "conversation.create",
+      level: "success",
+      message: "",
+      data: { conversation_id: "conv-wt-new" },
+    });
+    await act(async () => {
+      await executeRuntimeSlashCommand("/worktree", slashDeps);
+      await Promise.resolve();
+    });
+    expect(mocks.awaitResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "conversation.create",
+        conversation_type: "main",
+        git_isolated: true,
+        workspace_root: "C:/git-repo",
+        base_branch: "main",
+      }),
+      "conversation.create",
+      expect.objectContaining({ silent: true }),
+    );
+    expect(mocks.pushToast).toHaveBeenCalledWith(expect.stringMatching(/Worktree|worktree/), "success");
+
+    // 2. Non-Git repo: /worktree warns user and never sends conversation.create
+    mocks.awaitResult.mockClear();
+    mocks.pushToast.mockClear();
+    useAppStore.setState({
+      conversationId: null,
+      conversations: [],
+      workingDirectory: "C:/plain-folder",
+      workspaceGit: null,
+      gitChanges: { isGitRepo: false, status: "idle", files: [], stagedCount: 0, unstagedCount: 0, untrackedCount: 0 },
+    });
+    await act(async () => {
+      await executeRuntimeSlashCommand("/worktree", slashDeps);
+      await Promise.resolve();
+    });
+    expect(mocks.awaitResult).not.toHaveBeenCalled();
+    expect(mocks.pushToast).toHaveBeenCalledWith(expect.stringMatching(/Git/), "warning");
+
+    // 3. Active local Git chat: /local informs user instead of silently swallowing; /worktree hands off via real store fields
+    mocks.pushToast.mockClear();
+    mocks.handoff.mockClear();
+    useAppStore.setState({
+      conversationId: "conv-active-1",
+      workingDirectory: "C:/git-repo",
+      workspaceGit: { branch: "main", isWorktree: false, currentPath: "C:/git-repo" },
+      gitChanges: { isGitRepo: true, status: "idle", files: [], stagedCount: 0, unstagedCount: 0, untrackedCount: 0 },
+      conversations: [
+        { id: "conv-active-1", title: "Feature Chat", updatedAt: "now", gitBranch: "main", gitIsolated: false },
+      ],
+    });
+    await act(async () => {
+      await executeRuntimeSlashCommand("/local", slashDeps);
+      await Promise.resolve();
+    });
+    expect(mocks.handoff).not.toHaveBeenCalled();
+    expect(mocks.pushToast).toHaveBeenCalledWith(expect.stringMatching(/本地工作区|local workspace/i), "info");
+
+    await act(async () => {
+      await executeRuntimeSlashCommand("/worktree", slashDeps);
+      await Promise.resolve();
+    });
+    expect(mocks.handoff).toHaveBeenCalledExactlyOnceWith("conv-active-1", "Feature Chat", "worktree");
+
+    // 4. Draft inside a worktree: /local switches back to main checkout via real workspace APIs
+    mocks.pushToast.mockClear();
+    useAppStore.setState({
+      conversationId: null,
+      conversations: [],
+      workingDirectory: "C:/git-repo/.worktrees/wt-1",
+      workspaceGit: {
+        branch: "codex/wt-1",
+        isWorktree: true,
+        currentPath: "C:/git-repo/.worktrees/wt-1",
+        mainRepoPath: "C:/git-repo",
+      },
+      gitChanges: { isGitRepo: true, status: "idle", files: [], stagedCount: 0, unstagedCount: 0, untrackedCount: 0 },
+    });
+    await act(async () => {
+      await executeRuntimeSlashCommand("/local", slashDeps);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.switchWorktree).toHaveBeenCalledExactlyOnceWith("C:/git-repo/.worktrees/wt-1", "C:/git-repo");
+    expect(mocks.activateWorkspaceFolder).toHaveBeenCalledExactlyOnceWith("C:/git-repo", expect.any(String));
+    expect(mocks.pushToast).toHaveBeenCalledWith(expect.stringMatching(/本地工作区|local workspace/i), "success");
   });
 });

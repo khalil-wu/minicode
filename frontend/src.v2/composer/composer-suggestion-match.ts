@@ -314,7 +314,22 @@ export function rankComposerSuggestions<T>(sections: ComposerSuggestionSection<T
     const pluginKeys = new Set<string>();
     const plugins = [...pluginActions, ...sections.filter(section => section.id === "plugins").flatMap(section => section.items)]
       .filter(item => { if (pluginKeys.has(item.key)) return false; pluginKeys.add(item.key); return true; });
-    const context = sections.filter(section => section.id !== "plugins");
+    const context = sections
+      .filter(section => section.id !== "plugins")
+      .map(section => {
+        if (!trimmed || section.queryMatchMode === "source-ranked") return section;
+        const rankedItems = section.items
+          .map((item, index) => ({
+            item,
+            index,
+            score: section.id === "threads" ? (match(item.label) || scoreCandidate(item, match)) : scoreCandidate(item, match),
+            keywordScore: Math.max(0, ...item.searchKeywords?.map(match) ?? []),
+          }))
+          .filter(candidate => candidate.score > 0 || candidate.keywordScore > 0)
+          .sort((left, right) => right.score - left.score || right.keywordScore - left.keywordScore || left.index - right.index)
+          .map(candidate => candidate.item);
+        return { ...section, items: rankedItems };
+      });
     const add: ComposerSuggestionSection<T> = { id: "context-actions", title: leadingItems[0]?.group, items: actions };
     const pluginSection: ComposerSuggestionSection<T> = { ...sections.find(section => section.id === "plugins"), id: "plugins", items: plugins };
     const skillSection: ComposerSuggestionSection<T> = { id: "skills", items: skills };

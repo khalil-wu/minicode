@@ -40,7 +40,10 @@ class GuardianAction:
         if kind == "exec_command":
             return {"type": "command", "source": "unified_exec", "command": shlex.join(payload["command"]), "cwd": payload["cwd"]}
         if kind == "write_stdin":
-            return {"type": "write_stdin", "approval_id": self.approval_id, "process_id": str(payload["session_id"]), "stdin": payload["chars"], "cwd": payload["cwd"]}
+            result = {"type": "write_stdin", "approval_id": self.approval_id, "process_id": str(payload["session_id"]), "stdin": payload["chars"], "cwd": payload["cwd"]}
+            if payload.get("original_command"):
+                result["original_command"] = payload["original_command"]
+            return result
         if kind == "apply_patch":
             return {"type": kind, "cwd": payload["cwd"], "files": payload["files"]}
         if kind == "request_permissions":
@@ -186,6 +189,8 @@ class GuardianAction:
         payload = {"tool": "write_stdin", "session_id": terminal_action.process_id,
             "chars": terminal_action.input, "cwd": terminal_action.cwd, "tty": terminal_action.tty,
             "sandbox_permissions": terminal_action.sandbox_permissions}
+        if getattr(terminal_action, "original_command", ""):
+            payload["original_command"] = terminal_action.original_command
         if terminal_action.additional_permissions is not None:
             payload["additional_permissions"] = permission_profile_payload(terminal_action.additional_permissions)
         return cls.freeze(payload, call_id=terminal_action.id, approval_id=terminal_action.approval_id, turn_id=context.turn_id,

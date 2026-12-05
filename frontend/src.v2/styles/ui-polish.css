@@ -81,7 +81,7 @@ html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="
   outline-offset: 2px;
 }
 
-#root :where(input, select, textarea):focus {
+#root :where(input, select, textarea:not(.personalization-instructions-input)):focus {
   outline: none !important;
 }
 
@@ -99,10 +99,11 @@ html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="
     .plugin-marketplace-fields input,
     .chat-search-input,
     .voice-dictionary-entry input,
-    .voice-shortcut-capture-input
+    .voice-shortcut-capture-input,
+    .automation-title
   ),
   select,
-  textarea:not(.composer-textarea, .plugin-marketplace-fields textarea)
+  textarea:not(.composer-textarea, .plugin-marketplace-fields textarea, .personalization-instructions-input, .automation-prompt)
 ):focus-visible {
   border-color: var(--border-focus) !important;
   box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 18%, transparent) !important;
@@ -140,8 +141,7 @@ html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="
 #root :where(
   .mc-icon-button,
   .settings-icon-button:not(.plugin-marketplace-settings .settings-icon-button),
-  .cell-action-btn,
-  .mc-pdf-icon-button
+  .cell-action-btn
 ) {
   border-radius: var(--mc-control-radius);
 }
@@ -152,8 +152,7 @@ html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="
 
 #root :where(
   .mc-icon-button,
-  .settings-icon-button:not(.plugin-marketplace-settings .settings-icon-button),
-  .mc-pdf-icon-button
+  .settings-icon-button:not(.plugin-marketplace-settings .settings-icon-button)
 ) svg {
   width: var(--mc-icon-size, var(--mc-icon-md));
   height: var(--mc-icon-size, var(--mc-icon-md));
@@ -1192,7 +1191,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
   background: var(--surface-base) !important;
 }
 
-#root :where(.mc-browser-tabs, .mc-browser-toolbar, .mc-pdf-toolbar) {
+#root :where(.mc-browser-tabs, .mc-browser-toolbar) {
   min-height: 40px;
 }
 
@@ -1201,9 +1200,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
   .mc-browser-annotation input,
   .mc-browser-annotation textarea,
   .mc-browser-setting-row .mc-select-trigger,
-  .mc-browser-picker-button,
-  .mc-pdf-scale,
-  .mc-pdf-page-control
+  .mc-browser-picker-button
 ) {
   border-radius: var(--mc-control-radius);
   font-size: var(--mc-font-secondary);
@@ -1213,7 +1210,16 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
   font-family: var(--font-ui);
 }
 
-#root :where(.modal-content, [role="dialog"]):not(.mc-chat-context-card, .composer-project-menu) {
+:where(#root .modal-content, #root [role="dialog"]):where(
+  :not(
+    .mc-chat-context-card,
+    .composer-project-menu,
+    .mc-shortcuts-help-dialog,
+    .turn-plan-popover,
+    .source-environment-variables,
+    .automation-dialog
+  )
+) {
   border-radius: var(--radius-lg);
 }
 

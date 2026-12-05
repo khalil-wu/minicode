@@ -207,12 +207,20 @@ export type BrowserSiteCategory =
   | "geolocation"
   | "notifications"
   | "clipboard-read"
+  | "localNetwork"
+  | "loopbackNetwork"
   | "automaticDownloads"
   | "usb"
   | "javascript"
   | "images"
   | "popups"
   | "sound"
+  | "cookies"
+  | "ads"
+  | "backgroundSync"
+  | "embeddedContent"
+  | "federatedIdentityApi"
+  | "handlers"
   | "pdfDocuments"
   | "insecureContent"
   | "mediaKeySystem";
@@ -566,14 +574,33 @@ export type BrowserUsePermissionValue = "ask" | "allow" | "block";
 export type BrowserUseSitePermissionValue = BrowserUsePermissionValue | "default";
 export type BrowserHistoryApprovalMode = "alwaysAsk" | "neverAsk" | "disabled";
 export type BrowserFullCdpApprovalMode = "alwaysAsk" | "neverAsk";
+export interface BrowserUseBlockingRule {
+  origin?: string;
+  resource?: BrowserUseResource;
+  reason?: string;
+  managed?: boolean;
+  networkBlocked?: boolean;
+}
 export interface BrowserUseSettings {
   iabHistoryApprovalMode: BrowserHistoryApprovalMode;
   chromeHistoryApprovalMode?: BrowserHistoryApprovalMode;
   fullCdpAccessEnabled: boolean;
   fullCdpApprovalMode?: BrowserFullCdpApprovalMode;
+  fullCdpBlockedByPolicy?: boolean;
+  fullCdpBlockedReason?: string;
+  managedByPolicy?: boolean;
+  networkBlocked?: boolean;
+  networkBlockedReason?: string;
+  blockingRules?: BrowserUseBlockingRule[];
   webMcpEnabled: boolean;
   defaults: Record<BrowserUseResource, BrowserUsePermissionValue>;
-  sites: Array<{ origin: string; values: Record<BrowserUseResource, BrowserUseSitePermissionValue> }>;
+  sites: Array<{
+    origin: string;
+    values: Record<BrowserUseResource, BrowserUseSitePermissionValue>;
+    managed?: boolean;
+    blockedReason?: string;
+    networkBlocked?: boolean;
+  }>;
 }
 export type BrowserUseSettingsMutation =
   | {

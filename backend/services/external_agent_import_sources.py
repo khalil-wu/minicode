@@ -537,14 +537,119 @@ def migrated_mcp(provider: str, directory: Path, scope_root: Path, home: Path, s
     return list(result.values())
 
 
+_ENV_PLACEHOLDER_ANY_RE = re.compile(r"\$\{[^}]+\}")
+_ENV_PLACEHOLDER_EXACT_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+_BEARER_ENV_PLACEHOLDER_RE = re.compile(r"^Bearer\s+\$\{([A-Za-z_][A-Za-z0-9_]*)\}$", re.IGNORECASE)
+
+
 def mcp_server_value(raw: dict) -> dict:
+    """Convert an external Claude/Cursor MCP server entry into MiniCode/Codex format.
+
+    Aligns 1:1 with `codex-rs/external-agent-migration/src/mcp.rs`:
+    - `Authorization: Bearer ${VAR}` -> `bearer_token_env_var = VAR`
+    - `Header: ${VAR}` -> `env_http_headers[Header] = VAR`
+    - `env: { KEY: "${VAR}" }` -> `env_vars` entry `VAR` (when KEY == VAR)
+    - Unsupported inline/default placeholders (`${VAR:-default}`, `${VAR}` inside
+      `url`/`command`/`args`, or partial header values) are rejected cleanly via
+      `_unsupported_reason` instead of persisting literal `${TOKEN}` strings.
+    """
     transport = raw.get("type", "stdio" if raw.get("command") else "http")
-    if transport in {"http", "streamable_http", "streamableHttp"}:
-        transport = "streamable-http"
-    value = {key: raw[key] for key in ("command", "args", "env", "url", "headers", "cwd", "enabled", "auto_start") if key in raw}
+    if transport in {"http", "streamable-http", "streamable_http", "streamableHttp"}:
+        transport = "http"
+    value: dict[str, Any] = {
+        key: raw[key]
+        for key in ("command", "args", "env", "url", "headers", "cwd", "enabled", "auto_start")
+        if key in raw
+    }
     if raw.get("disabled") is True:
         value["enabled"] = False
     value["transport"] = transport
+
+    unsupported_reasons: list[str] = []
+
+    for field_name in ("url", "command", "cwd"):
+        raw_str = value.get(field_name)
+        if isinstance(raw_str, str) and _ENV_PLACEHOLDER_ANY_RE.search(raw_str):
+            unsupported_reasons.append(
+                f"MCP '{field_name}' contains an unsupported inline environment placeholder."
+            )
+    raw_args = value.get("args")
+    if isinstance(raw_args, list):
+        for arg in raw_args:
+            if isinstance(arg, str) and _ENV_PLACEHOLDER_ANY_RE.search(arg):
+                unsupported_reasons.append(
+                    "MCP 'args' contains an unsupported inline environment placeholder."
+                )
+                break
+
+    raw_headers = value.get("headers")
+    if isinstance(raw_headers, dict):
+        static_headers: dict[str, Any] = {}
+        env_http_headers: dict[str, str] = {}
+        bearer_env_var: str | None = None
+        for header_name, header_val in raw_headers.items():
+            if not isinstance(header_val, str):
+                static_headers[header_name] = header_val
+                continue
+            trimmed = header_val.strip()
+            if str(header_name).lower() == "authorization":
+                bearer_match = _BEARER_ENV_PLACEHOLDER_RE.fullmatch(trimmed)
+                if bearer_match:
+                    bearer_env_var = bearer_match.group(1)
+                    continue
+            exact_match = _ENV_PLACEHOLDER_EXACT_RE.fullmatch(trimmed)
+            if exact_match:
+                env_http_headers[str(header_name)] = exact_match.group(1)
+                continue
+            if _ENV_PLACEHOLDER_ANY_RE.search(header_val):
+                unsupported_reasons.append(
+                    f"MCP header '{header_name}' uses an unsupported placeholder syntax."
+                )
+                continue
+            static_headers[header_name] = header_val
+        if static_headers:
+            value["headers"] = static_headers
+        else:
+            value.pop("headers", None)
+        if env_http_headers:
+            value["env_http_headers"] = env_http_headers
+        if bearer_env_var:
+            value["bearer_token_env_var"] = bearer_env_var
+
+    raw_env = value.get("env")
+    if isinstance(raw_env, dict):
+        static_env: dict[str, Any] = {}
+        env_vars: list[str] = list(raw.get("env_vars") or []) if isinstance(raw.get("env_vars"), list) else []
+        for env_key, env_val in raw_env.items():
+            if not isinstance(env_val, str):
+                static_env[env_key] = env_val
+                continue
+            exact_match = _ENV_PLACEHOLDER_EXACT_RE.fullmatch(env_val.strip())
+            if exact_match:
+                ref_var = exact_match.group(1)
+                if ref_var == str(env_key):
+                    if ref_var not in env_vars:
+                        env_vars.append(ref_var)
+                    continue
+                unsupported_reasons.append(
+                    f"MCP env '{env_key}' remaps another variable '${{{ref_var}}}', which cannot be represented safely."
+                )
+                continue
+            if _ENV_PLACEHOLDER_ANY_RE.search(env_val):
+                unsupported_reasons.append(
+                    f"MCP env '{env_key}' uses an unsupported placeholder syntax."
+                )
+                continue
+            static_env[env_key] = env_val
+        if static_env:
+            value["env"] = static_env
+        else:
+            value.pop("env", None)
+        if env_vars:
+            value["env_vars"] = env_vars
+
+    if unsupported_reasons:
+        value["_unsupported_reason"] = "; ".join(dict.fromkeys(unsupported_reasons))
     return value
 
 

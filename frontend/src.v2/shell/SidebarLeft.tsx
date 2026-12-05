@@ -19,7 +19,8 @@ import { pluginAssetResourceUrlWithToken } from "../protocol/api";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { visitNavigationRoot } from "../lib/page-navigation";
 import { SidebarSearchIcon } from "./SidebarSearchIcon";
-import { AccountRailAvatar, ProfileAccountMenu } from "./AccountMenu";
+import { AccountRailAvatar, openWhatsNewDialog, ProfileAccountMenu } from "./AccountMenu";
+import { SidebarOnboardingChecklist } from "./SidebarOnboardingChecklist";
 import "./ShellMenus.css";
 
 const ACTIVITY_VIEW_KEY = "minicode.sidebar.activityView";
@@ -156,6 +157,9 @@ export const SidebarLeft = ({
           />
       </div>
 
+      {!skillsMarketplaceOpen && isOpen && (
+        <SidebarOnboardingChecklist onOpenChangelog={() => { void openWhatsNewDialog(); }} />
+      )}
       {!withGlobalRail && <div className="mc-sidebar-footer">
         <button ref={profileTrigger} type="button" className="mc-sidebar-profile-button" aria-label={tr("打开个人资料菜单")} aria-haspopup="menu" aria-expanded={Boolean(profileMenu)} onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect();

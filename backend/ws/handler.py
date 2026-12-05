@@ -24,6 +24,7 @@ from backend.async_cleanup import (
     CANCELLATION_DRAIN_TIMEOUT_SECONDS,
     cancel_and_drain_receipt,
     _consume_task_result,
+    to_thread_cancel_safe,
 )
 from backend.attachments.store import AttachmentStore
 from backend.artifact.store import ArtifactStore
@@ -1566,7 +1567,7 @@ class WebSocketSession(
                         try:
                             # The same dispatch owner handles user and automatic input.
                             # Recheck new user arrivals before admitting automatic work.
-                            current = self.conversation_repo.get_conversation(conversation_id)
+                            current = await to_thread_cancel_safe(self.conversation_repo.get_conversation, conversation_id)
                             # Handle potential KeyError 'id' if goal is missing or incomplete
                             goal_id = goal.get("id")
                             current_goal = current.goal if current and current.goal else {}

@@ -1444,4 +1444,52 @@ describe("InlineAgentPrompt control protocol responses", () => {
     await waitFor(() => expect(document.querySelector('[data-request-id="appr-queued-target"]')).toBeTruthy());
     expect(scrollIntoView).toHaveBeenCalled();
   });
+
+  it("W10UX-12: switches between concurrent pending approvals via 1/N navigator and clickable queue pills", async () => {
+    useAppStore.setState({
+      pendingApproval: {
+        requestId: "appr-1",
+        conversationId: "conv-inline",
+        toolName: "read_file",
+        args: { path: "src/first.ts" },
+      },
+      approvalQueue: [
+        {
+          requestId: "appr-2",
+          conversationId: "conv-inline",
+          toolName: "run_command",
+          args: { command: "npm test" },
+        },
+        {
+          requestId: "appr-3",
+          conversationId: "conv-inline",
+          toolName: "write_file",
+          args: { path: "src/third.ts" },
+        },
+      ],
+    });
+
+    render(<InlineAgentPrompt />);
+
+    expect(screen.getByTestId("inline-approval-queue-counter").textContent).toBe("1 / 3");
+    expect(document.querySelector('[data-request-id="appr-1"]')).toBeTruthy();
+
+    // Navigate to next item using switcher
+    fireEvent.click(screen.getByRole("button", { name: "下一项待审批" }));
+    expect(screen.getByTestId("inline-approval-queue-counter").textContent).toBe("2 / 3");
+    expect(document.querySelector('[data-request-id="appr-2"]')).toBeTruthy();
+
+    // Jump directly to 3rd queued approval via clickable queue pill
+    fireEvent.click(screen.getByRole("button", { name: /切换审阅待审批项：.*third\.ts/ }));
+    expect(screen.getByTestId("inline-approval-queue-counter").textContent).toBe("3 / 3");
+    expect(document.querySelector('[data-request-id="appr-3"]')).toBeTruthy();
+
+    // Approve the switched item directly -> submits control_response for appr-3
+    fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
+    await waitFor(() => expect(mocks.sendPromptResponseCommand).toHaveBeenCalledWith(expect.objectContaining({
+      type: "control_response",
+      request_id: "appr-3",
+      response: { subtype: "success", response: { action: "approve" } },
+    })));
+  });
 });

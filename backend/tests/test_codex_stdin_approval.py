@@ -204,7 +204,7 @@ async def test_source_permission_hook_receives_transport_input_before_manual_rev
     result = await MonitorTool().execute({"action": "write_stdin", "command_id": command.command_id, "chars": "hello\n"}, context)
     assert result.is_error is not approved
     assert process.stdin.writes == ([b"hello\n"] if approved else [])
-    assert hook.run_permission_request.await_args.args[:2] == ("write_stdin", input_action(cwd=str(tmp_path), tty=False).permission_hook_input())
+    assert hook.run_permission_request.await_args.args[:2] == ("write_stdin", input_action(cwd=str(tmp_path), tty=False, original_command="original command").permission_hook_input())
     context.approval_handler.assert_not_awaited(); context.emit_event.assert_not_awaited()
 
 
@@ -217,7 +217,7 @@ async def test_guardian_routes_full_input_and_reason_without_second_manual_appro
     result = await MonitorTool().execute({"action": "write_stdin", "command_id": command.command_id, "chars": "hello\n"}, context)
     assert not result.is_error and process.stdin.writes == [b"hello\n"]
     guardian_action = service.decide.await_args.args[0]
-    assert json.loads(guardian_action.json_payload) == input_action(cwd=str(tmp_path), tty=False).guardian_review_payload()
+    assert json.loads(guardian_action.json_payload) == input_action(cwd=str(tmp_path), tty=False, original_command="original command").guardian_review_payload()
     assert guardian_action.call_id == "original-exec" and guardian_action.approval_id == "input-call"
     assert "outside the sandbox" in service.decide.await_args.kwargs["approval_reason"]
     context.approval_handler.assert_not_awaited(); context.emit_event.assert_not_awaited()

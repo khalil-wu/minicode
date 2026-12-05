@@ -46,6 +46,10 @@ def conversation_search_page(
                   and (project_key is None or canonical_workspace_root(
                       summary.project_id if summary.project_id is not None
                       else summary.workspace_root or summary.worktree_path) == project_key)]
+    fts_candidates_fn = getattr(repository, "search_body_candidate_ids_fts", None)
+    if callable(fts_candidates_fn):
+        fts_matched_ids = fts_candidates_fn(query)
+        candidates = [summary for summary in candidates if summary.id in fts_matched_ids]
     candidates.sort(key=sort_key, reverse=sort != "alphabetical")
     if after is not None:
         candidates = [summary for summary in candidates if
