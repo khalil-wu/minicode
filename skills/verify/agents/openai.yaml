@@ -4,3 +4,4 @@ interface:
   icon_small: "./assets/verify.svg"
   icon_large: "./assets/verify.svg"
   brand_color: "#22a06b"
+  default_prompt: "Use $verify to independently inspect the diff, run tests and checks, and report verified results versus unverified risks."

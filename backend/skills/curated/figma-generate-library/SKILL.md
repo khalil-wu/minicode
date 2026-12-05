@@ -5,6 +5,8 @@ description: "Build or update a professional-grade design system in Figma from a
 
 # Design System Builder — Figma MCP Skill
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Build professional-grade design systems in Figma that match code. This skill orchestrates multi-phase workflows across 20–100+ `use_figma` calls, enforcing quality patterns from real-world design systems (Material 3, Polaris, Figma UI3, Simple DS).
 
 **Prerequisites**: The `figma-use` skill MUST also be loaded for every `use_figma` call. It provides Plugin API syntax rules (return pattern, page reset, ID return, font loading, color range). This skill provides design system domain knowledge and workflow orchestration.
@@ -215,7 +217,7 @@ typography/body/font-size    typography/heading/line-height
 
 **Page separators**: `---` (most common) or `——— COMPONENTS ———`
 
-> Full naming reference: [naming-conventions.md](references/naming-conventions.md)
+> Full naming reference: `references/naming-conventions.md` (bundled after install)
 
 ---
 
@@ -225,7 +227,7 @@ typography/body/font-size    typography/heading/line-height
 |-----------|---------|
 | < 50 tokens | Single collection, 2 modes (Light/Dark) |
 | 50–200 tokens | **Standard**: Primitives (1 mode) + Color semantic (Light/Dark) + Spacing (1 mode) + Typography (1 mode) |
-| 200+ tokens | **Advanced**: Multiple semantic collections, 4–8 modes (Light/Dark × Contrast × Brand). See M3 pattern in [token-creation.md](references/token-creation.md) |
+| 200+ tokens | **Advanced**: Multiple semantic collections, 4–8 modes (Light/Dark × Contrast × Brand). See M3 pattern in `references/token-creation.md` (bundled after install) |
 
 Standard pattern (recommended starting point):
 ```
@@ -287,13 +289,13 @@ Use your file reading tool to read these docs when needed. Do not assume their c
 
 | Doc | Phase | Required / Optional | Load when |
 |-----|-------|---------------------|-----------|
-| [discovery-phase.md](references/discovery-phase.md) | 0 | **Required** | Starting any build — codebase analysis + Figma inspection |
-| [token-creation.md](references/token-creation.md) | 1 | **Required** | Creating variables, collections, modes, styles |
-| [documentation-creation.md](references/documentation-creation.md) | 2 | Required | Creating cover page, foundations docs, swatches |
-| [component-creation.md](references/component-creation.md) | 3 | **Required** | Creating any component or variant |
-| [code-connect-setup.md](references/code-connect-setup.md) | 3–4 | Required | Setting up Code Connect or variable code syntax |
-| [naming-conventions.md](references/naming-conventions.md) | Any | Optional | Naming anything — variables, pages, variants, styles |
-| [error-recovery.md](references/error-recovery.md) | Any | **Required on error** | Script fails, multi-step workflow recovery, cleanup of abandoned workflow state |
+| `references/discovery-phase.md` (bundled after install) | 0 | **Required** | Starting any build — codebase analysis + Figma inspection |
+| `references/token-creation.md` (bundled after install) | 1 | **Required** | Creating variables, collections, modes, styles |
+| `references/documentation-creation.md` (bundled after install) | 2 | Required | Creating cover page, foundations docs, swatches |
+| `references/component-creation.md` (bundled after install) | 3 | **Required** | Creating any component or variant |
+| `references/code-connect-setup.md` (bundled after install) | 3–4 | Required | Setting up Code Connect or variable code syntax |
+| `references/naming-conventions.md` (bundled after install) | Any | Optional | Naming anything — variables, pages, variants, styles |
+| `references/error-recovery.md` (bundled after install) | Any | **Required on error** | Script fails, multi-step workflow recovery, cleanup of abandoned workflow state |
 
 ---
 
@@ -303,12 +305,12 @@ Reusable Plugin API helper functions. Embed in `use_figma` calls:
 
 | Script | Purpose |
 |--------|---------|
-| [inspectFileStructure.js](scripts/inspectFileStructure.js) | Discover all pages, components, variables, styles; returns full inventory |
-| [createVariableCollection.js](scripts/createVariableCollection.js) | Create a named collection with modes; returns `{collectionId, modeIds}` |
-| [createSemanticTokens.js](scripts/createSemanticTokens.js) | Create aliased semantic variables from a token map |
-| [createComponentWithVariants.js](scripts/createComponentWithVariants.js) | Build a component set from a variant matrix; handles grid layout |
-| [bindVariablesToComponent.js](scripts/bindVariablesToComponent.js) | Bind design tokens to all component visual properties |
-| [createDocumentationPage.js](scripts/createDocumentationPage.js) | Create a page with title + description + section structure |
-| [validateCreation.js](scripts/validateCreation.js) | Verify created nodes match expected counts, names, structure |
-| [cleanupOrphans.js](scripts/cleanupOrphans.js) | Remove orphaned nodes by name convention or state ledger IDs |
-| [rehydrateState.js](scripts/rehydrateState.js) | Scan file for all pages, components, variables by name; returns full `{key → nodeId}` map for state reconstruction |
+| `scripts/inspectFileStructure.js` (bundled after install) | Discover all pages, components, variables, styles; returns full inventory |
+| `scripts/createVariableCollection.js` (bundled after install) | Create a named collection with modes; returns `{collectionId, modeIds}` |
+| `scripts/createSemanticTokens.js` (bundled after install) | Create aliased semantic variables from a token map |
+| `scripts/createComponentWithVariants.js` (bundled after install) | Build a component set from a variant matrix; handles grid layout |
+| `scripts/bindVariablesToComponent.js` (bundled after install) | Bind design tokens to all component visual properties |
+| `scripts/createDocumentationPage.js` (bundled after install) | Create a page with title + description + section structure |
+| `scripts/validateCreation.js` (bundled after install) | Verify created nodes match expected counts, names, structure |
+| `scripts/cleanupOrphans.js` (bundled after install) | Remove orphaned nodes by name convention or state ledger IDs |
+| `scripts/rehydrateState.js` (bundled after install) | Scan file for all pages, components, variables by name; returns full `{key → nodeId}` map for state reconstruction |

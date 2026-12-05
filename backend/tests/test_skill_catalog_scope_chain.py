@@ -256,3 +256,111 @@ async def test_completed_sandbox_probe_publishes_permission_without_rebuilding_c
     assert payload["capabilities"] == {"permission": permission}
     owner.runtime_capabilities_payload.assert_not_called()
     owner.skill_manager.snapshot.assert_not_called()
+
+
+def test_skl04_skl05_skl09_builtin_skills_root_order_hidden_dirs_and_curated_catalog(tmp_path, monkeypatch):
+    import re
+    import subprocess
+    import sys
+    from backend.config import PROJECT_ROOT
+    from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack
+    from backend.skills.marketplace import (
+        bundled_skill_detail,
+        bundled_skills_marketplace,
+        install_marketplace_skill,
+    )
+
+    # 1. SKL-05: Search root order (workspace -> user -> builtin -> managed) and hidden directory skipping.
+    home = tmp_path / "home"
+    config_home = tmp_path / "minicode-config"
+    managed_home = tmp_path / "managed"
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("MINICODE_CONFIG_DIR", str(config_home))
+    monkeypatch.setattr("backend.skills.loader._get_managed_minicode_dir", lambda: managed_home)
+    monkeypatch.setattr(SkillLoader, "_plugin_search_dirs", lambda self, stack=None: [])
+
+    loader = SkillLoader(repo)
+    loader._config_stack = ConfigLayerStack((ConfigLayer(ConfigLayerSource("user"), {}),))
+    search_dirs = loader._search_dirs()
+    levels = [level for level, _path in search_dirs]
+    assert levels.index("workspace") < levels.index("user") < levels.index("builtin") < levels.index("managed")
+    assert ("builtin", config_home / "skills" / ".bundled") in search_dirs
+
+    # Hidden dirs under user/workspace roots (.venv, .backup, .cache, .old) are skipped,
+    # while explicit .bundled root discovers non-hidden bundled skills as builtin.
+    for hidden in (".venv", ".backup", ".cache", ".old"):
+        hidden_skill = config_home / "skills" / hidden / "leaked" / "SKILL.md"
+        hidden_skill.parent.mkdir(parents=True, exist_ok=True)
+        hidden_skill.write_text(f"---\nname: leaked-{hidden[1:]}\ndescription: Should be skipped\n---\nBody\n", encoding="utf-8")
+    bundled_skill = config_home / "skills" / ".bundled" / "demo-bundled" / "SKILL.md"
+    bundled_skill.parent.mkdir(parents=True, exist_ok=True)
+    bundled_skill.write_text("---\nname: demo-bundled\ndescription: Bundled skill\n---\nBody\n", encoding="utf-8")
+    discovered = loader.discover()
+    names = {meta.name: meta for meta in discovered}
+    assert "demo-bundled" in names and names["demo-bundled"].source_level == "builtin"
+    for hidden in ("leaked-venv", "leaked-backup", "leaked-cache", "leaked-old"):
+        assert hidden not in names
+
+    # 2. SKL-05: Public catalog excludes conflicting Codex v1 hatch-pet while keeping file on disk.
+    marketplace = bundled_skills_marketplace()
+    assert all(item["name"] != "hatch-pet" for item in marketplace["skills"])
+    with pytest.raises(KeyError):
+        bundled_skill_detail("hatch-pet")
+    with pytest.raises(ValueError, match="built-in bundle"):
+        asyncio.run(install_marketplace_skill("hatch-pet", skills_dir=tmp_path / "inst"))
+
+    # 3. SKL-04: All 5 core built-in skills discovered with real icons, metadata, and working scripts.
+    for required_name in ("skill-creator", "plugin-creator", "code-review", "verify", "skill-installer"):
+        assert required_name in names and names[required_name].source_level == "builtin"
+    assert names["skill-creator"].icon.endswith("skill-creator-small.svg")
+    assert names["skill-creator"].icon_large.endswith("skill-creator.png")
+    assert names["plugin-creator"].icon.endswith("plugin-creator-small.svg")
+    assert names["plugin-creator"].icon_large.endswith("plugin-creator.png")
+    assert names["skill-installer"].icon.endswith("skill-installer-small.svg")
+    assert names["skill-installer"].icon_large.endswith("skill-installer.png")
+    assert names["code-review"].allow_implicit_invocation is False
+    assert "$code-review" in names["code-review"].default_prompt
+    assert "$verify" in names["verify"].default_prompt
+
+    # Verify skill-creator scripts & plugin-creator validate_plugin.py run end-to-end offline.
+    init_res = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "skills/skill-creator/scripts/init_skill.py"), "probe-skill", "--path", str(tmp_path)],
+        capture_output=True, text=True, check=True,
+    )
+    assert "initialized successfully" in init_res.stdout
+    probe_dir = tmp_path / "probe-skill"
+    (probe_dir / "SKILL.md").write_text("---\nname: probe-skill\ndescription: Valid probe skill.\n---\nBody\n", encoding="utf-8")
+    val_res = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "skills/skill-creator/scripts/quick_validate.py"), str(probe_dir)],
+        capture_output=True, text=True, check=True,
+    )
+    assert "Skill is valid!" in val_res.stdout
+
+    plugin_dir = tmp_path / "sample-plugin"
+    (plugin_dir / ".minicode-plugin").mkdir(parents=True)
+    (plugin_dir / ".minicode-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "sample-plugin", "version": "0.1.0", "description": "Valid plugin"}),
+        encoding="utf-8",
+    )
+    plugin_res = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "skills/plugin-creator/scripts/validate_plugin.py"), str(plugin_dir)],
+        capture_output=True, text=True, check=True,
+    )
+    assert plugin_res.stdout.strip().startswith("Plugin validation passed: ")
+
+    # 4. SKL-09: Curated offline previews have zero broken relative Markdown links and zero $CODEX_HOME hardcodes.
+    curated_root = PROJECT_ROOT / "backend" / "skills" / "curated"
+    rel_link_re = re.compile(
+        r"\[[^\]]*\]\(((?:\./|\.\./[a-z0-9-]+/)?(?:references|scripts|assets)/[^)]+|\.\./[a-z0-9-]+/SKILL\.md)\)"
+    )
+    codex_home_re = re.compile(r"(?:\$\{?CODEX_HOME\}?|\$HOME/\.codex)")
+    for skill_md in curated_root.glob("*/SKILL.md"):
+        if skill_md.parent.name == "hatch-pet":
+            continue
+        content = skill_md.read_text(encoding="utf-8")
+        assert not rel_link_re.search(content), f"Broken relative link in {skill_md}"
+        assert not codex_home_re.search(content), f"Stale CODEX_HOME in {skill_md}"
+    onboard_text = (curated_root / "onboard-new-user" / "SKILL.md").read_text(encoding="utf-8")
+    assert "Codex" not in onboard_text and "MiniCode" in onboard_text

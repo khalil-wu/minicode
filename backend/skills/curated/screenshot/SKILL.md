@@ -6,6 +6,8 @@ description: "Use when the user explicitly asks for a desktop or system screensh
 
 # Screenshot Capture
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Follow these save-location rules every time:
 
 1) If the user specifies a path, save there.

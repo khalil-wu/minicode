@@ -6,6 +6,8 @@ description: "Transcribe audio files to text with optional diarization and known
 
 # Audio Transcribe
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Transcribe audio using OpenAI, with optional speaker diarization when requested. Prefer the bundled CLI for deterministic, repeatable runs.
 
 ## Workflow
@@ -44,11 +46,11 @@ python3 -m pip install openai
 ## Skill path (set once)
 
 ```bash
-export CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
-export TRANSCRIBE_CLI="$CODEX_HOME/skills/transcribe/scripts/transcribe_diarize.py"
+export MINICODE_HOME="${MINICODE_HOME:-$HOME/.minicode}"
+export TRANSCRIBE_CLI="$MINICODE_HOME/skills/transcribe/scripts/transcribe_diarize.py"
 ```
 
-User-scoped skills install under `$CODEX_HOME/skills` (default: `~/.codex/skills`).
+User-scoped skills install under `${MINICODE_HOME:-$HOME/.minicode}/skills` (default: `~/.minicode/skills`).
 
 ## CLI quick start
 Single file (fast text default):

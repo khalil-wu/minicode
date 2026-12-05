@@ -143,3 +143,79 @@ def test_discovered_skill_directory_is_read_only_outside_workspace(tmp_path) -> 
     assert "references/rules.md" in glob_result.content.replace("\\", "/")
     assert write_result.is_error is True
     assert "workspace boundary" in write_result.content.lower()
+
+
+def test_w6be2_15_implicit_skill_detection_handles_compounds_wrappers_and_shlex_fallback(tmp_path, monkeypatch):
+    from backend.agent.context import ContextBuilder
+    from backend.agent.run_context import RunContext
+    from backend.skills.implicit import admit_implicit_skill_invocation, detect_implicit_skill_invocation
+    from backend.skills.loader import SkillLoader
+
+    home = tmp_path / "minicode-home"
+    skill_dir = home / "skills" / "demo-skill"
+    script_file = skill_dir / "scripts" / "run.py"
+    script_file.parent.mkdir(parents=True)
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text("---\nname: demo-skill\ndescription: Demo skill\n---\nRun scripts/run.py\n", encoding="utf-8")
+    script_file.write_text("print('ok')\n", encoding="utf-8")
+
+    monkeypatch.setenv("MINICODE_CONFIG_DIR", str(home))
+    loader = SkillLoader(tmp_path)
+    monkeypatch.setattr(loader, "_search_dirs", lambda: [("user", home / "skills")])
+    manager = SkillManager(loader)
+    manager.discover()
+
+    rel_script = f"minicode-home/skills/demo-skill/scripts/run.py"
+    commands = [
+        f"python {rel_script} && echo done",
+        f"echo start && python3 {rel_script} --flag && echo end",
+        f"env FOO=1 BAR=2 python {rel_script}",
+        f"sudo -u root python3 {rel_script}",
+        f"command python {rel_script}",
+        f"nohup python {rel_script} --bg",
+        f"time python {rel_script}",
+        f'bash -c "python {rel_script} --arg"',
+        # Syntax error forces tree-sitter parse_shell -> None and triggers shlex/split fallback.
+        f'python {rel_script} && echo "unclosed quote',
+    ]
+
+    for idx, command in enumerate(commands):
+        builder = ContextBuilder(workspace_root=tmp_path)
+        context = ToolExecutionContext(
+            PermissionContext(mode="bypass"),
+            workspace_root=tmp_path,
+            run_context=RunContext(skill_manager=manager),
+            turn_id=f"turn-{idx}",
+        )
+        inv = admit_implicit_skill_invocation(
+            tool_name="run_command",
+            args={"command": command},
+            tool_context=context,
+            context_builder=builder,
+        )
+        assert inv is not None, f"Failed to detect implicit skill for: {command}"
+        assert inv.name == "demo-skill"
+        assert builder.guardian_evidence.skills_for_turn(f"turn-{idx}") == (str(skill_md.resolve()),)
+
+    # Explicit parse_shell=None fallback also works for compound + wrapper commands.
+    import backend.permissions.shell_ast as shell_ast
+
+    monkeypatch.setattr(shell_ast, "parse_literal_commands", lambda _cmd: None)
+    fallback_inv = detect_implicit_skill_invocation(
+        manager,
+        f'env FOO=1 python "{script_file}" && echo ok',
+        tmp_path.resolve().as_uri(),
+        environment_id="local",
+        platform_os="linux",
+    )
+    assert fallback_inv is not None and fallback_inv.name == "demo-skill"
+
+    # Inline python -c mentioning a script path must NOT false-positive as script execution.
+    no_false_pos = detect_implicit_skill_invocation(
+        manager,
+        f'python -c "print(\'{rel_script}\')"',
+        tmp_path.resolve().as_uri(),
+        environment_id="local",
+        platform_os="linux",
+    )
+    assert no_false_pos is None

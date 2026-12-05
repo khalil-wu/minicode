@@ -7,6 +7,8 @@ metadata:
 
 # Research & Documentation
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Pull relevant Notion pages, synthesize findings, and publish clear briefs or reports (with citations and links to sources).
 
 ## Quick start

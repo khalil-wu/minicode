@@ -5,6 +5,8 @@ description: Build a composable CLI for Codex from API docs, an OpenAPI spec, ex
 
 # CLI Creator
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Create a real CLI that future Codex threads can run by command name from any working directory.
 
 This skill is for durable tools, not one-off scripts. If a short script in the current repo solves the task, write the script there instead.
@@ -49,7 +51,7 @@ State the choice in one sentence before scaffolding, including the reason and th
 
 Sketch the command surface in chat before coding. Include the binary name, discovery commands, resolve or ID-lookup commands, read commands, write commands, raw escape hatch, auth/config choice, and PATH/install command.
 
-When designing the command surface, read [references/agent-cli-patterns.md](references/agent-cli-patterns.md) for the expected composable CLI shape.
+When designing the command surface, read `references/agent-cli-patterns.md` (bundled after install) for the expected composable CLI shape.
 
 Build toward this surface:
 
@@ -143,7 +145,7 @@ Add a `Makefile` target such as `make install-local` that installs the command o
 
 ## Companion Skill
 
-After the CLI works, create or update a small skill for it. Use `$skill-creator` when it is available. Use `$CODEX_HOME/skills/<tool-name>/SKILL.md` for a personal companion skill unless the user names a repo-local `.codex/skills/...` path or another skill repo.
+After the CLI works, create or update a small skill for it. Use `$skill-creator` when it is available. Use `${MINICODE_HOME:-$HOME/.minicode}/skills/<tool-name>/SKILL.md` for a personal companion skill unless the user names a repo-local `.minicode/skills/...` path or another skill repo.
 
 Write the companion skill in the order a future Codex thread should use the CLI, not as a tour of every feature. Explain:
 

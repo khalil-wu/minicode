@@ -5,6 +5,8 @@ description: Use the Figma MCP server to fetch design context, screenshots, vari
 
 # Figma MCP
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Use the Figma MCP server for Figma-driven implementation. For setup and debugging details (env vars, config, verification), see `references/figma-mcp-config.md`.
 
 ## Figma MCP Integration Rules

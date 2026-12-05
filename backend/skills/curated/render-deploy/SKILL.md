@@ -5,6 +5,8 @@ description: Deploy applications to Render by analyzing codebases, generating re
 
 # Deploy to Render
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Render supports **Git-backed** services and **prebuilt Docker image** services.
 
 This skill covers **Git-backed** flows:
@@ -231,20 +233,20 @@ Once prerequisites are met, proceed with deployment workflow.
 
 ### Step 1: Analyze Codebase
 
-Analyze the codebase to determine framework/runtime, build and start commands, required env vars, datastores, and port binding. Use the detailed checklists in [references/codebase-analysis.md](references/codebase-analysis.md).
+Analyze the codebase to determine framework/runtime, build and start commands, required env vars, datastores, and port binding. Use the detailed checklists in `references/codebase-analysis.md` (bundled after install).
 
 ### Step 2: Generate render.yaml
 
 Create a `render.yaml` Blueprint file following the Blueprint specification.
 
-Complete specification: [references/blueprint-spec.md](references/blueprint-spec.md)
+Complete specification: `references/blueprint-spec.md` (bundled after install)
 
 **Key Points:**
 - Always use `plan: free` unless user specifies otherwise
 - Include ALL environment variables the app needs
 - Mark secrets with `sync: false` (user fills these in Dashboard)
 - Use appropriate service type: `web`, `worker`, `cron`, `static`, or `pserv`
-- Use appropriate runtime: [references/runtimes.md](references/runtimes.md)
+- Use appropriate runtime: `references/runtimes.md` (bundled after install)
 
 **Basic Structure:**
 ```yaml
@@ -276,8 +278,8 @@ databases:
 - `static`: Static sites (HTML/CSS/JS served via CDN)
 - `pserv`: Private services (internal only, within same account)
 
-Service type details: [references/service-types.md](references/service-types.md)
-Runtime options: [references/runtimes.md](references/runtimes.md)
+Service type details: `references/service-types.md` (bundled after install)
+Runtime options: `references/runtimes.md` (bundled after install)
 Template examples: [assets/](assets/)
 
 ### Step 2.5: Immediate Next Steps (Always Provide)
@@ -306,7 +308,7 @@ Fix any validation errors before proceeding. Common issues:
 - Incorrect YAML syntax
 - Invalid environment variable references
 
-Configuration guide: [references/configuration-guide.md](references/configuration-guide.md)
+Configuration guide: `references/configuration-guide.md` (bundled after install)
 
 ### Step 4: Commit and Push
 
@@ -425,27 +427,27 @@ If no remote exists, stop and ask the user to create/push a remote or switch to 
 
 ## Direct Creation Workflow
 
-Use the concise steps below, and refer to [references/direct-creation.md](references/direct-creation.md) for full MCP command examples and follow-on configuration.
+Use the concise steps below, and refer to `references/direct-creation.md` (bundled after install) for full MCP command examples and follow-on configuration.
 
 ### Step 1: Analyze Codebase
-Use [references/codebase-analysis.md](references/codebase-analysis.md) to determine runtime, build/start commands, env vars, and datastores.
+Use `references/codebase-analysis.md` (bundled after install) to determine runtime, build/start commands, env vars, and datastores.
 
 ### Step 2: Create Resources via MCP
-Create the service (web or static) and any required databases or key-value stores. See [references/direct-creation.md](references/direct-creation.md).
+Create the service (web or static) and any required databases or key-value stores. See `references/direct-creation.md` (bundled after install).
 
 If MCP returns an error about missing Git credentials or repo access, stop and guide the user to connect their Git provider in the Render Dashboard, then retry.
 
 ### Step 3: Configure Environment Variables
-Add required env vars via MCP after creation. See [references/direct-creation.md](references/direct-creation.md).
+Add required env vars via MCP after creation. See `references/direct-creation.md` (bundled after install).
 
 Remind the user that secrets can be set in the Dashboard if they prefer not to pass them via MCP.
 
 ### Step 4: Verify Deployment
-Check deploy status, logs, and metrics. See [references/direct-creation.md](references/direct-creation.md).
+Check deploy status, logs, and metrics. See `references/direct-creation.md` (bundled after install).
 
 ---
 
-For service discovery, configuration details, quick commands, and common issues, see [references/deployment-details.md](references/deployment-details.md).
+For service discovery, configuration details, quick commands, and common issues, see `references/deployment-details.md` (bundled after install).
 
 ---
 
@@ -458,10 +460,10 @@ Keep this short and repeatable. If any check fails, fix it before redeploying.
 3. Scan recent error logs for a clear failure signature
 4. Verify required env vars and port binding (`0.0.0.0:$PORT`)
 
-Detailed checklist and commands: [references/post-deploy-checks.md](references/post-deploy-checks.md)
+Detailed checklist and commands: `references/post-deploy-checks.md` (bundled after install)
 
 If the service fails to start or health checks time out, use the basic triage guide:
-[references/troubleshooting-basics.md](references/troubleshooting-basics.md)
+`references/troubleshooting-basics.md` (bundled after install)
 
 ## Troubleshooting
 
