@@ -244,6 +244,9 @@ class TurnIterationRuntime:
                 from backend.mcp.node_repl import register_node_companion
 
                 await register_node_companion(run_context, self.base_tool_registry, self.agent_session, execution=snapshot)
+                from backend.mcp.artifact_template_picker import register_artifact_template_picker
+
+                await register_artifact_template_picker(run_context, self.base_tool_registry, execution=snapshot)
                 from backend.mcp.cua_repl import register_cua_companion
 
                 await register_cua_companion(run_context, self.agent_session, execution=snapshot)

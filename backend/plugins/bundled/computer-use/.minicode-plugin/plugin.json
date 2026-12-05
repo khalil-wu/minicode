@@ -3,6 +3,24 @@
   "version": "0.3.0",
   "description": "Use MiniCode's independent macOS or Windows computer runtime with application approvals and real turn ownership.",
   "skills": "./skills",
-  "mcp_servers": {"cua_repl": {"transport": "stdio", "command": "node", "args": [], "env": {"CUA_REPL_ENABLED_SURFACES": "computer", "MINICODE_CUA_PROVIDER": "minicode-native"}}},
+  "mcp_servers": {
+    "cua_repl": {
+      "transport": "stdio",
+      "command": "node",
+      "args": [],
+      "env": {"CUA_REPL_ENABLED_SURFACES": "computer", "MINICODE_CUA_PROVIDER": "minicode-native"},
+      "enabled_tools": ["js", "js_reset", "turn_ended"],
+      "omit_tools_from": ["code_mode", "deferred"],
+      "startup_timeout_sec": 120,
+      "tools": {"js": {"output_token_limit": 25000}}
+    }
+  },
+  "hooks": {
+    "hooks": {
+      "Interrupt": [{"hooks": [{"type": "mcp_tool", "server": "cua_repl", "tool": "turn_ended", "input": {"hook_event_name": "${hook_event_name}", "session_id": "${session_id}", "turn_id": "${turn_id}"}}]}],
+      "SubagentStop": [{"hooks": [{"type": "mcp_tool", "server": "cua_repl", "tool": "turn_ended", "input": {"hook_event_name": "${hook_event_name}", "session_id": "${agent_id}", "turn_id": "${turn_id}"}}]}],
+      "Stop": [{"hooks": [{"type": "mcp_tool", "server": "cua_repl", "tool": "turn_ended", "input": {"hook_event_name": "${hook_event_name}", "session_id": "${session_id}", "turn_id": "${turn_id}"}}]}]
+    }
+  },
   "interface": {"displayName": "Computer Use", "shortDescription": "Work with open apps", "longDescription": "Control running application windows using MiniCode's independent runtime on the captured macOS or Windows receiving host. Each selected app requires its own approval. It supplies exact-window screenshots, clicks, text, keyboard and scrolling; macOS also supplies the real Accessibility tree. macOS input and screenshots require the corresponding system permissions. Browser APIs, launching applications and Linux control are not supplied by this plugin.", "developerName": "MiniCode", "category": "Developer Tools", "logo": "./assets/app-icon.png", "defaultPrompt": ["Help me work with an open application."]}
 }

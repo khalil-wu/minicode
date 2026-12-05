@@ -216,7 +216,17 @@ class PluginManager:
         return self._snapshot
 
     def enabled(self) -> tuple[Mapping[str, Any], ...]:
-        return self.snapshot().enabled_plugins
+        from backend.plugins.bundled_policy import is_plugin_excluded_for_surface
+
+        return tuple(
+            item
+            for item in self.snapshot().enabled_plugins
+            if not is_plugin_excluded_for_surface(
+                str(item.get("name") or item.get("id") or ""),
+                str(item.get("marketplace") or ""),
+                surface="executor",
+            )
+        )
 
     def resolve(self, mention: str, *, require_enabled: bool = True) -> Mapping[str, Any] | None:
         if require_enabled and self.snapshot().get("plugins_enabled") is False:
@@ -389,6 +399,11 @@ class PluginManager:
                 },
             }
         self._snapshot = None
+        try:
+            from backend.plugins.bundled_policy import clear_dismissed_bundled_plugin
+            clear_dismissed_bundled_plugin(str(plugin["id"]))
+        except Exception:
+            pass
         return result
 
     async def update_local(
@@ -423,6 +438,11 @@ class PluginManager:
             settings_file=settings_file or SETTINGS_FILE,
             config_change_hook=config_change_hook or run_config_change_hook,
         )
+        try:
+            from backend.plugins.bundled_policy import record_dismissed_bundled_plugin
+            record_dismissed_bundled_plugin(identity)
+        except Exception:
+            pass
         self._snapshot = None
         return result
 
@@ -1043,13 +1063,15 @@ class MarketplaceRegistry:
         finally:
             lock.release()
 
-    def list(self, *, policy: Any | None = None) -> list[dict[str, Any]]:
+    def list(self, *, policy: Any | None = None, surface: str = "executor") -> list[dict[str, Any]]:
         effective_policy = _effective_marketplace_policy(policy)
         effective_policy.assert_policy_valid()
         if self.include_bundled and self.config_stack is not None and not _plugins_enabled(self.config_stack):
             return []
+        from backend.plugins.bundled_policy import filter_plugins_for_surface
         from backend.plugins.policy import PluginSettingsError
 
+        effective_surface = "ui" if surface == "ui" else "executor"
         payload = self._catalog_records()
         result: list[dict[str, Any]] = []
         names: set[str] = set()
@@ -1066,7 +1088,15 @@ class MarketplaceRegistry:
             if name in names:
                 continue
             names.add(name)
-            result.append(dict(item))
+            entry = dict(item)
+            raw_plugins = entry.get("plugins")
+            if isinstance(raw_plugins, list):
+                entry["plugins"] = filter_plugins_for_surface(
+                    raw_plugins,
+                    surface=effective_surface,
+                    default_marketplace=str(entry.get("name") or ""),
+                )
+            result.append(entry)
         return result
 
     def _catalog_records(self) -> list[dict[str, Any]]:

@@ -9307,6 +9307,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_plugin_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         resolved_cwds = _resolve_cwds_param(params)
+        include_hidden = bool(isinstance(params, Mapping) and params.get("includeHidden"))
+        surface = "executor" if include_hidden else "ui"
 
         async def _list_for_cwd(target_cwd: Path | None) -> list[dict[str, Any]]:
             stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=target_cwd)
@@ -9315,7 +9317,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     config_stack=stack,
                     workspace_root=target_cwd,
                     include_bundled=True,
-                ).list()
+                ).list(surface=surface)
             )
 
         if not resolved_cwds:
@@ -9347,8 +9349,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
         else:
             raise JsonRpcError(INVALID_PARAMS, "installSuggestionPluginNames must be an array of strings")
 
+        include_hidden = bool(isinstance(params, Mapping) and params.get("includeHidden"))
+        surface = "executor" if include_hidden else "ui"
+        from backend.plugins.bundled_policy import filter_plugins_for_surface
+
         snapshot = await to_thread_cancel_safe(get_plugin_settings)
-        installed_plugins = list(snapshot.get("plugins") or [])
+        installed_plugins = filter_plugins_for_surface(
+            list(snapshot.get("plugins") or []),
+            surface=surface,
+        )
         installed_by_id: dict[str, dict[str, Any]] = {}
         for item in installed_plugins:
             if not isinstance(item, Mapping):
@@ -9364,7 +9373,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     config_stack=stack,
                     workspace_root=target_cwd,
                     include_bundled=True,
-                ).list()
+                ).list(surface=surface)
             )
 
         if not resolved_cwds:

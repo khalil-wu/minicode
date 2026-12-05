@@ -252,10 +252,22 @@ def _annotate_user_config_writable(payload: dict[str, Any], stack: Any) -> dict[
 
 
 @router.get("/api/plugins")
-def list_plugins_api(response: Response, workspace_root: str | None = None) -> dict[str, Any]:
+def list_plugins_api(
+    response: Response,
+    workspace_root: str | None = None,
+    include_hidden: bool = False,
+) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     stack, _ = _plugin_scope(workspace_root)
-    payload = get_plugin_settings(config_stack=stack)
+    payload = dict(get_plugin_settings(config_stack=stack))
+    from backend.plugins.bundled_policy import filter_plugins_for_surface
+
+    raw_plugins = payload.get("plugins")
+    if isinstance(raw_plugins, list):
+        payload["plugins"] = filter_plugins_for_surface(
+            raw_plugins,
+            surface="executor" if include_hidden else "ui",
+        )
     return _annotate_user_config_writable(payload, stack)
 
 
@@ -297,7 +309,11 @@ async def get_catalog_plugin_skill_detail_api(
 
 
 @router.get("/api/plugins/marketplaces")
-def list_plugin_marketplaces_api(response: Response, workspace_root: str | None = None) -> dict[str, Any]:
+def list_plugin_marketplaces_api(
+    response: Response,
+    workspace_root: str | None = None,
+    include_hidden: bool = False,
+) -> dict[str, Any]:
     """List registered marketplace sources and their materialized metadata."""
     response.headers["Cache-Control"] = "no-store"
     stack, root = _plugin_scope(workspace_root)
@@ -306,7 +322,7 @@ def list_plugin_marketplaces_api(response: Response, workspace_root: str | None 
 
         policy = _plugin_policy_from_stack(stack)
         registry = MarketplaceRegistry(config_stack=stack, workspace_root=root, include_bundled=True)
-        return {"marketplaces": registry.list(policy=policy)}
+        return {"marketplaces": registry.list(policy=policy, surface="executor" if include_hidden else "ui")}
     except PluginSettingsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except Exception as exc:

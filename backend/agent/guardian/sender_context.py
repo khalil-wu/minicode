@@ -142,6 +142,23 @@ def _reconstruct_retained_context_without_tool_outputs(record: Any) -> GuardianR
             )
             order += 1
 
+    _NON_HUMAN_ORIGINS = frozenset({"agent", "delegated", "system", "developer", "tool", "hook", "inherited"})
+    _NON_HUMAN_SOURCES = frozenset({"codex_delegation", "agent", "delegated", "system", "developer", "tool", "hook"})
+
+    def _is_non_human_user_record(item: Mapping[str, Any], text_value: Any) -> bool:
+        for key in ("input_origin", "origin"):
+            val = str(item.get(key) or "").strip().lower()
+            if val in _NON_HUMAN_ORIGINS:
+                return True
+        source_val = str(item.get("source") or "").strip().lower()
+        if source_val in _NON_HUMAN_SOURCES:
+            return True
+        if item.get("delegated_from") or item.get("source_thread_id") or item.get("inherited") is True:
+            return True
+        if isinstance(text_value, str) and parse_codex_delegation(text_value) is not None:
+            return True
+        return False
+
     history = snapshot.get("history") if isinstance(snapshot, Mapping) else None
     if isinstance(history, list) and history:
         for item in history:
@@ -151,9 +168,9 @@ def _reconstruct_retained_context_without_tool_outputs(record: Any) -> GuardianR
             # Explicitly drop tool/function outputs and non-local system/developer items.
             if role not in {"user", "assistant"}:
                 continue
-            if item.get("input_origin") == "agent" and role == "user":
-                continue
             content = item.get("content")
+            if role == "user" and _is_non_human_user_record(item, content):
+                continue
             if isinstance(content, str):
                 _record_plain_text(role, content, msg_id=item.get("message_id"), turn_id=str(item.get("turn_id") or ""))
         return retained
@@ -168,7 +185,13 @@ def _reconstruct_retained_context_without_tool_outputs(record: Any) -> GuardianR
                 continue
             # Deliberately ignore `tool_calls`, `blocks` of type tool_call/tool_result, etc.
             raw_display = item.get("display_content") if role == "user" else None
-            text = raw_display if (isinstance(raw_display, str) and raw_display.strip()) else item.get("content")
+            raw_content = item.get("content")
+            text = raw_display if (isinstance(raw_display, str) and raw_display.strip()) else raw_content
+            if role == "user" and (
+                _is_non_human_user_record(item, raw_content)
+                or _is_non_human_user_record(item, text)
+            ):
+                continue
             _record_plain_text(
                 role,
                 text,

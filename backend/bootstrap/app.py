@@ -159,6 +159,21 @@ class AppBootstrap:
             logger.warning("File memory init failed: %s", exc)
 
         try:
+            from backend.plugins.bundled_policy import sync_bundled_plugins_when_missing
+            from backend.workspace.state import get_explicit_active_workspace_root
+
+            bundled_sync = await _with_startup_timeout(
+                "Bundled plugin auto-install",
+                sync_bundled_plugins_when_missing(
+                    workspace_root=get_explicit_active_workspace_root(),
+                ),
+            )
+            if bundled_sync is not _STARTUP_TIMED_OUT and isinstance(bundled_sync, dict) and bundled_sync.get("installed"):
+                logger.info("Auto-installed bundled plugins: %s", ", ".join(bundled_sync["installed"]))
+        except Exception as exc:
+            logger.warning("Bundled plugin auto-install failed: %s", exc)
+
+        try:
             from backend.skills.executor import SkillExecutor
             from backend.skills.loader import SkillLoader
             from backend.skills.manager import SkillManager
