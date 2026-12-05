@@ -9,6 +9,7 @@ import path from "node:path";
 import { EditorPanel } from "./EditorPanel";
 import { EditorBreadcrumbs } from "./EditorBreadcrumbs";
 import { EditorInlineEditBar } from "./EditorInlineEditBar";
+import { EditorSplitPane } from "./EditorSplitPane";
 
 const fixture = vi.hoisted(() => ({
   read: vi.fn(),
@@ -462,5 +463,145 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
     expect(tokensCss).toContain("--mc-code-tabs-bg: #181818;");
     expect(chromeCss).toContain('@import "../styles/editor-tokens.css";');
     expect(quickPickCss).toContain('@import "../styles/editor-tokens.css";');
+  });
+
+  it("F-W11b-3 (W10FW11B-02..05): clamps inline Cmd+K bar to viewport, sets 1.55 lineHeight/gutter/shadows, auto-closes symbol picker on focusout/unmount, and adds 22px split breadcrumbs", async () => {
+    // W10FW11B-02: EditorInlineEditBar guards NaN/negative anchorTop and CSS enforces viewport max-height + scroll
+    const { container: nanContainer, unmount: unmountNan } = render(
+      <EditorInlineEditBar
+        workingDirectory="/repo"
+        filePath="src/app.ts"
+        selectedText="const a = 1;"
+        prefix=""
+        suffix=""
+        lineLabel="L1"
+        anchorTop={Number.NaN}
+        onApply={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const nanBar = nanContainer.querySelector<HTMLElement>(".mc-inline-edit-bar")!;
+    expect(nanBar.style.getPropertyValue("--mc-inline-edit-top")).toBe("");
+    unmountNan();
+
+    const chromeCss = readFileSync(path.resolve(__dirname, "EditorChrome.css"), "utf8");
+    const panelSrc = readFileSync(path.resolve(__dirname, "EditorPanel.tsx"), "utf8");
+    const splitSrc = readFileSync(path.resolve(__dirname, "EditorSplitPane.tsx"), "utf8");
+    expect(chromeCss).toContain("max-height: calc(100% - var(--mc-inline-edit-top, 12px) - 12px);");
+    expect(chromeCss).toContain("overflow-y: auto;");
+    expect(panelSrc).toContain("editorLayout?.getLayoutInfo?.()?.height");
+    expect(panelSrc).toContain("Number.isFinite(scrolled.top) && Number.isFinite(scrolled.height)");
+
+    // W10FW11B-03: 1.55 default lineHeightRatio + 4-char lineNumbersMinChars + scrollbar useShadows
+    expect(defaultWorkbenchPreferences.lineHeightRatio).toBe(1.55);
+    expect(panelSrc).toContain("lineNumbersMinChars: 4");
+    expect(panelSrc).toContain("useShadows: true");
+    expect(splitSrc).toContain("lineNumbersMinChars: 4");
+    expect(splitSrc).toContain("useShadows: true");
+
+    // W10FW11B-04: symbol picker scrolls active option into view and auto-closes on focusout or anchor removal
+    const scrollSpy = vi.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollSpy;
+    try {
+      const outsideBtn = document.createElement("button");
+      outsideBtn.textContent = "Outside";
+      document.body.appendChild(outsideBtn);
+      const { rerender: rerenderCrumb, unmount: unmountCrumb } = render(
+        <EditorBreadcrumbs
+          path="src/app.ts"
+          displayPath="src/app.ts"
+          workspaceRoot="/repo"
+          interactive
+          symbols={[{ name: "alpha", line: 10, column: 1, kind: 11 }]}
+          allSymbols={[
+            { name: "alpha", line: 10, column: 1, kind: 11, depth: 0 },
+            { name: "beta", line: 24, column: 3, kind: 5, depth: 1 },
+          ]}
+          onSelectSymbol={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "alpha" }));
+      const listbox = await screen.findByRole("listbox", { name: "文档符号列表" });
+      expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
+      // Blur to document.body (relatedTarget=null, no focusin) triggers delayed focusout auto-close
+      act(() => {
+        (document.activeElement as HTMLElement | null)?.blur();
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("listbox", { name: "文档符号列表" })).toBeNull();
+      });
+
+      // Re-open symbol picker and remove the symbol anchor via rerender -> MutationObserver closes popup
+      fireEvent.click(screen.getByRole("button", { name: "alpha" }));
+      expect(await screen.findByRole("listbox", { name: "文档符号列表" })).toBeTruthy();
+      expect(listbox).toBeTruthy();
+      rerenderCrumb(
+        <EditorBreadcrumbs
+          path="src/app.ts"
+          displayPath="src/app.ts"
+          workspaceRoot="/repo"
+          interactive
+          symbols={[]}
+          allSymbols={[]}
+          onSelectSymbol={vi.fn()}
+        />,
+      );
+      await waitFor(() => {
+        expect(screen.queryByRole("listbox", { name: "文档符号列表" })).toBeNull();
+      });
+      unmountCrumb();
+      outsideBtn.remove();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+
+    // W10FW11B-05 + W10FW11B-03: EditorSplitPane renders 22px breadcrumbs row aligning line 1 with left pane (35 + 22 = 57px) and passes Cursor/VS Code Monaco options
+    expect(chromeCss).toContain(".mc-editor-split-breadcrumbs");
+    expect(chromeCss).toContain("height: 22px;");
+    const capturedSplitMonacoOptions: Array<Record<string, unknown>> = [];
+    const StubSplitMonaco = (props: { options?: Record<string, unknown> }) => {
+      if (props.options) capturedSplitMonacoOptions.push(props.options);
+      return <div data-testid="split-monaco-stub" />;
+    };
+    const splitTab = {
+      id: "split-1",
+      path: "src/components/App.tsx",
+      content: "export const App = () => null;",
+      original: "export const App = () => null;",
+      loading: false,
+    };
+    const { container: splitContainer } = render(
+      <EditorSplitPane
+        tabs={[splitTab]}
+        secondaryTab={splitTab}
+        editable
+        workingDirectory="/repo"
+        primaryPath="src/index.ts"
+        active
+        monacoTheme="vs-dark"
+        codeFontSize={13}
+        preferences={defaultWorkbenchPreferences}
+        wordWrap={false}
+        minimap={false}
+        reducedMotion={false}
+        MonacoEditorComponent={StubSplitMonaco as never}
+        onSelectPath={vi.fn()}
+        onFocus={vi.fn()}
+        onSwap={vi.fn()}
+        onClose={vi.fn()}
+        onChangeContent={vi.fn()}
+        onSaveTab={vi.fn()}
+      />,
+    );
+    const splitBreadcrumb = splitContainer.querySelector(".mc-editor-split-breadcrumbs");
+    expect(splitBreadcrumb).toBeTruthy();
+    expect(splitBreadcrumb?.textContent).toContain("src");
+    expect(splitBreadcrumb?.textContent).toContain("App.tsx");
+    expect(capturedSplitMonacoOptions[0]).toMatchObject({
+      lineHeight: Math.round(13 * 1.55),
+      lineNumbersMinChars: 4,
+      scrollbar: expect.objectContaining({ useShadows: true }),
+    });
   });
 });

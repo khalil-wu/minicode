@@ -2353,10 +2353,19 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const lineLabel = ctx.range.startLineNumber === ctx.range.endLineNumber
       ? `L${ctx.range.startLineNumber}`
       : `L${ctx.range.startLineNumber}-L${ctx.range.endLineNumber}`;
-    const scrolled = (editor as unknown as {
-      getScrolledVisiblePosition?: (pos: { lineNumber: number; column: number }) => { top: number; height: number } | null;
-    } | null)?.getScrolledVisiblePosition?.({ lineNumber: ctx.range.startLineNumber, column: 1 });
-    const anchorTop = scrolled ? Math.max(8, Math.min(260, Math.round(scrolled.top + scrolled.height + 6))) : 12;
+    const editorLayout = editor as unknown as {
+      getLayoutInfo?: () => { height?: number } | null;
+      getScrolledVisiblePosition?: (pos: { lineNumber: number; column: number }) => { top?: number; height?: number } | null;
+    } | null;
+    const scrolled = editorLayout?.getScrolledVisiblePosition?.({ lineNumber: ctx.range.startLineNumber, column: 1 });
+    const viewportHeight = editorLayout?.getLayoutInfo?.()?.height;
+    const hasFiniteScroll = Boolean(scrolled && Number.isFinite(scrolled.top) && Number.isFinite(scrolled.height));
+    const rawTop = hasFiniteScroll ? Math.round((scrolled!.top ?? 0) + (scrolled!.height ?? 0) + 6) : 12;
+    const minReservedHeight = 160;
+    const maxSafeTop = typeof viewportHeight === "number" && Number.isFinite(viewportHeight) && viewportHeight > 0
+      ? Math.max(8, Math.min(260, Math.floor(viewportHeight - minReservedHeight)))
+      : 260;
+    const anchorTop = Math.max(8, Math.min(maxSafeTop, rawTop));
     setInlineEditSession({
       path: activeTab.path,
       lineLabel,
@@ -3582,7 +3591,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   readOnly: Boolean(activeTab.readOnly),
                   fontFamily: codeFontFamily(),
                   fontSize: codeFontSize,
-                  lineHeight: Math.round(codeFontSize * (preferences.lineHeightRatio || 1.8)),
+                  lineHeight: Math.round(codeFontSize * (preferences.lineHeightRatio || 1.55)),
                   minimap: { enabled: minimap },
                   scrollBeyondLastLine: preferences.scrollBeyondLastLine,
                   rulers: preferences.rulers,
@@ -3601,7 +3610,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   renderWhitespace: preferences.renderWhitespace,
                   roundedSelection: false,
                   padding: { top: isCodeWorkbench ? 6 : 4, bottom: 16 },
-                  lineNumbersMinChars: 1,
+                  lineNumbersMinChars: 4,
                   lineDecorationsWidth: 12,
                   renderFinalNewline: "dimmed",
                   folding: true,
@@ -3613,7 +3622,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   scrollbar: {
                     verticalScrollbarSize: 12,
                     horizontalScrollbarSize: 12,
-                    useShadows: false,
+                    useShadows: true,
                     alwaysConsumeMouseWheel: false,
                   },
                   overviewRulerBorder: false,

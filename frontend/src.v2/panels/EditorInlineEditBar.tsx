@@ -166,12 +166,16 @@ export function EditorInlineEditBar({
     }
   };
 
+  const safeAnchorTop = typeof anchorTop === "number" && Number.isFinite(anchorTop)
+    ? Math.max(8, Math.round(anchorTop))
+    : undefined;
+
   return (
     <div
       role="region"
       aria-label={tr("行内 AI 编辑")}
       className="mc-inline-edit-bar"
-      style={anchorTop !== undefined ? ({ "--mc-inline-edit-top": `${anchorTop}px` } as CSSProperties) : undefined}
+      style={safeAnchorTop !== undefined ? ({ "--mc-inline-edit-top": `${safeAnchorTop}px` } as CSSProperties) : undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();

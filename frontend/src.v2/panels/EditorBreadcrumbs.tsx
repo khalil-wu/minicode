@@ -303,12 +303,13 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
     };
     place();
     symbolPopupRef.current?.focus({ preventScroll: true });
-    const resize = new ResizeObserver(place);
-    resize.observe(currentSymbolPicker.anchor);
+    symbolListRef.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    const resize = typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
+    resize?.observe(currentSymbolPicker.anchor);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
-      resize.disconnect();
+      resize?.disconnect();
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
@@ -321,12 +322,59 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
       || event.composedPath().includes(currentSymbolPicker.anchor)
     );
     const pointer = (event: PointerEvent) => { if (!isInside(event)) closeSymbolPicker(); };
-    const focus = (event: FocusEvent) => { if (!isInside(event)) closeSymbolPicker(); };
+    let blurTimer = 0;
+    const focus = (event: FocusEvent) => {
+      window.clearTimeout(blurTimer);
+      if (!isInside(event)) closeSymbolPicker();
+    };
+    const blur = (event: FocusEvent) => {
+      if (!isInside(event)) return;
+      const related = event.relatedTarget as Node | null;
+      if (
+        related
+        && !symbolPopupRef.current?.contains(related)
+        && !currentSymbolPicker.anchor.contains(related)
+      ) {
+        closeSymbolPicker();
+        return;
+      }
+      const requestGeneration = generation.current;
+      window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(() => {
+        if (
+          requestGeneration === generation.current
+          && !symbolPopupRef.current?.contains(document.activeElement)
+          && !currentSymbolPicker.anchor.contains(document.activeElement)
+        ) {
+          closeSymbolPicker();
+        }
+      }, 0);
+    };
+    const observer = typeof MutationObserver === "function"
+      ? new MutationObserver(() => {
+          if (
+            !currentSymbolPicker.anchor.isConnected
+            || currentSymbolPicker.anchor.closest("[hidden], [aria-hidden='true']")
+          ) {
+            closeSymbolPicker();
+          }
+        })
+      : null;
+    observer?.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden", "aria-hidden"],
+    });
     window.addEventListener("pointerdown", pointer);
     window.addEventListener("focusin", focus);
+    window.addEventListener("focusout", blur);
     return () => {
+      observer?.disconnect();
+      window.clearTimeout(blurTimer);
       window.removeEventListener("pointerdown", pointer);
       window.removeEventListener("focusin", focus);
+      window.removeEventListener("focusout", blur);
     };
   }, [currentSymbolPicker]);
 

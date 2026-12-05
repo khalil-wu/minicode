@@ -794,6 +794,41 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 .mc-editor-split-controls { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; }
 .mc-editor-split-action { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 0; border-radius: 4px; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .mc-editor-split-action:hover { background: var(--mc-code-list-hover, var(--surface-hover)); color: var(--text-primary); }
+.mc-editor-split-breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: var(--mc-code-breadcrumb-h, 22px);
+  min-height: var(--mc-code-breadcrumb-h, 22px);
+  padding: 0 8px;
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-bottom: 1px solid var(--mc-code-border, var(--border-subtle));
+  background: var(--mc-code-editor-bg, var(--editor-background));
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 22px;
+}
+.mc-editor-split-breadcrumbs::-webkit-scrollbar { height: 0; }
+.mc-editor-split-breadcrumb-list {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  white-space: nowrap;
+}
+.mc-editor-split-breadcrumb-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.mc-editor-split-breadcrumb-seg:last-child {
+  color: var(--text-primary);
+}
 .mc-editor-split-body { flex: 1 1 0; min-height: 0; min-width: 0; overflow: hidden; }
 .mc-test-gutter-icon { cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .mc-test-gutter-icon::before { content: ""; display: block; width: 8px; height: 8px; border-radius: 9999px; border: 1.5px solid var(--text-muted); background: transparent; box-sizing: border-box; }
@@ -815,6 +850,8 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
   left: 16px;
   right: 16px;
   max-width: 640px;
+  max-height: calc(100% - var(--mc-inline-edit-top, 12px) - 12px);
+  overflow-y: auto;
   margin: 0 auto;
   padding: 6px 8px;
   border: 1px solid var(--mc-code-border-strong, var(--border-subtle));
@@ -826,6 +863,7 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
   gap: 6px;
   font-size: var(--text-xs);
   z-index: 24;
+  box-sizing: border-box;
 }
 .mc-inline-edit-row { display: flex; align-items: center; gap: 6px; }
 .mc-inline-edit-tag { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; font-weight: 500; color: var(--text-secondary); }
