@@ -228,7 +228,7 @@ def build_tool_registry(
         registry.register(TeamDeleteTool())
     bootstrap = _current_bootstrap()
     file_memory = bootstrap.file_memory if bootstrap else None
-    if file_memory:
+    if file_memory and config_snapshot.feature_flags.enabled("memories"):
         from backend.tools.memory_tools import (
             MemoryAddAdHocNoteTool,
             MemoryListTool,
@@ -246,9 +246,11 @@ def build_tool_registry(
     from backend.tools.image_generation_tool import GenerateImageTool
     from backend.tools.hatch_pet_tool import HatchPetTool
     registry.register(HatchPetTool())
-    registry.register(GenerateImageTool())
+    if config_snapshot.feature_flags.enabled("image_generation"):
+        registry.register(GenerateImageTool())
     registry.register(WebSearchTool(llm_provider))
-    registry.register(BrowserControlTool())
+    if config_snapshot.feature_flags.enabled("browser_use"):
+        registry.register(BrowserControlTool())
 
     from backend.tools.ast_tools import GoToDefinitionTool, FindReferencesTool
     registry.register(GoToDefinitionTool())
@@ -352,12 +354,30 @@ def build_tool_registry(
         registry.register_command(command_definition["name"], command_definition)
 
     if effective_mcp_manager is not None:
+        from backend.feature_flags import load_non_prefixed_mcp_tool_names_config
+
+        layer_stack = getattr(config_snapshot, "config_layer_stack", None)
+        effective_settings = layer_stack.effective_config() if layer_stack is not None else {}
+        managed_reqs = layer_stack.requirements.feature_requirements if layer_stack is not None else None
+        non_prefixed_feature = load_non_prefixed_mcp_tool_names_config(
+            effective_settings,
+            managed_requirements=managed_reqs,
+        )
         non_prefixed_cfg = bool(getattr(config_snapshot, "mcp_non_prefixed_tool_names", False))
+        non_prefixed_all = non_prefixed_cfg or (
+            non_prefixed_feature.enabled and not non_prefixed_feature.server_names
+        )
+        non_prefixed_servers = (
+            frozenset(non_prefixed_feature.server_names)
+            if non_prefixed_feature.enabled and non_prefixed_feature.server_names
+            else frozenset()
+        )
         register_mcp_tools(
             registry,
             effective_mcp_manager,
             artifact_store,
-            use_mcp_prefix=False if non_prefixed_cfg else None,
+            use_mcp_prefix=False if non_prefixed_all else None,
+            non_prefixed_servers=non_prefixed_servers,
         )
 
     return registry
@@ -370,6 +390,7 @@ def register_mcp_tools(
     *,
     prepare_call=None,
     use_mcp_prefix: bool | None = None,
+    non_prefixed_servers: frozenset[str] = frozenset(),
 ) -> None:
     """Register connected MCP servers' tools as MCPToolProxy instances."""
     from backend.mcp.registry import MCPToolRegistry
@@ -394,6 +415,7 @@ def register_mcp_tools(
         mcp_manager=mcp_manager,
         prepare_call=prepare_call,
         use_mcp_prefix=resolved_use_prefix,
+        non_prefixed_servers=non_prefixed_servers,
     )
     for server_name, tools in (get_all_tools() or {}).items():
         client = get_client(server_name)

@@ -86,6 +86,9 @@ class MemoryListTool(_MemoryTool):
         return ToolSchema(
             name=self.name,
             description=self.description,
+            namespace="memories",
+            namespace_tool_name="list",
+            namespace_description="Memories",
             parameters={
                 "type": "object",
                 "additionalProperties": False,
@@ -122,6 +125,9 @@ class MemoryReadTool(_MemoryTool):
         return ToolSchema(
             name=self.name,
             description=self.description,
+            namespace="memories",
+            namespace_tool_name="read",
+            namespace_description="Memories",
             parameters={
                 "type": "object",
                 "additionalProperties": False,
@@ -181,6 +187,9 @@ class MemorySearchTool(_MemoryTool):
         return ToolSchema(
             name=self.name,
             description=self.description,
+            namespace="memories",
+            namespace_tool_name="search",
+            namespace_description="Memories",
             parameters={
                 "type": "object",
                 "additionalProperties": False,
@@ -231,6 +240,9 @@ class MemoryAddAdHocNoteTool(_MemoryTool):
         return ToolSchema(
             name=self.name,
             description=self.description,
+            namespace="memories",
+            namespace_tool_name="add_ad_hoc_note",
+            namespace_description="Memories",
             parameters={
                 "type": "object",
                 "additionalProperties": False,

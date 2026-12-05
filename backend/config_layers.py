@@ -55,6 +55,7 @@ _KNOWN_TOP_LEVEL_CONFIG_KEYS = frozenset(
         "profiles",
         "features",
         "feature_flags",
+        "experimental_use_unified_exec_tool",
         "mcp_servers",
         "plugins",
         "apps",

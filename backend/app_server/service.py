@@ -4851,14 +4851,55 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return {"data": projected[start:end], "nextCursor": next_cursor}
 
     async def handle_experimental_feature_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        cwd = Path(params.get("cwd") or self.default_workspace)
+        from backend.feature_flags import experimental_feature_list_entries
+
+        if not isinstance(params, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "params must be an object")
+        raw_thread_id = params.get("threadId")
+        if raw_thread_id is not None:
+            if not isinstance(raw_thread_id, str) or not raw_thread_id.strip():
+                raise JsonRpcError(INVALID_REQUEST, "invalid thread id")
+            thread_id = raw_thread_id.strip()
+            record = await to_thread_cancel_safe(self.repository.get_conversation, thread_id)
+            if record is None:
+                raise JsonRpcError(INVALID_REQUEST, f"thread not found: {thread_id}")
+            raw_cwd = str(getattr(record, "execution_cwd", "") or getattr(record, "workspace_root", "") or "").strip()
+            cwd = Path(raw_cwd) if raw_cwd and not raw_cwd.startswith("file:") else Path(self.default_workspace)
+        else:
+            raw_cwd = params.get("cwd")
+            cwd = Path(str(raw_cwd).strip()) if isinstance(raw_cwd, str) and raw_cwd.strip() else Path(self.default_workspace)
+
         stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=cwd)
-        payload = feature_flags_payload(stack.effective_config(), managed_requirements=stack.requirements.feature_requirements)
-        features = [
-            {"name": name, "enabled": bool(feature["enabled"]), "stage": "experimental"}
-            for name, feature in sorted(payload.items())
-        ]
-        return {"data": features, "nextCursor": None}
+        entries = experimental_feature_list_entries(
+            stack.effective_config(),
+            managed_requirements=stack.requirements.feature_requirements,
+        )
+        total = len(entries)
+        if total == 0:
+            return {"data": [], "nextCursor": None}
+
+        raw_limit = params.get("limit")
+        if raw_limit is not None:
+            if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0:
+                raise JsonRpcError(INVALID_PARAMS, "limit must be a non-negative integer")
+            effective_limit = min(max(1, raw_limit), total)
+        else:
+            effective_limit = total
+
+        raw_cursor = params.get("cursor")
+        if raw_cursor is not None:
+            if not isinstance(raw_cursor, str) or not raw_cursor.strip().isdigit():
+                raise JsonRpcError(INVALID_REQUEST, f"invalid cursor: {raw_cursor}")
+            start = int(raw_cursor.strip())
+        else:
+            start = 0
+
+        if start > total:
+            raise JsonRpcError(INVALID_REQUEST, f"cursor {start} exceeds total feature flags {total}")
+
+        end = min(start + effective_limit, total)
+        next_cursor = str(end) if end < total else None
+        return {"data": entries[start:end], "nextCursor": next_cursor}
 
     async def handle_experimental_feature_enablement_set(
         self,
@@ -4903,52 +4944,43 @@ class AppServerService(AppServerExtendedHandlersMixin):
         }
         return {"enablement": applied}
 
-    async def handle_permission_profile_list(self, _params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        from backend.permissions.profiles import (
-            PermissionProfileResolutionError,
-            apply_network_toml_mitm,
-            extract_named_permission_profiles,
-            resolve_permission_profile_toml,
-        )
+    async def handle_permission_profile_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        from backend.permissions.profiles import build_permission_profile_catalog
 
-        profiles: list[dict[str, Any]] = [
-            {"id": "plan", "mode": "plan", "label": "Read-only plan mode"},
-            {"id": "confirm", "mode": "confirm", "label": "Workspace write with approval"},
-            {"id": "auto_edit", "mode": "auto_edit", "label": "Auto-approve edits"},
-            {"id": "bypass", "mode": "bypass", "label": "Full access without confirmation"},
-        ]
-        try:
-            stack = load_config_layer_stack()
-            effective = stack.effective_config()
-            named = extract_named_permission_profiles(effective.get("permissions"))
-            for profile_id in sorted(named):
-                try:
-                    resolved = resolve_permission_profile_toml(named, profile_id)
-                except PermissionProfileResolutionError:
-                    continue
-                if isinstance(resolved.get("network"), Mapping):
-                    try:
-                        resolved["network"] = apply_network_toml_mitm(resolved["network"])
-                    except PermissionProfileResolutionError:
-                        pass
-                entry: dict[str, Any] = {
-                    "id": profile_id,
-                    "label": str(resolved.get("description") or profile_id),
-                }
-                if isinstance(resolved.get("description"), str):
-                    entry["description"] = resolved["description"]
-                if isinstance(resolved.get("extends"), str):
-                    entry["extends"] = resolved["extends"]
-                if isinstance(resolved.get("mode"), str):
-                    entry["mode"] = resolved["mode"]
-                if isinstance(resolved.get("filesystem"), Mapping):
-                    entry["filesystem"] = copy.deepcopy(dict(resolved["filesystem"]))
-                if isinstance(resolved.get("network"), Mapping):
-                    entry["network"] = copy.deepcopy(dict(resolved["network"]))
-                profiles.append(entry)
-        except Exception:
-            pass
-        return {"profiles": profiles}
+        if not isinstance(params, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "params must be an object")
+        raw_cwd = params.get("cwd")
+        if raw_cwd is not None and not isinstance(raw_cwd, str):
+            raise JsonRpcError(INVALID_PARAMS, "cwd must be a string")
+        cwd = Path(raw_cwd.strip()) if isinstance(raw_cwd, str) and raw_cwd.strip() else Path(self.default_workspace)
+        stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=cwd)
+        catalog = build_permission_profile_catalog(stack)
+        total = len(catalog)
+        if total == 0:
+            return {"data": [], "nextCursor": None}
+
+        raw_limit = params.get("limit")
+        if raw_limit is not None:
+            if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0:
+                raise JsonRpcError(INVALID_PARAMS, "limit must be a non-negative integer")
+            effective_limit = min(max(1, raw_limit), total)
+        else:
+            effective_limit = total
+
+        raw_cursor = params.get("cursor")
+        if raw_cursor is not None:
+            if not isinstance(raw_cursor, str) or not raw_cursor.strip().isdigit():
+                raise JsonRpcError(INVALID_REQUEST, f"invalid cursor: {raw_cursor}")
+            start = int(raw_cursor.strip())
+        else:
+            start = 0
+
+        if start > total:
+            raise JsonRpcError(INVALID_REQUEST, f"cursor {start} exceeds total permission profiles {total}")
+
+        end = min(start + effective_limit, total)
+        next_cursor = str(end) if end < total else None
+        return {"data": catalog[start:end], "nextCursor": next_cursor}
 
     @staticmethod
     def _hook_event_name_v2(raw_event: Any) -> str:

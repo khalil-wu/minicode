@@ -51,6 +51,26 @@ _MITM_HOOK_FIELDS = frozenset(
 )
 
 
+BUILT_IN_PERMISSION_PROFILE_READ_ONLY = ":read-only"
+BUILT_IN_PERMISSION_PROFILE_WORKSPACE = ":workspace"
+BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS = ":danger-full-access"
+
+BUILT_IN_PERMISSION_PROFILE_DEFS: dict[str, dict[str, Any]] = {
+    BUILT_IN_PERMISSION_PROFILE_READ_ONLY: {
+        "sandbox_mode": "read-only",
+        "filesystem": {"write": False},
+    },
+    BUILT_IN_PERMISSION_PROFILE_WORKSPACE: {
+        "sandbox_mode": "workspace-write",
+        "filesystem": {"write": True},
+    },
+    BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS: {
+        "sandbox_mode": "danger-full-access",
+        "filesystem": {"write": True, "full_access": True},
+    },
+}
+
+
 class PermissionProfileResolutionError(ValueError):
     """Error raised when resolving `permissions.<id>.extends` or `network.mitm`."""
 
@@ -140,6 +160,8 @@ def resolve_permission_profile_toml(
                 f"permissions profile inheritance cycle detected: {' -> '.join(cycle)}"
             )
         raw_profile = profiles.get(next_name)
+        if raw_profile is None and next_name in BUILT_IN_PERMISSION_PROFILE_DEFS:
+            raw_profile = BUILT_IN_PERMISSION_PROFILE_DEFS[next_name]
         if raw_profile is None and parent_profile is not None:
             raw_profile = parent_profile(next_name)
         if not isinstance(raw_profile, Mapping):
@@ -608,3 +630,117 @@ def sandbox_capability_for_context(
         "policy_limitations": list(getattr(policy, "policy_limitations", ()) or ()),
         "probed_at": time.time(),
     }
+
+
+def _inferred_profile_sandbox_mode(profile_id: str, resolved: Mapping[str, Any]) -> str:
+    if profile_id == BUILT_IN_PERMISSION_PROFILE_READ_ONLY:
+        return "read-only"
+    if profile_id == BUILT_IN_PERMISSION_PROFILE_WORKSPACE:
+        return "workspace-write"
+    if profile_id == BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS:
+        return "danger-full-access"
+    raw_sandbox = str(resolved.get("sandbox_mode") or "").strip().lower().replace("_", "-")
+    if raw_sandbox in {"read-only", "workspace-write", "danger-full-access", "external-sandbox"}:
+        return raw_sandbox
+    raw_mode = str(resolved.get("mode") or "").strip().lower().replace("_", "-")
+    if raw_mode in {"plan", "read-only"}:
+        return "read-only"
+    if raw_mode in {"bypass", "danger-full-access", "full-access"}:
+        return "danger-full-access"
+    fs = resolved.get("filesystem")
+    if isinstance(fs, Mapping):
+        if fs.get("full_access") is True:
+            return "danger-full-access"
+        if fs.get("write") is False and not fs.get("writable_roots"):
+            return "read-only"
+    return "workspace-write"
+
+
+def _has_managed_deny_read(requirements_raw: Mapping[str, Any]) -> bool:
+    fs = requirements_raw.get("filesystem")
+    if isinstance(fs, Mapping):
+        deny_read = fs.get("deny_read")
+        if isinstance(deny_read, (list, tuple)) and len(deny_read) > 0:
+            return True
+    return False
+
+
+def build_permission_profile_catalog(stack: Any) -> list[dict[str, Any]]:
+    """Build Codex App-Server v2 `PermissionProfileSummary` catalog from config stack.
+
+    Mirrors ``codex-rs/core/src/config/permission_profile_catalog.rs``:
+    - includes built-ins ``:read-only``, ``:workspace``, ``:danger-full-access``;
+    - appends sorted user-defined ``[permissions.<id>]`` profiles (plus any
+      managed profiles declared in requirements);
+    - evaluates ``allowed`` against ``allowed_permission_profiles``,
+      ``allowed_sandbox_modes``, and managed ``filesystem.deny_read`` constraints.
+    """
+    effective = stack.effective_config() if stack is not None else {}
+    requirements = getattr(stack, "requirements", None)
+    requirements_raw = (
+        dict(getattr(requirements, "raw", {}) or {})
+        if requirements is not None and isinstance(getattr(requirements, "raw", None), Mapping)
+        else {}
+    )
+    named = extract_named_permission_profiles(effective.get("permissions"))
+    managed_profiles = extract_named_permission_profiles(requirements_raw.get("permissions"))
+    merged_named = {**named, **managed_profiles}
+
+    allowed_ids_raw = requirements_raw.get("allowed_permission_profiles")
+    allowed_ids = (
+        {str(item).strip() for item in allowed_ids_raw if isinstance(item, str) and item.strip()}
+        if isinstance(allowed_ids_raw, (list, tuple))
+        else None
+    )
+    allowed_sandbox_raw = requirements_raw.get("allowed_sandbox_modes")
+    allowed_sandboxes = (
+        {str(item).strip().lower().replace("_", "-") for item in allowed_sandbox_raw if isinstance(item, str) and item.strip()}
+        if isinstance(allowed_sandbox_raw, (list, tuple))
+        else None
+    )
+    has_deny_read = _has_managed_deny_read(requirements_raw)
+
+    ordered_entries: list[tuple[str, str | None]] = [
+        (BUILT_IN_PERMISSION_PROFILE_READ_ONLY, None),
+        (BUILT_IN_PERMISSION_PROFILE_WORKSPACE, None),
+        (BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS, None),
+    ]
+    for profile_id in sorted(merged_named):
+        if profile_id in BUILT_IN_PERMISSION_PROFILE_DEFS:
+            continue
+        raw_desc = merged_named[profile_id].get("description")
+        description = raw_desc if isinstance(raw_desc, str) else None
+        ordered_entries.append((profile_id, description))
+
+    catalog: list[dict[str, Any]] = []
+    for profile_id, description in ordered_entries:
+        try:
+            resolved = resolve_permission_profile_toml(merged_named, profile_id)
+            if isinstance(resolved.get("network"), Mapping):
+                apply_network_toml_mitm(resolved["network"])
+        except PermissionProfileResolutionError:
+            catalog.append(
+                {
+                    "id": profile_id,
+                    "description": description,
+                    "allowed": False,
+                }
+            )
+            continue
+
+        sandbox_mode = _inferred_profile_sandbox_mode(profile_id, resolved)
+        allowed = True
+        if allowed_ids is not None and profile_id not in allowed_ids:
+            allowed = False
+        if allowed and allowed_sandboxes is not None and sandbox_mode not in allowed_sandboxes:
+            allowed = False
+        if allowed and has_deny_read and sandbox_mode in {"danger-full-access", "external-sandbox"}:
+            allowed = False
+        catalog.append(
+            {
+                "id": profile_id,
+                "description": description,
+                "allowed": allowed,
+            }
+        )
+    return catalog

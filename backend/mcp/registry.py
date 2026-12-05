@@ -117,6 +117,7 @@ def _model_tool_names(
     used_names: set[str],
     *,
     use_mcp_prefix: bool = True,
+    non_prefixed_servers: frozenset[str] = frozenset(),
 ) -> dict[tuple[str, str], str]:
     """Codex's catalog-wide namespace/name collision hashing and 128-byte cap."""
     namespaces: dict[str, set[str]] = {}
@@ -126,7 +127,8 @@ def _model_tool_names(
     for proxy in proxies:
         server, raw_name = proxy._server_name, proxy._tool_def.name
         sanitized_server = normalize_name_for_mcp(server)
-        namespace = f"mcp__{sanitized_server}" if use_mcp_prefix else sanitized_server
+        strip_prefix = (not use_mcp_prefix) or (server in non_prefixed_servers) or (sanitized_server in non_prefixed_servers)
+        namespace = sanitized_server if strip_prefix else f"mcp__{sanitized_server}"
         namespace_identity = f"{server}\0{server}\0"
         raw_identity = f"{namespace_identity}\0{raw_name}\0{raw_name}"
         namespaces.setdefault(namespace, set()).add(namespace_identity)
@@ -835,12 +837,14 @@ class MCPToolRegistry:
         prepare_call=None,
         *,
         use_mcp_prefix: bool = True,
+        non_prefixed_servers: frozenset[str] = frozenset(),
     ) -> None:
         self._tool_registry = tool_registry
         self._artifact_store = artifact_store
         self._mcp_manager = mcp_manager
         self._prepare_call = prepare_call
         self._use_mcp_prefix = bool(use_mcp_prefix)
+        self._non_prefixed_servers = frozenset(non_prefixed_servers)
         self._server_tools: dict[str, list[str]] = {}
         self._wire_name_owner: dict[str, str] = {}
         self._version = mcp_manager.registry_version if mcp_manager is not None else 0
@@ -853,6 +857,7 @@ class MCPToolRegistry:
             self._mcp_manager,
             self._prepare_call,
             use_mcp_prefix=self._use_mcp_prefix,
+            non_prefixed_servers=self._non_prefixed_servers,
         )
         clone._server_tools = {name: list(tools) for name, tools in self._server_tools.items()}
         clone._wire_name_owner = dict(self._wire_name_owner)
@@ -894,6 +899,10 @@ class MCPToolRegistry:
             if not _model_visible(tool_def) or tool_def.name in seen:
                 continue
             seen.add(tool_def.name)
+            use_prefix_for_server = self._use_mcp_prefix and (
+                server_name not in self._non_prefixed_servers
+                and normalize_name_for_mcp(server_name) not in self._non_prefixed_servers
+            )
             proxy = MCPToolProxy(
                 server_name=server_name,
                 tool_def=tool_def,
@@ -901,7 +910,7 @@ class MCPToolRegistry:
                 artifact_store=self._artifact_store,
                 manager=self._mcp_manager,
                 prepare_call=self._prepare_call,
-                use_mcp_prefix=self._use_mcp_prefix,
+                use_mcp_prefix=use_prefix_for_server,
             )
             schema = proxy.get_schema().parameters
             if schema.get("type", "object") != "object":
@@ -926,6 +935,7 @@ class MCPToolRegistry:
             proxies,
             set(self._tool_registry.list_tools()) - current_names,
             use_mcp_prefix=self._use_mcp_prefix,
+            non_prefixed_servers=self._non_prefixed_servers,
         )
         desired: dict[str, MCPToolProxy] = {}
         for proxy in proxies:

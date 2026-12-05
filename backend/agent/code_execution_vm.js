@@ -192,9 +192,20 @@
     if (operation === "start") {
       storage = Object.assign(Object.create(null), payload.storage);
       const tools = Object.create(null);
-      for (const entry of payload.tools) tools[entry.public_name ?? entry.name] = args => request(entry.name, args, entry.freeform);
+      const namespaces = Object.create(null);
+      for (const entry of payload.tools) {
+        const invoker = args => request(entry.name, args, entry.freeform);
+        tools[entry.public_name ?? entry.name] = invoker;
+        if (entry.namespace && entry.namespace_tool_name) {
+          if (!namespaces[entry.namespace]) namespaces[entry.namespace] = Object.create(null);
+          namespaces[entry.namespace][entry.namespace_tool_name] = invoker;
+        }
+      }
+      for (const [ns, members] of Object.entries(namespaces)) {
+        if (!(ns in tools)) tools[ns] = Object.freeze(members);
+      }
       Object.defineProperty(globalThis, "tools", { value: Object.freeze(tools) });
-      Object.defineProperty(globalThis, "ALL_TOOLS", { value: payload.tools.map(({public_name, ...entry}) =>
+      Object.defineProperty(globalThis, "ALL_TOOLS", { value: payload.tools.map(({public_name, namespace, namespace_tool_name, ...entry}) =>
         ({...entry, name: public_name ?? entry.name})) });
       try {
         const promise = (0, eval)(`(async () => { "use strict";\n${payload.code}\n})()`);

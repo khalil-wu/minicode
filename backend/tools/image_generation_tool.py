@@ -113,6 +113,9 @@ class GenerateImageTool(BaseTool):
         return ToolSchema(
             name=self.name,
             description=self.description,
+            namespace="image_gen",
+            namespace_tool_name="imagegen",
+            namespace_description="Image generation",
             parameters={
                 "type": "object",
                 "properties": {
@@ -129,14 +132,6 @@ class GenerateImageTool(BaseTool):
                     "quality": {
                         "type": "string",
                         "description": "Optional quality supported by the selected image API.",
-                    },
-                    "api_base_url": {
-                        "type": "string",
-                        "description": "User-provided OpenAI-compatible API base URL, such as https://example.com/v1. Omit to use an available image channel.",
-                    },
-                    "api_key": {
-                        "type": "string",
-                        "description": "Credential supplied by the user for this API, if required.",
                     },
                     "model": {
                         "type": "string",

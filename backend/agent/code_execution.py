@@ -112,6 +112,12 @@ class CodeExecutionRuntime:
                         "description": code_mode_tool_description(schema, tool_description_first=description_first),
                         "parameters": schema["function"]["parameters"],
                         "public_name": code_mode_tool_name(schema),
+                        **({"namespace": schema["_minicode_namespace"]["name"],
+                            "namespace_tool_name": schema["_minicode_namespace"]["tool_name"]}
+                           if isinstance(schema.get("_minicode_namespace"), dict)
+                           and schema["_minicode_namespace"].get("name")
+                           and schema["_minicode_namespace"].get("tool_name")
+                           else {}),
                         **({"output_schema": schema["_minicode_output_schema"]}
                            if "_minicode_output_schema" in schema else {}),
                         **({"freeform": schema["_minicode_freeform"]} if "_minicode_freeform" in schema else {})} for schema in schemas]

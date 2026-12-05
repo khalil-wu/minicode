@@ -33,6 +33,44 @@ class FeatureFlagSettingsError(ValueError):
         self.status_code = status_code
 
 
+_EXPOSED_DESKTOP_FEATURE_FLAGS = frozenset({
+    "shell_tool",
+    "code_mode_prewarm",
+    "code_mode_tool_description_first",
+    "code_mode_only_strict_3p_tools",
+    "model_catalog_in_context",
+    "compaction_image_budget",
+    "async_compaction",
+    "deferred_executor",
+    "realtime_conversation",
+    "powershell_shell_version",
+    "view_image",
+    "default_mode_request_user_input",
+    "token_budget",
+    "request_permissions_tool",
+    "exec_permission_approvals",
+    "reactive_compact",
+    "plugin_lifecycle_api",
+    "plugins",
+    "apps",
+    "tool_suggest",
+    "plugin_skills",
+    "sdk_query",
+    "mcp_roots",
+    "mcp_elicitation",
+    "mcp_websocket_transport",
+    "mcp_streamable_http_transport",
+    "mcp_tool_list_changed",
+    "global_search",
+    "agent_editor",
+    "interrupt_on_cancel",
+    "prevent_idle_sleep",
+    "login_shell_package_path",
+    "network_proxy",
+    "respect_system_proxy",
+})
+
+
 def get_feature_flag_settings() -> dict[str, Any]:
     settings_data = ConfigLayer(ConfigLayerSource("user"), _load_settings_json()).config
     requirements = get_config_requirements()
@@ -50,20 +88,7 @@ def get_feature_flag_settings() -> dict[str, Any]:
         # Source internal Stable/UnderDevelopment flags have no display_name.
         # Their real config values stay available in `effective`; they do not
         # create new desktop switches when a runtime capability is added.
-        if name in {
-            "unified_exec",
-            "memories",
-            "multi_agent", "goals", "sleep_tool", "current_time_reminder", "send_message_to_user_async",
-            "content_item_kinds",
-            "skill_mcp_dependency_install",
-            "stable_environment_tools",
-            "guardian_approval", "guardian_reuse_parent_compaction", "guardianv2",
-            "guardianv2_decisions_comparison", "guardian_root_handoff_context",
-            "guardian_enhanced_node_repl_transcripts", "guardian_node_repl_transcript_images",
-            "guardian_conversation_history_tools",
-            "agent_trace_export_v1",
-            "step_model_switching",
-        }:
+        if name not in _EXPOSED_DESKTOP_FEATURE_FLAGS:
             continue
         env_name = feature_env_name(name)
         effective_item = effective.get(name, {})
