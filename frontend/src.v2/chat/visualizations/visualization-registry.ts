@@ -90,6 +90,24 @@ export class OrdinaryVisualizationRegistry {
     return sandboxId;
   }
 
+  /** Update an active record in place without detaching or re-parking its portal root. */
+  update(sandboxId: string, input: OrdinaryVisualizationFrameInput, anchor: HTMLElement): boolean {
+    const existing = this.records.get(sandboxId);
+    if (existing === undefined || existing.anchor !== anchor) return false;
+    const preserveRead = existing.fragment === input.fragment
+      && existing.fragmentData?.path === input.fragmentData?.path;
+    const next: OrdinaryVisualizationFrameRecord = {
+      ...input,
+      ...(preserveRead ? { fragmentData: existing.fragmentData } : {}),
+      sandboxId,
+      heightCacheKey: existing.heightCacheKey,
+      anchor,
+    };
+    this.records.set(sandboxId, next);
+    this.notify();
+    return true;
+  }
+
   detach(sandboxId: string, anchor: HTMLElement) {
     const record = this.get(sandboxId);
     if (record === null || record.anchor !== anchor) return;

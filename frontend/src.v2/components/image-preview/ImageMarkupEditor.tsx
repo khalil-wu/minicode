@@ -30,7 +30,9 @@ import {
 import {
   attachAnnotatedPngToComposer,
   captureImagePreviewOwner,
+  fetchPreviewImageBlobForItem,
 } from "./image-preview-composer-bridge";
+import { getWebSocket } from "../../hooks/useWebSocket";
 import type { ImagePreviewItem } from "./image-preview-state";
 import type { ImageDimensions } from "./image-preview-zoom-core";
 
@@ -119,39 +121,56 @@ function distancePointToSegment(p: NormPoint, a: NormPoint, b: NormPoint): numbe
   return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
 }
 
-function hitTestElement(el: MarkupElement, point: NormPoint): boolean {
-  const threshold = 0.03;
+function hitTestElement(
+  el: MarkupElement,
+  point: NormPoint,
+  aspectWidth = 1000,
+  aspectHeight = 1000,
+): boolean {
+  const maxDim = Math.max(1, aspectWidth, aspectHeight);
+  const pxPoint = { x: point.x * aspectWidth, y: point.y * aspectHeight };
+  const threshold = Math.max(12, maxDim * 0.025);
   if (el.type === "pen") {
     if (el.points.length === 1) {
-      return Math.hypot(point.x - el.points[0].x, point.y - el.points[0].y) <= threshold;
+      return Math.hypot(
+        pxPoint.x - el.points[0].x * aspectWidth,
+        pxPoint.y - el.points[0].y * aspectHeight,
+      ) <= threshold;
     }
     for (let i = 1; i < el.points.length; i += 1) {
-      if (distancePointToSegment(point, el.points[i - 1], el.points[i]) <= threshold) return true;
+      const a = { x: el.points[i - 1].x * aspectWidth, y: el.points[i - 1].y * aspectHeight };
+      const b = { x: el.points[i].x * aspectWidth, y: el.points[i].y * aspectHeight };
+      if (distancePointToSegment(pxPoint, a, b) <= threshold) return true;
     }
     return false;
   }
   if (el.type === "text") {
     const lines = normalizeMarkupText(el.text).split("\n");
+    const scaleFactor = maxDim / 900;
+    const pxFontSize = Math.max(16, Math.round(el.fontSize * scaleFactor));
+    const lineHeight = Math.round(pxFontSize * 1.25);
     const maxLineLength = Math.max(1, ...lines.map((line) => line.length));
-    const approxWidth = Math.max(0.08, Math.min(0.6, maxLineLength * 0.018));
-    const lineSpan = 0.045;
-    const topY = Math.max(0, el.y - lineSpan);
-    const bottomY = Math.min(1, topY + Math.max(1, lines.length) * lineSpan + 0.025);
+    const approxWidth = Math.max(pxFontSize * 3, Math.min(aspectWidth * 0.65, maxLineLength * pxFontSize * 0.65));
+    const topY = Math.max(0, el.y * aspectHeight - pxFontSize);
+    const bottomY = Math.min(aspectHeight, topY + Math.max(1, lines.length) * lineHeight + pxFontSize * 0.4);
+    const startX = el.x * aspectWidth;
     return (
-      point.x >= el.x - 0.015
-      && point.x <= el.x + approxWidth
-      && point.y >= topY
-      && point.y <= bottomY
+      pxPoint.x >= startX - threshold * 0.5
+      && pxPoint.x <= startX + approxWidth + threshold * 0.5
+      && pxPoint.y >= topY - threshold * 0.4
+      && pxPoint.y <= bottomY + threshold * 0.4
     );
   }
   if (el.type === "line" || el.type === "arrow") {
-    return distancePointToSegment(point, { x: el.x1, y: el.y1 }, { x: el.x2, y: el.y2 }) <= threshold;
+    const a = { x: el.x1 * aspectWidth, y: el.y1 * aspectHeight };
+    const b = { x: el.x2 * aspectWidth, y: el.y2 * aspectHeight };
+    return distancePointToSegment(pxPoint, a, b) <= threshold;
   }
-  const minX = Math.min(el.x1, el.x2) - threshold;
-  const maxX = Math.max(el.x1, el.x2) + threshold;
-  const minY = Math.min(el.y1, el.y2) - threshold;
-  const maxY = Math.max(el.y1, el.y2) + threshold;
-  return point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY;
+  const minX = Math.min(el.x1, el.x2) * aspectWidth - threshold;
+  const maxX = Math.max(el.x1, el.x2) * aspectWidth + threshold;
+  const minY = Math.min(el.y1, el.y2) * aspectHeight - threshold;
+  const maxY = Math.max(el.y1, el.y2) * aspectHeight + threshold;
+  return pxPoint.x >= minX && pxPoint.x <= maxX && pxPoint.y >= minY && pxPoint.y <= maxY;
 }
 
 function translateElement(el: MarkupElement, dx: number, dy: number): MarkupElement {
@@ -277,23 +296,58 @@ function drawElementOnCanvas(
   ctx.restore();
 }
 
-async function loadDrawableSourceImage(
-  src: string,
-  existingElement: HTMLImageElement | null,
-): Promise<HTMLImageElement | null> {
-  if (!src) return existingElement;
-  if (src.startsWith("data:") || src.startsWith("blob:") || src.startsWith("/")) {
-    if (existingElement && existingElement.complete && existingElement.naturalWidth > 0) {
-      return existingElement;
-    }
-  }
+async function loadImageFromUrl(url: string, crossOrigin?: string): Promise<HTMLImageElement | null> {
   return await new Promise<HTMLImageElement | null>((resolve) => {
     const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(existingElement);
-    img.src = src;
+    if (crossOrigin) img.crossOrigin = crossOrigin;
+    img.onload = () => resolve(img.naturalWidth > 0 ? img : null);
+    img.onerror = () => resolve(null);
+    img.src = url;
   });
+}
+
+async function loadDrawableSourceImage(
+  item: ImagePreviewItem,
+  existingElement: HTMLImageElement | null,
+  signal?: AbortSignal,
+): Promise<{ image: HTMLImageElement; cleanup?: () => void } | null> {
+  const src = item.src;
+  if (src && (src.startsWith("data:") || src.startsWith("blob:") || src.startsWith("/"))) {
+    if (existingElement && existingElement.complete && existingElement.naturalWidth > 0) {
+      return { image: existingElement };
+    }
+    const reloaded = await loadImageFromUrl(src);
+    if (reloaded) return { image: reloaded };
+  }
+  if (src) {
+    const corsImage = await loadImageFromUrl(src, "anonymous");
+    if (corsImage) return { image: corsImage };
+  }
+  if (signal?.aborted) return null;
+  // Fetch through authenticated/same-origin bridge so remote/CORS images never taint canvas.
+  const blob = await fetchPreviewImageBlobForItem(item, {
+    sessionId: getWebSocket()?.sessionId?.trim() || "",
+    conversationId: (item.conversationId ?? useAppStore.getState().conversationId ?? "").trim(),
+    signal,
+  });
+  if (blob && !signal?.aborted) {
+    const objectUrl = URL.createObjectURL(blob);
+    const loaded = await loadImageFromUrl(objectUrl);
+    if (loaded) {
+      return { image: loaded, cleanup: () => URL.revokeObjectURL(objectUrl) };
+    }
+    URL.revokeObjectURL(objectUrl);
+  }
+  return null;
+}
+
+function isEditableMarkupTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT") {
+    return true;
+  }
+  return target.isContentEditable
+    || Boolean(target.closest('[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'));
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality?: number): Promise<Blob | null> {
@@ -313,6 +367,7 @@ export function ImageMarkupEditor({
 }: ImageMarkupEditorProps) {
   const { t: tr } = useImagePreviewI18n();
   const reducedMotion = useAppStore((state) => state.reducedMotion);
+  const layerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const textInputRef = useRef<HTMLTextAreaElement | null>(null);
   const shapesBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -331,18 +386,42 @@ export function ImageMarkupEditor({
   });
   const [color, setColor] = useState<string>(COLOR_PRESETS[0]);
   const [strokeWidth, setStrokeWidth] = useState<number>(STROKE_WIDTHS[1]);
+  const [surfaceWidth, setSurfaceWidth] = useState<number>(0);
 
-  const [elements, setElements] = useState<MarkupElement[]>([]);
+  const [history, setHistory] = useState<{
+    elements: MarkupElement[];
+    undoHistory: MarkupElement[][];
+    redoStack: MarkupElement[][];
+  }>({ elements: [], undoHistory: [], redoStack: [] });
+  const elements = history.elements;
+  const undoHistory = history.undoHistory;
+  const redoStack = history.redoStack;
   const elementsRef = useRef<MarkupElement[]>(elements);
   elementsRef.current = elements;
-  const [redoStack, setRedoStack] = useState<MarkupElement[][]>([]);
-  const [undoHistory, setUndoHistory] = useState<MarkupElement[][]>([]);
   const [draftElement, setDraftElement] = useState<MarkupElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [textDraft, setTextDraft] = useState<{ id: string; x: number; y: number; value: string } | null>(null);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   confirmingDiscardRef.current = confirmingDiscard;
   const [saving, setSaving] = useState(false);
+
+  const viewWidth = Math.max(1, naturalSize?.width || imageElement?.naturalWidth || 1000);
+  const viewHeight = Math.max(1, naturalSize?.height || imageElement?.naturalHeight || 1000);
+  const viewScale = Math.max(viewWidth, viewHeight) / 900;
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const sync = () => {
+      const rect = svg.getBoundingClientRect();
+      if (rect.width > 0) setSurfaceWidth(rect.width);
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(sync);
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, [viewWidth, viewHeight]);
 
   const dragSessionRef = useRef<
     | { kind: "pen"; pointerId: number; element: Extract<MarkupElement, { type: "pen" }> }
@@ -375,39 +454,54 @@ export function ImageMarkupEditor({
 
   const commitElements = useCallback((nextElements: MarkupElement[]) => {
     elementsRef.current = nextElements;
-    setElements(nextElements);
+    setHistory((prev) => ({ ...prev, elements: nextElements }));
   }, []);
 
   const pushCommit = useCallback(
     (nextElements: MarkupElement[], prevSnapshot?: MarkupElement[]) => {
-      setUndoHistory((hist) => [...hist, prevSnapshot ?? elementsRef.current]);
-      setRedoStack([]);
-      commitElements(nextElements);
+      elementsRef.current = nextElements;
+      setHistory((prev) => ({
+        elements: nextElements,
+        undoHistory: [...prev.undoHistory, prevSnapshot ?? prev.elements],
+        redoStack: [],
+      }));
     },
-    [commitElements],
+    [],
   );
 
+  const cancelActiveDrag = useCallback(() => {
+    if (!dragSessionRef.current) return;
+    dragSessionRef.current = null;
+    setDraftElement(null);
+  }, []);
+
   const handleUndo = useCallback(() => {
-    setUndoHistory((hist) => {
-      if (hist.length === 0) return hist;
-      const previous = hist[hist.length - 1];
-      setRedoStack((redoPrev) => [...redoPrev, elementsRef.current]);
-      commitElements(previous);
-      setSelectedId(null);
-      return hist.slice(0, -1);
+    cancelActiveDrag();
+    setSelectedId(null);
+    setHistory((prev) => {
+      if (prev.undoHistory.length === 0) return prev;
+      const previous = prev.undoHistory[prev.undoHistory.length - 1];
+      return {
+        elements: previous,
+        undoHistory: prev.undoHistory.slice(0, -1),
+        redoStack: [...prev.redoStack, prev.elements],
+      };
     });
-  }, [commitElements]);
+  }, [cancelActiveDrag]);
 
   const handleRedo = useCallback(() => {
-    setRedoStack((redoPrev) => {
-      if (redoPrev.length === 0) return redoPrev;
-      const restored = redoPrev[redoPrev.length - 1];
-      setUndoHistory((hist) => [...hist, elementsRef.current]);
-      commitElements(restored);
-      setSelectedId(null);
-      return redoPrev.slice(0, -1);
+    cancelActiveDrag();
+    setSelectedId(null);
+    setHistory((prev) => {
+      if (prev.redoStack.length === 0) return prev;
+      const restored = prev.redoStack[prev.redoStack.length - 1];
+      return {
+        elements: restored,
+        undoHistory: [...prev.undoHistory, prev.elements],
+        redoStack: prev.redoStack.slice(0, -1),
+      };
     });
-  }, [commitElements]);
+  }, [cancelActiveDrag]);
 
   useEffect(() => {
     if (textDraft?.id) {
@@ -430,28 +524,49 @@ export function ImageMarkupEditor({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (textDraft || confirmingDiscard || saving) return;
+      if (event.isComposing || event.keyCode === 229 || event.key === "Process") return;
+      if (event.key === "Escape" && shapesOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        setShapesOpen(false);
+        shapesBtnRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (isEditableMarkupTarget(event.target) || isEditableMarkupTarget(document.activeElement)) return;
+      const workspace = layerRef.current?.closest<HTMLElement>("[data-image-preview-workspace]");
+      const isPanel = Boolean(workspace?.classList.contains("mc-image-preview-workspace-panel"));
+      if (isPanel) {
+        const active = document.activeElement;
+        const targetNode = event.target instanceof Node ? event.target : null;
+        const insideWorkspace = Boolean(
+          (active && (workspace?.contains(active) || toolbarPortalTarget?.contains(active)))
+          || (targetNode && (workspace?.contains(targetNode) || toolbarPortalTarget?.contains(targetNode))),
+        );
+        if (!insideWorkspace) return;
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
         event.preventDefault();
+        event.stopPropagation();
         if (event.shiftKey) handleRedo();
         else handleUndo();
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "y") {
         event.preventDefault();
+        event.stopPropagation();
         handleRedo();
         return;
       }
       if ((event.key === "Delete" || event.key === "Backspace") && selectedId) {
-        const target = event.target as HTMLElement | null;
-        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
         event.preventDefault();
+        event.stopPropagation();
         pushCommit(elementsRef.current.filter((itemEl) => itemEl.id !== selectedId));
         setSelectedId(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmingDiscard, handleRedo, handleUndo, pushCommit, saving, selectedId, textDraft]);
+  }, [confirmingDiscard, handleRedo, handleUndo, pushCommit, saving, selectedId, shapesOpen, textDraft, toolbarPortalTarget]);
 
   const toNormPoint = (event: ReactPointerEvent<SVGSVGElement>): NormPoint | null => {
     const svg = svgRef.current;
@@ -517,7 +632,7 @@ export function ImageMarkupEditor({
     }
 
     if (tool === "select") {
-      const hit = [...elementsRef.current].reverse().find((el) => hitTestElement(el, pt));
+      const hit = [...elementsRef.current].reverse().find((el) => hitTestElement(el, pt, viewWidth, viewHeight));
       if (!hit) {
         setSelectedId(null);
         return;
@@ -540,7 +655,7 @@ export function ImageMarkupEditor({
     if (tool === "eraser") {
       event.currentTarget.setPointerCapture?.(event.pointerId);
       const snapshot = elementsRef.current;
-      const filtered = snapshot.filter((el) => !hitTestElement(el, pt));
+      const filtered = snapshot.filter((el) => !hitTestElement(el, pt, viewWidth, viewHeight));
       const changed = filtered.length !== snapshot.length;
       dragSessionRef.current = {
         kind: "erase",
@@ -607,18 +722,16 @@ export function ImageMarkupEditor({
       if (dx !== 0 || dy !== 0) {
         active.moved = true;
       }
-      setElements((prev) => {
-        const next = prev.map((el) => (el.id === active.targetId ? translateElement(el, dx, dy) : el));
-        elementsRef.current = next;
-        return next;
+      setHistory((prev) => {
+        const next = prev.elements.map((el) => (el.id === active.targetId ? translateElement(el, dx, dy) : el));
+        return { ...prev, elements: next };
       });
     } else if (active.kind === "erase") {
-      setElements((prev) => {
-        const next = prev.filter((el) => !hitTestElement(el, pt));
-        if (next.length !== prev.length) active.changed = true;
-        elementsRef.current = next;
-        return next;
-      });
+      const next = elementsRef.current.filter((el) => !hitTestElement(el, pt, viewWidth, viewHeight));
+      if (next.length !== elementsRef.current.length) {
+        active.changed = true;
+        commitElements(next);
+      }
     }
   };
 
@@ -643,12 +756,18 @@ export function ImageMarkupEditor({
       }
     } else if (active.kind === "move") {
       if (active.moved) {
-        setUndoHistory((hist) => [...hist, active.initialElements]);
-        setRedoStack([]);
+        setHistory((prev) => ({
+          ...prev,
+          undoHistory: [...prev.undoHistory, active.initialElements],
+          redoStack: [],
+        }));
       }
     } else if (active.kind === "erase" && active.changed) {
-      setUndoHistory((hist) => [...hist, active.initialElements]);
-      setRedoStack([]);
+      setHistory((prev) => ({
+        ...prev,
+        undoHistory: [...prev.undoHistory, active.initialElements],
+        redoStack: [],
+      }));
     }
   };
 
@@ -688,7 +807,12 @@ export function ImageMarkupEditor({
         return;
       }
       event.preventDefault();
-      commitTextDraft({ focusCanvas: true });
+      if (textDraft) {
+        committedTextDraftIdRef.current = textDraft.id;
+      }
+      isTextComposingRef.current = false;
+      setTextDraft(null);
+      svgRef.current?.focus({ preventScroll: true });
     }
   };
 
@@ -701,7 +825,11 @@ export function ImageMarkupEditor({
 
   const requestCancel = useCallback(() => {
     if (saving || saveAbortRef.current) return;
-    if (shapesOpen) setShapesOpen(false);
+    if (shapesOpen) {
+      setShapesOpen(false);
+      shapesBtnRef.current?.focus({ preventScroll: true });
+      return;
+    }
     if (!isDirty) {
       onCancel();
       return;
@@ -746,25 +874,29 @@ export function ImageMarkupEditor({
     const controller = new AbortController();
     saveAbortRef.current = controller;
     setSaving(true);
+    let loadedSource: { image: HTMLImageElement; cleanup?: () => void } | null = null;
+    let canvas: HTMLCanvasElement | null = null;
     try {
-      const drawable = await loadDrawableSourceImage(item.src, imageElement);
+      loadedSource = await loadDrawableSourceImage(item, imageElement, controller.signal);
       if (controller.signal.aborted) return;
-      const rawWidth = drawable?.naturalWidth || naturalSize?.width || 1024;
-      const rawHeight = drawable?.naturalHeight || naturalSize?.height || 1024;
+      if (!loadedSource) {
+        throw new Error(tr("无法读取图片内容"));
+      }
+      const drawable = loadedSource.image;
+      const rawWidth = drawable.naturalWidth || naturalSize?.width || 1024;
+      const rawHeight = drawable.naturalHeight || naturalSize?.height || 1024;
       const totalPixels = rawWidth * rawHeight;
       const scale = totalPixels > MAX_COMPOSITE_PIXELS ? Math.sqrt(MAX_COMPOSITE_PIXELS / totalPixels) : 1;
       const width = Math.max(1, Math.round(rawWidth * scale));
       const height = Math.max(1, Math.round(rawHeight * scale));
 
-      const canvas = document.createElement("canvas");
+      canvas = document.createElement("canvas");
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("Canvas context unavailable");
 
-      if (drawable) {
-        ctx.drawImage(drawable, 0, 0, width, height);
-      }
+      ctx.drawImage(drawable, 0, 0, width, height);
       for (const el of exportElements) {
         drawElementOnCanvas(ctx, width, height, el);
       }
@@ -780,7 +912,11 @@ export function ImageMarkupEditor({
         owner: capturedOwner,
         signal: controller.signal,
       });
-      if (controller.signal.aborted || !attached) return;
+      if (controller.signal.aborted) return;
+      if (!attached) {
+        pushToast(tr("导出标注图片失败。"), "error", 3200);
+        return;
+      }
       onSaved();
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -791,6 +927,11 @@ export function ImageMarkupEditor({
         );
       }
     } finally {
+      loadedSource?.cleanup?.();
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
       if (saveAbortRef.current === controller) {
         saveAbortRef.current = null;
       }
@@ -1003,6 +1144,7 @@ export function ImageMarkupEditor({
 
   return (
     <div
+      ref={layerRef}
       className="mc-image-markup-layer"
       data-image-markup-layer=""
       data-tool={tool}
@@ -1014,8 +1156,8 @@ export function ImageMarkupEditor({
         role="application"
         aria-label={tr("标注画布")}
         className="mc-image-markup-svg"
-        viewBox="0 0 1000 1000"
-        preserveAspectRatio="none"
+        viewBox={`0 0 ${viewWidth} ${viewHeight}`}
+        preserveAspectRatio="xMidYMid meet"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -1041,7 +1183,7 @@ export function ImageMarkupEditor({
           const isSelected = selectedId === el.id;
           if (el.type === "pen") {
             const d = el.points
-              .map((pt, idx) => `${idx === 0 ? "M" : "L"}${(pt.x * 1000).toFixed(2)},${(pt.y * 1000).toFixed(2)}`)
+              .map((pt, idx) => `${idx === 0 ? "M" : "L"}${(pt.x * viewWidth).toFixed(2)},${(pt.y * viewHeight).toFixed(2)}`)
               .join(" ");
             return (
               <path
@@ -1049,7 +1191,7 @@ export function ImageMarkupEditor({
                 d={d}
                 fill="none"
                 stroke={el.color}
-                strokeWidth={el.strokeWidth * 1.4}
+                strokeWidth={Math.max(2, el.strokeWidth * viewScale)}
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 opacity={isSelected ? 0.85 : 1}
@@ -1060,14 +1202,14 @@ export function ImageMarkupEditor({
             return (
               <rect
                 key={el.id}
-                x={Math.min(el.x1, el.x2) * 1000}
-                y={Math.min(el.y1, el.y2) * 1000}
-                width={Math.abs(el.x2 - el.x1) * 1000}
-                height={Math.abs(el.y2 - el.y1) * 1000}
+                x={Math.min(el.x1, el.x2) * viewWidth}
+                y={Math.min(el.y1, el.y2) * viewHeight}
+                width={Math.abs(el.x2 - el.x1) * viewWidth}
+                height={Math.abs(el.y2 - el.y1) * viewHeight}
                 fill="none"
                 stroke={el.color}
-                strokeWidth={el.strokeWidth * 1.4}
-                strokeDasharray={isSelected ? "8 6" : undefined}
+                strokeWidth={Math.max(2, el.strokeWidth * viewScale)}
+                strokeDasharray={isSelected ? `${8 * viewScale} ${6 * viewScale}` : undefined}
               />
             );
           }
@@ -1075,14 +1217,14 @@ export function ImageMarkupEditor({
             return (
               <ellipse
                 key={el.id}
-                cx={((el.x1 + el.x2) / 2) * 1000}
-                cy={((el.y1 + el.y2) / 2) * 1000}
-                rx={(Math.abs(el.x2 - el.x1) / 2) * 1000}
-                ry={(Math.abs(el.y2 - el.y1) / 2) * 1000}
+                cx={((el.x1 + el.x2) / 2) * viewWidth}
+                cy={((el.y1 + el.y2) / 2) * viewHeight}
+                rx={(Math.abs(el.x2 - el.x1) / 2) * viewWidth}
+                ry={(Math.abs(el.y2 - el.y1) / 2) * viewHeight}
                 fill="none"
                 stroke={el.color}
-                strokeWidth={el.strokeWidth * 1.4}
-                strokeDasharray={isSelected ? "8 6" : undefined}
+                strokeWidth={Math.max(2, el.strokeWidth * viewScale)}
+                strokeDasharray={isSelected ? `${8 * viewScale} ${6 * viewScale}` : undefined}
               />
             );
           }
@@ -1090,12 +1232,12 @@ export function ImageMarkupEditor({
             return (
               <line
                 key={el.id}
-                x1={el.x1 * 1000}
-                y1={el.y1 * 1000}
-                x2={el.x2 * 1000}
-                y2={el.y2 * 1000}
+                x1={el.x1 * viewWidth}
+                y1={el.y1 * viewHeight}
+                x2={el.x2 * viewWidth}
+                y2={el.y2 * viewHeight}
                 stroke={el.color}
-                strokeWidth={el.strokeWidth * 1.4}
+                strokeWidth={Math.max(2, el.strokeWidth * viewScale)}
                 strokeLinecap="round"
                 markerEnd={el.type === "arrow" ? `url(#mc-mk-arrow-${el.color.replace("#", "")})` : undefined}
               />
@@ -1107,6 +1249,9 @@ export function ImageMarkupEditor({
 
       {renderedElements.map((el) => {
         if (el.type !== "text") return null;
+        const canvasFontPx = Math.max(16, Math.round(el.fontSize * viewScale));
+        const displayScale = surfaceWidth > 0 ? surfaceWidth / viewWidth : 1;
+        const previewFontPx = Math.max(12, Math.round(canvasFontPx * displayScale));
         return (
           <div
             key={el.id}
@@ -1115,7 +1260,9 @@ export function ImageMarkupEditor({
               left: `${el.x * 100}%`,
               top: `${el.y * 100}%`,
               color: el.color,
-              fontSize: Math.max(14, el.fontSize * 0.7),
+              fontSize: previewFontPx,
+              lineHeight: 1.25,
+              transform: "translateY(-100%)",
             }}
           >
             {el.text}

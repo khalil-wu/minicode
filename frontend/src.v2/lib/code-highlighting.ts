@@ -40,9 +40,17 @@ export const codeHighlightLanguage = (language: string): Language | "text" => {
 };
 
 let engine: Promise<HighlighterCore> | undefined;
-export const getCodeHighlighter = () => engine ??= createHighlighterCore({
-  engine: createJavaScriptRegexEngine(), langs: [], themes: [],
-});
+export const getCodeHighlighter = () => {
+  if (!engine) {
+    engine = createHighlighterCore({
+      engine: createJavaScriptRegexEngine(), langs: [], themes: [],
+    }).catch((err) => {
+      engine = undefined;
+      throw err;
+    });
+  }
+  return engine;
+};
 
 export async function prepareCodeHighlighting(id: CodeThemeId, variant: AppearanceVariant, language?: string) {
   const [highlighter, loaded] = await Promise.all([getCodeHighlighter(), loadCodeTheme(id, variant)]);
@@ -105,7 +113,15 @@ const markdownLanguageAliases: Record<string, string> = {
 };
 const markdownTheme = { name: "codex-code-classes", appearance: "dark", cssVariables: true, style: {} } as const;
 let pierre: Promise<typeof import("@pierre/highlights") | null> | undefined;
-const getPierre = () => pierre ??= import("@pierre/highlights").catch(() => null);
+const getPierre = () => {
+  if (!pierre) {
+    pierre = import("@pierre/highlights").catch(() => {
+      pierre = undefined;
+      return null;
+    });
+  }
+  return pierre;
+};
 const classForScope = (scope: string): string | undefined => {
   let current = scope;
   while (current) {
@@ -146,23 +162,133 @@ const fallbackLanguages = {
   pgsql: () => import("highlight.js/lib/languages/pgsql"), scala: () => import("highlight.js/lib/languages/scala"),
   verilog: () => import("highlight.js/lib/languages/verilog"),
 };
-let fallback: Promise<HLJSApi> | undefined;
-const getFallback = () => fallback ??= (async () => {
-  const { default: hljs } = await import("highlight.js/lib/core");
-  const grammars = await Promise.all(Object.entries(fallbackLanguages).map(async ([name, load]) => [name, await load()] as const));
-  // Registration order is also the native auto-detection tie breaker.
-  for (const [name, grammar] of grammars) {
-    hljs.registerLanguage(name, grammar.default);
+const fallbackLanguageAliases: Record<string, keyof typeof fallbackLanguages | "tsrx"> = {
+  js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript", threejs: "javascript",
+  ts: "typescript", tsx: "typescript", mts: "typescript", cts: "typescript", recharts: "typescript",
+  py: "python", gyp: "python", ipython: "python",
+  sh: "bash", zsh: "bash",
+  console: "shell", shellsession: "shell",
+  yml: "yaml",
+  md: "markdown", mkdown: "markdown", mkd: "markdown",
+  html: "xml", xhtml: "xml", rss: "xml", atom: "xml", xjb: "xml", xsd: "xml", xsl: "xml", plist: "xml", svg: "xml", vue: "xml",
+  "c++": "cpp", cc: "cpp", hh: "cpp", hpp: "cpp", cxx: "cpp", hxx: "cpp",
+  h: "c",
+  cs: "csharp", "c#": "csharp",
+  rs: "rust",
+  rb: "ruby", gemspec: "ruby", podspec: "ruby", thor: "ruby", irb: "ruby",
+  kt: "kotlin", kts: "kotlin",
+  ps: "powershell", ps1: "powershell", pwsh: "powershell",
+  objc: "objectivec", mm: "objectivec", "obj-c": "objectivec", "obj-c++": "objectivec",
+  tex: "latex", math: "latex",
+  patch: "diff",
+  docker: "dockerfile",
+  mk: "makefile", mak: "makefile", make: "makefile",
+  bat: "dos", cmd: "dos",
+  toml: "ini",
+  gql: "graphql",
+  pl: "perl", pm: "perl",
+  clj: "clojure", edn: "clojure",
+  hs: "haskell",
+  ml: "ocaml",
+  vb: "vbnet",
+  postgres: "pgsql", postgresql: "pgsql",
+  commonlisp: "lisp",
+  wolfram: "mathematica", wl: "mathematica",
+  golang: "go",
+  golangc: "go",
+  php3: "php", php4: "php", php5: "php", php6: "php", php7: "php", php8: "php",
+  nginxconf: "nginx",
+  sv: "verilog", svh: "verilog",
+  text: "plaintext", txt: "plaintext",
+  tsrx: "tsrx",
+};
+type FallbackLanguageKey = keyof typeof fallbackLanguages;
+
+let fallbackCore: Promise<HLJSApi> | undefined;
+let fallbackAllLoaded: Promise<HLJSApi> | undefined;
+const fallbackGrammarLoads = new Map<string, Promise<void>>();
+
+const getFallbackCore = () => {
+  if (!fallbackCore) {
+    fallbackCore = import("highlight.js/lib/core")
+      .then(({ default: hljs }) => hljs)
+      .catch((err) => {
+        fallbackCore = undefined;
+        throw err;
+      });
   }
-  hljs.registerAliases(["threejs"], { languageName: "javascript" });
-  hljs.registerAliases(["commonlisp"], { languageName: "lisp" });
-  hljs.registerAliases(["wolfram"], { languageName: "mathematica" });
-  hljs.registerAliases(["recharts"], { languageName: "typescript" });
-  hljs.registerAliases(["vue"], { languageName: "xml" });
-  const { default: typescript } = await fallbackLanguages.typescript();
-  hljs.registerLanguage("tsrx", tsrxGrammar(typescript));
-  return hljs;
-})();
+  return fallbackCore;
+};
+
+function resolveFallbackCanonical(name: string): FallbackLanguageKey | "tsrx" | null {
+  if (name === "tsrx") return "tsrx";
+  if (Object.hasOwn(fallbackLanguages, name)) return name as FallbackLanguageKey;
+  return fallbackLanguageAliases[name] ?? null;
+}
+
+async function loadSingleFallbackLanguage(hljs: HLJSApi, canonical: FallbackLanguageKey | "tsrx"): Promise<void> {
+  if (hljs.getLanguage(canonical)) return;
+  let pending = fallbackGrammarLoads.get(canonical);
+  if (!pending) {
+    pending = (async () => {
+      if (canonical === "tsrx") {
+        await Promise.all([
+          loadSingleFallbackLanguage(hljs, "xml"),
+          loadSingleFallbackLanguage(hljs, "css"),
+          loadSingleFallbackLanguage(hljs, "typescript"),
+        ]);
+        const { default: typescript } = await fallbackLanguages.typescript();
+        if (!hljs.getLanguage("tsrx")) {
+          hljs.registerLanguage("tsrx", tsrxGrammar(typescript));
+        }
+        return;
+      }
+      const { default: grammar } = await fallbackLanguages[canonical]();
+      if (!hljs.getLanguage(canonical)) {
+        hljs.registerLanguage(canonical, grammar);
+      }
+      if (canonical === "javascript") hljs.registerAliases(["threejs"], { languageName: "javascript" });
+      else if (canonical === "lisp") hljs.registerAliases(["commonlisp"], { languageName: "lisp" });
+      else if (canonical === "mathematica") hljs.registerAliases(["wolfram"], { languageName: "mathematica" });
+      else if (canonical === "typescript") hljs.registerAliases(["recharts"], { languageName: "typescript" });
+      else if (canonical === "xml") hljs.registerAliases(["vue"], { languageName: "xml" });
+    })().catch((err) => {
+      fallbackGrammarLoads.delete(canonical);
+      throw err;
+    });
+    fallbackGrammarLoads.set(canonical, pending);
+  }
+  await pending;
+}
+
+const getFallbackAll = () => {
+  if (!fallbackAllLoaded) {
+    fallbackAllLoaded = (async () => {
+      const hljs = await getFallbackCore();
+      const grammars = await Promise.all(
+        Object.entries(fallbackLanguages).map(async ([name, load]) => [name, await load()] as const),
+      );
+      // Registration order is also the native auto-detection tie breaker.
+      for (const [name, grammar] of grammars) {
+        if (!hljs.getLanguage(name)) hljs.registerLanguage(name, grammar.default);
+      }
+      hljs.registerAliases(["threejs"], { languageName: "javascript" });
+      hljs.registerAliases(["commonlisp"], { languageName: "lisp" });
+      hljs.registerAliases(["wolfram"], { languageName: "mathematica" });
+      hljs.registerAliases(["recharts"], { languageName: "typescript" });
+      hljs.registerAliases(["vue"], { languageName: "xml" });
+      if (!hljs.getLanguage("tsrx")) {
+        const { default: typescript } = await fallbackLanguages.typescript();
+        hljs.registerLanguage("tsrx", tsrxGrammar(typescript));
+      }
+      return hljs;
+    })().catch((err) => {
+      fallbackAllLoaded = undefined;
+      throw err;
+    });
+  }
+  return fallbackAllLoaded;
+};
 
 // The native TSRX fallback extends TypeScript with JSX and template blocks.
 const tsrxGrammar = (typescript: LanguageFn): LanguageFn => hljs => {
@@ -256,11 +382,13 @@ export async function highlightMarkdownCode(code: string, language?: string, opt
   if (cached && key !== undefined) { markdownCache.delete(key); markdownCache.set(key, cached); return [...cached.lines]; }
   let html: string | undefined;
   if (normalized === undefined) {
-    const automatic = (await getFallback()).highlightAuto(code);
+    const automatic = (await getFallbackAll()).highlightAuto(code);
     normalized = automatic.language;
     html = automatic.value;
   }
-  if (normalized !== undefined && !/^(plaintext|text|txt)$/.test(normalized) && normalized !== "tsrx") {
+  if (normalized !== undefined && /^(plaintext|text|txt)$/.test(normalized)) {
+    html = escapeHtml(code);
+  } else if (normalized !== undefined && normalized !== "tsrx") {
     try {
       const engine = await getPierre();
       const lang = markdownLanguageAliases[normalized] ?? normalized;
@@ -280,9 +408,15 @@ export async function highlightMarkdownCode(code: string, language?: string, opt
     } catch { /* cVab retains its registered highlight.js fallback. */ }
   }
   if (html === undefined) {
-    const engine = await getFallback();
-    const lang = normalized !== undefined && engine.getLanguage(normalized) ? normalized : "plaintext";
-    html = engine.highlight(code, { language: lang }).value;
+    const canonical = normalized !== undefined ? resolveFallbackCanonical(normalized) : null;
+    if (!canonical || canonical === "plaintext") {
+      html = escapeHtml(code);
+    } else {
+      const hljs = await getFallbackCore();
+      await loadSingleFallbackLanguage(hljs, canonical);
+      const lang = hljs.getLanguage(normalized!) ? normalized! : canonical;
+      html = hljs.highlight(code, { language: lang }).value;
+    }
   }
   // Some unfinished TSRX captures in the native fallback can emit generated
   // "undefined" text. A failed classification must still preserve source.

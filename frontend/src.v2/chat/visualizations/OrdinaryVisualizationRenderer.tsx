@@ -74,23 +74,46 @@ function RetainedVisualizationAnchor({ input, registry, onHeightMeasured }: {
   const [loadingHeight] = useState(input.loadingHeight);
   const heightMeasured = useRef(onHeightMeasured);
   heightMeasured.current = onHeightMeasured;
+  const latestInputRef = useRef(input);
+  latestInputRef.current = input;
+  const sandboxIdRef = useRef<string | null>(null);
+  const syncHeightRef = useRef<(() => void) | null>(null);
+
   useLayoutEffect(() => {
     const anchor = node.current!;
-    const sandboxId = registry.register({ ...input, loadingHeight }, anchor);
+    const sandboxId = registry.register({ ...latestInputRef.current, loadingHeight }, anchor);
+    sandboxIdRef.current = sandboxId;
     let reported = registry.getHeight(sandboxId);
     const update = () => {
       const cached = registry.getHeight(sandboxId);
-      const matches = cached !== null && cached.fragmentData.deref()?.contents === input.fragmentData?.contents;
+      const matches = cached !== null && cached.fragmentData.deref()?.contents === latestInputRef.current.fragmentData?.contents;
       anchor.style.height = `${matches ? cached.height : loadingHeight ?? visualizationLoadingHeight}px`;
       if (matches && cached !== reported) heightMeasured.current?.(cached.height, cached.width);
       reported = cached;
     };
+    syncHeightRef.current = update;
     const unsubscribe = registry.subscribe(update);
     // Native watch also projects an already retained measurement immediately.
     reported = null;
     update();
-    return () => { unsubscribe(); registry.detach(sandboxId, anchor); };
+    return () => {
+      unsubscribe();
+      syncHeightRef.current = null;
+      if (sandboxIdRef.current === sandboxId) sandboxIdRef.current = null;
+      registry.detach(sandboxId, anchor);
+    };
+  }, [registry, input.retentionKey, loadingHeight]);
+
+  useLayoutEffect(() => {
+    const anchor = node.current;
+    const sandboxId = sandboxIdRef.current;
+    if (!anchor || !sandboxId) return;
+    if (!registry.update(sandboxId, { ...input, loadingHeight }, anchor)) {
+      sandboxIdRef.current = registry.register({ ...input, loadingHeight }, anchor);
+    }
+    syncHeightRef.current?.();
   }, [registry, input, loadingHeight]);
+
   return <div ref={node} className={blockClass(input.isWide)}
     style={{ ...input.presentation.chromeVariables, height: loadingHeight ?? visualizationLoadingHeight } as CSSProperties}
     data-visualization-frame-anchor={input.retentionKey} data-wide-markdown-block={input.isWide ? "true" : undefined}

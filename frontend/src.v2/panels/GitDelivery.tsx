@@ -566,6 +566,20 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
                   const stroke = GIT_GRAPH_PALETTE[inc.colorIndex % GIT_GRAPH_PALETTE.length];
                   return <line key={`in-${inc.lane}`} x1={x} y1={0} x2={x} y2={midY} stroke={stroke} strokeWidth={1.6} />;
                 })}
+                {graphRow.convergingEdges.map((edge, idx) => {
+                  const x1 = edge.fromLane * laneStep + 8;
+                  const x2 = edge.toLane * laneStep + 8;
+                  const stroke = GIT_GRAPH_PALETTE[edge.colorIndex % GIT_GRAPH_PALETTE.length];
+                  return (
+                    <path
+                      key={`conv-${idx}`}
+                      d={`M ${x1} 0 C ${x1} ${midY * 0.7}, ${x2} ${midY * 0.3}, ${x2} ${midY}`}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={1.5}
+                    />
+                  );
+                })}
                 {graphRow.outgoingEdges.map((edge, idx) => {
                   const x1 = edge.fromLane * laneStep + 8;
                   const x2 = edge.toLane * laneStep + 8;

@@ -712,13 +712,16 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   } | null>(null);
   const compareRequestSeqRef = useRef(0);
   const [compilingLatex, setCompilingLatex] = useState(false);
+  const inlineEditSeqRef = useRef(0);
   const [inlineEditSession, setInlineEditSession] = useState<{
+    id: number;
     path: string;
     lineLabel: string;
     prefix: string;
     selectedText: string;
     suffix: string;
     range: InlineEditRange;
+    modelVersionId?: number;
     anchorTop?: number;
   } | null>(null);
   const [predictionReady, setPredictionReady] = useState(false);
@@ -2417,7 +2420,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const openInlineAiEdit = () => {
     if (!activeTab || activeTab.readOnly || canRenderMarkdown || !isEditablePath(activeTab.path)) return;
     const editor = editorRef.current;
-    const modelContent = (editor?.getModel?.() as { getValue?: () => string } | null)?.getValue?.() ?? activeTab.content;
+    const model = editor?.getModel?.() as { getValue?: () => string; getVersionId?: () => number } | null;
+    const modelContent = model?.getValue?.() ?? activeTab.content;
+    const modelVersionId = typeof model?.getVersionId === "function" ? model.getVersionId() : undefined;
     const selection = editor?.getSelection?.() ?? null;
     const ctx = extractInlineEditContext(modelContent, selection);
     const lineLabel = ctx.range.startLineNumber === ctx.range.endLineNumber
@@ -2436,13 +2441,16 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       ? Math.max(8, Math.min(260, Math.floor(viewportHeight - minReservedHeight)))
       : 260;
     const anchorTop = Math.max(8, Math.min(maxSafeTop, rawTop));
+    inlineEditSeqRef.current += 1;
     setInlineEditSession({
+      id: inlineEditSeqRef.current,
       path: activeTab.path,
       lineLabel,
       prefix: ctx.prefix,
       selectedText: ctx.selected,
       suffix: ctx.suffix,
       range: ctx.range,
+      modelVersionId,
       anchorTop,
     });
   };
@@ -3442,6 +3450,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         )}
         {inlineEditSession && activeTab && editorPathsEqual(inlineEditSession.path, activeTab.path, workingDirectory) && (
           <EditorInlineEditBar
+            key={inlineEditSession.id}
             workingDirectory={workingDirectory}
             filePath={activeTab.path}
             selectedText={inlineEditSession.selectedText}
@@ -3456,10 +3465,29 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 return;
               }
               const editor = editorRef.current as unknown as {
+                getModel?: () => { getValue?: () => string; getVersionId?: () => number } | null;
                 pushUndoStop?: () => unknown;
                 executeEdits?: (source: string, edits: Array<{ range: InlineEditRange; text: string; forceMoveMarkers?: boolean }>) => boolean;
                 focus?: () => void;
               } | null;
+              const currentModel = editor?.getModel?.();
+              const currentContent = currentModel?.getValue?.() ?? activeTab.content;
+              const versionChanged = inlineEditSession.modelVersionId !== undefined
+                && typeof currentModel?.getVersionId === "function"
+                && currentModel.getVersionId() !== inlineEditSession.modelVersionId;
+              const currentSlice = extractInlineEditContext(currentContent, inlineEditSession.range).selected;
+              if (versionChanged && currentSlice !== inlineEditSession.selectedText) {
+                pushToast(tr("editor.inlineEdit.staleRange"), "error");
+                setInlineEditSession(null);
+                editorRef.current?.focus?.();
+                return;
+              }
+              if (inlineEditSession.modelVersionId === undefined && currentSlice !== inlineEditSession.selectedText) {
+                pushToast(tr("editor.inlineEdit.staleRange"), "error");
+                setInlineEditSession(null);
+                editorRef.current?.focus?.();
+                return;
+              }
               editor?.pushUndoStop?.();
               const applied = Boolean(editor?.executeEdits?.("minicode-inline-edit", [
                 { range: inlineEditSession.range, text: replacement, forceMoveMarkers: true },

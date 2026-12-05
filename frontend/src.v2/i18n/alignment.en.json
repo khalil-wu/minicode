@@ -152,5 +152,6 @@
   "未在 JSONL 文件中找到有效的 Provider 调用记录": "No valid provider trace records found in JSONL file",
   "JSONL 文件过大（上限 {limit} MB），无法导入": "JSONL file is too large (limit {limit} MB)",
   "无法保存听写设置，请稍后重试。": "Could not save dictation settings. Try again later.",
-  "保存目标失败": "Failed to save goal"
+  "保存目标失败": "Failed to save goal",
+  "editor.inlineEdit.staleRange": "The file changed while editing; reopen Inline AI Edit to apply."
 }

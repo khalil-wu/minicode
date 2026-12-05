@@ -374,26 +374,35 @@ export function ImagePreviewHeader({
     const capturedSessionId = getWebSocket()?.sessionId?.trim() || "";
     const capturedConversationId = (item.conversationId ?? useAppStore.getState().conversationId ?? "").trim();
     try {
-      const blob = await fetchPreviewImageBlobForItem(capturedItem, {
-        sessionId: capturedSessionId,
-        conversationId: capturedConversationId,
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-      if (!blob) {
-        pushToast(tr("无法读取图片内容"), "error", 3200);
-        return;
-      }
-      const pngBlob = await convertImageBlobToPng(blob);
-      if (controller.signal.aborted) return;
+      // Pass a Promise<Blob> synchronously into ClipboardItem so Chromium/Electron preserves user gesture activation.
+      const pngPromise = (async () => {
+        const blob = await fetchPreviewImageBlobForItem(capturedItem, {
+          sessionId: capturedSessionId,
+          conversationId: capturedConversationId,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        if (!blob) {
+          throw new Error("UNREADABLE_IMAGE");
+        }
+        const pngBlob = await convertImageBlobToPng(blob);
+        if (controller.signal.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        return pngBlob;
+      })();
+      void pngPromise.catch(() => undefined);
       await navigator.clipboard.write([
-        new ClipboardItemCtor({ "image/png": pngBlob }),
+        new ClipboardItemCtor({ "image/png": pngPromise }),
       ]);
       if (controller.signal.aborted) return;
       pushToast(tr("图片已复制"), "success", 1800);
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted) {
-        pushToast(tr("无法复制图片"), "error", 3200);
+        const unreadable = error instanceof Error && error.message === "UNREADABLE_IMAGE";
+        pushToast(tr(unreadable ? "无法读取图片内容" : "无法复制图片"), "error", 3200);
       }
     } finally {
       if (copyAbortRef.current === controller) {

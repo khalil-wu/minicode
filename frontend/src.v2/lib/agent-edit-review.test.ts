@@ -190,4 +190,20 @@ describe("agent edit undo as an editor edit", () => {
       expect(applyModelEdit(content, edit)).toBe(revertAgentEditBlock(content, block));
     }
   });
+
+  it("W4FE1-10: prevents duplicate re-insertion on zero-context pure deletions and preserves LF on CRLF-transport patches", () => {
+    const zeroCtxPatch = `${header}@@ -2,2 +1,0 @@\n-foo\n-bar\n`;
+    const deletedBuf = "top\nbottom\n";
+    const initial = reviewAgentEdits(zeroCtxPatch, deletedBuf);
+    expect(initial.blocks).toHaveLength(1);
+    const restored = revertAgentEditBlock(deletedBuf, initial.blocks[0]);
+    expect(restored).toBe("top\nfoo\nbar\nbottom\n");
+    expect(reviewAgentEdits(zeroCtxPatch, restored!).blocks).toHaveLength(0);
+    expect(revertAgentEditBlock(restored!, initial.blocks[0])).toBeNull();
+
+    const crlfTransportPatch = "diff --git a/src/a.ts b/src/a.ts\r\n--- a/src/a.ts\r\n+++ b/src/a.ts\r\n@@ -1,2 +1,2 @@\r\n a\r\n-old\r\n+new\r\n";
+    const lfCurrent = "a\nnew\n";
+    const crlfReview = reviewAgentEdits(crlfTransportPatch, lfCurrent);
+    expect(revertAgentEditBlock(lfCurrent, crlfReview.blocks[0])).toBe("a\nold\n");
+  });
 });

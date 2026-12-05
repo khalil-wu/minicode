@@ -70,35 +70,84 @@ export class VisualizationSourceCache {
       query.onReadStarted = onReadStarted;
     }
     const entry = query;
+    const getLiveEntry = (): VisualizationSourceQuery => {
+      const existing = this.queries.get(key);
+      if (existing) return existing;
+      this.queries.set(key, entry);
+      return entry;
+    };
     return {
       key,
-      getSnapshot: () => entry.snapshot,
+      getSnapshot: () => getLiveEntry().snapshot,
       retry: () => {
-        if (entry.run !== null || entry.listeners.size === 0) return;
-        this.clearRetryTimer(entry);
-        this.start(entry, entry.onReadStarted);
+        const current = getLiveEntry();
+        if (current.run !== null || current.listeners.size === 0) return;
+        this.clearRetryTimer(current);
+        this.start(current, current.onReadStarted);
       },
       subscribe: (listener: () => void) => {
-        if (entry.gc !== null) clearTimeout(entry.gc);
-        entry.gc = null;
-        const firstObserver = entry.listeners.size === 0;
-        entry.listeners.add(listener);
-        if (entry.run === null && (entry.snapshot.loading || firstObserver && entry.snapshot.error !== null)) {
-          this.start(entry, entry.onReadStarted ?? onReadStarted);
+        const current = getLiveEntry();
+        if (current.gc !== null) clearTimeout(current.gc);
+        current.gc = null;
+        const firstObserver = current.listeners.size === 0;
+        current.listeners.add(listener);
+        if (
+          current.run === null
+          && (current.snapshot.loading
+            || (firstObserver && (current.snapshot.error !== null || current.snapshot.data === null)))
+        ) {
+          this.start(current, current.onReadStarted ?? onReadStarted);
         }
         return () => {
-          entry.listeners.delete(listener);
-          if (entry.listeners.size !== 0) return;
-          this.clearRetryTimer(entry);
-          entry.run?.abort();
-          entry.run = null;
-          entry.gc = setTimeout(() => {
-            this.queries.delete(entry.key);
-            entry.gc = null;
+          current.listeners.delete(listener);
+          if (current.listeners.size !== 0) return;
+          this.clearRetryTimer(current);
+          current.run?.abort();
+          current.run = null;
+          current.gc = setTimeout(() => {
+            if (this.queries.get(current.key) === current && current.listeners.size === 0) {
+              this.queries.delete(current.key);
+            }
+            current.gc = null;
           }, 15_000);
         };
       },
     };
+  }
+
+  invalidate(key?: string) {
+    const targets = key !== undefined
+      ? (this.queries.has(key) ? [this.queries.get(key)!] : [])
+      : [...this.queries.values()];
+    for (const entry of targets) {
+      this.clearRetryTimer(entry);
+      if (entry.gc !== null) {
+        clearTimeout(entry.gc);
+        entry.gc = null;
+      }
+      entry.run?.abort();
+      entry.run = null;
+      if (entry.listeners.size > 0) {
+        entry.snapshot = { data: undefined, error: null, loading: true };
+        this.start(entry, entry.onReadStarted);
+      } else {
+        this.queries.delete(entry.key);
+      }
+    }
+  }
+
+  clear() {
+    for (const entry of this.queries.values()) {
+      this.clearRetryTimer(entry);
+      if (entry.gc !== null) {
+        clearTimeout(entry.gc);
+        entry.gc = null;
+      }
+      entry.run?.abort();
+      entry.run = null;
+      entry.listeners.clear();
+    }
+    this.queries.clear();
   }
 
   private clearRetryTimer(entry: VisualizationSourceQuery) {

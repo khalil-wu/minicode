@@ -260,14 +260,23 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
           && !currentPicker.anchor.contains(document.activeElement)) close();
       }, 0);
     };
-    const observer = new MutationObserver(() => {
-      if (!currentPicker.anchor.isConnected || currentPicker.anchor.closest("[hidden], [aria-hidden='true']")) close();
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener("pointerdown", pointer);
+    const observer = typeof MutationObserver === "function"
+      ? new MutationObserver(() => {
+          if (!currentPicker.anchor.isConnected || currentPicker.anchor.closest("[hidden], [aria-hidden='true']")) close();
+        })
+      : null;
+    if (observer) {
+      let ancestor: HTMLElement | null = currentPicker.anchor.parentElement;
+      while (ancestor) {
+        observer.observe(ancestor, { childList: true, attributes: true, attributeFilter: ["hidden", "aria-hidden"] });
+        if (ancestor === document.body) break;
+        ancestor = ancestor.parentElement;
+      }
+    }
+    window.addEventListener("pointerdown", pointer, true);
     window.addEventListener("focusin", focus);
     window.addEventListener("focusout", blur);
-    return () => { observer.disconnect(); window.clearTimeout(blurTimer); window.removeEventListener("pointerdown", pointer); window.removeEventListener("focusin", focus); window.removeEventListener("focusout", blur); };
+    return () => { observer?.disconnect(); window.clearTimeout(blurTimer); window.removeEventListener("pointerdown", pointer, true); window.removeEventListener("focusin", focus); window.removeEventListener("focusout", blur); };
   }, [currentPicker]);
 
   const openSymbolPicker = (sym: BreadcrumbSymbol, anchor: HTMLButtonElement) => {
@@ -360,19 +369,21 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
           }
         })
       : null;
-    observer?.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["hidden", "aria-hidden"],
-    });
-    window.addEventListener("pointerdown", pointer);
+    if (observer) {
+      let ancestor: HTMLElement | null = currentSymbolPicker.anchor.parentElement;
+      while (ancestor) {
+        observer.observe(ancestor, { childList: true, attributes: true, attributeFilter: ["hidden", "aria-hidden"] });
+        if (ancestor === document.body) break;
+        ancestor = ancestor.parentElement;
+      }
+    }
+    window.addEventListener("pointerdown", pointer, true);
     window.addEventListener("focusin", focus);
     window.addEventListener("focusout", blur);
     return () => {
       observer?.disconnect();
       window.clearTimeout(blurTimer);
-      window.removeEventListener("pointerdown", pointer);
+      window.removeEventListener("pointerdown", pointer, true);
       window.removeEventListener("focusin", focus);
       window.removeEventListener("focusout", blur);
     };
@@ -424,7 +435,24 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
               }}
               onClick={(event) => openSymbolPicker(sym, event.currentTarget)}
               onKeyDown={(event) => {
-                if (hasSymbolMenu && (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ")) {
+                const buttons = [...(navRef.current?.querySelectorAll<HTMLButtonElement>(".mc-editor-breadcrumb-item") ?? [])];
+                const currentIdx = buttons.indexOf(event.currentTarget);
+                const next = event.key === "ArrowRight"
+                  ? Math.min(currentIdx + 1, buttons.length - 1)
+                  : event.key === "ArrowLeft"
+                    ? Math.max(currentIdx - 1, 0)
+                    : event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? buttons.length - 1
+                        : -1;
+                if (next >= 0 && currentIdx >= 0) {
+                  event.preventDefault();
+                  buttons[next]?.focus();
+                  buttons[next]?.scrollIntoView({ inline: "nearest", block: "nearest" });
+                  return;
+                }
+                if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
                   returnFocusRef.current = event.currentTarget;
                   openSymbolPicker(sym, event.currentTarget);

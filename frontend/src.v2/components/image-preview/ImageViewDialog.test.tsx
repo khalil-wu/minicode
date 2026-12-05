@@ -1065,13 +1065,12 @@ describe("image preview batch 83 reliability fixes", () => {
     expect(screen.getByRole("dialog", { name: "Image preview" })).toBeTruthy();
     fireEvent.compositionEnd(textarea);
 
-    // 2. Ordinary non-composing Escape commits text onto canvas and focuses canvas without exporting/closing.
+    // 2. Ordinary non-composing Escape discards text draft and focuses canvas without exporting/closing (W4FE1-06).
     fireEvent.change(textarea, { target: { value: "Ordinary Escape text" } });
     dispatchKey(textarea, "Escape");
     expect(screen.queryByPlaceholderText("Enter text...")).toBeNull();
-    expect(document.querySelectorAll(".mc-image-markup-text-node")).toHaveLength(1);
-    expect(document.querySelector(".mc-image-markup-text-node")?.textContent).toBe("Ordinary Escape text");
-    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(document.querySelectorAll(".mc-image-markup-text-node")).toHaveLength(0);
+    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
     expect(document.activeElement).toBe(svg);
     expect(uploadAttachmentMock).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Image preview" })).toBeTruthy();
@@ -1090,8 +1089,8 @@ describe("image preview batch 83 reliability fixes", () => {
     dispatchKey(multiTextarea, "Enter", { ctrlKey: true });
     expect(screen.queryByPlaceholderText("Enter text...")).toBeNull();
     const nodes = document.querySelectorAll(".mc-image-markup-text-node");
-    expect(nodes).toHaveLength(2);
-    expect(nodes[1].textContent).toBe("LineA\nLineB");
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0].textContent).toBe("LineA\nLineB");
 
     // 4. Directly create another multiline text and click Done without blur first -> verifies rasterization & line spacing.
     fireEvent.click(screen.getByRole("button", { name: "Text" }));
@@ -1643,7 +1642,7 @@ describe("image preview batch 83 reliability fixes", () => {
       expect(saveMock).toHaveBeenLastCalledWith(origBlob, expectedName);
     }
 
-    // 3. Unowned 3rd-party HTTP 401 never triggers owner refresh and emits clear read error.
+    // 3. Unowned 3rd-party HTTP 401 never triggers owner refresh, preserves synchronous clipboard gesture call, and emits clear read error.
     pushToastMock.mockClear();
     fetchAttachmentOriginalMock.mockClear();
     clipboardWriteMock.mockClear();
@@ -1657,7 +1656,7 @@ describe("image preview batch 83 reliability fixes", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy image" }));
     await waitFor(() => expect(pushToastMock).toHaveBeenCalledWith("Unable to read image data", "error", 3200));
     expect(fetchAttachmentOriginalMock).not.toHaveBeenCalled();
-    expect(clipboardWriteMock).not.toHaveBeenCalled();
+    expect(clipboardWriteMock).toHaveBeenCalledTimes(1);
 
     // 4. Null canvas context / clipboard rejection keep preview open without success toast, and retry works.
     pushToastMock.mockClear();
@@ -1708,7 +1707,7 @@ describe("image preview batch 83 reliability fixes", () => {
       resolveLate(pngBlob);
       await Promise.resolve();
     });
-    expect(clipboardWriteMock).not.toHaveBeenCalled();
+    expect(clipboardWriteMock).toHaveBeenCalledTimes(1);
     expect(pushToastMock).not.toHaveBeenCalled();
     expect(writtenItems).toHaveLength(4);
   });
@@ -1849,6 +1848,7 @@ describe("image preview batch 83 reliability fixes", () => {
     expectZoomState("100%", "1000px", "600px", "erase");
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
     expect(workspace().getAttribute("data-editing-mode")).toBe("view");
     act(() => { dispatchImagePreviewZoomCommand({ type: "step-zoom", delta: -1 }); });
     expectZoomState("90%", "900px", "540px");
@@ -1878,6 +1878,7 @@ describe("image preview batch 83 reliability fixes", () => {
     expectZoomState("100%", "1000px", "600px", "comment");
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard comments" }));
     expect(workspace().getAttribute("data-editing-mode")).toBe("view");
     act(() => { dispatchImagePreviewZoomCommand({ type: "step-zoom", delta: -1 }); });
     act(() => { dispatchImagePreviewZoomCommand({ type: "reset-zoom" }); });

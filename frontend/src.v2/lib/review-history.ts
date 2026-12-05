@@ -131,13 +131,16 @@ export function buildReviewHistory(messages: ChatMessage[], turnDiff?: TurnDiffS
       if (!historyToolIncluded(tool)) continue;
       const turn = ensureTurn(tool.turnId || messageTurnId, userLabel);
       for (const patch of reviewToolPatches(tool)) {
-        let file = turn.files.find((entry) => entry.path === patch.path);
+        const normalizedPath = typeof patch.path === "string" ? patch.path.trim() : "";
+        const patchDiff = typeof patch.patch === "string" ? patch.patch : "";
+        if (!normalizedPath || !patchDiff) continue;
+        let file = turn.files.find((entry) => entry.path === normalizedPath);
         if (!file) {
-          file = { path: patch.path, revisions: [] };
+          file = { path: normalizedPath, revisions: [] };
           turn.files.push(file);
         }
         if (!file.revisions.some((revision) => revision.id === tool.id)) {
-          file.revisions.push({ id: tool.id, name: tool.name, diff: patch.patch! });
+          file.revisions.push({ id: tool.id, name: tool.name, diff: patchDiff });
         }
       }
     }
@@ -151,7 +154,7 @@ export function buildReviewHistory(messages: ChatMessage[], turnDiff?: TurnDiffS
         turnId: persisted.turnId, revision: persisted.revision,
       } : undefined;
       const summary = summarizeTurnDiff(persisted);
-      if (persisted.diff === "") turn.files = [];
+      if (persisted.diff === "" && !persisted.deferred) turn.files = [];
       if (summary) turn.files = summary.files.map((file) => ({ path: file.path, additions: file.additions, deletions: file.deletions,
         revisions: file.patch ? [{ id: `turn-${persisted.turnId}:${file.path}`,
           name: persisted.source === "workspace_snapshot" ? "工作区比较" : "本轮修改", diff: file.patch }] : [] }));
@@ -168,7 +171,7 @@ export function buildReviewHistory(messages: ChatMessage[], turnDiff?: TurnDiffS
       conversationId: turnDiff.threadId, messageId: turnDiff.messageId,
       turnId: turnDiff.turnId, revision: turnDiff.revision,
     } : undefined;
-    if (turnDiff.diff === "") turns.get(turnDiff.turnId)!.files = [];
+    if (turnDiff.diff === "" && !turnDiff.deferred) turns.get(turnDiff.turnId)!.files = [];
     if (summary) turns.get(turnDiff.turnId)!.files = summary.files.map((file) => ({
       path: file.path,
       additions: file.additions,

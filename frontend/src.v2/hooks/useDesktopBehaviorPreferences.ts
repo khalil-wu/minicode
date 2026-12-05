@@ -8,8 +8,10 @@ export function useDesktopBehaviorPreferences() {
   const { preferences } = useDesktopPreferences();
   const platform = desktop()?.platformInfo.platform;
   useLayoutEffect(() => {
+    const enabled = platform === "darwin" && Boolean(preferences?.useFontSmoothing);
+    document.documentElement.toggleAttribute("data-font-smoothing", enabled);
     for (const element of [document.documentElement, document.body]) {
-      if (platform === "darwin" && preferences?.useFontSmoothing) element.style.setProperty("-webkit-font-smoothing", "antialiased");
+      if (enabled) element.style.setProperty("-webkit-font-smoothing", "antialiased");
       else element.style.removeProperty("-webkit-font-smoothing");
     }
   }, [platform, preferences?.useFontSmoothing]);
