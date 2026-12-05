@@ -4,6 +4,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from backend.agent.message import AgentEvent
+from backend.async_cleanup import to_thread_cancel_safe
 
 if TYPE_CHECKING:
     from backend.ws.handler import WebSocketSession
@@ -38,7 +39,7 @@ async def emit_conversation_not_found(
         return
 
     active_id = str(getattr(session, "active_conversation_id", "") or "").strip()
-    if active_id and session.conversation_repo.get_conversation(active_id) is None:
+    if active_id and await to_thread_cancel_safe(session.conversation_repo.get_conversation, active_id) is None:
         from backend.ws.handlers.conversation import _clear_active_conversation_runtime
 
         try:

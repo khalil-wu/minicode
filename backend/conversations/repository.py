@@ -145,6 +145,7 @@ class ConversationRepository:
         self._manifest_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._generation_metadata_cache: OrderedDict[tuple[str, int], tuple[tuple[int, int], dict[str, Any]]] = OrderedDict()
         self._partial_projection_cache: OrderedDict[str, tuple[int, int, tuple[int, int], dict[str, Any]]] = OrderedDict()
+        self._write_sync_flags = threading.local()
 
     @property
     def storage_root(self) -> Path:
@@ -1182,7 +1183,7 @@ class ConversationRepository:
         self, conversation_id: str, message: dict[str, Any]
     ) -> ConversationRecord | None:
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return None
             next_message = project_public_transcript_message(message)
@@ -1233,7 +1234,7 @@ class ConversationRepository:
         restart without creating duplicate assistant messages.
         """
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return None
             next_message = project_public_transcript_message(message)
@@ -1282,7 +1283,7 @@ class ConversationRepository:
         if not target_call and not target_proc:
             return None
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return None
             matched_index = -1
@@ -1452,7 +1453,8 @@ class ConversationRepository:
                 record.transcript = record.transcript[:normalized_prefix] + _normalize_loaded_transcript(
                     record.transcript[normalized_prefix:], index_offset=normalized_prefix)
                 self._commit_metadata(record, transcript_from=normalized_prefix, context_delta=context_delta,
-                    content_changed=assistant_message is not None, read_receipt_update=receipt_update)
+                    content_changed=assistant_message is not None, read_receipt_update=receipt_update,
+                    partial=partial)
             else:
                 self._commit_record(record, normalized_prefix=normalized_prefix, read_receipt_update=receipt_update)
             self._cache_record(record, copy_record=return_record)
@@ -1461,13 +1463,14 @@ class ConversationRepository:
     def update_tool_call(self, conversation_id: str, *, message_id: str, tool_call: dict[str, Any]) -> bool:
         """Update one owned tool fact without replacing its completed answer or context."""
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return False
             message_index = next((index for index, item in enumerate(record.transcript) if item.get("id") == message_id), None)
             if message_index is None:
                 return False
-            message = record.transcript[message_index]
+            message = copy.deepcopy(record.transcript[message_index])
+            record.transcript[message_index] = message
             projected = copy.deepcopy(tool_call)
             calls = message.setdefault("tool_calls", [])
             previous = next((tool for tool in calls if tool["id"] == projected["id"]), None)
@@ -1488,7 +1491,7 @@ class ConversationRepository:
                 blocks.append({"type": "tool_call", "record": copy.deepcopy(projected)})
             record.updated_at = utc_now_iso()
             self._commit_record(record, normalized_prefix=message_index)
-            self._cache_record(record)
+            self._cache_record(record, copy_record=False)
             return True
 
     def update_tool_delegation(
@@ -1496,13 +1499,14 @@ class ConversationRepository:
     ) -> bool:
         """Publish a real detached-child lifecycle to its original parent item."""
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return False
             message_index = next((index for index, item in enumerate(record.transcript) if item.get("id") == message_id), None)
             if message_index is None:
                 return False
-            message = record.transcript[message_index]
+            message = copy.deepcopy(record.transcript[message_index])
+            record.transcript[message_index] = message
             records = [*message.get("tool_calls", []), *(block["record"] for block in message.get("blocks", []) if block.get("type") == "tool_call")]
             changed = False
             for tool in records:
@@ -1513,7 +1517,7 @@ class ConversationRepository:
                 return False
             record.updated_at = utc_now_iso()
             self._commit_record(record, normalized_prefix=message_index)
-            self._cache_record(record)
+            self._cache_record(record, copy_record=False)
             return True
 
     def append_process_block(self, conversation_id: str, *, message_id: str, process_block: dict[str, Any]) -> bool:
@@ -1522,13 +1526,14 @@ class ConversationRepository:
         if projected is None or projected.get("type") != "process" or not str(projected.get("id") or "").strip():
             return False
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return False
             message_index = next((index for index, item in enumerate(record.transcript) if item.get("id") == message_id), None)
             if message_index is None:
                 return False
-            message = record.transcript[message_index]
+            message = copy.deepcopy(record.transcript[message_index])
+            record.transcript[message_index] = message
             blocks = message.setdefault("blocks", [])
             for index, block in enumerate(blocks):
                 if block.get("type") == "process" and block.get("id") == projected["id"]:
@@ -1538,7 +1543,7 @@ class ConversationRepository:
                 blocks.append(projected)
             record.updated_at = utc_now_iso()
             self._commit_record(record, normalized_prefix=message_index)
-            self._cache_record(record)
+            self._cache_record(record, copy_record=False)
             return True
 
     def commit_turn_admission(
@@ -2797,7 +2802,7 @@ class ConversationRepository:
         revision_key: str = "_snapshot_patch_revision",
     ) -> ConversationRecord | None:
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return None
             snapshot = dict(record.context_snapshot or {})
@@ -2812,7 +2817,7 @@ class ConversationRepository:
             snapshot.update(dict(patch or {}))
             record.context_snapshot = snapshot
             record.updated_at = utc_now_iso()
-            self._commit_record(record)
+            self._commit_record(record, normalized_prefix=len(record.transcript))
             self._cache_record(record)
             return record
 
@@ -2843,6 +2848,7 @@ class ConversationRepository:
         admission: bool = False,
         content_changed: bool = True,
         read_receipt_update: dict[str, Any] | None = None,
+        partial: bool = False,
     ) -> dict[str, Any] | None:
         """Publish metadata/deltas and return the log-owned cumulative projection."""
         manifest = self._read_manifest(record.id, log_errors=False)
@@ -2883,19 +2889,24 @@ class ConversationRepository:
                 committed_bytes=pointer["bytes"] if pointer else 0, revision=revision,
                 previous=previous, current=partial_projection_state,
                 seed_revision=(manifest.get("projection_revision", record.revision) if previous and pointer is None else None),
+                sync=not partial,
             )
             payload.pop("partial_projection", None)
             payload["projection_log"] = {"generation": generation, "bytes": position, "revision": revision}
             payload["projection_revision"] = revision
             payload["checkpoint_admissions"] = admissions
         with self._store_lock():
-            self._advance_store_revision_unlocked()
-            self._safe_write_text(
-                self._manifest_path_for(record.id),
-                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            store_revision = self._advance_store_revision_unlocked(
+                sync_file=not partial,
+                sync_parent=False,
             )
+            with self._write_options(sync_parent=not partial):
+                self._safe_write_text(
+                    self._manifest_path_for(record.id),
+                    json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                )
             self.directory.committed(ConversationSummary.from_dict({**metadata, "read_state": record.read_state}), conversation_id=record.id,
-                revision=self._read_store_revision_unlocked())
+                revision=store_revision)
         record.revision = revision
         record.content_revision = metadata["content_revision"]
         record.content_updated_at = metadata["content_updated_at"]
@@ -2905,16 +2916,22 @@ class ConversationRepository:
         return None
 
     def _cache_record(self, record: ConversationRecord, *, copy_record: bool = True) -> None:
+        # Prepare clones and disk stamps outside _process_lock so copying a
+        # multi-megabyte conversation never stalls concurrent readers/writers.
+        cached_record = copy.deepcopy(record) if copy_record else record
+        record_stamp = self._record_disk_stamp(record.id)
+        summary = record.to_summary() if self._summary_index is not None else None
+        summary_stamp = self._summary_disk_stamp(record.id) if summary is not None else None
         with self._process_lock:
-            self._record_cache[record.id] = copy.deepcopy(record) if copy_record else record
-            self._record_cache_stamps[record.id] = self._record_disk_stamp(record.id)
+            self._record_cache[record.id] = cached_record
+            self._record_cache_stamps[record.id] = record_stamp
             self._record_cache.move_to_end(record.id)
             while len(self._record_cache) > self._MAX_RECORD_CACHE:
                 removed_id, _ = self._record_cache.popitem(last=False)
                 self._record_cache_stamps.pop(removed_id, None)
-            if self._summary_index is not None:
-                self._summary_index[record.id] = record.to_summary()
-                self._summary_index_stamps[record.id] = self._summary_disk_stamp(record.id)
+            if self._summary_index is not None and summary is not None and summary_stamp is not None:
+                self._summary_index[record.id] = summary
+                self._summary_index_stamps[record.id] = summary_stamp
 
     def _record_disk_stamp(self, conversation_id: str) -> tuple[tuple[int, int], ...]:
         paths = [
@@ -3169,8 +3186,12 @@ class ConversationRepository:
             )
 
         if normalized_prefix is not None and manifest is not None and not current_generation_corrupt:
+            content_changed = (
+                len(readable_record.transcript) != len(record.transcript)
+                or readable_record.transcript[prefix:] != record.transcript[prefix:]
+            )
             return self._commit_metadata(record, transcript_from=prefix, base_record=readable_record, admission=admission,
-                content_changed=readable_record.transcript != record.transcript,
+                content_changed=content_changed,
                 read_receipt_update=read_receipt_update,
                 context_delta=context_snapshot_delta(readable_record.context_snapshot, record.context_snapshot))
 
@@ -3242,14 +3263,14 @@ class ConversationRepository:
         try:
             self._write_generation(record, next_generation)
             with self._store_lock():
-                self._advance_store_revision_unlocked()
+                store_revision = self._advance_store_revision_unlocked(sync_parent=False)
                 self._safe_write_text(
                     manifest_path,
                     json.dumps(manifest_payload, ensure_ascii=False, indent=2),
                     encoding="utf-8",
                 )
                 self.directory.committed(record.to_summary(), conversation_id=record.id,
-                    revision=self._read_store_revision_unlocked())
+                    revision=store_revision)
         except Exception:
             # Keep detached callers retryable after a pre-commit failure. If
             # the atomic manifest replacement actually became authoritative
@@ -3291,17 +3312,18 @@ class ConversationRepository:
         metadata = {**record.to_meta_dict(), "transcript_index_version": 1,
                     "transcript_index": transcript_index,
                     "public_context_snapshot": project_public_conversation(record, include_transcript=False)["context_snapshot"]}
-        self._safe_write_text(
-            meta_path,
-            json.dumps(metadata, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        self._safe_write_text(transcript_path, transcript_text, encoding="utf-8")
-        self._safe_write_text(
-            snapshot_path,
-            json.dumps(record.context_snapshot or {}, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
+        with self._write_options(sync_parent=False):
+            self._safe_write_text(
+                meta_path,
+                json.dumps(metadata, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
+            self._safe_write_text(transcript_path, transcript_text, encoding="utf-8")
+            self._safe_write_text(
+                snapshot_path,
+                json.dumps(record.context_snapshot or {}, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
 
     def _read_generation(
         self,
@@ -3492,15 +3514,43 @@ class ConversationRepository:
                     deleted.add(owner)
             yield deleted
 
+    @contextmanager
+    def _write_options(self, *, sync_file: bool = True, sync_parent: bool = True):
+        prev_file = getattr(self._write_sync_flags, "sync_file", True)
+        prev_parent = getattr(self._write_sync_flags, "sync_parent", True)
+        self._write_sync_flags.sync_file = sync_file
+        self._write_sync_flags.sync_parent = sync_parent
+        try:
+            yield
+        finally:
+            self._write_sync_flags.sync_file = prev_file
+            self._write_sync_flags.sync_parent = prev_parent
+
     def _safe_write_text(self, path: Path, text: str, encoding: str = "utf-8") -> None:
+        sync_file = getattr(self._write_sync_flags, "sync_file", True)
+        sync_parent = getattr(self._write_sync_flags, "sync_parent", True)
         for attempt in range(5):
             try:
                 if is_history_path(path):
                     with file_mutation_locks([path]):
-                        atomic_write_text(path, text, encoding=encoding)
+                        atomic_write_text(
+                            path,
+                            text,
+                            encoding=encoding,
+                            sync_file=sync_file,
+                            sync_parent=sync_parent,
+                            preserve_line_endings=False,
+                        )
                         compressed_history_path(path).unlink(missing_ok=True)
                 else:
-                    atomic_write_text(path, text, encoding=encoding)
+                    atomic_write_text(
+                        path,
+                        text,
+                        encoding=encoding,
+                        sync_file=sync_file,
+                        sync_parent=sync_parent,
+                        preserve_line_endings=False,
+                    )
                 return
             except (IOError, PermissionError) as e:
                 if attempt == 4:
@@ -3553,14 +3603,15 @@ class ConversationRepository:
             self._safe_write_text(self._store_instance_path, f"{instance_id}\n", encoding="utf-8")
             return instance_id
 
-    def _advance_store_revision_unlocked(self) -> int:
+    def _advance_store_revision_unlocked(self, *, sync_file: bool = True, sync_parent: bool = True) -> int:
         with self._store_lock():
             revision = self._read_store_revision_unlocked() + 1
-            self._safe_write_text(
-                self._store_revision_path,
-                f"{revision}\n",
-                encoding="utf-8",
-            )
+            with self._write_options(sync_file=sync_file, sync_parent=sync_parent):
+                self._safe_write_text(
+                    self._store_revision_path,
+                    f"{revision}\n",
+                    encoding="utf-8",
+                )
             return revision
 
     def _load_record_for_mutation(

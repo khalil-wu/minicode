@@ -7,7 +7,9 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import uuid
+import weakref
 
 from backend.conversations.models import ConversationSummary
 
@@ -27,50 +29,106 @@ def _decode_summary(payload):
     return item
 
 
+_SCHEMA_DDL = """
+CREATE TABLE IF NOT EXISTS directory_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    instance_id TEXT NOT NULL, revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL, recency_at TEXT NOT NULL, provider TEXT NOT NULL,
+    source_kind TEXT NOT NULL, archived INTEGER NOT NULL, conversation_type TEXT NOT NULL,
+    project_id TEXT, project_key TEXT NOT NULL, cwd TEXT NOT NULL, parent_id TEXT NOT NULL, pinned INTEGER NOT NULL,
+    payload TEXT NOT NULL, change_revision INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS directory_created ON threads(archived,conversation_type,created_at,id);
+CREATE INDEX IF NOT EXISTS directory_updated ON threads(archived,conversation_type,updated_at,id);
+CREATE INDEX IF NOT EXISTS directory_recency ON threads(archived,conversation_type,recency_at,id);
+CREATE INDEX IF NOT EXISTS directory_project ON threads(project_id,archived,updated_at,id);
+CREATE INDEX IF NOT EXISTS directory_sidebar_project ON threads(project_key,archived,updated_at,id);
+CREATE INDEX IF NOT EXISTS directory_parent ON threads(parent_id);
+CREATE INDEX IF NOT EXISTS directory_attached ON threads(
+    coalesce(json_extract(payload, '$.attached_to_thread_id'),''),archived,created_at,id);
+"""
+
+
+def _close_sqlite_connection(conn_box: list[sqlite3.Connection | None]) -> None:
+    conn = conn_box[0]
+    conn_box[0] = None
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 class ConversationDirectory:
     def __init__(self, repository):
         self.repository = repository
         self.path = repository.storage_root / ".conversation-directory.sqlite3"
         self._indexed_source = None
+        self._conn_lock = threading.RLock()
+        self._conn_box: list[sqlite3.Connection | None] = [None]
+        self._conn_inode: tuple[int, int] | None = None
+        self._connect_depth = 0
+        self._finalizer = weakref.finalize(self, _close_sqlite_connection, self._conn_box)
+
+    def close(self) -> None:
+        with self._conn_lock:
+            _close_sqlite_connection(self._conn_box)
+            self._conn_inode = None
+            self._connect_depth = 0
+
+    def _current_file_inode(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+            return (st.st_dev, st.st_ino)
+        except OSError:
+            return None
 
     def _open_connection(self):
-        connection = sqlite3.connect(self.path)
-        connection.row_factory = sqlite3.Row
-        try:
-            connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("PRAGMA synchronous=NORMAL")
-            connection.executescript("""
-                CREATE TABLE IF NOT EXISTS directory_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                    instance_id TEXT NOT NULL, revision INTEGER NOT NULL);
-                CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL, recency_at TEXT NOT NULL, provider TEXT NOT NULL,
-                    source_kind TEXT NOT NULL, archived INTEGER NOT NULL, conversation_type TEXT NOT NULL,
-                    project_id TEXT, project_key TEXT NOT NULL, cwd TEXT NOT NULL, parent_id TEXT NOT NULL, pinned INTEGER NOT NULL,
-                    payload TEXT NOT NULL, change_revision INTEGER NOT NULL);
-                CREATE INDEX IF NOT EXISTS directory_created ON threads(archived,conversation_type,created_at,id);
-                CREATE INDEX IF NOT EXISTS directory_updated ON threads(archived,conversation_type,updated_at,id);
-                CREATE INDEX IF NOT EXISTS directory_recency ON threads(archived,conversation_type,recency_at,id);
-                CREATE INDEX IF NOT EXISTS directory_project ON threads(project_id,archived,updated_at,id);
-                CREATE INDEX IF NOT EXISTS directory_sidebar_project ON threads(project_key,archived,updated_at,id);
-                CREATE INDEX IF NOT EXISTS directory_parent ON threads(parent_id);
-                CREATE INDEX IF NOT EXISTS directory_attached ON threads(
-                    coalesce(json_extract(payload, '$.attached_to_thread_id'),''),archived,created_at,id);
-            """)
-            return connection
-        except BaseException:
-            connection.close()
-            raise
+        with self._conn_lock:
+            existing = self._conn_box[0]
+            if existing is not None:
+                current_inode = self._current_file_inode()
+                if current_inode is not None and current_inode == self._conn_inode:
+                    return existing
+                _close_sqlite_connection(self._conn_box)
+                self._conn_inode = None
+
+            if self.path.exists():
+                try:
+                    with self.path.open("rb") as fh:
+                        header = fh.read(16)
+                except OSError:
+                    header = b""
+                if header and header != b"SQLite format 3\x00":
+                    err = sqlite3.DatabaseError("file is not a database")
+                    err.sqlite_errorcode = sqlite3.SQLITE_NOTADB
+                    raise err
+
+            connection = sqlite3.connect(self.path, check_same_thread=False)
+            connection.row_factory = sqlite3.Row
+            try:
+                connection.execute("PRAGMA busy_timeout=5000")
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.execute("PRAGMA synchronous=NORMAL")
+                connection.execute("PRAGMA temp_store=MEMORY")
+                connection.executescript(_SCHEMA_DDL)
+                self._conn_box[0] = connection
+                self._conn_inode = self._current_file_inode()
+                return connection
+            except BaseException:
+                connection.close()
+                raise
 
     @contextmanager
     def connect(self):
         # All index users share publication ownership, including recovery of
         # a confirmed corrupt SQLite file. Canonical manifests are untouched.
-        with self.repository._store_lock():
+        with self.repository._store_lock(), self._conn_lock:
             try:
                 connection = self._open_connection()
             except sqlite3.DatabaseError as error:
                 if error.sqlite_errorcode & 0xFF not in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}:
                     raise
+                self.close()
                 backup = self.path.parent / "db-backups" / uuid.uuid4().hex
                 backup.mkdir(parents=True)
                 for suffix in ("", "-wal", "-shm", "-journal"):
@@ -80,11 +138,20 @@ class ConversationDirectory:
                 self._indexed_source = None
                 logger.warning("Preserved corrupt conversation directory at %s before rebuilding: %s", backup, error)
                 connection = self._open_connection()
+            is_outer = self._connect_depth == 0
+            self._connect_depth += 1
             try:
-                with connection:
+                if is_outer:
+                    with connection:
+                        yield connection
+                else:
                     yield connection
+            except sqlite3.DatabaseError as error:
+                if error.sqlite_errorcode & 0xFF in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}:
+                    self.close()
+                raise
             finally:
-                connection.close()
+                self._connect_depth = max(0, self._connect_depth - 1)
 
     _UPSERT = """INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET created_at=excluded.created_at, updated_at=excluded.updated_at,
@@ -266,8 +333,10 @@ class ConversationDirectory:
                 aliases = query.get("_sidebar_legacy_roots", ())
                 clauses.append("(project_key=? OR (project_id IS NULL AND project_key IN (" + ",".join("?" for _ in aliases) + ")))")
                 params.extend((query["_sidebar_project"], *aliases))
-            connection.execute("CREATE TEMP TABLE positions (thread_id TEXT PRIMARY KEY,section_id TEXT,position INTEGER)")
-            connection.execute("CREATE TEMP TABLE sidebar_positions (thread_id TEXT PRIMARY KEY,position INTEGER)")
+            connection.execute("CREATE TEMP TABLE IF NOT EXISTS positions (thread_id TEXT PRIMARY KEY,section_id TEXT,position INTEGER)")
+            connection.execute("CREATE TEMP TABLE IF NOT EXISTS sidebar_positions (thread_id TEXT PRIMARY KEY,position INTEGER)")
+            connection.execute("DELETE FROM temp.positions")
+            connection.execute("DELETE FROM temp.sidebar_positions")
             connection.executemany("INSERT INTO sidebar_positions VALUES (?,?)",
                 ((identifier, position) for position, identifier in enumerate(query.get("_sidebar_order_ids", ()))))
             for section in self.repository.thread_sections.list():
@@ -334,7 +403,8 @@ class ConversationDirectory:
             wanted = {active_id} if active_id else set()
             wanted.update(key[7:] for section in sections for key in section["item_keys"] if key.startswith("thread:"))
             wanted.update(known_ids)
-            connection.execute("CREATE TEMP TABLE known (id TEXT PRIMARY KEY,refresh INTEGER)")
+            connection.execute("CREATE TEMP TABLE IF NOT EXISTS known (id TEXT PRIMARY KEY,refresh INTEGER)")
+            connection.execute("DELETE FROM temp.known")
             known = set(known_ids)
             connection.executemany("INSERT INTO known VALUES (?,?)", ((identifier, identifier not in known) for identifier in wanted))
             for row in connection.execute("SELECT payload FROM threads JOIN known USING(id) WHERE " + ATTACHED_PARENT

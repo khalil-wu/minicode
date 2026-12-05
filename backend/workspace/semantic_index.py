@@ -1,14 +1,21 @@
-"""Local hybrid BM25 + TF-IDF semantic codebase indexer and retriever."""
+"""Local hybrid BM25 + TF-IDF semantic codebase indexer and retriever.
+
+Uses an incremental inverted index (`token -> chunk_ids`), TTL-debounced disk
+refresh, lazy on-demand TF-IDF norm computation over posting candidates only,
+lazy snippet reading from disk for top-K hits (avoiding in-memory full-codebase
+text retention), and bounded LRU + idle eviction across workspaces.
+"""
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 import math
 import os
 from pathlib import Path
 import re
 import threading
+import time
 from typing import Any
 
 _IGNORED_DIRS = frozenset(
@@ -63,6 +70,12 @@ _SOURCE_EXTENSIONS = frozenset(
 )
 _MAX_FILE_BYTES = 256 * 1024
 _MAX_INDEX_FILES = 6000
+_MAX_CHUNKS_PER_WORKSPACE = 20_000
+_MAX_CACHED_WORKSPACES = 4
+_MAX_GLOBAL_CHUNKS = 40_000
+_REFRESH_TTL_SECONDS = 2.0
+_IDLE_EVICT_SECONDS = 300.0
+_MAX_NORM_CACHE_ENTRIES = 8192
 _CHUNK_MAX_LINES = 45
 _CHUNK_OVERLAP_LINES = 10
 _TEST_PATH_RE = re.compile(r"(?:^|/)(?:tests?|__tests__)/|\.(?:test|spec)\.|_test\.py$|/test_[^/]+\.py$")
@@ -93,14 +106,16 @@ def split_code_tokens(text: str) -> list[str]:
 
 @dataclass(frozen=True, slots=True)
 class CodeChunk:
+    """Compact index entry; source text is read lazily from disk for top-K hits."""
+
     path: str
     start_line: int
     end_line: int
     symbol: str
-    text: str
     tf: dict[str, int]
     length: int
     path_symbol_tokens: frozenset[str]
+    is_test: bool
 
 
 def _chunk_source_file(rel_path: str, source: str) -> list[CodeChunk]:
@@ -124,6 +139,7 @@ def _chunk_source_file(rel_path: str, source: str) -> list[CodeChunk]:
             end = boundaries[b_idx + 1][0] if b_idx + 1 < len(boundaries) else len(lines)
             spans.append((start, end, symbol))
 
+    is_test = bool(_TEST_PATH_RE.search(rel_path))
     chunks: list[CodeChunk] = []
     for span_start, span_end, symbol in spans:
         cur = span_start
@@ -142,10 +158,10 @@ def _chunk_source_file(rel_path: str, source: str) -> list[CodeChunk]:
                             start_line=cur + 1,
                             end_line=win_end,
                             symbol=symbol,
-                            text=snippet,
                             tf=tf,
                             length=len(chunk_tokens),
                             path_symbol_tokens=path_sym_tokens,
+                            is_test=is_test,
                         )
                     )
             if win_end >= span_end:
@@ -154,18 +170,166 @@ def _chunk_source_file(rel_path: str, source: str) -> list[CodeChunk]:
     return chunks
 
 
+def _read_snippets_for_hits(root: Path, hits: list[tuple[float, CodeChunk]]) -> list[dict[str, Any]]:
+    """Read source line windows lazily from disk only for top-K winning hits."""
+    file_lines_cache: dict[str, list[str]] = {}
+    resolved_root = root.resolve()
+    rendered: list[dict[str, Any]] = []
+    for score, chunk in hits:
+        lines = file_lines_cache.get(chunk.path)
+        if lines is None:
+            full = resolved_root / chunk.path
+            try:
+                if full.is_symlink() or not full.resolve().is_relative_to(resolved_root):
+                    lines = []
+                else:
+                    lines = full.read_text(encoding="utf-8", errors="ignore").splitlines()
+            except OSError:
+                lines = []
+            file_lines_cache[chunk.path] = lines
+        start_idx = max(0, chunk.start_line - 1)
+        end_idx = max(start_idx, min(len(lines), chunk.end_line))
+        snippet = "\n".join(lines[start_idx:end_idx]).strip("\n")
+        rendered.append(
+            {
+                "path": chunk.path,
+                "start_line": chunk.start_line,
+                "end_line": chunk.end_line,
+                "symbol": chunk.symbol,
+                "score": round(score, 4),
+                "snippet": snippet,
+            }
+        )
+    return rendered
+
+
 class _WorkspaceSemanticIndex:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, refresh_ttl_seconds: float = _REFRESH_TTL_SECONDS) -> None:
         self.root = root.resolve()
         self.lock = threading.Lock()
-        self.file_stats: dict[str, tuple[int, int]] = {}
-        self.file_chunks: dict[str, list[CodeChunk]] = {}
-        self.all_chunks: list[CodeChunk] = []
-        self.df: dict[str, int] = {}
-        self.avg_dl: float = 1.0
-        self.chunk_norms: list[float] = []
+        self._refresh_ttl_seconds = max(0.0, float(refresh_ttl_seconds))
+        self._last_refresh_monotonic: float = 0.0
+        self._last_access_monotonic: float = time.monotonic()
+        self._has_indexed: bool = False
+        self._dirty_files: set[str] = set()
+        self._full_refresh_requested: bool = True
 
-    def refresh(self) -> None:
+        self.file_stats: dict[str, tuple[int, int]] = {}
+        self.file_chunk_ids: dict[str, list[int]] = {}
+        self.chunks_by_id: dict[int, CodeChunk] = {}
+        self.postings: dict[str, set[int]] = {}
+        self._next_chunk_id: int = 1
+        self._total_chunk_length: int = 0
+        self._corpus_version: int = 0
+        self._norm_cache_version: int = -1
+        self._norm_cache: dict[int, float] = {}
+
+    @property
+    def chunk_count(self) -> int:
+        return len(self.chunks_by_id)
+
+    def mark_dirty(self, rel_path: str | None = None) -> None:
+        with self.lock:
+            if rel_path:
+                clean = str(rel_path).replace("\\", "/").lstrip("/")
+                if clean:
+                    self._dirty_files.add(clean)
+                    return
+            self._full_refresh_requested = True
+
+    def _remove_file_unlocked(self, rel: str) -> None:
+        self.file_stats.pop(rel, None)
+        old_ids = self.file_chunk_ids.pop(rel, None)
+        if not old_ids:
+            return
+        for cid in old_ids:
+            chunk = self.chunks_by_id.pop(cid, None)
+            if chunk is None:
+                continue
+            self._total_chunk_length = max(0, self._total_chunk_length - chunk.length)
+            self._norm_cache.pop(cid, None)
+            for tok in chunk.tf:
+                posting = self.postings.get(tok)
+                if posting is not None:
+                    posting.discard(cid)
+                    if not posting:
+                        del self.postings[tok]
+
+    def _add_file_unlocked(self, rel: str, sig: tuple[int, int], chunks: list[CodeChunk]) -> None:
+        remaining_budget = max(0, _MAX_CHUNKS_PER_WORKSPACE - len(self.chunks_by_id))
+        if remaining_budget <= 0:
+            return
+        bounded_chunks = chunks[:remaining_budget]
+        self.file_stats[rel] = sig
+        ids: list[int] = []
+        for chunk in bounded_chunks:
+            cid = self._next_chunk_id
+            self._next_chunk_id += 1
+            self.chunks_by_id[cid] = chunk
+            ids.append(cid)
+            self._total_chunk_length += chunk.length
+            for tok in chunk.tf:
+                posting = self.postings.get(tok)
+                if posting is None:
+                    self.postings[tok] = {cid}
+                else:
+                    posting.add(cid)
+        self.file_chunk_ids[rel] = ids
+
+    def _refresh_single_file_unlocked(self, rel: str) -> bool:
+        full = self.root / rel
+        if full.suffix.lower() not in _SOURCE_EXTENSIONS or full.is_symlink():
+            if rel in self.file_stats:
+                self._remove_file_unlocked(rel)
+                return True
+            return False
+        try:
+            st = full.stat()
+        except OSError:
+            if rel in self.file_stats:
+                self._remove_file_unlocked(rel)
+                return True
+            return False
+        if st.st_size == 0 or st.st_size > _MAX_FILE_BYTES:
+            if rel in self.file_stats:
+                self._remove_file_unlocked(rel)
+                return True
+            return False
+        sig = (st.st_mtime_ns, st.st_size)
+        if self.file_stats.get(rel) == sig:
+            return False
+        try:
+            source = full.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return False
+        self._remove_file_unlocked(rel)
+        self._add_file_unlocked(rel, sig, _chunk_source_file(rel, source))
+        return True
+
+    def refresh(self, *, force: bool = False) -> bool:
+        """Incrementally update only added/changed/removed files with TTL debounce."""
+        now = time.monotonic()
+        if (
+            not force
+            and self._has_indexed
+            and not self._full_refresh_requested
+            and (now - self._last_refresh_monotonic) < self._refresh_ttl_seconds
+        ):
+            if not self._dirty_files:
+                return False
+            dirty = list(self._dirty_files)
+            self._dirty_files.clear()
+            changed = False
+            for rel in dirty:
+                if self._refresh_single_file_unlocked(rel):
+                    changed = True
+            if changed:
+                self._corpus_version += 1
+            return changed
+
+        self._dirty_files.clear()
+        self._full_refresh_requested = False
+
         discovered: dict[str, tuple[int, int]] = {}
         paths_scanned = 0
         for dirpath, dirnames, filenames in os.walk(self.root):
@@ -175,6 +339,8 @@ class _WorkspaceSemanticIndex:
             for filename in sorted(filenames):
                 full = Path(dirpath) / filename
                 if full.suffix.lower() not in _SOURCE_EXTENSIONS:
+                    continue
+                if full.is_symlink():
                     continue
                 paths_scanned += 1
                 if paths_scanned > _MAX_INDEX_FILES:
@@ -193,8 +359,7 @@ class _WorkspaceSemanticIndex:
         changed = False
         removed = set(self.file_stats) - set(discovered)
         for rel in removed:
-            self.file_stats.pop(rel, None)
-            self.file_chunks.pop(rel, None)
+            self._remove_file_unlocked(rel)
             changed = True
 
         for rel, sig in discovered.items():
@@ -204,122 +369,165 @@ class _WorkspaceSemanticIndex:
                 source = (self.root / rel).read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            self.file_stats[rel] = sig
-            self.file_chunks[rel] = _chunk_source_file(rel, source)
+            self._remove_file_unlocked(rel)
+            self._add_file_unlocked(rel, sig, _chunk_source_file(rel, source))
             changed = True
 
-        if not changed and self.all_chunks:
-            return
+        self._has_indexed = True
+        self._last_refresh_monotonic = time.monotonic()
+        if changed:
+            self._corpus_version += 1
+        return changed
 
-        all_chunks: list[CodeChunk] = []
-        df_counter: Counter[str] = Counter()
-        total_len = 0
-        for rel in sorted(self.file_chunks):
-            for chunk in self.file_chunks[rel]:
-                all_chunks.append(chunk)
-                total_len += chunk.length
-                for tok in chunk.tf:
-                    df_counter[tok] += 1
-
-        n_docs = max(1, len(all_chunks))
-        df = dict(df_counter)
-        avg_dl = total_len / n_docs if all_chunks else 1.0
-        chunk_norms: list[float] = []
-        for chunk in all_chunks:
-            sq = 0.0
-            for tok, cnt in chunk.tf.items():
-                idf = math.log((n_docs + 1.0) / (df.get(tok, 0) + 1.0)) + 1.0
-                w = (1.0 + math.log(cnt)) * idf
-                sq += w * w
-            chunk_norms.append(math.sqrt(sq) or 1.0)
-
-        self.all_chunks = all_chunks
-        self.df = df
-        self.avg_dl = avg_dl
-        self.chunk_norms = chunk_norms
-
-    def search(self, query: str, *, limit: int = 8) -> dict[str, Any]:
-        with self.lock:
-            self.refresh()
-            chunks = self.all_chunks
-            df = self.df
-            avg_dl = self.avg_dl or 1.0
-            norms = self.chunk_norms
-            file_count = len(self.file_chunks)
-
-        query_tokens = split_code_tokens(query)
-        if not query_tokens or not chunks:
-            return {
-                "query": query,
-                "indexed_files": file_count,
-                "indexed_chunks": len(chunks),
-                "hits": [],
-            }
-
-        n_docs = len(chunks)
-        q_tf = Counter(query_tokens)
-        q_weights: dict[str, float] = {}
-        q_norm_sq = 0.0
-        for tok, cnt in q_tf.items():
-            if tok not in df:
-                continue
-            idf = math.log((n_docs + 1.0) / (df[tok] + 1.0)) + 1.0
+    def _chunk_norm_unlocked(self, cid: int, chunk: CodeChunk, n_docs: int) -> float:
+        if self._norm_cache_version != self._corpus_version:
+            self._norm_cache.clear()
+            self._norm_cache_version = self._corpus_version
+        cached = self._norm_cache.get(cid)
+        if cached is not None:
+            return cached
+        sq = 0.0
+        postings = self.postings
+        for tok, cnt in chunk.tf.items():
+            posting = postings.get(tok)
+            df_tok = len(posting) if posting is not None else 0
+            idf = math.log((n_docs + 1.0) / (df_tok + 1.0)) + 1.0
             w = (1.0 + math.log(cnt)) * idf
-            q_weights[tok] = w
-            q_norm_sq += w * w
-        q_norm = math.sqrt(q_norm_sq) or 1.0
-        unique_q = set(query_tokens)
+            sq += w * w
+        norm = math.sqrt(sq) or 1.0
+        if len(self._norm_cache) >= _MAX_NORM_CACHE_ENTRIES:
+            self._norm_cache.clear()
+        self._norm_cache[cid] = norm
+        return norm
 
-        k1 = 1.5
-        b = 0.75
-        scored: list[tuple[float, CodeChunk]] = []
-        for idx, chunk in enumerate(chunks):
-            overlap = unique_q.intersection(chunk.tf)
-            if not overlap:
-                continue
-            bm25 = 0.0
-            dot = 0.0
-            dl_norm = 1.0 - b + b * (chunk.length / avg_dl)
-            for tok in overlap:
-                cnt = chunk.tf[tok]
-                doc_freq = df.get(tok, 0)
-                bm25_idf = math.log((n_docs - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0)
-                bm25 += bm25_idf * ((cnt * (k1 + 1.0)) / (cnt + k1 * dl_norm))
-                if tok in q_weights:
+    def search(self, query: str, *, limit: int = 8, force_refresh: bool = False) -> dict[str, Any]:
+        query_tokens = split_code_tokens(query)
+        with self.lock:
+            self._last_access_monotonic = time.monotonic()
+            self.refresh(force=force_refresh)
+            n_docs = len(self.chunks_by_id)
+            file_count = len(self.file_chunk_ids)
+            if not query_tokens or n_docs == 0:
+                return {
+                    "query": query,
+                    "indexed_files": file_count,
+                    "indexed_chunks": n_docs,
+                    "hits": [],
+                }
+
+            avg_dl = (self._total_chunk_length / n_docs) if n_docs else 1.0
+            q_tf = Counter(query_tokens)
+            q_weights: dict[str, float] = {}
+            q_doc_freqs: dict[str, int] = {}
+            q_norm_sq = 0.0
+            candidate_ids: set[int] = set()
+            for tok, cnt in q_tf.items():
+                posting = self.postings.get(tok)
+                if not posting:
+                    continue
+                doc_freq = len(posting)
+                q_doc_freqs[tok] = doc_freq
+                idf = math.log((n_docs + 1.0) / (doc_freq + 1.0)) + 1.0
+                w = (1.0 + math.log(cnt)) * idf
+                q_weights[tok] = w
+                q_norm_sq += w * w
+                candidate_ids.update(posting)
+
+            if not candidate_ids:
+                return {
+                    "query": query,
+                    "indexed_files": file_count,
+                    "indexed_chunks": n_docs,
+                    "hits": [],
+                }
+
+            q_norm = math.sqrt(q_norm_sq) or 1.0
+            all_unique_q_len = max(1, len(set(query_tokens)))
+            unique_q = set(q_doc_freqs)
+            k1 = 1.5
+            b = 0.75
+            scored: list[tuple[float, CodeChunk]] = []
+            for cid in candidate_ids:
+                chunk = self.chunks_by_id.get(cid)
+                if chunk is None:
+                    continue
+                overlap = unique_q.intersection(chunk.tf)
+                if not overlap:
+                    continue
+                bm25 = 0.0
+                dot = 0.0
+                dl_norm = 1.0 - b + b * (chunk.length / avg_dl)
+                for tok in overlap:
+                    cnt = chunk.tf[tok]
+                    doc_freq = q_doc_freqs[tok]
+                    bm25_idf = math.log((n_docs - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0)
+                    bm25 += bm25_idf * ((cnt * (k1 + 1.0)) / (cnt + k1 * dl_norm))
                     tf_idf_idf = math.log((n_docs + 1.0) / (doc_freq + 1.0)) + 1.0
                     d_w = (1.0 + math.log(cnt)) * tf_idf_idf
                     dot += d_w * q_weights[tok]
-            cosine = dot / (q_norm * norms[idx])
-            path_sym_hits = len(unique_q.intersection(chunk.path_symbol_tokens))
-            path_boost = (path_sym_hits / max(1, len(unique_q))) * 1.5
-            score = bm25 + cosine * 3.0 + path_boost
-            if _TEST_PATH_RE.search(chunk.path):
-                score *= 0.78
-            scored.append((score, chunk))
+                norm = self._chunk_norm_unlocked(cid, chunk, n_docs)
+                cosine = dot / (q_norm * norm)
+                path_sym_hits = len(unique_q.intersection(chunk.path_symbol_tokens))
+                path_boost = (path_sym_hits / all_unique_q_len) * 1.5
+                score = bm25 + cosine * 3.0 + path_boost
+                if chunk.is_test:
+                    score *= 0.78
+                scored.append((score, chunk))
 
         scored.sort(key=lambda item: (-item[0], item[1].path, item[1].start_line))
-        top_hits: list[dict[str, Any]] = []
-        for score, chunk in scored[: max(1, min(limit, 20))]:
-            top_hits.append(
-                {
-                    "path": chunk.path,
-                    "start_line": chunk.start_line,
-                    "end_line": chunk.end_line,
-                    "symbol": chunk.symbol,
-                    "score": round(score, 4),
-                    "snippet": chunk.text,
-                }
-            )
+        top_k = scored[: max(1, min(limit, 20))]
+        top_hits = _read_snippets_for_hits(self.root, top_k)
         return {
             "query": query,
             "indexed_files": file_count,
-            "indexed_chunks": len(chunks),
+            "indexed_chunks": n_docs,
             "hits": top_hits,
         }
 
 
 _INDEX_LOCK = threading.Lock()
-_INDEXES: dict[str, _WorkspaceSemanticIndex] = {}
+_INDEXES: OrderedDict[str, _WorkspaceSemanticIndex] = OrderedDict()
+
+
+def _evict_indexes_unlocked(*, protect_key: str | None = None) -> None:
+    now = time.monotonic()
+    stale = [
+        key
+        for key, idx in _INDEXES.items()
+        if key != protect_key and (now - idx._last_access_monotonic) >= _IDLE_EVICT_SECONDS
+    ]
+    for key in stale:
+        _INDEXES.pop(key, None)
+
+    while len(_INDEXES) > _MAX_CACHED_WORKSPACES:
+        oldest_key = next((k for k in _INDEXES if k != protect_key), None)
+        if oldest_key is None:
+            break
+        _INDEXES.pop(oldest_key, None)
+
+    total_chunks = sum(idx.chunk_count for idx in _INDEXES.values())
+    while total_chunks > _MAX_GLOBAL_CHUNKS and len(_INDEXES) > 1:
+        oldest_key = next((k for k in _INDEXES if k != protect_key), None)
+        if oldest_key is None:
+            break
+        removed = _INDEXES.pop(oldest_key, None)
+        if removed is not None:
+            total_chunks -= removed.chunk_count
+
+
+def invalidate_workspace_semantic_index(workspace_root: Path, rel_path: str | None = None) -> None:
+    """Mark a cached workspace semantic index (or one file within it) dirty."""
+    key = str(Path(workspace_root).resolve())
+    with _INDEX_LOCK:
+        index = _INDEXES.get(key)
+    if index is not None:
+        index.mark_dirty(rel_path)
+
+
+def clear_semantic_indexes() -> None:
+    """Drop all cached workspace semantic indexes to release heap memory."""
+    with _INDEX_LOCK:
+        _INDEXES.clear()
 
 
 def search_workspace_semantic(
@@ -327,15 +535,20 @@ def search_workspace_semantic(
     query: str,
     *,
     limit: int = 8,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """Search a local workspace using incremental BM25 + TF-IDF hybrid scoring."""
+    """Search a local workspace using incremental inverted-index BM25 + TF-IDF scoring."""
     resolved = workspace_root.resolve()
     key = str(resolved)
     with _INDEX_LOCK:
         index = _INDEXES.get(key)
         if index is None:
-            if len(_INDEXES) >= 8:
-                _INDEXES.pop(next(iter(_INDEXES)), None)
             index = _WorkspaceSemanticIndex(resolved)
             _INDEXES[key] = index
-    return index.search(query, limit=limit)
+        else:
+            _INDEXES.move_to_end(key)
+        _evict_indexes_unlocked(protect_key=key)
+    result = index.search(query, limit=limit, force_refresh=force_refresh)
+    with _INDEX_LOCK:
+        _evict_indexes_unlocked(protect_key=key)
+    return result

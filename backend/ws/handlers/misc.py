@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from backend.environments.errors import ExecutorError
 
 from backend.agent.message import AgentEvent
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.ws.command_results import emit_command_error
 from backend.ws.command_scope import CommandScope, resolve_command_scope
 from backend.config import get_available_models, get_models_source
@@ -418,7 +419,10 @@ async def handle_read_artifact_command(session: "WebSocketSession", data: dict[s
         request_id = str(
             data.get("request_id") or data.get("client_command_id") or f"read_artifact:{artifact_id}"
         ).strip()
-        conversation = session.conversation_repo.get_conversation(conversation_id)
+        conversation = await to_thread_cancel_safe(
+            session.conversation_repo.get_conversation,
+            conversation_id,
+        )
         if conversation is None:
             raise ValueError("The conversation that owns this file no longer exists")
         if getattr(conversation, "archived", False):
@@ -747,7 +751,12 @@ async def _handle_agent_message(session: "WebSocketSession", data: dict[str, Any
                 prompt=content,
                 context=ToolExecutionContext(
                     permission=session.permission_context_for_conversation(
-                        session.conversation_repo.get_conversation(target_conversation_id), source=command),
+                        await to_thread_cancel_safe(
+                            session.conversation_repo.get_conversation,
+                            target_conversation_id,
+                        ),
+                        source=command,
+                    ),
                     workspace_root=(
                         Path(scope.workspace_root)
                         if scope.workspace_root
@@ -1427,7 +1436,14 @@ async def handle_llm_config_set(session: "WebSocketSession", data: dict[str, Any
         # task. Apply the persisted profile through the existing model owner.
         conversation_id = str(data.get("conversation_id") or "").strip()
         requested_workspace = str(data.get("workspace_root") or "").strip()
-        conversation = session.conversation_repo.get_conversation_summary(conversation_id) if conversation_id else None
+        conversation = (
+            await to_thread_cancel_safe(
+                session.conversation_repo.get_conversation_summary,
+                conversation_id,
+            )
+            if conversation_id
+            else None
+        )
         try:
             if conversation_id and (conversation is None or conversation.archived):
                 raise ValueError("The conversation that requested this provider change is unavailable")
@@ -1578,8 +1594,11 @@ async def handle_llm_config_set(session: "WebSocketSession", data: dict[str, Any
             await emit_command_error(session, "llm.config.set", exc)
             return True
     elif conversation_id:
-        session.conversation_repo.update_model_selection(
-            conversation_id, provider=provider, model=selected_model,
+        await to_thread_cancel_safe(
+            session.conversation_repo.update_model_selection,
+            conversation_id,
+            provider=provider,
+            model=selected_model,
             reasoning_effort=str(config.llm.reasoning_effort or ""),
         )
     # The target can change while the settings hook or model selection awaits.

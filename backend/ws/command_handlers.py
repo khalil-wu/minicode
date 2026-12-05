@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from backend.agent.model_execution import ModelExecutionSnapshot
+from backend.async_cleanup import to_thread_cancel_safe
 
 
 _UNSET_SETTING = object()
@@ -359,7 +360,11 @@ class SessionCommandHandlersMixin:
         if not normalized_provider or not normalized_model:
             return False
         owner_id = conversation_id or self.active_conversation_id
-        conversation = self.conversation_repo.get_conversation_summary(owner_id) if owner_id else None
+        conversation = (
+            await to_thread_cancel_safe(self.conversation_repo.get_conversation_summary, owner_id)
+            if owner_id
+            else None
+        )
         workspace_root = self.session_lifecycle.workspace_root_for_conversation(conversation)
         if owner_id and conversation is None:
             raise ValueError("The conversation selected for this model change no longer exists")
@@ -467,9 +472,14 @@ class SessionCommandHandlersMixin:
         else:
             models_source = resolve_models_source(normalized_provider)
         if conversation is not None and manual_override:
-            self.conversation_repo.update_model_selection(conversation.id,
-                provider=normalized_provider, model=normalized_model, reasoning_effort=effective,
-                selection_mode=selection_mode)
+            await to_thread_cancel_safe(
+                self.conversation_repo.update_model_selection,
+                conversation.id,
+                provider=normalized_provider,
+                model=normalized_model,
+                reasoning_effort=effective,
+                selection_mode=selection_mode,
+            )
         if owner_id == self.active_conversation_id:
             self.config = config
             self.provider = normalized_provider
@@ -491,7 +501,7 @@ class SessionCommandHandlersMixin:
             self.refresh_llm_selection()
             provider, current_model = self.provider, self.selected_model
         else:
-            conversation = self.conversation_repo.get_conversation_summary(owner_id)
+            conversation = await to_thread_cancel_safe(self.conversation_repo.get_conversation_summary, owner_id)
             if conversation is None:
                 raise ValueError("The conversation selected for this model change no longer exists")
             scoped_config = load_config(cwd=self.session_lifecycle.workspace_root_for_conversation(conversation),

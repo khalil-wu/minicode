@@ -183,8 +183,16 @@ def _atomic_write_bytes_unlocked(
     *,
     overwrite: bool = True,
     mode: int | None = None,
+    sync_file: bool = True,
+    sync_parent: bool = True,
 ) -> None:
-    with _atomic_file_writer_unlocked(path, overwrite=overwrite, mode=mode) as handle:
+    with _atomic_file_writer_unlocked(
+        path,
+        overwrite=overwrite,
+        mode=mode,
+        sync_file=sync_file,
+        sync_parent=sync_parent,
+    ) as handle:
         handle.write(content)
 
 
@@ -194,10 +202,18 @@ def atomic_file_writer(
     *,
     overwrite: bool = True,
     mode: int | None = None,
+    sync_file: bool = True,
+    sync_parent: bool = True,
 ) -> Iterator[BinaryIO]:
     """Stage a file under the shared mutation lock and publish it on success."""
     with file_mutation_locks([path]):
-        with _atomic_file_writer_unlocked(path, overwrite=overwrite, mode=mode) as handle:
+        with _atomic_file_writer_unlocked(
+            path,
+            overwrite=overwrite,
+            mode=mode,
+            sync_file=sync_file,
+            sync_parent=sync_parent,
+        ) as handle:
             yield handle
 
 
@@ -207,6 +223,8 @@ def _atomic_file_writer_unlocked(
     *,
     overwrite: bool = True,
     mode: int | None = None,
+    sync_file: bool = True,
+    sync_parent: bool = True,
 ) -> Iterator[BinaryIO]:
     """Publish bytes atomically, optionally refusing an existing target.
 
@@ -254,14 +272,16 @@ def _atomic_file_writer_unlocked(
                     os.fchmod(handle.fileno(), target_mode)
                 else:
                     os.chmod(temp_name, target_mode)
-            os.fsync(handle.fileno())
+            if sync_file:
+                os.fsync(handle.fileno())
         if overwrite:
             _replace_with_retry(Path(temp_name), path)
         else:
             os.link(temp_name, path)
             os.unlink(temp_name)
         temp_name = ""
-        _fsync_parent(path)
+        if sync_parent:
+            _fsync_parent(path)
     finally:
         if temp_name:
             try:
@@ -277,6 +297,9 @@ def atomic_write_text(
     encoding: str = "utf-8",
     overwrite: bool = True,
     mode: int | None = None,
+    sync_file: bool = True,
+    sync_parent: bool = True,
+    preserve_line_endings: bool = True,
 ) -> None:
     """Publish text under the shared cross-process mutation lock."""
     with file_mutation_locks([path]):
@@ -286,6 +309,9 @@ def atomic_write_text(
             encoding=encoding,
             overwrite=overwrite,
             mode=mode,
+            sync_file=sync_file,
+            sync_parent=sync_parent,
+            preserve_line_endings=preserve_line_endings,
         )
 
 
@@ -296,19 +322,25 @@ def _atomic_write_text_unlocked(
     encoding: str = "utf-8",
     overwrite: bool = True,
     mode: int | None = None,
+    sync_file: bool = True,
+    sync_parent: bool = True,
+    preserve_line_endings: bool = True,
 ) -> None:
     path = Path(path)
-    try:
-        with path.open("rb") as handle:
-            sample = handle.read(4096)
-    except FileNotFoundError:
-        sample = b""
-    content = preserve_text_line_endings(content, sample)
+    if preserve_line_endings:
+        try:
+            with path.open("rb") as handle:
+                sample = handle.read(4096)
+        except FileNotFoundError:
+            sample = b""
+        content = preserve_text_line_endings(content, sample)
     _atomic_write_bytes_unlocked(
         path,
         content.encode(encoding),
         overwrite=overwrite,
         mode=mode,
+        sync_file=sync_file,
+        sync_parent=sync_parent,
     )
 
 

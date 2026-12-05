@@ -8642,7 +8642,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         conflict = _THREAD_COORDINATOR.try_register_turn(store_id, tid, active)
         if conflict is not None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread cannot accept turn ({conflict}): {tid}")
-        refreshed = self.repository.get_conversation_summary(tid)
+        refreshed = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
         if refreshed is None or getattr(refreshed, "archived", False):
             _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
             raise JsonRpcError(

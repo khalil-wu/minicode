@@ -130,7 +130,7 @@ async def _switch_active_sessions_to_conversation_workspace(
             )
             if not switched:
                 raise RuntimeError("workspace activation did not complete")
-            current = owner_session.conversation_repo.get_conversation(conversation_id)
+            current = await to_thread_cancel_safe(owner_session.conversation_repo.get_conversation, conversation_id)
             if current is None:
                 raise RuntimeError("conversation disappeared after workspace activation")
             await owner_session.send_payload(
@@ -877,7 +877,10 @@ async def handle_conversation_create(
                 **creation_fields,
             )
         else:
-            created = session.conversation_repo.create_conversation(**creation_fields)
+            created = await to_thread_cancel_safe(
+                session.conversation_repo.create_conversation,
+                **creation_fields,
+            )
     except ValueError as exc:
         from backend.agent.plans import cleanup_plan_file
         from backend.ws.command_results import emit_command_error
@@ -901,7 +904,7 @@ async def handle_conversation_create(
         try:
             await remote_activation.bind(session, created)
         except (ExecutorError, ValueError, PermissionError) as exc:
-            session.conversation_repo.delete_conversation(created.id)
+            await to_thread_cancel_safe(session.conversation_repo.delete_conversation, created.id)
             await emit_command_error(session, command, str(exc), data={"created": False, "activated": False})
             return True
     if request.conversation_type == "side_chat" and request.source_conversation_id:
@@ -942,7 +945,7 @@ async def handle_conversation_create(
             )
             if not activated:
                 if session.session_lifecycle.foreground_navigation_is_current():
-                    session.conversation_repo.delete_conversation(created.id)
+                    await to_thread_cancel_safe(session.conversation_repo.delete_conversation, created.id)
                     return True
                 activate = False
         else:
@@ -1131,12 +1134,20 @@ async def handle_conversation_clone(session: "WebSocketSession", data: dict[str,
 async def handle_conversation_merge(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     """Fast-forward a branch into its direct parent, with explicit conflicts."""
     source_id = str(data.get("conversation_id") or session.active_conversation_id or "").strip()
-    source = session.conversation_repo.get_conversation(source_id) if source_id else None
+    source = (
+        await to_thread_cancel_safe(session.conversation_repo.get_conversation, source_id)
+        if source_id
+        else None
+    )
     if source is None:
         await emit_conversation_not_found(session, source_id)
         return True
     target_id = str(data.get("target_conversation_id") or source.parent_conversation_id or "").strip()
-    target = session.conversation_repo.get_conversation(target_id) if target_id else None
+    target = (
+        await to_thread_cancel_safe(session.conversation_repo.get_conversation, target_id)
+        if target_id
+        else None
+    )
     if target is None:
         await emit_conversation_not_found(session, target_id)
         return True
@@ -1244,7 +1255,11 @@ async def handle_conversation_merge(session: "WebSocketSession", data: dict[str,
 
 async def handle_conversation_export(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     source_id = str(data.get("conversation_id") or session.active_conversation_id or "").strip()
-    record = session.conversation_repo.get_conversation(source_id) if source_id else None
+    record = (
+        await to_thread_cancel_safe(session.conversation_repo.get_conversation, source_id)
+        if source_id
+        else None
+    )
     if record is None:
         await emit_conversation_not_found(session, source_id)
         return True
@@ -1544,7 +1559,10 @@ async def handle_conversation_list(session: "WebSocketSession", data: dict[str, 
     if preferred:
         await _activate_conversation_or_blank(session, preferred)
     elif session.active_conversation_id:
-        active = session.conversation_repo.get_conversation_summary(session.active_conversation_id)
+        active = await to_thread_cancel_safe(
+            session.conversation_repo.get_conversation_summary,
+            session.active_conversation_id,
+        )
         if active is None or getattr(active, "archived", False):
             await _activate_conversation_or_blank(session)
     await session.send_conversation_list()
@@ -2434,7 +2452,7 @@ async def handle_conversation_worktree_cleanup(session: "WebSocketSession", data
         await emit_command_error(session, "conversation.worktree.cleanup", exc)
         return True
     conversation_id = str(data.get("conversation_id", "")).strip()
-    target = session.conversation_repo.get_conversation(conversation_id)
+    target = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
     if target is None:
         await emit_conversation_not_found(session, conversation_id)
         return True
@@ -2480,7 +2498,7 @@ async def handle_conversation_worktree_cleanup(session: "WebSocketSession", data
         return True
 
     try:
-        target = session.conversation_repo.get_conversation(conversation_id)
+        target = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
         if target is None:
             await emit_conversation_not_found(session, conversation_id)
             return True
@@ -2608,7 +2626,7 @@ async def handle_conversation_worktree_handoff_preflight(session: "WebSocketSess
     from backend.services.conversation_worktree_handoff_service import build_handoff_preflight
 
     conversation_id = str(data.get("conversation_id") or "").strip()
-    target = session.conversation_repo.get_conversation(conversation_id)
+    target = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
     if target is None:
         await emit_conversation_not_found(session, conversation_id)
         return True
@@ -2643,7 +2661,7 @@ async def handle_conversation_worktree_handoff_execute(session: "WebSocketSessio
     )
 
     conversation_id = str(data.get("conversation_id") or "").strip()
-    conversation = session.conversation_repo.get_conversation(conversation_id)
+    conversation = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
     if conversation is None:
         await emit_conversation_not_found(session, conversation_id)
         return True
@@ -3299,7 +3317,7 @@ async def _persist_workspace_binding(
             "Failed to persist workspace binding for %s",
             conversation_id,
         )
-        current = session.conversation_repo.get_conversation(conversation_id)
+        current = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
         if current is not None and (
             str(getattr(current, "workspace_root", "") or "") == str(workspace_root or "")
             and str(getattr(current, "git_branch", "") or "") == str(git_branch or "")
@@ -3309,7 +3327,7 @@ async def _persist_workspace_binding(
             return current, str(exc)
         return None, str(exc)
     if updated is None:
-        current = session.conversation_repo.get_conversation(conversation_id)
+        current = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
         if current is not None and (
             str(getattr(current, "workspace_root", "") or "") == str(workspace_root or "")
             and str(getattr(current, "git_branch", "") or "") == str(git_branch or "")
@@ -3405,7 +3423,7 @@ async def handle_conversation_clear(session: "WebSocketSession", data: dict[str,
             data={"reason": "no_active_conversation"},
         )
         return True
-    target = session.conversation_repo.get_conversation(request.conversation_id)
+    target = await to_thread_cancel_safe(session.conversation_repo.get_conversation, request.conversation_id)
     if target is None:
         await session.emit_command_result(
             "clear",
@@ -3587,7 +3605,10 @@ async def handle_conversation_clear(session: "WebSocketSession", data: dict[str,
             if not owner_session.is_connected or request.conversation_id != owner_session.active_conversation_id:
                 continue
             _clear_context_builder(owner_session, reason="conversation.clear")
-            current = owner_session.conversation_repo.get_conversation(request.conversation_id)
+            current = await to_thread_cancel_safe(
+                owner_session.conversation_repo.get_conversation,
+                request.conversation_id,
+            )
             if current is None:
                 cleanup_errors.append(f"{owner_session.session_id}:reload")
                 continue
@@ -3667,7 +3688,7 @@ async def handle_conversation_truncate(session: "WebSocketSession", data: dict[s
         )
         return True
 
-    target = session.conversation_repo.get_conversation(request.conversation_id)
+    target = await to_thread_cancel_safe(session.conversation_repo.get_conversation, request.conversation_id)
     if target is None:
         await emit_conversation_not_found(session, request.conversation_id)
         return True
@@ -3819,7 +3840,10 @@ async def _handle_conversation_truncate_claimed(
     for owner_session in _all_live_sessions(session):
         if request.conversation_id != owner_session.active_conversation_id:
             continue
-        current = owner_session.conversation_repo.get_conversation(request.conversation_id)
+        current = await to_thread_cancel_safe(
+            owner_session.conversation_repo.get_conversation,
+            request.conversation_id,
+        )
         if current is None:
             continue
         owner_session.load_active_conversation_snapshot(current.id, current.context_snapshot, snapshot_revision=current.revision)
@@ -3896,7 +3920,7 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
     from backend.services.conversation_payload_service import parse_conversation_memory_mode_request
 
     request = parse_conversation_memory_mode_request(data, active_conversation_id=str(session.active_conversation_id or ""))
-    existing = session.conversation_repo.get_conversation(request.conversation_id)
+    existing = await to_thread_cancel_safe(session.conversation_repo.get_conversation, request.conversation_id)
     if existing is None:
         await emit_conversation_not_found(session, request.conversation_id)
         from backend.ws.command_results import emit_command_error
@@ -4076,7 +4100,7 @@ async def _handle_memory_reset_impl(session: "WebSocketSession", data: dict[str,
         )
         return True
 
-    active_conversation_ids = _memory_reset_active_conversation_ids(session)
+    active_conversation_ids = await to_thread_cancel_safe(_memory_reset_active_conversation_ids, session)
     if active_conversation_ids:
         await session.emit_command_result(
             "memory.reset",
@@ -4129,7 +4153,7 @@ async def _handle_memory_reset_impl(session: "WebSocketSession", data: dict[str,
     for owner_session in _all_live_sessions(session):
         active_id = str(owner_session.active_conversation_id or "")
         if active_id:
-            refreshed = owner_session.conversation_repo.get_conversation(active_id)
+            refreshed = await to_thread_cancel_safe(owner_session.conversation_repo.get_conversation, active_id)
             if refreshed is not None:
                 owner_session.load_active_conversation_snapshot(
                     active_id,
@@ -4215,7 +4239,11 @@ async def handle_conversation_permission_mode_set(session: "WebSocketSession", d
         )
         return True
 
-    updated = session.conversation_repo.update_permission_mode(plan.conversation_id, plan.requested)
+    updated = await to_thread_cancel_safe(
+        session.conversation_repo.update_permission_mode,
+        plan.conversation_id,
+        plan.requested,
+    )
     if updated is None:
         await emit_conversation_not_found(session, plan.conversation_id)
         from backend.ws.command_results import emit_command_error
@@ -4336,7 +4364,10 @@ async def handle_conversation_goal_set(session: "WebSocketSession", data: dict[s
     # The permit also fences automatic admission. Validate before preparing
     # accounting, then read the actual owner and persist intent before writing.
     async with session._conversation_projection_lock(conversation_id):
-        target = session.conversation_repo.get_conversation_summary(conversation_id)
+        target = await to_thread_cancel_safe(
+            session.conversation_repo.get_conversation_summary,
+            conversation_id,
+        )
         if target is None:
             await session.emit_command_result("goal", f"Conversation '{conversation_id}' not found.", level="error")
             return True
@@ -4386,8 +4417,11 @@ async def handle_conversation_goal_set(session: "WebSocketSession", data: dict[s
                     accounting.prepare_external_update()
             else:
                 wall_clock.restore(target.goal)
-                wall_clock.account_idle(session.conversation_repo, conversation_id)
-            target = session.conversation_repo.get_conversation_summary(conversation_id)
+                await to_thread_cancel_safe(wall_clock.account_idle, session.conversation_repo, conversation_id)
+            target = await to_thread_cancel_safe(
+                session.conversation_repo.get_conversation_summary,
+                conversation_id,
+            )
             if target is None:
                 await session.emit_command_result("goal", f"Conversation '{conversation_id}' not found.", level="error")
                 return True
@@ -4922,7 +4956,7 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
     state = getattr(session, "last_agent_state", None) if shared_context else None
     if state is not None and state.conversation_id != conversation_id:
         state = None
-    current = session.conversation_repo.get_conversation(conversation_id)
+    current = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
     if current is None:
         error_event = AgentEvent.error(
             "Conversation not found",
@@ -5675,7 +5709,8 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
                     branch_snapshot,
                     branch_config_cwd or None,
                 )
-                branch = session.conversation_repo.create_conversation(
+                branch = await to_thread_cancel_safe(
+                    session.conversation_repo.create_conversation,
                     conversation_id=branch_id,
                     title=f"{getattr(source_conversation, 'title', 'Conversation')} · 分支",
                     memory_mode=branch_memory_mode,
@@ -5728,7 +5763,7 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
                         session.artifact_store.delete_for_conversation(branch.id)
                     with suppress(Exception):
                         session.diagnostic_store.delete_for_conversation(branch.id)
-                    session.conversation_repo.delete_conversation(branch.id)
+                    await to_thread_cancel_safe(session.conversation_repo.delete_conversation, branch.id)
                 cleanup_plan_file(copied_plan_path)
                 session.fork_registry.discard(fork_id)
                 raise
@@ -5749,7 +5784,7 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
             elif activate_branch:
                 previous_active_id = str(session.active_conversation_id or "").strip()
                 previous_active = (
-                    session.conversation_repo.get_conversation(previous_active_id)
+                    await to_thread_cancel_safe(session.conversation_repo.get_conversation, previous_active_id)
                     if previous_active_id
                     else source_conversation
                 )

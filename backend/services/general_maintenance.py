@@ -108,7 +108,7 @@ async def maintain_local_chats(manager, *, auto_archive_after_days: int, compres
         try:
             if _conversation_busy(manager, sessions, candidate.id, scheduler):
                 continue
-            latest = repository.get_conversation_summary(candidate.id)
+            latest = await asyncio.to_thread(repository.get_conversation_summary, candidate.id)
             if latest is None or latest.revision != candidate.revision:
                 continue
             # The normal archive lifecycle unloads the real core. This removes
@@ -120,11 +120,18 @@ async def maintain_local_chats(manager, *, auto_archive_after_days: int, compres
                 continue
             # The store lock shares metadata publication with every real write.
             # Recheck recency after claiming so a just-finished turn is retained.
-            with repository._store_lock(candidate.id):
-                latest = repository.get_conversation_summary(candidate.id)
-                if latest is None or latest.revision != candidate.revision:
-                    continue
-                updated = repository.set_archived(candidate.id, True)
+            def _archive_if_unchanged(cid: str = candidate.id, expected_rev: int = candidate.revision):
+                with repository._store_lock(cid):
+                    current_latest = repository.get_conversation_summary(cid)
+                    if current_latest is None or current_latest.revision != expected_rev:
+                        return None
+                    return repository.set_archived(cid, True)
+
+            from backend.async_cleanup import to_thread_cancel_safe
+
+            updated = await to_thread_cancel_safe(_archive_if_unchanged)
+            if updated is None:
+                continue
             # No yield occurs between the final live-run check, the archive
             # commit and pause_for_conversation disabling future schedules.
             # There is no active worker to cancel on this auto-archive path.
