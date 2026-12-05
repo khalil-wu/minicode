@@ -210,6 +210,7 @@ def _strip_unavailable_tool_references(description: str, visible: set[str]) -> s
         "task_stop",
         "send_message",
         "sleep",
+        "clock__sleep",
     }
     for name in sorted(known_tool_names - visible, key=len, reverse=True):
         pattern = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])")

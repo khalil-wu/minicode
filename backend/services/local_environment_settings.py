@@ -157,9 +157,56 @@ def select_environment(root: Path, config_path: str, worktree: Path | None = Non
         atomic_write_text(SELECTIONS_FILE, json.dumps(selections, ensure_ascii=False, indent=2))
 
 
-def bind_worktree_environment(root: Path, worktree: Path, *,
-                             git_metadata: Callable[..., Any] | None = None) -> None:
-    selected = selected_config(root, git_metadata=git_metadata)
+def resolve_environment_config_by_name(
+    root: Path,
+    environment_name: str,
+    *,
+    git_metadata: Callable[..., Any] | None = None,
+) -> Path | None:
+    """Resolve a discovered local environment TOML path by display name, filename, or path."""
+    target = str(environment_name or "").strip()
+    if not target:
+        return None
+    discovered = discover_environments(root, git_metadata=git_metadata)
+    valid = [entry for entry in discovered if entry.get("type") == "success"]
+    target_folded = target.casefold()
+    # 1. Exact config path match
+    for entry in valid:
+        config_path = str(entry.get("config_path") or "")
+        if config_path and config_path == target:
+            return Path(config_path)
+    # 2. Exact display name match (case-sensitive, then case-insensitive)
+    for entry in valid:
+        env_doc = entry.get("environment") or {}
+        name = str(env_doc.get("name") or "").strip()
+        if name and name == target:
+            return Path(entry["config_path"])
+    for entry in valid:
+        env_doc = entry.get("environment") or {}
+        name = str(env_doc.get("name") or "").strip()
+        if name and name.casefold() == target_folded:
+            return Path(entry["config_path"])
+    # 3. File name or stem match (e.g. "environment.toml" or "environment")
+    for entry in valid:
+        file_name = str(entry.get("file_name") or "").strip()
+        if file_name and (file_name.casefold() == target_folded or Path(file_name).stem.casefold() == target_folded):
+            return Path(entry["config_path"])
+    return None
+
+
+def bind_worktree_environment(
+    root: Path,
+    worktree: Path,
+    *,
+    git_metadata: Callable[..., Any] | None = None,
+    environment_name: str | None = None,
+) -> None:
+    selected: Path | None = None
+    cleaned_name = str(environment_name or "").strip()
+    if cleaned_name:
+        selected = resolve_environment_config_by_name(root, cleaned_name, git_metadata=git_metadata)
+    if selected is None:
+        selected = selected_config(root, git_metadata=git_metadata)
     if selected is None:
         select_environment(root, "", worktree)
         return

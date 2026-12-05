@@ -366,11 +366,24 @@ class WorktreeManager:
             self.run_environment(path, "setup", source_root=self.repo_root)
         return True
 
-    def run_environment(self, path: Path, phase: str, *, source_root: Path | None = None) -> str:
+    def run_environment(
+        self,
+        path: Path,
+        phase: str,
+        *,
+        source_root: Path | None = None,
+        environment_name: str | None = None,
+    ) -> str:
         from backend.workspace.local_environment_lifecycle import run_worktree_environment
 
-        return run_worktree_environment(source_root or self.list_worktrees()[0].path, path, phase,
-            runner=self._environment_runner, git_metadata=self._environment_git_metadata)
+        return run_worktree_environment(
+            source_root or self.list_worktrees()[0].path,
+            path,
+            phase,
+            runner=self._environment_runner,
+            git_metadata=self._environment_git_metadata,
+            environment_name=environment_name,
+        )
 
     def _environment_git_metadata(self, cwd: Path, *args: str, timeout: float) -> Any:
         return self._run_git(["git", *args], cwd=cwd, env=sanitized_git_env(),

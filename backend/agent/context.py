@@ -2416,6 +2416,11 @@ class ContextBuilder:
             for identity, text in pending:
                 self.append_realtime_transcript_tail(text, identity)
             pending.clear()
+            pending_untrusted = getattr(context.run_context, "pending_untrusted_turn_context", None)
+            if pending_untrusted:
+                for turn_id, key, value in pending_untrusted:
+                    self.inject_untrusted_context_for_turn(turn_id, key, value)
+                pending_untrusted.clear()
         owner = context.run_context.environment_thread_runtime if context is not None else None
         service = owner.realtime_runtime if owner is not None else None
         active = service is not None and service.context_active
@@ -2429,6 +2434,29 @@ class ContextBuilder:
         body, kind = contextual_fragment(active, service)
         content = "<realtime_conversation>\n" + body + "\n</realtime_conversation>"
         self._history_store.append(LLMMessage(role="developer", content=content, content_kind=kind), raw_content=content)
+
+    def inject_untrusted_context_for_turn(self, turn_id: str, key: str, value: str) -> LLMMessage | None:
+        """Append untrusted per-turn additional context without touching Guardian user-authorization evidence."""
+        clean_key = str(key or "").strip()
+        clean_value = str(value or "").strip()
+        if not clean_key or not clean_value:
+            return None
+        source = f"untrusted-turn-context:{turn_id}:{clean_key}"
+        content = f'<additional_context key="{clean_key}" trust="untrusted">\n{clean_value}\n</additional_context>'
+        for existing in self._history:
+            if existing.answer_source == source and existing.content == content:
+                return existing
+        message = LLMMessage(
+            role="user",
+            content=content,
+            content_kind="untrusted_context",
+            content_metadata={"key": clean_key, "turn_id": turn_id, "trust": "untrusted"},
+            answer_source=source,
+            private_model_only=True,
+            is_user_input=False,
+        )
+        self._history_store.append(message, raw_content=content)
+        return message
 
     def append_realtime_transcript_tail(self, content: str, identity: str) -> None:
         source = "rt-tail:" + identity.replace("-", "")

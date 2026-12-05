@@ -464,13 +464,13 @@ async def test_residency_does_not_evict_a_real_active_sleep_turn(lifetime_case, 
     class SleepModel(_RecordingLLM):
         async def stream_chat(self, messages, tools=None, metadata=None):
             self.calls += 1
-            assert "sleep" in {tool["function"]["name"] for tool in tools}
+            assert "clock__sleep" in {tool["function"]["name"] for tool in tools}
             if self.calls > 1:
                 yield StreamEvent(StreamEventType.TEXT_CHUNK, content="Sleep turn ended.", phase="final_answer")
                 yield StreamEvent(StreamEventType.DONE, finish_reason="stop")
                 return
             yield StreamEvent(StreamEventType.TOOL_CALL, tool_calls=[ToolCallEvent(
-                id="active-sleep", name="sleep", arguments={"duration_ms": 30000})])
+                id="active-sleep", name="clock__sleep", arguments={"duration_ms": 30000})])
             yield StreamEvent(StreamEventType.DONE, finish_reason="tool_calls")
     model = SleepModel()
     # This lifecycle fixture intentionally exercises an active sleep. The
@@ -485,7 +485,7 @@ async def test_residency_does_not_evict_a_real_active_sleep_turn(lifetime_case, 
     case.tool._llm_provider = model
     case.context.tool_registry.register(sleep)
     case.context.metadata[SESSION_TOOLSET_POLICY_METADATA_KEY] = ToolsetPolicy.from_iterables(
-        enabled_toolsets=(), enabled_tools=["task", "sleep"],
+        enabled_toolsets=(), enabled_tools=["task", "clock__sleep"],
     )
     parent = asyncio.current_task()
     launching = asyncio.create_task(_launch(case, delivery))

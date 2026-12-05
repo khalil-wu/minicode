@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import cache
@@ -13,6 +15,8 @@ from backend.agent.history_notes import HistoryNotesBackend, HistoryNotesError
 from backend.permissions.context import ToolExecutionContext
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema, TOOL_SIDE_EFFECT_NONE
 from backend.tools.contracts import ToolSpec
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,73 @@ def history_notes_model_output(result: Any) -> tuple[Any, str | list[dict[str, A
     return log_result, output
 
 
+def resolve_history_notes_catalog_messages(
+    model_messages: Any,
+    namespace: str,
+) -> Mapping[str, Any] | None:
+    """Resolve optional HistoryToolMessages / NotesToolMessages from model_messages."""
+    if not isinstance(model_messages, Mapping):
+        return None
+    tools_section = model_messages.get("tools")
+    candidates: list[Any] = [
+        model_messages.get(f"{namespace}_messages"),
+        model_messages.get(namespace),
+    ]
+    if isinstance(tools_section, Mapping):
+        candidates.extend([
+            tools_section.get(f"{namespace}_messages"),
+            tools_section.get(namespace),
+        ])
+    for candidate in candidates:
+        if isinstance(candidate, Mapping):
+            return candidate
+    return None
+
+
+def with_catalog_tool_message(
+    *,
+    tool_name: str,
+    description: str,
+    parameters: dict[str, Any],
+    tool_message: Mapping[str, Any] | None,
+) -> tuple[str, dict[str, Any]]:
+    """Apply sparse catalog description/parameter overrides preserving encrypted markers."""
+    resolved_description = description
+    resolved_parameters = deepcopy(parameters)
+    if not isinstance(tool_message, Mapping):
+        return resolved_description, resolved_parameters
+    override_desc = tool_message.get("description")
+    if isinstance(override_desc, str) and override_desc:
+        resolved_description = override_desc
+    override_params = tool_message.get("parameters")
+    if isinstance(override_params, Mapping):
+        candidate_params = deepcopy(dict(override_params))
+        if candidate_params.get("type") != "object":
+            logger.warning(
+                "Invalid catalog tool parameters for %s: root type must be object; using bundled parameters",
+                tool_name,
+            )
+            return resolved_description, resolved_parameters
+        bundled_props = resolved_parameters.get("properties")
+        candidate_props = candidate_params.get("properties")
+        valid = True
+        if isinstance(bundled_props, Mapping):
+            for prop_name, bundled_prop in bundled_props.items():
+                if isinstance(bundled_prop, Mapping) and bundled_prop.get("encrypted") is True:
+                    if not isinstance(candidate_props, dict) or not isinstance(candidate_props.get(prop_name), dict):
+                        logger.warning(
+                            "Invalid catalog tool parameters for %s: schema omits encrypted parameter %r; using bundled parameters",
+                            tool_name,
+                            prop_name,
+                        )
+                        valid = False
+                        break
+                    candidate_props[prop_name]["encrypted"] = True
+        if valid:
+            resolved_parameters = candidate_params
+    return resolved_description, resolved_parameters
+
+
 class HistoryNotesTool(BaseTool):
     private_model_only = True
     projection_visibility = "debug"
@@ -94,16 +165,54 @@ class HistoryNotesTool(BaseTool):
         backend: HistoryNotesBackend,
         session_id: str,
         current_agent_name: str,
+        *,
+        history_messages: Mapping[str, Any] | None = None,
+        notes_messages: Mapping[str, Any] | None = None,
     ) -> None:
         self.action = action
         self.backend = backend
         self.session_id = session_id
         self.current_agent_name = current_agent_name
         self.name = action.runtime_name
-        self.description = action.description
         self.model_namespace = action.namespace
         self.model_tool_name = action.name
-        self.model_namespace_description = action.namespace_description
+
+        model_messages = getattr(getattr(backend, "model_info", None), "model_messages", None)
+        namespace_messages = (
+            history_messages
+            if action.namespace == "history" and history_messages is not None
+            else notes_messages
+            if action.namespace == "notes" and notes_messages is not None
+            else resolve_history_notes_catalog_messages(model_messages, action.namespace)
+        )
+        ns_desc_override = (
+            namespace_messages.get("namespace_description")
+            if isinstance(namespace_messages, Mapping)
+            else None
+        )
+        self.model_namespace_description = (
+            ns_desc_override
+            if isinstance(ns_desc_override, str) and ns_desc_override
+            else action.namespace_description
+        )
+        raw_tool_message = (
+            namespace_messages.get(action.name)
+            if isinstance(namespace_messages, Mapping)
+            else None
+        )
+        tool_message = (
+            {"description": raw_tool_message}
+            if isinstance(raw_tool_message, str)
+            else raw_tool_message
+            if isinstance(raw_tool_message, Mapping)
+            else None
+        )
+        self.description, self.parameters = with_catalog_tool_message(
+            tool_name=action.name,
+            description=action.description,
+            parameters=action.parameters,
+            tool_message=tool_message,
+        )
 
     def get_spec(self) -> ToolSpec:
         return ToolSpec(
@@ -113,7 +222,7 @@ class HistoryNotesTool(BaseTool):
 
     def get_schema(self) -> ToolSchema:
         return ToolSchema(
-            self.name, self.description, deepcopy(self.action.parameters), strict=False,
+            self.name, self.description, deepcopy(self.parameters), strict=False,
             namespace=self.model_namespace,
             namespace_description=self.model_namespace_description,
             namespace_tool_name=self.model_tool_name,
@@ -144,9 +253,11 @@ class HistoryNotesTool(BaseTool):
             message = "History tools are unavailable in code mode."
             return ToolResult(message, is_error=True, history_notes_output=message)
         issuing = context.model_execution if context is not None else None
-        model_info = issuing.model_info if issuing is not None else self.backend.model_info
-        settings = issuing.config.llm if issuing is not None else None
-        policy = model_info.truncation_policy if model_info is not None else settings.truncation_policy
+        model_info = issuing.model_info if issuing is not None else getattr(self.backend, "model_info", None)
+        settings = getattr(getattr(issuing, "config", None), "llm", None) if issuing is not None else None
+        policy = getattr(model_info, "truncation_policy", None) if model_info is not None else None
+        if policy is None and settings is not None:
+            policy = getattr(settings, "truncation_policy", None)
         if policy is None:
             # Source models-manager/model_info.rs supplies Bytes(10_000)
             # for a model without a catalog-owned output policy.

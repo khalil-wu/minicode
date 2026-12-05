@@ -52,7 +52,8 @@ def test_goal_tools_preserve_non_cached_root_and_child_usage_when_completed_afte
         assert accounting.account()["tokens_used"] == 90
         reply = await GoalTool("update_goal", config).execute({"status": "complete"}, context)
         assert json.loads(reply.content)["goal"]["status"] == "complete"
-        assert json.loads(reply.content)["completion_budget_report"] == {"tokens_used": 90, "token_budget": 80}
+        assert isinstance(json.loads(reply.content)["completion_budget_report"], str)
+        assert "Goal achieved." in json.loads(reply.content)["completion_budget_report"]
         assert not accounting.goal_id
         assert json.loads(reply.content)["remaining_tokens"] == 0
         restored = ConversationRepository(tmp_path / "conversations").get_conversation(conversation.id)

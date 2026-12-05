@@ -218,7 +218,7 @@ def effective_toolset_policy(
             ),
             "request_user_input_async": RequestUserInputAsyncTool,
             "send_message_to_user_async": SendMessageToUserAsyncTool, "clock__curr_time": CurrentTimeTool,
-            "sleep": SleepTool, "update_plan": UpdatePlanTool,
+            "clock__sleep": SleepTool, "update_plan": UpdatePlanTool,
             **{name: (lambda name=name: GoalTool(name, config)) for name in ("create_goal", "get_goal", "update_goal")}}
         for name, available in source_utility_tool_gates(config, model=model_name, definition=model_info, is_subagent=is_subagent).items():
             if not available:

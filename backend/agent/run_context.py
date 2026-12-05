@@ -125,6 +125,7 @@ class RunContext:
     inject_passive_context: Callable[[Any], Awaitable[None]] | None = None
     passive_context_key_to_commit: str | None = None
     realtime_history_fragments: list[tuple[str, str]] = field(default_factory=list)
+    pending_untrusted_turn_context: list[tuple[str, str, str]] = field(default_factory=list)
     extension_actions: ExtensionExecutionActions | None = None
     enqueue_extension_followup: Callable[[UserCommand], Any] | None = None
     extension_name_setter: Callable[[str], Any] | None = None

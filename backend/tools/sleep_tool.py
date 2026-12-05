@@ -7,6 +7,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Protocol, runtime_checkable
 
+import anyio
+
 from backend.feature_flags import load_feature_flags
 from backend.tools.base import BaseTool, FatalToolError, PermissionLevel, ToolResult, ToolSchema
 from backend.tools.contracts import ToolSpec
@@ -69,9 +71,9 @@ def _resolve_clock_context(context: Any) -> tuple[Any | None, str, bool, str]:
 
 
 class SleepTool(BaseTool):
-    name = "sleep"
+    name = "clock__sleep"
     should_defer = False
-    description = "Pause execution for a specified duration. New input for the active turn ends the sleep early without consuming it. Returns elapsed wall-clock time."
+    description = "Pause execution for a specified duration. The sleep ends early when new input arrives for the active turn. Returns the elapsed wall-clock time."
     permission = PermissionLevel.AUTO
     read_only = True
     timeout_seconds = None
@@ -80,12 +82,36 @@ class SleepTool(BaseTool):
     max_result_chars = None
 
     def get_spec(self):
-        return ToolSpec(name=self.name, capability="time.sleep", toolset="core", exposure="direct_model_only", required_args=("duration_ms",))
+        return ToolSpec(
+            name=self.name,
+            capability="time.sleep",
+            toolset="core",
+            exposure="direct_model_only",
+            namespace="clock",
+            required_args=("duration_ms",),
+        )
 
     def get_schema(self):
-        return ToolSchema(name=self.name, description=self.description, parameters={"type": "object", "properties": {
-            "duration_ms": {"type": "integer", "minimum": 1, "maximum": 43_200_000}},
-            "required": ["duration_ms"], "additionalProperties": False})
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "duration_ms": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 43_200_000,
+                        "description": "How long to sleep in milliseconds. Must be between 1 and 43200000.",
+                    }
+                },
+                "required": ["duration_ms"],
+                "additionalProperties": False,
+            },
+            namespace="clock",
+            namespace_description="Tools for reading and waiting on time.",
+            namespace_tool_name="sleep",
+        )
 
     async def execute(self, args, context=None):
         duration = args["duration_ms"]
@@ -113,43 +139,93 @@ class SleepTool(BaseTool):
                     },
                 )
             raise FatalToolError("failed to read current time: external clock source requested but no time provider is bound")
+
+        cancel_event = getattr(context, "cancel_event", None) if context is not None else None
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError("Sleep cancelled")
+
+        sleep_item = {
+            "type": "sleep",
+            "id": str(getattr(context, "tool_call_id", "") or ""),
+            "duration_ms": duration,
+        }
+        emit_event = getattr(context, "emit_event", None) if context is not None else None
+        if callable(emit_event):
+            await emit_event("item.started", {"item": dict(sleep_item)})
+
         use_provider_sleep = (
             provider is not None
             and callable(getattr(provider, "sleep", None))
             and (clock_source == "external" or not isinstance(provider, SystemTimeProvider))
         )
         duration_seconds = duration / 1000.0
-        waiters = []
-        if queue is not None and not queue.pending_count():
-            waiters.append(asyncio.create_task(queue.wait_for_activity(after_seq=queue.activity_cursor(), timeout=duration_seconds)))
-        if context is not None and context.cancel_event is not None:
-            waiters.append(asyncio.create_task(context.cancel_event.wait()))
+        waiters: list[asyncio.Task[Any]] = []
+        activity_task: asyncio.Task[Any] | None = None
+        cancel_task: asyncio.Task[Any] | None = None
         sleep_task: asyncio.Task[Any] | None = None
-        if use_provider_sleep and not (queue is not None and queue.pending_count()):
+        interrupted = False
+        has_pending_input = queue is not None and bool(queue.pending_count())
+
+        if queue is not None and not has_pending_input:
+            activity_timeout = max(duration_seconds, 86_400.0) if use_provider_sleep else duration_seconds
+            activity_task = asyncio.create_task(
+                queue.wait_for_activity(after_seq=queue.activity_cursor(), timeout=activity_timeout)
+            )
+            waiters.append(activity_task)
+        if cancel_event is not None:
+            cancel_task = asyncio.create_task(cancel_event.wait())
+            waiters.append(cancel_task)
+        if use_provider_sleep and not has_pending_input:
             sleep_task = asyncio.create_task(provider.sleep(thread_id, duration_seconds))
             waiters.append(sleep_task)
+
         try:
-            if queue is not None and queue.pending_count():
-                pass
+            if has_pending_input:
+                interrupted = True
             elif sleep_task is not None:
-                done, _ = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
-                if sleep_task in done:
-                    try:
-                        sleep_task.result()
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        if nonfatal:
-                            logger.error("failed to sleep via external time provider for thread %s: %s", thread_id, exc)
-                            return ToolResult(
-                                content=CURRENT_TIME_UNAVAILABLE_MESSAGE,
-                                is_error=True,
-                                result_kind="status",
-                                runtime_metadata={"current_time_unavailable": True, "content_kind": "current_time.unavailable"},
-                            )
-                        raise FatalToolError(f"failed to read current time: {exc}") from exc
+                while True:
+                    active_waiters = [w for w in waiters if not w.done()]
+                    if not active_waiters:
+                        break
+                    done, _ = await asyncio.wait(active_waiters, return_when=asyncio.FIRST_COMPLETED)
+                    if (cancel_task is not None and cancel_task in done) or (
+                        cancel_event is not None and cancel_event.is_set()
+                    ):
+                        raise asyncio.CancelledError("Sleep cancelled")
+                    if sleep_task in done:
+                        try:
+                            sleep_task.result()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            if nonfatal:
+                                logger.error("failed to sleep via external time provider for thread %s: %s", thread_id, exc)
+                                return ToolResult(
+                                    content=CURRENT_TIME_UNAVAILABLE_MESSAGE,
+                                    is_error=True,
+                                    result_kind="status",
+                                    runtime_metadata={"current_time_unavailable": True, "content_kind": "current_time.unavailable"},
+                                )
+                            raise FatalToolError(f"failed to read current time: {exc}") from exc
+                        interrupted = False
+                        break
+                    if activity_task is not None and activity_task in done:
+                        if bool(activity_task.result()):
+                            interrupted = True
+                            break
+                        # Timed out waiting for activity while external provider sleep is still running.
+                        activity_task = asyncio.create_task(
+                            queue.wait_for_activity(after_seq=queue.activity_cursor(), timeout=86_400.0)
+                        )
+                        waiters.append(activity_task)
             elif waiters:
-                await asyncio.wait(waiters, timeout=duration_seconds, return_when=asyncio.FIRST_COMPLETED)
+                done, _ = await asyncio.wait(waiters, timeout=duration_seconds, return_when=asyncio.FIRST_COMPLETED)
+                if (cancel_task is not None and cancel_task in done) or (
+                    cancel_event is not None and cancel_event.is_set()
+                ):
+                    raise asyncio.CancelledError("Sleep cancelled")
+                if activity_task is not None and activity_task in done:
+                    interrupted = bool(activity_task.result())
             else:
                 await asyncio.sleep(duration_seconds)
         finally:
@@ -157,8 +233,22 @@ class SleepTool(BaseTool):
                 if not waiter.done():
                     waiter.cancel()
             await asyncio.gather(*waiters, return_exceptions=True)
+            if callable(emit_event):
+                with anyio.CancelScope(shield=True):
+                    await emit_event("item.completed", {"item": dict(sleep_item)})
+
         elapsed = time.monotonic() - started
-        return ToolResult(content=json.dumps({"elapsed_seconds": elapsed}), result_kind="status", duration_ms=int(elapsed * 1000))
+        message = "Sleep interrupted by new input." if interrupted else "Sleep completed."
+        return ToolResult(
+            content=f"Wall time: {elapsed:.4f} seconds\n{message}",
+            result_kind="status",
+            duration_ms=int(elapsed * 1000),
+            runtime_metadata={
+                "elapsed_seconds": elapsed,
+                "interrupted": interrupted,
+                "sleep_item": sleep_item,
+            },
+        )
 
 
 class CurrentTimeTool(BaseTool):

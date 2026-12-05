@@ -852,7 +852,11 @@ async def handle_conversation_create(
             permission_mode=request.permission_mode,
             agent_mode=request.agent_mode,
             summary="",
-            context_snapshot={},
+            context_snapshot=(
+                {"local_environment_name": request.environment_name}
+                if request.environment_name
+                else {}
+            ),
             workspace_root=workspace_root,
             execution_cwd=execution_cwd,
             projectless_base=request.projectless_base,
@@ -923,10 +927,43 @@ async def handle_conversation_create(
                 "reason": "resource_synchronization_failed",
             })
             return True
+    if request.environment_name and workspace_root and remote_activation is None and not request.git_isolated:
+        try:
+            from backend.services.local_environment_settings import (
+                resolve_environment_config_by_name,
+                select_environment,
+            )
+
+            env_root = Path(workspace_root)
+            resolved_env = await asyncio.to_thread(
+                resolve_environment_config_by_name,
+                env_root,
+                request.environment_name,
+            )
+            if resolved_env is not None:
+                await asyncio.to_thread(select_environment, env_root, str(resolved_env))
+        except Exception:
+            logger.warning(
+                "Failed to bind requested local environment %r for workspace %s",
+                request.environment_name,
+                workspace_root,
+                exc_info=True,
+            )
     if request.git_isolated and not source_fields and not created.worktree_path:
+        import inspect
+
+        isolated_kwargs: dict[str, Any] = {"base_branch": request.base_branch}
+        try:
+            create_sig = inspect.signature(session.create_isolated_conversation_worktree)
+            if request.include_uncommitted and "include_uncommitted" in create_sig.parameters:
+                isolated_kwargs["include_uncommitted"] = True
+            if request.environment_name and "environment_name" in create_sig.parameters:
+                isolated_kwargs["environment_name"] = request.environment_name
+        except (TypeError, ValueError):
+            pass
         isolated = await session.create_isolated_conversation_worktree(
             created,
-            base_branch=request.base_branch,
+            **isolated_kwargs,
         )
         if isolated is None:
             # The isolation request failed and the lifecycle owner already

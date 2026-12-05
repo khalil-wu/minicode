@@ -76,7 +76,7 @@ def source_utility_tool_gates(config: Any, *, model: str = "", definition: Any =
         "send_message_to_user_async": not is_subagent and (
             config.feature_flags.enabled("send_message_to_user_async") or "send_message_to_user_async" in supported),
         "clock__curr_time": reminder or clock,
-        "sleep": config.feature_flags.enabled("sleep_tool") and (
+        "clock__sleep": config.feature_flags.enabled("sleep_tool") and (
             sleep_mode == "always_on" or (reminder_sleep if reminder else clock)),
         **{name: config.feature_flags.enabled("goals") for name in ("create_goal", "get_goal", "update_goal")},
     }

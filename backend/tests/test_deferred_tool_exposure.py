@@ -161,7 +161,7 @@ def test_search_capable_registry_defers_optional_tools_behind_bridge(tmp_path, e
     assert "read_artifact" in direct_names
     assert "web_fetch" in direct_names
     assert "web_search" in direct_names
-    assert "sleep" in direct_names
+    assert "clock__sleep" in direct_names
     resource_names = {"list_mcp_resources", "read_mcp_resource", "list_mcp_resource_templates"}
     assert resource_names <= direct_names
     assert {
@@ -181,7 +181,7 @@ def test_search_capable_registry_defers_optional_tools_behind_bridge(tmp_path, e
     assert {
         "preview_server",
     } <= deferred_names
-    assert "sleep" not in deferred_names
+    assert "clock__sleep" not in deferred_names
     assert resource_names.isdisjoint(deferred_names)
     assert {"todo_write", "update_plan"}.isdisjoint(deferred_names)
     assert {"web_search", "web_fetch"}.isdisjoint(deferred_names)

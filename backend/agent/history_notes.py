@@ -154,7 +154,11 @@ def register_history_notes_tools(
     agent_name: str,
 ) -> HistoryNotesBackend | None:
     """Publish only the tools authorized by the current Source config stack."""
-    from backend.tools.history_notes import HistoryNotesTool, history_notes_actions
+    from backend.tools.history_notes import (
+        HistoryNotesTool,
+        history_notes_actions,
+        resolve_history_notes_catalog_messages,
+    )
 
     enabled = (
         config is not None
@@ -168,17 +172,31 @@ def register_history_notes_tools(
             registry.unregister(action.runtime_name)
         return None
     backend = HistoryNotesBackend(model_runtime, model_info)
+    model_messages = getattr(model_info, "model_messages", None)
+    history_messages = resolve_history_notes_catalog_messages(model_messages, "history")
+    notes_messages = resolve_history_notes_catalog_messages(model_messages, "notes")
     for action in history_notes_actions():
+        candidate = HistoryNotesTool(
+            action,
+            backend,
+            session_id,
+            agent_name,
+            history_messages=history_messages,
+            notes_messages=notes_messages,
+        )
         existing = registry.get_tool(action.runtime_name)
         if (
             isinstance(existing, HistoryNotesTool)
             and existing.backend == backend
             and existing.session_id == session_id
             and existing.current_agent_name == agent_name
+            and existing.description == candidate.description
+            and existing.model_namespace_description == candidate.model_namespace_description
+            and existing.parameters == candidate.parameters
         ):
             continue
         registry.register(
-            HistoryNotesTool(action, backend, session_id, agent_name),
+            candidate,
             replace=existing is not None,
             owner="codex-history-notes",
         )

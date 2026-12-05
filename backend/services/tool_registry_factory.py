@@ -126,7 +126,7 @@ def build_tool_registry(
     registry.register(RunCommandTool(artifact_store))
     registry.register(ToolExecTool())
     registry.register(ToolWaitTool())
-    if utility_gates["sleep"]:
+    if utility_gates["clock__sleep"]:
         registry.register(SleepTool())
     registry.register(MonitorTool())
     from backend.tools.terminal_tools import ReadThreadTerminalTool

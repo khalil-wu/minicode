@@ -688,10 +688,14 @@ class SessionCommandHandlersMixin:
         conversation: Any,
         *,
         base_branch: str | None = None,
+        include_uncommitted: bool = False,
+        environment_name: str | None = None,
     ) -> Any | None:
         return await self.session_lifecycle.create_isolated_conversation_worktree(
             conversation,
             base_branch=base_branch,
+            include_uncommitted=include_uncommitted,
+            environment_name=environment_name,
         )
 
     async def switch_workspace_for_conversation(

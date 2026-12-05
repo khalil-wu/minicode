@@ -666,7 +666,10 @@ class SessionLifecycle:
         conversation: Any,
         *,
         base_branch: str | None = None,
+        include_uncommitted: bool = False,
+        environment_name: str | None = None,
     ) -> Any | None:
+        import inspect
         from backend.services.conversation_payload_service import create_isolated_worktree_binding
         from backend.workspace.worktree import WorktreeManager
         from backend.workspace.local_environment_lifecycle import context_environment_runner
@@ -680,13 +683,23 @@ class SessionLifecycle:
         environment_runner = context_environment_runner(context, asyncio.get_running_loop())
 
         def create_and_bind() -> tuple[Any, Any]:
-            result = create_isolated_worktree_binding(
-                conversation,
-                current_workspace_root=source_workspace_root,
-                main_worktree_root=self._session.main_worktree_root,
-                worktree_manager_factory=lambda root: WorktreeManager(root, environment_runner=environment_runner),
-                base_branch=base_branch,
-            )
+            binding_kwargs: dict[str, Any] = {
+                "current_workspace_root": source_workspace_root,
+                "main_worktree_root": self._session.main_worktree_root,
+                "worktree_manager_factory": lambda root: WorktreeManager(root, environment_runner=environment_runner),
+                "base_branch": base_branch,
+            }
+            if include_uncommitted or environment_name:
+                try:
+                    sig = inspect.signature(create_isolated_worktree_binding)
+                    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                    if include_uncommitted and (has_var_kw or "include_uncommitted" in sig.parameters):
+                        binding_kwargs["include_uncommitted"] = True
+                    if environment_name and (has_var_kw or "environment_name" in sig.parameters):
+                        binding_kwargs["environment_name"] = environment_name
+                except (TypeError, ValueError):
+                    pass
+            result = create_isolated_worktree_binding(conversation, **binding_kwargs)
             updated = conversation
             if result.created:
                 updated = self._session.conversation_repo.update_workspace_binding(

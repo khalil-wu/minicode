@@ -39,6 +39,8 @@ class ConversationCreateRequest:
     initial_prompt: str = ""
     sidebar_section_id: str | None = None
     base_branch: str | None = None
+    include_uncommitted: bool = False
+    environment_name: str | None = None
     workspace_required_error: AgentEvent | None = None
     error_event: AgentEvent | None = None
 
@@ -446,6 +448,7 @@ def build_worktree_cleanup_force_required_outcome(cleanup: dict[str, Any]) -> Co
 
 def parse_conversation_create_request(data: dict[str, Any]) -> ConversationCreateRequest:
     git_isolated = parse_request_flag(data, "git_isolated")
+    include_uncommitted = parse_request_flag(data, "include_uncommitted")
     raw_conversation_type = data.get("conversation_type")
     if raw_conversation_type is None and parse_request_flag(data, "side_chat"):
         raw_conversation_type = "side_chat"
@@ -506,6 +509,20 @@ def parse_conversation_create_request(data: dict[str, Any]) -> ConversationCreat
                     )
                 else:
                     base_branch = cleaned_base
+    raw_environment_name = data.get("environment_name")
+    environment_name: str | None = None
+    if raw_environment_name is not None:
+        if not isinstance(raw_environment_name, str):
+            permission_mode_error = permission_mode_error or AgentEvent.error(
+                "Invalid environment_name: must be a string.",
+                recoverable=True,
+                error_type="validation",
+                error_code="invalid_environment_name",
+            )
+        else:
+            cleaned_env_name = raw_environment_name.strip()
+            if cleaned_env_name:
+                environment_name = cleaned_env_name
     return ConversationCreateRequest(
         conversation_id=str(data.get("conversation_id") or "").strip() or None,
         title=str(data.get("title") or "New chat"),
@@ -520,6 +537,8 @@ def parse_conversation_create_request(data: dict[str, Any]) -> ConversationCreat
         initial_prompt=str(data.get("initial_prompt") or ""),
         sidebar_section_id=data.get("sidebar_section_id"),
         base_branch=base_branch,
+        include_uncommitted=include_uncommitted,
+        environment_name=environment_name,
         git_isolated=git_isolated,
         activate=activate,
         workspace_required_error=workspace_required_error,
@@ -682,6 +701,72 @@ def choose_conversation_activation_target(
     return available[0]
 
 
+def _carry_uncommitted_changes(source_root: Path, worktree_root: Path) -> tuple[bool, int, str]:
+    """Copy tracked uncommitted diffs and safe untracked files into a new worktree without mutating source_root."""
+    applied_diff = False
+    copied_untracked: list[str] = []
+    skipped_untracked: list[str] = []
+    warning = ""
+
+    if not _is_git_worktree_source(source_root):
+        return False, 0, ""
+
+    try:
+        rc_head, _ = _git_run_include_query(source_root, "rev-parse", "--verify", "HEAD")
+        if rc_head == 0:
+            rc_diff, diff_bytes = _git_run_include_query(source_root, "diff", "--binary", "HEAD")
+            if rc_diff == 0 and diff_bytes:
+                rc_apply, _ = _git_run_include_query(
+                    worktree_root,
+                    "apply",
+                    "--3way",
+                    "--whitespace=nowarn",
+                    "-",
+                    stdin_bytes=diff_bytes,
+                )
+                if rc_apply != 0:
+                    rc_apply, _ = _git_run_include_query(
+                        worktree_root,
+                        "apply",
+                        "--whitespace=nowarn",
+                        "-",
+                        stdin_bytes=diff_bytes,
+                    )
+                if rc_apply == 0:
+                    applied_diff = True
+                else:
+                    warning = " Some uncommitted tracked changes could not be applied cleanly onto the selected base branch."
+    except (OSError, Exception):
+        warning = " Could not carry over uncommitted tracked changes."
+
+    try:
+        rc_untracked, untracked_out = _git_run_include_query(
+            source_root,
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        )
+        if rc_untracked == 0 and untracked_out:
+            for raw_entry in untracked_out.split(b"\x00"):
+                if not raw_entry:
+                    continue
+                rel_str = raw_entry.decode("utf-8", errors="surrogateescape").replace("\\", "/")
+                if rel_str:
+                    _copy_single_include_entry(
+                        source_root,
+                        worktree_root,
+                        Path(rel_str),
+                        rel_str,
+                        copied_untracked,
+                        skipped_untracked,
+                    )
+    except (OSError, Exception):
+        pass
+
+    return applied_diff, len(copied_untracked), warning
+
+
 def create_isolated_worktree_binding(
     conversation: Any,
     *,
@@ -691,6 +776,8 @@ def create_isolated_worktree_binding(
     branch: str | None = None,
     new_branch: bool = True,
     base_branch: str | None = None,
+    include_uncommitted: bool = False,
+    environment_name: str | None = None,
 ) -> IsolatedWorktreeCreationResult:
     from backend.workspace.worktree import WorktreeManager, isolated_worktree_root
 
@@ -775,8 +862,20 @@ def create_isolated_worktree_binding(
         )
 
     copied, skipped = copy_worktree_includes(base_root, worktree_path)
+    carried_diff = False
+    carried_untracked = 0
+    carried_warning = ""
+    if include_uncommitted:
+        carried_diff, carried_untracked, carried_warning = _carry_uncommitted_changes(base_source, worktree_path)
     try:
-        environment_output = manager.run_environment(worktree_path, "setup", source_root=base_source)
+        env_kwargs: dict[str, Any] = {"source_root": base_source}
+        if environment_name:
+            try:
+                if "environment_name" in inspect.signature(manager.run_environment).parameters:
+                    env_kwargs["environment_name"] = environment_name
+            except (TypeError, ValueError):
+                pass
+        environment_output = manager.run_environment(worktree_path, "setup", **env_kwargs)
     except (RuntimeError, OSError, ValueError) as error:
         return IsolatedWorktreeCreationResult(
             created=False,
@@ -792,6 +891,16 @@ def create_isolated_worktree_binding(
         include_note = f" Copied {len(copied)} managed local file(s) from .worktreeinclude."
     if skipped:
         include_note += f" Skipped {len(skipped)} unsafe or existing include entry(s)."
+    if include_uncommitted:
+        if carried_diff or carried_untracked:
+            parts: list[str] = []
+            if carried_diff:
+                parts.append("tracked edits")
+            if carried_untracked:
+                parts.append(f"{carried_untracked} untracked file(s)")
+            include_note += f" Carried over uncommitted {' and '.join(parts)}."
+        if carried_warning:
+            include_note += carried_warning
     if environment_output:
         include_note += "\n" + environment_output
 

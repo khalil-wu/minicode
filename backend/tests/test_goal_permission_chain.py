@@ -53,7 +53,11 @@ async def test_local_goal_create_get_update_execute_serially_without_external_ap
         ToolCallEvent(id="get", name="get_goal", arguments={}),
         ToolCallEvent(id="update", name="update_goal", arguments={"status": "complete"})]
     registry, events, goal_events = await run_goal_calls(repository, conversation.id, calls, mode=mode)
-    assert batch_tool_calls(calls, registry) == [(False, [call]) for call in calls]
+    assert batch_tool_calls(calls, registry) == [
+        (False, [calls[0]]),
+        (True, [calls[1]]),
+        (False, [calls[2]]),
+    ]
     results = [event.data for event in events if event.type == "tool_result"]
     assert len(results) == 3 and all(not result["is_error"] for result in results)
     assert [result["id"] for result in results] == ["create", "get", "update"]
@@ -62,8 +66,8 @@ async def test_local_goal_create_get_update_execute_serially_without_external_ap
     for call in calls:
         tool = registry.get_tool(call.name)
         assert tool.get_side_effect_kind(call.arguments) == "none"
-        assert tool.is_read_only(call.arguments) is False
-        assert not tool.is_concurrency_safe(call.arguments)
+        assert tool.is_read_only(call.arguments) is (call.name == "get_goal")
+        assert tool.is_concurrency_safe(call.arguments) is (call.name == "get_goal")
     assert not any(event.type == "control_request" for event in events)
 
 
