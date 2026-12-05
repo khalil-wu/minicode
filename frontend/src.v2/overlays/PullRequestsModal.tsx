@@ -30,6 +30,7 @@ import {
 import { useAppStore } from "../stores";
 import { consumePendingPullRequestCreate, consumePendingPullRequestSelection } from "../lib/changes-panel";
 import { openCodeReview, parsePullRequestUrl } from "../lib/code-review-navigation";
+import { workspaceRootsEqual } from "../lib/workspace-path";
 import "./CommandPalette.css";
 import "./UnifiedSearchDialog.css";
 import "./PullRequestsModal.css";
@@ -38,7 +39,7 @@ function PrStatusIcon({ item }: { item: WorkspacePullRequestItem }) {
   if (item.isDraft) {
     return <GitPullRequestDraft size={15} className="mc-pr-icon-draft" aria-hidden="true" />;
   }
-  const normalized = item.state.toUpperCase();
+  const normalized = String(item.state || "").toUpperCase();
   if (normalized === "CLOSED" || normalized === "MERGED") {
     return <GitPullRequestClosed size={15} className={normalized === "MERGED" ? "mc-pr-icon-merged" : "mc-pr-icon-closed"} aria-hidden="true" />;
   }
@@ -383,9 +384,10 @@ export function PullRequestsModal({
       const store = useAppStore.getState();
       try {
         const status = await fetchWorkspaceGitStatus(workingDirectory);
-        if (status) {
-          const previous = store.workspaceGit;
-          store.setWorkspaceGit({
+        const latestStore = useAppStore.getState();
+        if (status && workspaceRootsEqual(latestStore.workingDirectory, workingDirectory)) {
+          const previous = latestStore.workspaceGit;
+          latestStore.setWorkspaceGit({
             branch: status.branch || prItem?.headRefName || previous?.branch || "",
             isWorktree: previous?.isWorktree ?? false,
             currentPath: workingDirectory,

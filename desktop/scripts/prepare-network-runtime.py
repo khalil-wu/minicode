@@ -16,7 +16,20 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[2]
 BRIDGE = ROOT / "desktop/native-network"
 SOURCE_COMMIT = "970111f6cb62cc02fe36a82ea7d71b37a2889c97"
-RUST_TOOLCHAIN = os.environ.get("MINICODE_NETWORK_RUST_TOOLCHAIN", "1.95.0")
+DEFAULT_RUST_TOOLCHAIN = "1.99.1"
+RUST_TOOLCHAIN = os.environ.get("MINICODE_NETWORK_RUST_TOOLCHAIN") or DEFAULT_RUST_TOOLCHAIN
+
+
+def resolve_rust_toolchain(source: Path) -> str:
+    override = os.environ.get("MINICODE_NETWORK_RUST_TOOLCHAIN", "").strip()
+    if override:
+        return override
+    toolchain_file = source / "codex-rs/rust-toolchain.toml"
+    if toolchain_file.is_file():
+        match = re.search(r'^\s*channel\s*=\s*"([^"]+)"', toolchain_file.read_text(encoding="utf-8"), flags=re.M)
+        if match and match.group(1).strip():
+            return match.group(1).strip()
+    return DEFAULT_RUST_TOOLCHAIN
 
 
 def original_image_source(history: bytes) -> bytes:
@@ -132,11 +145,12 @@ def main():
     script_hash = digest(Path(__file__).resolve())
     build, output = args.build_directory.resolve(), args.output_directory.resolve()
     environment = {**os.environ, "PATH": str(cargo.parent) + os.pathsep + os.environ["PATH"]}
+    source = prepare_source_tree(checkout, build, environment)
+    rust_toolchain = resolve_rust_toolchain(source)
     compiler = run([str(cargo.parent / ("rustc.exe" if sys.platform == "win32" else "rustc")), "-Vv"],
         cwd=ROOT, environment=environment, capture=True).stdout.decode("utf-8")
-    if not compiler.startswith(f"rustc {RUST_TOOLCHAIN} "):
-        raise RuntimeError(f"The Source network runtime requires Rust {RUST_TOOLCHAIN}")
-    source = prepare_source_tree(checkout, build, environment)
+    if not compiler.startswith(f"rustc {rust_toolchain} "):
+        raise RuntimeError(f"The Source network runtime requires Rust {rust_toolchain}")
     workspace = source / "codex-rs"
     project = workspace / "minicode-network"
     bridge_inputs = prepare_bridge(project)
@@ -228,7 +242,7 @@ def main():
     shutil.copyfile(source / "NOTICE", output / "NOTICE.openai-codex")
     (output / "THIRD_PARTY_NOTICES.txt").write_text("\n\n".join(notices) + "\n", encoding="utf-8", newline="\n")
     source_manifest = {"source": "https://github.com/openai/codex", "source_commit": SOURCE_COMMIT,
-        "rust_toolchain": RUST_TOOLCHAIN, "target": target,
+        "rust_toolchain": rust_toolchain, "target": target,
         "source_files": {relative: digest(workspace / relative) for relative in pinned_files},
         "source_adaptations": source_adaptations,
         "source_derivations": {"src/source_original_image.rs": {

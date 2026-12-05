@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, it, vi } from "vitest";
 import { GitPreferencesSettings } from "./GitPreferencesSettings";
 import { useAppStore } from "../stores";
-import { isGitBasedReviewEnabled, runWithGitBasedReviewBypass, setGitBasedReviewEnabled } from "../protocol/git-preferences";
+import { isGitBasedReviewEnabled, refreshGitBasedReviewPreference, runWithGitBasedReviewBypass, setGitBasedReviewEnabled } from "../protocol/git-preferences";
 import * as wsOutbox from "../protocol/ws-outbox";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -233,5 +233,27 @@ it("W10CHK-07: disabling git_based_review stops background requestGitChanges pol
     setGitBasedReviewEnabled(true);
     useAppStore.setState(prevState);
     sendSpy.mockRestore();
+  }
+});
+
+it("W10FW12B-02: discards a stale in-flight git_based_review GET response that resolves after an explicit save", async () => {
+  setGitBasedReviewEnabled(true);
+  let resolveStaleGet!: (res: Response) => void;
+  const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { resolveStaleGet = resolve; }));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const inflight = refreshGitBasedReviewPreference();
+    await waitFor(() => expect(resolveStaleGet).toBeTypeOf("function"));
+
+    // User saves git_based_review = false while the older GET is still in flight
+    setGitBasedReviewEnabled(false);
+    expect(isGitBasedReviewEnabled()).toBe(false);
+
+    // Stale GET returns { git_based_review: true } -> must be ignored
+    resolveStaleGet(new Response(JSON.stringify({ git_based_review: true }), { status: 200 }));
+    await inflight;
+    expect(isGitBasedReviewEnabled()).toBe(false);
+  } finally {
+    setGitBasedReviewEnabled(true);
   }
 });

@@ -857,9 +857,10 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     viewState: unknown;
   } | null>(null);
   const preferences = useAppStore((state) => state.workbenchPreferences);
-  const wordWrap = preferences.wordWrap;
+  const codeWordWrap = preferences.wordWrap;
+  const [markdownWordWrapOverrides, setMarkdownWordWrapOverrides] = useState<Record<string, boolean>>({});
   const minimap = preferences.minimap;
-  const setWordWrap = (change: (value: boolean) => boolean) => useAppStore.getState().setWorkbenchPreferences({ wordWrap: change(wordWrap) });
+  const setWordWrap = (change: (value: boolean) => boolean) => useAppStore.getState().setWorkbenchPreferences({ wordWrap: change(codeWordWrap) });
   const setMinimap = (change: (value: boolean) => boolean) => useAppStore.getState().setWorkbenchPreferences({ minimap: change(minimap) });
   const markdownSessions = useRef(new Map<string, MarkdownEditorSession>());
   useEffect(() => {
@@ -867,6 +868,15 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     for (const id of [...markdownSessions.current.keys()]) {
       if (!openTabIds.has(id)) markdownSessions.current.delete(id);
     }
+    setMarkdownWordWrapOverrides((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((id) => openTabIds.has(id))) return prev;
+      const next: Record<string, boolean> = {};
+      for (const id of keys) {
+        if (openTabIds.has(id)) next[id] = prev[id];
+      }
+      return next;
+    });
   }, [tabs, workingDirectory]);
   const [markdownSplitPreview, setMarkdownSplitPreview] = useState(false);
   const [splitState, setSplitState] = useState<EditorSplitState>(INITIAL_EDITOR_SPLIT_STATE);
@@ -998,6 +1008,20 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const language = activeTab?.language ?? guessLanguage(activeTabPath ?? "");
   const monacoTheme = miniCodeMonacoThemeName(resolvedTheme);
   const canRenderMarkdown = Boolean(activeTab && isMarkdownPath(activeTab.path) && !activeTab.loading && !activeTab.error && !activeTab.largeFile);
+  // Markdown prose defaults to wrapping even when code files default to wordWrap: false,
+  // while still honoring explicit per-document wrap toggles from the toolbar/menu.
+  const markdownWordWrap = activeTab ? (markdownWordWrapOverrides[activeTab.id] ?? true) : true;
+  const effectiveWordWrap = canRenderMarkdown ? markdownWordWrap : codeWordWrap;
+  const toggleWordWrap = () => {
+    if (canRenderMarkdown && activeTab) {
+      setMarkdownWordWrapOverrides((prev) => ({
+        ...prev,
+        [activeTab.id]: !(prev[activeTab.id] ?? true),
+      }));
+      return;
+    }
+    setWordWrap((value) => !value);
+  };
   const canAskAboutSelection = Boolean(activeTab && !activeTab.loading && !activeTab.error && !activeTab.largeFile
     && !isPreviewableMediaPath(activeTab.path));
   const showEditorToolbar = canRenderMarkdown || canAskAboutSelection;
@@ -2753,8 +2777,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       dirtyCount={tabs.filter((tab) => !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile && tab.content !== tab.original).length}
       supportedActions={supportedEditorActions}
       actionShortcuts={editorActionShortcuts}
-      wordWrap={wordWrap}
-      onToggleWordWrap={() => setWordWrap((value) => !value)}
+      wordWrap={effectiveWordWrap}
+      onToggleWordWrap={toggleWordWrap}
       minimap={minimap}
       onToggleMinimap={() => setMinimap((value) => !value)}
       showMinimap={!canRenderMarkdown}
@@ -3569,7 +3593,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                       textScale={textScale}
                       codeFontSize={codeFontSize}
                       fonts={appearanceThemes[resolvedTheme]?.fonts}
-                      wordWrap={wordWrap}
+                      wordWrap={markdownWordWrap}
                       tabSize={preferences.tabSize}
                       insertSpaces={preferences.insertSpaces}
                       scopeId={markdownScopeId}
@@ -3712,7 +3736,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   scrollBeyondLastLine: preferences.scrollBeyondLastLine,
                   rulers: preferences.rulers,
                   columnSelection: preferences.columnSelection,
-                  wordWrap: wordWrap ? "on" : "off",
+                  wordWrap: codeWordWrap ? "on" : "off",
                   fontLigatures: preferences.fontLigatures,
                   tabSize: preferences.tabSize,
                   insertSpaces: preferences.insertSpaces,
@@ -3954,7 +3978,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   monacoTheme={monacoTheme}
                   codeFontSize={codeFontSize}
                   preferences={preferences}
-                  wordWrap={wordWrap}
+                  wordWrap={codeWordWrap}
                   minimap={minimap}
                   compact={compactToolbar}
                   reducedMotion={reducedMotion}

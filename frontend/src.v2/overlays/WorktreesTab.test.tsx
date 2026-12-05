@@ -762,8 +762,31 @@ it("SETTINGS-03: shows dirty worktree badge with uncommitted file counts and for
   view.unmount();
 });
 
-it("W10CHK-03: resets state, aborts in-flight reads, and offers remote window handoff when switching settings hosts", async () => {
+it("W10CHK-03 / W10FW12B-01: loads, updates, and isolates worktrees per selected remote host via settingsRequest without stale-host leakage", async () => {
   const openConnection = vi.fn(async () => {});
+  let resolveSlowLocalManaged!: (val: unknown) => void;
+  const slowLocalManaged = new Promise(resolve => { resolveSlowLocalManaged = resolve; });
+  const remoteTree = { ...managedTree, path: "/remote/wt/dev-tree", repo_root: "/remote/repo", branch: "feat/remote" };
+  let remotePrefs = { ...preferences, worktree_root: "/remote/wt", default_worktree_root: "/remote/wt", keep_count: 9 };
+  const proxyCalls: Array<[string, string, unknown]> = [];
+  const settingsProxy = vi.fn(async (targetHost: string, action: string, payload?: unknown) => {
+    proxyCalls.push([targetHost, action, payload]);
+    if (targetHost === "local") {
+      if (action === "read-worktrees-managed") return slowLocalManaged;
+      if (action === "read-worktrees-repositories") return { repositories: [] };
+      return preferences;
+    }
+    if (action === "read-worktrees") return remotePrefs;
+    if (action === "read-worktrees-managed") return { worktrees: [remoteTree] };
+    if (action === "read-worktrees-repositories") return { repositories: [] };
+    if (action === "update-worktrees") {
+      remotePrefs = { ...remotePrefs, ...(payload as Partial<typeof preferences>) };
+      return remotePrefs;
+    }
+    if (action === "remove-worktree") return { removed: true };
+    throw new Error(`Unexpected action ${action}`);
+  });
+
   const prevRuntime = window.__MINICODE_RUNTIME__;
   const prevHosts = useSettingsHostStore.getState();
   const localHost = { id: "local", displayName: "Local", kind: "local" as const };
@@ -772,30 +795,34 @@ it("W10CHK-03: resets state, aborts in-flight reads, and offers remote window ha
     ...(prevRuntime ?? {}),
     desktop: {
       ...(prevRuntime?.desktop ?? {}),
-      settings: { listHosts: async () => [localHost, remoteHost] },
+      settings: { listHosts: async () => [localHost, remoteHost], request: settingsProxy },
       connections: { open: openConnection, onChanged: () => () => {} },
     },
   } as never;
   useSettingsHostStore.setState({ hosts: [localHost, remoteHost], selectedHostId: "local", error: "" });
-  const signals: AbortSignal[] = [];
-  mocks.fetch.mockImplementation(async (url, init) => {
-    if (init?.signal) signals.push(init.signal);
-    return snapshot(url);
-  });
   try {
     render(<LanguageProvider locale="zh-CN"><WorktreesTab /></LanguageProvider>);
-    await ready();
-    expect(signals.length).toBeGreaterThan(0);
+    await waitFor(() => expect(proxyCalls.some(([h, a]) => h === "local" && a === "read-worktrees-managed")).toBe(true));
 
+    // Switch to remote host while local read is still pending -> remote host loads via settingsRequest
     act(() => useSettingsHostStore.getState().selectHost("ssh:dev-box"));
-    expect(await screen.findByTestId("worktrees-host-mismatch-banner")).toBeTruthy();
-    const openBtn = screen.getByRole("button", { name: "打开 Dev Box 窗口" });
-    fireEvent.click(openBtn);
-    await waitFor(() => expect(openConnection).toHaveBeenCalledExactlyOnceWith("ssh:dev-box"));
+    expect(await screen.findByTestId("worktrees-remote-host-banner")).toBeTruthy();
+    expect(await screen.findByText("/remote/wt/dev-tree")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "切换到本地" }));
-    await ready();
-    expect(useSettingsHostStore.getState().selectedHostId).toBe("local");
+    // Late local response must NOT overwrite remote host state
+    await act(async () => { resolveSlowLocalManaged({ worktrees: [{ ...managedTree, path: "/stale/local/tree" }] }); });
+    expect(screen.queryByText("/stale/local/tree")).toBeNull();
+    expect(screen.getByText("/remote/wt/dev-tree")).toBeTruthy();
+
+    // Remote write goes through settingsRequest("ssh:dev-box", "update-worktrees", ...)
+    fireEvent.click(toggle());
+    await waitFor(() => expect(remotePrefs.upstream_refresh_mode).toBe("best-effort"));
+    expect(proxyCalls.some(([h, a]) => h === "ssh:dev-box" && a === "update-worktrees")).toBe(true);
+
+    // Starting a local-window chat on a remote host worktree stays disabled, while remote window handoff works
+    expect(screen.getByRole("button", { name: "在此工作树中新建聊天" })).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "打开 Dev Box 窗口" }));
+    await waitFor(() => expect(openConnection).toHaveBeenCalledExactlyOnceWith("ssh:dev-box"));
   } finally {
     useSettingsHostStore.setState(prevHosts);
     window.__MINICODE_RUNTIME__ = prevRuntime;

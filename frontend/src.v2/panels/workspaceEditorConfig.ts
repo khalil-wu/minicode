@@ -142,7 +142,7 @@ function globToRegExp(glob: string): RegExp {
       regex += "[^/]";
     } else if (ch === "[") {
       let close = i + 1;
-      if (close < glob.length && (glob[close] === "!" || glob[close] === "^")) close += 1;
+      if (close < glob.length && glob[close] === "!") close += 1;
       if (close < glob.length && glob[close] === "]") close += 1;
       while (close < glob.length && glob[close] !== "]") {
         if (glob[close] === "\\" && close + 1 < glob.length) close += 2;
@@ -152,7 +152,10 @@ function globToRegExp(glob: string): RegExp {
         let body = glob.slice(i + 1, close);
         const negated = body.startsWith("!");
         if (negated) body = body.slice(1);
-        const escapedBody = body.replace(/\\/g, "\\\\").replace(/\]/g, "\\]");
+        let escapedBody = body.replace(/\\/g, "\\\\").replace(/\]/g, "\\]");
+        if (!negated && escapedBody.startsWith("^")) {
+          escapedBody = `\\${escapedBody}`;
+        }
         regex += negated ? `[^/${escapedBody}]` : `[${escapedBody}]`;
         i = close;
       } else {
@@ -165,7 +168,11 @@ function globToRegExp(glob: string): RegExp {
     }
   }
   regex += "$";
-  return new RegExp(regex);
+  try {
+    return new RegExp(regex);
+  } catch {
+    return /^$/;
+  }
 }
 
 /** Match an .editorconfig section pattern against a relative POSIX path. */

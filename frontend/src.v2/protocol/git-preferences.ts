@@ -14,10 +14,20 @@ export interface GitPreferences {
 type GitBasedReviewListener = (enabled: boolean, previous: boolean) => void;
 
 let gitBasedReviewEnabledState = true;
+let gitBasedReviewEpoch = 0;
 let gitBasedReviewInflight: Promise<boolean | null> | null = null;
 let gitBasedReviewListenerBound = false;
 let gitBasedReviewBypassDepth = 0;
 const gitBasedReviewListeners = new Set<GitBasedReviewListener>();
+
+const commitGitBasedReviewState = (next: boolean): void => {
+  const previous = gitBasedReviewEnabledState;
+  if (next === previous) return;
+  gitBasedReviewEnabledState = next;
+  for (const listener of Array.from(gitBasedReviewListeners)) {
+    listener(next, previous);
+  }
+};
 
 export const isGitBasedReviewEnabled = (): boolean => gitBasedReviewEnabledState;
 
@@ -33,13 +43,9 @@ export function runWithGitBasedReviewBypass<T>(fn: () => T): T {
 }
 
 export function setGitBasedReviewEnabled(enabled: boolean): void {
-  const next = Boolean(enabled);
-  const previous = gitBasedReviewEnabledState;
-  if (next === previous) return;
-  gitBasedReviewEnabledState = next;
-  for (const listener of Array.from(gitBasedReviewListeners)) {
-    listener(next, previous);
-  }
+  gitBasedReviewEpoch += 1;
+  gitBasedReviewInflight = null;
+  commitGitBasedReviewState(Boolean(enabled));
 }
 
 export function subscribeGitBasedReviewEnabled(listener: GitBasedReviewListener): () => void {
@@ -52,21 +58,26 @@ export function subscribeGitBasedReviewEnabled(listener: GitBasedReviewListener)
 export function refreshGitBasedReviewPreference(): Promise<boolean | null> {
   if (typeof window === "undefined") return Promise.resolve(null);
   if (gitBasedReviewInflight) return gitBasedReviewInflight;
-  gitBasedReviewInflight = fetchWithTimeout(new URL("/api/settings/git", apiBase()), { headers: authHeaders() })
+  const epoch = gitBasedReviewEpoch;
+  const pending = fetchWithTimeout(new URL("/api/settings/git", apiBase()), { headers: authHeaders() })
     .then(async (response) => {
-      if (!response?.ok) return null;
+      if (!response?.ok || epoch !== gitBasedReviewEpoch) return null;
       const payload = await response.json() as { git_based_review?: unknown };
+      if (epoch !== gitBasedReviewEpoch) return null;
       if (typeof payload?.git_based_review === "boolean") {
-        setGitBasedReviewEnabled(payload.git_based_review);
+        commitGitBasedReviewState(payload.git_based_review);
         return payload.git_based_review;
       }
       return null;
     })
     .catch(() => null)
     .finally(() => {
-      gitBasedReviewInflight = null;
+      if (gitBasedReviewInflight === pending) {
+        gitBasedReviewInflight = null;
+      }
     });
-  return gitBasedReviewInflight;
+  gitBasedReviewInflight = pending;
+  return pending;
 }
 
 export function bindGitPreferencesEventListener(): void {

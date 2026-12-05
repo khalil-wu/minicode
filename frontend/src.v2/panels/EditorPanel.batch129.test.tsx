@@ -15,6 +15,7 @@ const fixture = vi.hoisted(() => ({
   read: vi.fn(),
   list: vi.fn(),
   lastModel: null as import("monaco-editor/editor/editor.api.js").editor.ITextModel | null,
+  lastWordWrap: undefined as string | undefined,
 }));
 
 vi.hoisted(() => {
@@ -58,10 +59,11 @@ vi.mock("@monaco-editor/react", async () => {
     default: function MonacoIndentSurface({ value, path, options, beforeMount, onMount }: {
       value: string;
       path: string;
-      options?: { tabSize?: number; insertSpaces?: boolean; detectIndentation?: boolean };
+      options?: { tabSize?: number; insertSpaces?: boolean; detectIndentation?: boolean; wordWrap?: string };
       beforeMount?: (api: typeof monaco) => void;
       onMount: (editor: unknown) => void;
     }) {
+      fixture.lastWordWrap = options?.wordWrap;
       const element = React.useRef<HTMLDivElement>(null);
       const model = React.useMemo(() => {
         const created = monaco.editor.getModel(monaco.Uri.parse(path))
@@ -622,6 +624,12 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
     expect(matchEditorConfigGlob("*.[ch]", "main.rs")).toBe(false);
     expect(matchEditorConfigGlob("*.[!a]", "foo.b")).toBe(true);
     expect(matchEditorConfigGlob("*.[!a]", "foo.a")).toBe(false);
+    // W10FW12B-04: leading ^ inside [...] is literal in EditorConfig, and malformed [z-a] never breaks valid sections
+    expect(matchEditorConfigGlob("[^a].txt", "^.txt")).toBe(true);
+    expect(matchEditorConfigGlob("[^a].txt", "a.txt")).toBe(true);
+    expect(matchEditorConfigGlob("[^a].txt", "b.txt")).toBe(false);
+    expect(() => matchEditorConfigGlob("[z-a].txt", "a.txt")).not.toThrow();
+    expect(matchEditorConfigGlob("[z-a].txt", "a.txt")).toBe(false);
     // Exponential brace pattern terminates quickly without hanging
     expect(() => matchEditorConfigGlob("{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}", "aaaaaaaaaa")).not.toThrow();
 
@@ -708,5 +716,49 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
     expect(sash.getAttribute("aria-valuenow")).toBe("55");
     fireEvent.doubleClick(sash);
     expect(sash.getAttribute("aria-valuenow")).toBe("50");
+  });
+
+  it("W10FW12B-03: defaults code files to wordWrap=off while defaulting Markdown documents to wordWrap=on with per-doc toggle", async () => {
+    act(() => {
+      useAppStore.getState().setWorkbenchPreferences({ ...defaultWorkbenchPreferences });
+      useAppStore.setState({
+        appMode: "code",
+        workingDirectory: "/repo",
+        editorTabs: [
+          { id: "code-tab", path: "src/main.ts", content: "const x = 1;", original: "const x = 1;", loading: false },
+          { id: "md-tab", path: "docs/README.md", content: "# Hello\n\nLong prose paragraph.", original: "# Hello\n\nLong prose paragraph.", loading: false },
+        ],
+        activeTabPath: "src/main.ts",
+        activeEditorPath: "src/main.ts",
+      });
+    });
+
+    render(<EditorPanel />);
+    await waitFor(() => expect(fixture.lastWordWrap).toBe("off"));
+
+    // Switch to Markdown tab -> LiveMarkdownEditor defaults to wrapping=on even when code wordWrap=false
+    fireEvent.click(screen.getByRole("tab", { name: "README.md" }));
+    await waitFor(() => expect(document.querySelector(".cm-lineWrapping")).toBeTruthy());
+
+    // Open toolbar menu or direct wrap button and toggle off for Markdown -> disables wrapping on Markdown without changing code preference
+    const directWrapBtn = screen.queryByRole("button", { name: "自动换行" });
+    if (directWrapBtn) {
+      expect(directWrapBtn.getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(directWrapBtn);
+      expect(directWrapBtn.getAttribute("aria-pressed")).toBe("false");
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "更多编辑器操作" }));
+      const wrapMenuItem = await screen.findByRole("menuitemcheckbox", { name: /自动换行/ });
+      expect(wrapMenuItem.getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(wrapMenuItem);
+    }
+    await waitFor(() => expect(document.querySelector(".cm-lineWrapping")).toBeNull());
+    expect(useAppStore.getState().workbenchPreferences.wordWrap).toBe(false);
+
+    // Switching back to code tab preserves wordWrap="off", and returning to README.md preserves its per-tab off override
+    fireEvent.click(screen.getByRole("tab", { name: "main.ts" }));
+    await waitFor(() => expect(fixture.lastWordWrap).toBe("off"));
+    fireEvent.click(screen.getByRole("tab", { name: "README.md" }));
+    await waitFor(() => expect(document.querySelector(".cm-lineWrapping")).toBeNull());
   });
 });

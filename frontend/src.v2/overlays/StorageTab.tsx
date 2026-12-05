@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
-import { currentSettingsHost } from "../protocol/settings-host";
+import { currentSettingsHost, settingsRequest } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 import { commandResultSucceeded, sendClientCommandAwaitResult, LONG_COMMAND_RESULT_TIMEOUT_MS } from "../protocol/ws-outbox";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -87,6 +87,9 @@ export function StorageTab({ active = true }: { active?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [hostActionError, setHostActionError] = useState("");
   const [openingHostWindow, setOpeningHostWindow] = useState(false);
+  const hostIdRef = useRef(hostId);
+  hostIdRef.current = hostId;
+  const usageEpochRef = useRef(0);
   const reviewRef = useFocusTrap(reviewOpen && active, reviewButtonRef);
   const totalLabelId = useId();
   const reviewTitleId = useId();
@@ -105,6 +108,7 @@ export function StorageTab({ active = true }: { active?: boolean }) {
       .sort((left, right) => categoryOrder.indexOf(left.name) - categoryOrder.indexOf(right.name)),
   ];
   useEffect(() => {
+    usageEpochRef.current += 1;
     usageRequest.current?.abort();
     usageRequest.current = null;
     reviewRequest.current?.abort();
@@ -121,25 +125,32 @@ export function StorageTab({ active = true }: { active?: boolean }) {
     setBusy(false);
   }, [hostId]);
   useEffect(() => {
-    if (!active || hostMismatch) {
+    if (!active) {
       usageRequest.current?.abort();
       setMeasuring(false);
       return;
     }
+    const capturedHostId = hostId;
+    const epoch = ++usageEpochRef.current;
     const controller = usageRequest.current = new AbortController();
+    const isCurrent = () => !controller.signal.aborted && usageEpochRef.current === epoch && hostIdRef.current === capturedHostId;
     setError("");
     setMeasuring(true);
-    void fetchWithTimeout(new URL("/api/settings/storage", apiBase()), { headers: authHeaders(), signal: controller.signal }).then(async response => {
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      return response.json() as Promise<Usage>;
-    }).then(next => { if (!controller.signal.aborted) setUsage(next); }).catch(reason => { if (!controller.signal.aborted) setError(String(reason)); }).finally(() => { if (!controller.signal.aborted) setMeasuring(false); });
+    void settingsRequest<Usage>(capturedHostId, "read-storage", undefined, controller.signal)
+      .then(next => { if (isCurrent()) setUsage(next); })
+      .catch(reason => { if (isCurrent()) setError(String(reason)); })
+      .finally(() => {
+        if (isCurrent()) setMeasuring(false);
+        if (usageRequest.current === controller) usageRequest.current = null;
+      });
     return () => controller.abort();
-  }, [active, revision, hostId, hostMismatch]);
+  }, [active, revision, hostId]);
   useEffect(() => {
     setReviewOpen(false); setConfirming(false); setReview(null); setReviewLoading(false); setReviewError("");
     return () => reviewRequest.current?.abort();
   }, [active, sessionId]);
   const openReview = async () => {
+    if (hostMismatch || !sessionId) return;
     const controller = new AbortController();
     reviewRequest.current = controller;
     setReviewLoading(true); setReviewError("");
@@ -228,31 +239,9 @@ export function StorageTab({ active = true }: { active?: boolean }) {
       setOpeningHostWindow(false);
     }
   };
-  if (hostMismatch) {
-    return (
-      <div data-settings-host={hostId}>
-        <div className="settings-host-scope-banner" role="status" data-testid="storage-host-mismatch-banner">
-          <span className="settings-host-scope-banner-copy">
-            <span className="settings-host-scope-dot" aria-hidden="true" />
-            <span>
-              {locale === "en-US"
-                ? `Device storage for ${selectedHost.displayName} can only be managed from a window connected to that host.`
-                : `${selectedHost.displayName} 的设备存储需要在连接到该主机的窗口中管理。`}
-            </span>
-          </span>
-          {canOpenSelectedHostWindow && (
-            <button type="button" className="settings-action-button" disabled={openingHostWindow} onClick={() => void openSelectedHostWindow()}>
-              {locale === "en-US" ? `Open ${selectedHost.displayName}` : `打开 ${selectedHost.displayName} 窗口`}
-            </button>
-          )}
-          <button type="button" className="settings-action-button" onClick={() => selectHost(windowHost.id)}>
-            {locale === "en-US" ? `Switch to ${windowHost.displayName}` : `切换到${windowHost.kind === "local" ? "本地" : windowHost.displayName}`}
-          </button>
-        </div>
-        {hostActionError && <p className="settings-storage-error" role="alert">{hostActionError}</p>}
-      </div>
-    );
-  }
+  const hostWindowOnlyHint = locale === "en-US"
+    ? `Open a window connected to ${selectedHost.displayName} to browse folders or delete chats on that host.`
+    : `请在连接到 ${selectedHost.displayName} 的窗口中浏览文件夹或清理旧聊天。`;
   return <>
     <div className="settings-storage-page" data-settings-host={hostId}>
     {selectedHost.kind !== "local" && (
@@ -265,8 +254,19 @@ export function StorageTab({ active = true }: { active?: boolean }) {
               : `正在查看远程主机存储空间：${selectedHost.displayName}`}
           </span>
         </span>
+        {hostMismatch && canOpenSelectedHostWindow && (
+          <button type="button" className="settings-action-button" disabled={openingHostWindow} onClick={() => void openSelectedHostWindow()}>
+            {locale === "en-US" ? `Open ${selectedHost.displayName}` : `打开 ${selectedHost.displayName} 窗口`}
+          </button>
+        )}
+        {hostMismatch && (
+          <button type="button" className="settings-action-button" onClick={() => selectHost(windowHost.id)}>
+            {locale === "en-US" ? `Switch to ${windowHost.displayName}` : `切换到${windowHost.kind === "local" ? "本地" : windowHost.displayName}`}
+          </button>
+        )}
       </div>
     )}
+    {hostActionError && <p className="settings-storage-error" role="alert">{hostActionError}</p>}
     <section className="settings-group settings-storage-overview"><div className="settings-section-heading"><h3 className="settings-group-title">{selectedHost.kind === "local" ? t("这台电脑") : selectedHost.displayName}</h3><p className="settings-section-description">{selectedHost.kind === "local" ? t("管理保存在这台电脑上的聊天和工作树。") : (locale === "en-US" ? `Manage chats and worktrees stored on ${selectedHost.displayName}.` : `管理保存在 ${selectedHost.displayName} 上的聊天和工作树。`)}</p></div>
       <div className="settings-storage-breakdown">
         <div className="settings-storage-summary"><p id={totalLabelId} className="settings-storage-total">{usage ? t("MiniCode 占用 {label}", { label: bytes(usage.total_bytes, locale) }) : t("MiniCode 存储空间")}</p><button type="button" className="settings-action-button" disabled={measuring} aria-busy={measuring} onClick={() => setRevision(value => value + 1)}>{measuring && <ToastLoadingIndicator size={14} />}{measuring ? t("正在计算存储空间…") : t("刷新")}</button></div>
@@ -279,16 +279,27 @@ export function StorageTab({ active = true }: { active?: boolean }) {
           <section className="settings-storage-folders"><h3 className="settings-storage-folder-heading">{t("各文件夹的存储用量")}</h3><div className="settings-card">
             {usage.workspace_root && (
               <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("工作空间文件夹")}</div><div className="settings-row-description settings-storage-path">{usage.workspace_root}</div></div>
-                <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(typeof usage.workspace_bytes === "number" ? usage.workspace_bytes : Math.max(0, usage.total_bytes - usage.root_bytes), locale)}</span><button type="button" className="settings-action-button" aria-label={t("浏览存储文件夹 {path}", { path: usage.workspace_root })} onClick={() => { void openManagedSettingsTarget({ kind: "workspace", workspaceRoot: usage.workspace_root! })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
+                <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(typeof usage.workspace_bytes === "number" ? usage.workspace_bytes : Math.max(0, usage.total_bytes - usage.root_bytes), locale)}</span><button type="button" className="settings-action-button" disabled={hostMismatch} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-label={t("浏览存储文件夹 {path}", { path: usage.workspace_root })} onClick={() => { if (hostMismatch) return; void openManagedSettingsTarget({ kind: "workspace", workspaceRoot: usage.workspace_root! })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
             )}
             <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("应用数据文件夹")}</div><div className="settings-row-description settings-storage-path">{usage.path}</div></div>
-              <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(usage.root_bytes, locale)}</span><button type="button" className="settings-action-button" aria-label={t("浏览存储文件夹 {path}", { path: usage.path })} onClick={() => { void openManagedSettingsTarget({ kind: "data" })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
+              <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(usage.root_bytes, locale)}</span><button type="button" className="settings-action-button" disabled={hostMismatch} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-label={t("浏览存储文件夹 {path}", { path: usage.path })} onClick={() => { if (hostMismatch) return; void openManagedSettingsTarget({ kind: "data" })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
           </div></section>
         </>}
       </div>
     </section>
     <section className="settings-group"><div className="settings-card">
-      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("清理旧聊天")}</div><div className="settings-row-description">{t("永久删除前，先查看聊天及其子智能体。")}</div></div><button ref={reviewButtonRef} type="button" className="settings-action-button" disabled={!sessionId || !usage || measuring || Boolean(error) || reviewLoading || busy} aria-busy={reviewLoading} onClick={() => { void openReview(); }}>{reviewLoading && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}{t("查看")}</button></div>
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <div className="settings-row-title">{t("清理旧聊天")}</div>
+          <div className="settings-row-description">{hostMismatch ? hostWindowOnlyHint : t("永久删除前，先查看聊天及其子智能体。")}</div>
+        </div>
+        {hostMismatch && canOpenSelectedHostWindow && (
+          <button type="button" className="settings-action-button" disabled={openingHostWindow} onClick={() => void openSelectedHostWindow()}>
+            {locale === "en-US" ? `Open ${selectedHost.displayName}` : `打开 ${selectedHost.displayName} 窗口`}
+          </button>
+        )}
+        <button ref={reviewButtonRef} type="button" className="settings-action-button" disabled={hostMismatch || !sessionId || !usage || measuring || Boolean(error) || reviewLoading || busy} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-busy={reviewLoading} onClick={() => { void openReview(); }}>{reviewLoading && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}{t("查看")}</button>
+      </div>
     </div>{reviewError && <p role="alert">{reviewError}</p>}</section>
     <section className="settings-group"><div className="settings-card">
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("管理工作树")}</div><div className="settings-row-description">{t("查看工作副本，并选择保留多少个旧工作树。")}</div></div><button type="button" className="settings-action-button" onClick={() => useAppStore.getState().setSettingsTab("worktrees")}>{t("管理")}</button></div>

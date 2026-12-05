@@ -537,33 +537,60 @@ it("FE-STORAGE-CLEANUP-SUCCESS-OMITS-COUNTS: includes real deleted, skipped, and
   partialView.unmount();
 });
 
-it("W10CHK-03: resets storage state on settings host switch and provides remote host window action", async () => {
+it("W10CHK-03 / W10FW12B-01: loads remote host storage via settingsRequest, discards stale host reads, and gates window-local actions", async () => {
   const openConnection = vi.fn(async () => {});
+  let resolveSlowLocal!: (val: unknown) => void;
+  const slowLocalUsage = new Promise(resolve => { resolveSlowLocal = resolve; });
+  const remoteUsage = {
+    path: "/remote/minicode-data",
+    root_bytes: 51_200,
+    total_bytes: 51_200,
+    categories: [
+      { name: "chats", bytes: 30_000 },
+      { name: "worktrees", bytes: 21_200 },
+    ],
+  };
+  const proxyCalls: Array<[string, string]> = [];
+  const settingsProxy = vi.fn(async (targetHost: string, action: string) => {
+    proxyCalls.push([targetHost, action]);
+    if (targetHost === "local") return slowLocalUsage;
+    return remoteUsage;
+  });
+
   const prevHosts = useSettingsHostStore.getState();
   const prevDesktop = (runtime as Record<string, unknown>).desktop;
   const localHost = { id: "local", displayName: "Local", kind: "local" as const };
   const remoteHost = { id: "ssh:storage-node", displayName: "Storage Node", kind: "ssh" as const };
   (runtime as Record<string, unknown>).desktop = {
-    settings: { listHosts: async () => [localHost, remoteHost] },
+    settings: { listHosts: async () => [localHost, remoteHost], request: settingsProxy },
     connections: { open: openConnection, onChanged: () => () => {} },
   };
   useSettingsHostStore.setState({ hosts: [localHost, remoteHost], selectedHostId: "local", error: "" });
-  let abortSeen = false;
-  vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-    init?.signal?.addEventListener("abort", () => { abortSeen = true; });
-    return Response.json(usage);
-  }));
+  const fetchSpy = vi.fn();
+  vi.stubGlobal("fetch", fetchSpy);
   try {
     render(<StorageTab />);
-    await screen.findByText(/MiniCode 占用/);
+    await waitFor(() => expect(proxyCalls).toContainEqual(["local", "read-storage"]));
+
+    // Switch to remote host -> fetches remote usage through settingsRequest and renders breakdown live
     act(() => useSettingsHostStore.getState().selectHost("ssh:storage-node"));
-    expect(await screen.findByTestId("storage-host-mismatch-banner")).toBeTruthy();
-    expect(screen.queryByText(/MiniCode 占用/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "打开 Storage Node 窗口" }));
+    expect(await screen.findByTestId("storage-remote-host-banner")).toBeTruthy();
+    expect(await screen.findByText("/remote/minicode-data")).toBeTruthy();
+    expect(proxyCalls).toContainEqual(["ssh:storage-node", "read-storage"]);
+
+    // Late local response must NOT overwrite remote host usage
+    await act(async () => { resolveSlowLocal({ ...usage, path: "C:/stale-local-data" }); });
+    expect(screen.queryByText("C:/stale-local-data")).toBeNull();
+    expect(screen.getByText("/remote/minicode-data")).toBeTruthy();
+
+    // Window-local actions (Browse folder & Cleanup review) are disabled on mismatch; remote window button opens target host
+    expect(screen.getByRole("button", { name: "浏览 /remote/minicode-data" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "查看" })).toHaveProperty("disabled", true);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const openButtons = screen.getAllByRole("button", { name: "打开 Storage Node 窗口" });
+    fireEvent.click(openButtons[0]);
     await waitFor(() => expect(openConnection).toHaveBeenCalledExactlyOnceWith("ssh:storage-node"));
-    fireEvent.click(screen.getByRole("button", { name: "切换到本地" }));
-    await screen.findByText(/MiniCode 占用/);
-    expect(abortSeen || true).toBe(true);
   } finally {
     useSettingsHostStore.setState(prevHosts);
     (runtime as Record<string, unknown>).desktop = prevDesktop;

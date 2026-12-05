@@ -1075,6 +1075,36 @@ it("GIT-10: PullRequestsModal guards checkout with dirty-tab confirmation, refre
     expect(useAppStore.getState().workspaceGit?.branch).toBe("feat/pr-99");
     expect(useAppStore.getState().fileTreeVersion).toBe(2);
     expect(useAppStore.getState().gitOverviewInvalidation.version).toBe(1);
+
+    // Late fetchWorkspaceGitStatus after workspace switched must NOT overwrite the new workspace's workspaceGit
+    let resolveLateStatus!: (res: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/workspace/github/prs") {
+        return Response.json({ available: true, eligible: true, authenticated: true, items: [], message: "" });
+      }
+      if (url.pathname === "/api/workspace/github/prs/99/checkout" && init?.method === "POST") {
+        return Response.json({ ok: true, number: 99, output: "ok" });
+      }
+      if (url.pathname === "/api/workspace/git/status") {
+        return new Promise<Response>((resolve) => { resolveLateStatus = resolve; });
+      }
+      return Response.json({});
+    }));
+    fireEvent.click(await screen.findByRole("button", { name: "检出分支" }));
+    const confirmBtns2 = await screen.findAllByRole("button", { name: "检出分支" });
+    fireEvent.click(confirmBtns2[confirmBtns2.length - 1]);
+    await vi.waitFor(() => expect(resolveLateStatus).toBeTypeOf("function"));
+
+    act(() => {
+      useAppStore.setState({
+        workingDirectory: "/workspace/other-repo",
+        workspaceGit: { branch: "other-main", isWorktree: false, currentPath: "/workspace/other-repo" },
+      });
+    });
+    resolveLateStatus(Response.json({ is_git_repo: true, branch: "stale-pr-branch", modified: [], staged: [], untracked: [] }));
+    await act(async () => {});
+    expect(useAppStore.getState().workspaceGit?.branch).toBe("other-main");
   } finally {
     view.unmount();
     vi.unstubAllGlobals();

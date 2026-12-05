@@ -8,6 +8,7 @@ import { listSettingsHosts, settingsRequest } from "./settings-host";
 import {
   CODE_NAVIGATION_SETTINGS_CHANGED_EVENT,
   fetchCodeNavigationSettings,
+  removeCodeNavigationServer,
   stopCodeNavigationServer,
   updateCodeNavigationSettings,
 } from "./code-navigation-settings";
@@ -114,4 +115,43 @@ it("routes remote-window browser code-navigation requests with canonical host_id
 
   await expect(fetchCodeNavigationSettings("local", "")).rejects.toThrow("not connected");
   expect(mocks.fetch).toHaveBeenCalledTimes(3);
+});
+
+it("W10FW12B-01: routes worktrees, storage, and code-navigation server removal via settingsRequest across native and browser paths", async () => {
+  const controller = new AbortController();
+  mocks.fetch.mockImplementation(async () => Response.json({ ok: true, servers: [] }));
+
+  await settingsRequest("remote-window", "read-storage", { workspace_root: "/remote/proj" }, controller.signal);
+  const storageUrl = new URL(mocks.fetch.mock.calls[0][0]);
+  expect(storageUrl.pathname).toBe("/api/settings/storage");
+  expect(storageUrl.searchParams.get("workspace_root")).toBe("/remote/proj");
+  expect(mocks.fetch.mock.calls[0][1]).toMatchObject({ method: "GET", signal: controller.signal });
+
+  await settingsRequest("remote-window", "read-worktrees", undefined, controller.signal);
+  await settingsRequest("remote-window", "update-worktrees", { keep_count: 8 });
+  await settingsRequest("remote-window", "remove-worktree", { path: "/remote/wt/1" });
+  await removeCodeNavigationServer("pyright", "remote-window", "/remote/proj");
+
+  expect(mocks.fetch.mock.calls.slice(1).map(([u, init]) => [new URL(String(u)).pathname, init.method])).toEqual([
+    ["/api/settings/worktrees", "GET"],
+    ["/api/settings/worktrees", "PUT"],
+    ["/api/settings/worktrees/remove", "POST"],
+    ["/api/settings/code-navigation/servers/remove", "POST"],
+  ]);
+  expect(JSON.parse(mocks.fetch.mock.calls[4][1].body)).toEqual({
+    server_id: "pyright",
+    host_id: "local",
+    workspace_root: "/remote/proj",
+  });
+
+  // Native desktop bridge routes removeCodeNavigationServer to non-window remote host
+  const nativeReq = vi.fn(async () => ({ host_id: "local", enabled: true, projects: [], languages: [], servers: [] }));
+  mocks.native = { settings: { listHosts: vi.fn(async () => []), request: nativeReq } };
+  const removed = await removeCodeNavigationServer("rust-analyzer", "ssh-other", "/other/ws");
+  expect(removed.host_id).toBe("ssh-other");
+  expect(nativeReq).toHaveBeenCalledWith("ssh-other", "remove-code-navigation-server", {
+    server_id: "rust-analyzer",
+    host_id: "ssh-other",
+    workspace_root: "/other/ws",
+  });
 });

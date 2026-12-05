@@ -579,10 +579,18 @@ class RemoteDesktop {
       "read-code-navigation": ["GET", "/api/settings/code-navigation"],
       "update-code-navigation": ["PUT", "/api/settings/code-navigation"],
       "stop-code-navigation-server": ["POST", "/api/settings/code-navigation/servers/stop"],
+      "remove-code-navigation-server": ["POST", "/api/settings/code-navigation/servers/remove"],
       "read-viewer-catalog": ["GET", "/api/settings/file-type-handlers/catalog"],
       "open-plugin-viewer": ["POST", "/api/mcp/apps/viewer/open"],
       "read-hooks": ["GET", "/api/settings/hooks"],
       "update-hooks": ["PUT", "/api/settings/hooks"],
+      "read-worktrees": ["GET", "/api/settings/worktrees"],
+      "read-worktrees-managed": ["GET", "/api/settings/worktrees/managed"],
+      "read-worktrees-repositories": ["GET", "/api/settings/worktrees/repositories"],
+      "update-worktrees": ["PUT", "/api/settings/worktrees"],
+      "update-worktrees-repositories": ["PUT", "/api/settings/worktrees/repositories"],
+      "remove-worktree": ["POST", "/api/settings/worktrees/remove"],
+      "read-storage": ["GET", "/api/settings/storage"],
     };
     if (!Object.hasOwn(operations, action)) throw new Error("Unknown settings operation");
     const runtime = this.settingsRuntime(hostId, localRuntime);
@@ -590,6 +598,9 @@ class RemoteDesktop {
     const url = new URL(path, runtime.apiBaseUrl);
     if (action === "read-config" && payload?.workspace_root !== null && payload?.workspace_root !== undefined) {
       url.searchParams.set("workspace_root", payload.workspace_root);
+    }
+    if (action === "read-storage" && payload?.workspace_root !== null && payload?.workspace_root !== undefined) {
+      url.searchParams.set("workspace_root", String(payload.workspace_root));
     }
     if (action === "read-code-navigation") {
       url.searchParams.set("host_id", "local");
@@ -599,7 +610,7 @@ class RemoteDesktop {
       url.searchParams.set("host_id", hostId);
       if (payload?.workspace_root) url.searchParams.set("workspace_root", payload.workspace_root);
     }
-    const bodyPayload = (action === "update-code-navigation" || action === "stop-code-navigation-server")
+    const bodyPayload = (action === "update-code-navigation" || action === "stop-code-navigation-server" || action === "remove-code-navigation-server")
       ? { ...(payload && typeof payload === "object" ? payload : {}), host_id: "local" }
       : payload;
     const response = await fetch(url, { method,
