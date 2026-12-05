@@ -9,6 +9,7 @@ from typing import Any
 
 from backend.atomic_io import canonical_path_mapping_key, normalize_text_newlines
 from backend.artifact.store import ArtifactStore
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.permissions.context import ToolExecutionContext
 from backend.agent.cache_metrics import args_signature, emit_cache_metric
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
@@ -26,6 +27,92 @@ from backend.tools.file_tools_common import (
     _read_text_range,
     content_hash,
 )
+
+
+def _parse_optional_positive_line(raw: Any, field_name: str) -> tuple[int | None, str | None]:
+    if raw is None:
+        return None, None
+    if isinstance(raw, bool):
+        return None, f"{field_name} must be a positive integer"
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None, f"{field_name} must be a positive integer"
+        try:
+            val = int(text)
+        except ValueError:
+            return None, f"{field_name} must be a positive integer"
+    else:
+        return None, f"{field_name} must be a positive integer"
+    if val < 1:
+        return None, f"{field_name} must be >= 1"
+    return val, None
+
+
+def _inspect_local_file(path: Path) -> tuple[bool, bool, os.stat_result | None]:
+    if not path.exists():
+        return False, False, None
+    if not path.is_file():
+        return True, False, None
+    return True, True, path.stat()
+
+
+def _load_local_text(
+    path: Path,
+    *,
+    file_size: int,
+    has_line_range: bool,
+    start_line: int,
+    end_line: int | None,
+    line_offset: int,
+) -> tuple[str, str | None, str, bool]:
+    """Read local UTF-8 text (or range) off the event loop, returning (content, full_content, full_hash, cache_hit)."""
+    if has_line_range and file_size > MAX_FILE_READ_BYTES:
+        content = _read_text_range(
+            path,
+            start_line=start_line,
+            end_line=end_line,
+            max_bytes=MAX_FILE_READ_BYTES,
+        )
+        return content, None, "", False
+
+    cache = get_global_file_cache()
+    cached_entry = cache.get(path)
+    full_content: str | None = None
+    if cached_entry is not None:
+        full_content = cached_entry.content
+    else:
+        with path.open("rb") as handle:
+            stat_result = os.fstat(handle.fileno())
+            raw = handle.read(MAX_FILE_READ_BYTES + 1)
+        if len(raw) > MAX_FILE_READ_BYTES:
+            raise ValueError(
+                f"File is too large; limit is {MAX_FILE_READ_BYTES // 1024 // 1024}MB"
+            )
+        try:
+            full_content = normalize_text_newlines(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            if not has_line_range:
+                raise
+            content = _read_text_range(
+                path,
+                start_line=start_line,
+                end_line=end_line,
+                max_bytes=MAX_FILE_READ_BYTES,
+            )
+            return content, None, "", False
+        else:
+            cache.put(path, full_content, path.suffix.lstrip("."), stat_result=stat_result)
+
+    full_file_hash = content_hash(full_content)
+    content = (
+        "".join(islice(StringIO(full_content), line_offset, end_line))
+        if has_line_range
+        else full_content
+    )
+    return content, full_content, full_file_hash, (cached_entry is not None)
 
 
 class ReadFileTool(BaseTool):
@@ -203,8 +290,14 @@ class ReadFileTool(BaseTool):
         start_line_arg = args.get("start_line")
         end_line_arg = args.get("end_line")
         has_line_range = start_line_arg is not None or end_line_arg is not None
-        start_line = int(start_line_arg) if start_line_arg is not None else 1
-        end_line = int(end_line_arg) if end_line_arg is not None else None
+        parsed_start, start_err = _parse_optional_positive_line(start_line_arg, "start_line")
+        if start_err is not None:
+            return self._error_result(start_err)
+        parsed_end, end_err = _parse_optional_positive_line(end_line_arg, "end_line")
+        if end_err is not None:
+            return self._error_result(end_err)
+        start_line = parsed_start if parsed_start is not None else 1
+        end_line = parsed_end
 
         if not file_path:
             return self._error_result("Missing file_path argument")
@@ -221,18 +314,19 @@ class ReadFileTool(BaseTool):
         except PathTraversalError as exc:
             return self._error_result(str(exc))
 
-        if not path.exists():
+        try:
+            exists, is_file, stat_result = await to_thread_cancel_safe(_inspect_local_file, path)
+        except OSError as exc:
+            return self._error_result(f"Unable to read file metadata: {exc}")
+
+        if not exists:
             return self._error_result(f"File does not exist: {file_path}")
 
-        if not path.is_file():
+        if not is_file or stat_result is None:
             return self._error_result(f"Not a file: {file_path}")
 
         # Refuse very large direct reads to avoid memory pressure.
-        try:
-            stat_result = path.stat()
-            file_size = stat_result.st_size
-        except OSError as exc:
-            return self._error_result(f"Unable to read file metadata: {exc}")
+        file_size = stat_result.st_size
         non_text = path.suffix.lower() in {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp"}
         if file_size > MAX_FILE_READ_BYTES and (not has_line_range or non_text):
             return self._error_result(
@@ -242,10 +336,10 @@ class ReadFileTool(BaseTool):
         # PDF: extract text via PyMuPDF. Binary PDFs cannot be read as UTF-8,
         # so without this read_file errors out.
         if path.suffix.lower() == ".pdf":
-            return self._read_pdf_text(path, file_path, file_size)
+            return await to_thread_cancel_safe(self._read_pdf_text, path, file_path, file_size)
 
         if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
-            return self._read_image(path, file_path, file_size, context)
+            return await to_thread_cancel_safe(self._read_image, path, file_path, file_size, context)
 
         line_offset = start_line - 1 if has_line_range else 0
         full_file_hash = ""
@@ -253,55 +347,24 @@ class ReadFileTool(BaseTool):
         if has_line_range and end_line is not None and end_line < start_line:
             return self._error_result("end_line must be greater than or equal to start_line")
         try:
-            if has_line_range and file_size > MAX_FILE_READ_BYTES:
-                content = _read_text_range(
-                    path,
-                    start_line=start_line,
-                    end_line=end_line,
-                    max_bytes=MAX_FILE_READ_BYTES,
+            content, full_content, full_file_hash, cache_hit = await to_thread_cancel_safe(
+                _load_local_text,
+                path,
+                file_size=file_size,
+                has_line_range=has_line_range,
+                start_line=start_line,
+                end_line=end_line,
+                line_offset=line_offset,
+            )
+            if full_content is not None:
+                await emit_cache_metric(
+                    context,
+                    cache_layer="read_file.file_state",
+                    tool_name=self.name,
+                    args_signature_value=args_signature({"file_path": str(path)}),
+                    hit=cache_hit,
+                    payload_size_bytes=len(full_content.encode("utf-8")),
                 )
-            else:
-                # A focused range and its edit hash must come from one snapshot.
-                cache = get_global_file_cache()
-                cached_entry = cache.get(path)
-                full_content = None
-                if cached_entry is not None:
-                    full_content = cached_entry.content
-                    stat_result = cached_entry.stat_result
-                else:
-                    with path.open("rb") as handle:
-                        stat_result = os.fstat(handle.fileno())
-                        raw = handle.read(MAX_FILE_READ_BYTES + 1)
-                    if len(raw) > MAX_FILE_READ_BYTES:
-                        raise ValueError(
-                            f"File is too large; limit is {MAX_FILE_READ_BYTES // 1024 // 1024}MB"
-                        )
-                    try:
-                        full_content = normalize_text_newlines(raw.decode("utf-8"))
-                    except UnicodeDecodeError:
-                        if not has_line_range:
-                            raise
-                        # A readable range in a non-UTF-8 file remains useful,
-                        # but cannot authorize a whole-file edit.
-                        content = _read_text_range(
-                            path, start_line=start_line, end_line=end_line, max_bytes=MAX_FILE_READ_BYTES,
-                        )
-                    else:
-                        cache.put(path, full_content, path.suffix.lstrip("."), stat_result=stat_result)
-                if full_content is not None:
-                    full_file_hash = content_hash(full_content)
-                    content = (
-                        "".join(islice(StringIO(full_content), line_offset, end_line))
-                        if has_line_range else full_content
-                    )
-                    await emit_cache_metric(
-                        context,
-                        cache_layer="read_file.file_state",
-                        tool_name=self.name,
-                        args_signature_value=args_signature({"file_path": str(path)}),
-                        hit=cached_entry is not None,
-                        payload_size_bytes=len(full_content.encode("utf-8")),
-                    )
         except UnicodeDecodeError:
             return self._error_result(
                 f"Cannot read binary or non-UTF-8 file: {file_path}. "
@@ -377,7 +440,8 @@ class ReadFileTool(BaseTool):
 
         # Preserve the complete file for explicit artifact reads while making
         # the inline result resumable with start_line/end_line.
-        artifact_id = self._artifact_store.save(
+        artifact_id = await to_thread_cancel_safe(
+            self._artifact_store.save,
             content=content,
             source=f"read_file({file_path})",
             type="code" if path.suffix in ('.py', '.js', '.ts', '.tsx', '.jsx', '.go', '.rs') else "text",

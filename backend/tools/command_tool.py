@@ -105,7 +105,7 @@ async def _resolve_shell_snapshot_for_command(
         return None
 
     shell_name = Path(shell or os.environ.get("SHELL") or "").stem.lower()
-    if shell_name not in {"bash", "zsh"}:
+    if shell_name not in {"bash", "zsh", "sh"}:
         shell_name = "zsh" if sys.platform == "darwin" else "bash"
     program = shell if shell and Path(shell).is_file() else f"/bin/{shell_name}"
     if not Path(program).is_file():
@@ -116,11 +116,14 @@ async def _resolve_shell_snapshot_for_command(
     existing = snapshot_dir / f"{safe_session}_{shell_name}.sh"
     if existing.is_file():
         return existing
+    env_policy = getattr(cfg, "shell_environment_policy", None)
     return await capture_shell_snapshot(
         program,
         shell_name,
         snapshot_dir=snapshot_dir,
         session_id=session_id,
+        cwd=workspace,
+        env_policy=env_policy,
     )
 
 
@@ -133,7 +136,7 @@ async def _apply_shell_snapshot_to_argv(
     if len(argv) != 3 or argv[1] != "-lc":
         return argv
     shell_kind = Path(argv[0]).stem.lower()
-    if shell_kind not in {"bash", "zsh"}:
+    if shell_kind not in {"bash", "zsh", "sh"}:
         return argv
     snapshot_path = await _resolve_shell_snapshot_for_command(context, workspace, shell=argv[0])
     if snapshot_path is None or not Path(snapshot_path).is_file():

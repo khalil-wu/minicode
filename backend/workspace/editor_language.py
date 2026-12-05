@@ -94,15 +94,17 @@ EditorLanguageLifecycleOperation = Annotated[
 ]
 
 
-_WINDOW_BINDING_CLIENTS: dict[int, httpx.AsyncClient] = {}
+import weakref
+
+_WINDOW_BINDING_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
 
 
 def _window_binding_http_client() -> httpx.AsyncClient:
-    loop_id = id(asyncio.get_running_loop())
-    client = _WINDOW_BINDING_CLIENTS.get(loop_id)
+    loop = asyncio.get_running_loop()
+    client = _WINDOW_BINDING_CLIENTS.get(loop)
     if client is None or client.is_closed:
         client = httpx.AsyncClient(timeout=5, follow_redirects=False, trust_env=False)
-        _WINDOW_BINDING_CLIENTS[loop_id] = client
+        _WINDOW_BINDING_CLIENTS[loop] = client
     return client
 
 

@@ -55,8 +55,24 @@ class ExecutorLanguageConfiguration(BaseModel):
 def _custom_servers_from_application_config(service) -> dict[str, ExecutorLanguageServer]:
     """Extract custom ``lsp.servers`` entries from the captured application config."""
     app_cfg = getattr(service, "application_config", None)
-    lsp_cfg = getattr(app_cfg, "lsp", None)
-    raw_servers = getattr(lsp_cfg, "servers", None)
+    raw_servers: Any = None
+    config_stack = getattr(app_cfg, "config_layer_stack", None)
+    effective_fn = getattr(config_stack, "effective_config", None)
+    if callable(effective_fn):
+        try:
+            effective = effective_fn()
+        except Exception:
+            effective = None
+        if isinstance(effective, dict):
+            lsp_section = effective.get("lsp")
+            if isinstance(lsp_section, dict):
+                raw_servers = lsp_section.get("servers")
+    if not isinstance(raw_servers, dict):
+        lsp_cfg = getattr(app_cfg, "lsp", None)
+        if isinstance(lsp_cfg, dict):
+            raw_servers = lsp_cfg.get("servers")
+        else:
+            raw_servers = getattr(lsp_cfg, "servers", None)
     if not isinstance(raw_servers, dict):
         return {}
     result: dict[str, ExecutorLanguageServer] = {}
@@ -68,13 +84,17 @@ def _custom_servers_from_application_config(service) -> dict[str, ExecutorLangua
             command = str(raw_spec.get("command") or "").strip()
             raw_args = raw_spec.get("args") or []
             raw_env = raw_spec.get("env") or {}
-            init_opts = raw_spec.get("initialization_options")
+            init_opts = raw_spec.get("initializationOptions")
+            if init_opts is None:
+                init_opts = raw_spec.get("initialization_options")
             settings = raw_spec.get("settings")
         else:
             command = str(getattr(raw_spec, "command", "") or "").strip()
             raw_args = getattr(raw_spec, "args", ()) or ()
             raw_env = getattr(raw_spec, "env", None) or {}
-            init_opts = getattr(raw_spec, "initialization_options", None)
+            init_opts = getattr(raw_spec, "initializationOptions", None)
+            if init_opts is None:
+                init_opts = getattr(raw_spec, "initialization_options", None)
             settings = getattr(raw_spec, "settings", None)
         if not command:
             continue

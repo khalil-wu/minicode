@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from typing import Any
 
 from backend.permissions.context import ToolExecutionContext
@@ -15,6 +16,48 @@ from backend.tools.base import (
     ToolSchema,
 )
 from backend.tools.contracts import ToolSpec
+
+
+def _is_remote_executor_context(context: ToolExecutionContext | None) -> bool:
+    if context is None:
+        return False
+    turn_env = getattr(context, "turn_environment", None)
+    if turn_env is not None and bool(getattr(turn_env, "is_remote", False)):
+        return True
+    workspace_root = str(getattr(context, "workspace_root", "") or "").strip()
+    if workspace_root.startswith("file://") and turn_env is not None:
+        return bool(getattr(turn_env, "is_remote", False))
+    return False
+
+
+def _parse_optional_positive_timeout(raw_timeout: Any) -> tuple[float | None, str | None]:
+    if raw_timeout is None:
+        return None, None
+    if isinstance(raw_timeout, bool):
+        return None, "timeout must be a positive finite number"
+    try:
+        value = float(raw_timeout)
+    except (TypeError, ValueError):
+        return None, "timeout must be a positive finite number"
+    if not math.isfinite(value) or value <= 0:
+        return None, "timeout must be a positive finite number"
+    return value, None
+
+
+def _detect_network_allowed(context: ToolExecutionContext | None, workspace_root: str | None) -> bool:
+    if context is None:
+        return True
+    policy = getattr(context, "sandbox_policy", None)
+    if policy is None and getattr(context, "permission", None) is not None:
+        from pathlib import Path
+        from backend.sandbox.policy import sandbox_policy_for_permission_context
+
+        root = Path(workspace_root) if workspace_root else None
+        policy = sandbox_policy_for_permission_context(root, context.permission)
+    if policy is None:
+        return True
+    resolved = policy.resolve() if hasattr(policy, "resolve") else policy
+    return bool(getattr(resolved, "allow_network", True))
 
 
 class PreviewServerTool(BaseTool):
@@ -162,7 +205,16 @@ class PreviewServerTool(BaseTool):
         context: ToolExecutionContext | None = None,
         **kwargs: Any,
     ) -> ToolResult:
-        action = args.get("action", "").strip()
+        if _is_remote_executor_context(context):
+            return self._error_result(
+                "preview_server is only available for local workspaces and cannot manage or scan processes on a remote executor."
+            )
+        raw_action = args.get("action") if isinstance(args, dict) else None
+        if raw_action is None:
+            return self._error_result("Missing required parameter: action")
+        if not isinstance(raw_action, str):
+            return self._error_result("Parameter 'action' must be a string.")
+        action = raw_action.strip().lower()
         if not action:
             return self._error_result("Missing required parameter: action")
 
@@ -204,8 +256,9 @@ class PreviewServerTool(BaseTool):
 
         name = args.get("name")
         path = str(args.get("path") or "").strip()
-        raw_timeout = args.get("timeout")
-        timeout = float(raw_timeout) if raw_timeout is not None else None
+        timeout, timeout_error = _parse_optional_positive_timeout(args.get("timeout"))
+        if timeout_error is not None:
+            return self._error_result(timeout_error)
         session_id, conversation_id = self._owner(context)
         workspace_root = self._workspace(context)
         if workspace_root is None:
@@ -296,7 +349,13 @@ class PreviewServerTool(BaseTool):
         from backend.preview.launcher import find_preview_process
         from backend.preview.verifier import PreviewProcessChangedError, verify_preview_url
 
-        url = args.get("url", "").strip()
+        raw_url = args.get("url")
+        if raw_url is not None and not isinstance(raw_url, str):
+            return self._error_result("Parameter 'url' must be a string.")
+        url = (raw_url or "").strip()
+        timeout, timeout_error = _parse_optional_positive_timeout(args.get("timeout"))
+        if timeout_error is not None:
+            return self._error_result(timeout_error)
         session_id, conversation_id = self._owner(context)
         if not url:
             from backend.preview.launcher import running_preview_processes
@@ -324,8 +383,6 @@ class PreviewServerTool(BaseTool):
                 f"conversation. {assessment.reason}"
             )
 
-        raw_timeout = args.get("timeout")
-        timeout = float(raw_timeout) if raw_timeout is not None else None
         try:
             result = await verify_preview_url(url, timeout=timeout, process=process)
         except PreviewProcessChangedError as exc:
@@ -333,6 +390,10 @@ class PreviewServerTool(BaseTool):
         return self._success_result(json.dumps(result.to_dict(), ensure_ascii=False))
 
     async def _detect(self, args: dict[str, Any], context: ToolExecutionContext | None = None) -> ToolResult:
+        if not _detect_network_allowed(context, self._workspace(context)):
+            return self._error_result(
+                "Preview port detection is disabled while network access is restricted by the active sandbox policy."
+            )
         from backend.preview.detector import detect_dev_servers
 
         servers = await detect_dev_servers()

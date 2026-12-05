@@ -19,6 +19,9 @@ _EXTERNAL_CONTEXT_TOOL_NAMES = frozenset(
         "read_mcp_resource",
         "subscribe_mcp_resource",
         "unsubscribe_mcp_resource",
+        "list_mcp_resource_notifications",
+        "list_mcp_prompts",
+        "get_mcp_prompt",
     }
 )
 _NON_CONTEXT_STATUSES = frozenset(
@@ -34,7 +37,7 @@ def external_context_source(tool_name: Any) -> str | None:
         return None
     if name.startswith("mcp__") or name in _EXTERNAL_CONTEXT_TOOL_NAMES:
         return name
-    if name.startswith(("list_mcp_", "read_mcp_", "subscribe_mcp_", "unsubscribe_mcp_")):
+    if name.startswith(("list_mcp_", "read_mcp_", "get_mcp_", "subscribe_mcp_", "unsubscribe_mcp_")):
         return name
     return None
 

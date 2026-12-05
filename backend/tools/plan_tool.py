@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.agent.message import AgentEvent
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.permissions.context import PermissionContext
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 
@@ -85,7 +86,13 @@ class UpdatePlanTool(BaseTool):
         )
 
     async def execute(self, args: dict[str, Any], context: Any = None) -> ToolResult:
-        if context is not None and context.metadata.get("agent_mode") == "plan":
+        permission = getattr(context, "permission", None) if context is not None else None
+        metadata = getattr(context, "metadata", None) if context is not None else None
+        is_plan_mode = (
+            (isinstance(permission, PermissionContext) and permission.mode == "plan")
+            or (isinstance(metadata, dict) and metadata.get("agent_mode") == "plan")
+        )
+        if is_plan_mode:
             return ToolResult(
                 content="update_plan is a TODO/checklist tool and is not allowed in Plan mode.",
                 is_error=True,
@@ -259,6 +266,7 @@ class ExitPlanModeTool(BaseTool):
                 is_error=True,
             )
         allowed_prompts = args.get("command_prompts")
+        normalized_command_prompts: list[str] = []
         if allowed_prompts is not None:
             if not isinstance(allowed_prompts, list):
                 return ToolResult(content="command_prompts must be an array.", is_error=True)
@@ -277,6 +285,7 @@ class ExitPlanModeTool(BaseTool):
                         ),
                         is_error=True,
                     )
+                normalized_command_prompts.append(item["prompt"].strip())
         paths = current_plan_paths(context.permission)
         if len(paths) != 1:
             return ToolResult(content="No exact plan-file owner is bound to this session.", is_error=True)
@@ -285,8 +294,10 @@ class ExitPlanModeTool(BaseTool):
         if edited_plan is not None and not isinstance(edited_plan, str):
             return ToolResult(content="The edited plan must be Markdown text.", is_error=True)
         if isinstance(edited_plan, str):
-            write_plan(path, edited_plan)
-        plan = (edited_plan if isinstance(edited_plan, str) else read_plan(path) or "").strip()
+            await to_thread_cancel_safe(write_plan, path, edited_plan)
+            plan = edited_plan.strip()
+        else:
+            plan = (await to_thread_cancel_safe(read_plan, path) or "").strip()
         if not plan:
             return ToolResult(
                 content=f"No plan file was found at {path}. Write the plan before calling exit_plan_mode.",
@@ -314,12 +325,25 @@ class ExitPlanModeTool(BaseTool):
                     content="Required teammate Plan approval mailbox is unavailable.",
                     is_error=True,
                 )
-            response = await _maybe_await(
-                mailbox_requester(
-                    plan=plan,
-                    plan_file_path=str(path),
-                )
-            )
+            mailbox_kwargs: dict[str, Any] = {
+                "plan": plan,
+                "plan_file_path": str(path),
+            }
+            if normalized_command_prompts:
+                try:
+                    params = inspect.signature(mailbox_requester).parameters.values()
+                    accepts_prompts = any(
+                        p.name == "command_prompts" or p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in params
+                    )
+                except (TypeError, ValueError):
+                    accepts_prompts = False
+                if accepts_prompts:
+                    mailbox_kwargs["command_prompts"] = [
+                        {"tool": "run_command", "prompt": prompt}
+                        for prompt in normalized_command_prompts
+                    ]
+            response = await _maybe_await(mailbox_requester(**mailbox_kwargs))
             if not isinstance(response, dict) or not response.get("queued"):
                 feedback = str((response or {}).get("feedback") or "").strip()
                 return ToolResult(
@@ -342,7 +366,40 @@ class ExitPlanModeTool(BaseTool):
                 result_kind="plan",
                 status="waiting",
                 display_summary="Awaiting plan review",
+                runtime_metadata=(
+                    {"command_prompts": list(normalized_command_prompts)}
+                    if normalized_command_prompts
+                    else {}
+                ),
             )
+
+        if normalized_command_prompts:
+            metadata = getattr(context, "metadata", None)
+            call_id = str(getattr(context, "tool_call_id", "") or "")
+            already_applied = (
+                isinstance(metadata, dict)
+                and bool(call_id)
+                and metadata.get("_applied_exit_plan_command_prompts_call_id") == call_id
+            )
+            if not already_applied:
+                prompt_setter = getattr(
+                    getattr(context, "run_context", None),
+                    "command_prompt_allow_rules_setter",
+                    None,
+                )
+                if callable(prompt_setter):
+                    await _maybe_await(
+                        prompt_setter(
+                            list(normalized_command_prompts),
+                            source="exit_plan_mode.command_prompts",
+                        )
+                    )
+                    if isinstance(metadata, dict) and call_id:
+                        metadata["_applied_exit_plan_command_prompts_call_id"] = call_id
+                else:
+                    existing_rules = tuple(getattr(context.permission, "command_prompt_allow_rules", ()) or ())
+                    merged_rules = tuple(dict.fromkeys((*existing_rules, *normalized_command_prompts)))
+                    context.permission = replace(context.permission, command_prompt_allow_rules=merged_rules)
 
         setter = getattr(
             getattr(context, "run_context", None),
@@ -385,6 +442,11 @@ class ExitPlanModeTool(BaseTool):
             result_kind="plan",
             status="completed",
             display_summary="Exited plan mode",
+            runtime_metadata=(
+                {"command_prompts": list(normalized_command_prompts)}
+                if normalized_command_prompts
+                else {}
+            ),
         )
 
 

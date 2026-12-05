@@ -2516,6 +2516,8 @@ async def execute_serial(
                             )
                             if inspect.isawaitable(setter_result):
                                 await setter_result
+                            if isinstance(tool_ctx.metadata, dict) and tc.id:
+                                tool_ctx.metadata["_applied_exit_plan_command_prompts_call_id"] = tc.id
 
                 if human_approval_required and action in {"approve", "partial"}:
                     post_human_rejection = human_approval_policy_rejection(tool_ctx)
