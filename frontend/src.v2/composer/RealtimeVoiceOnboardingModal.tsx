@@ -5,7 +5,6 @@ import { desktop } from "../desktop/runtime";
 
 export const REALTIME_ONBOARDING_DONE_KEY = "minicode.realtime.onboardingCompleted";
 export const REALTIME_VOICE_STORAGE_KEY = "minicode.realtime.voice";
-export const REALTIME_APPSHOTS_CONSENT_KEY = "minicode.realtime.appshotsConsent";
 
 export const REALTIME_VOICES = [
   { id: "alloy", label: "Alloy", pitch: 440 },
@@ -31,14 +30,6 @@ export function getSelectedRealtimeVoice(): string {
     return localStorage.getItem(REALTIME_VOICE_STORAGE_KEY) || "alloy";
   } catch {
     return "alloy";
-  }
-}
-
-export function getRealtimeAppshotsConsent(): boolean {
-  try {
-    return localStorage.getItem(REALTIME_APPSHOTS_CONSENT_KEY) === "true";
-  } catch {
-    return false;
   }
 }
 
@@ -83,7 +74,7 @@ export default function RealtimeVoiceOnboardingModal({
   const isEn = locale === "en-US";
   const pick = (zh: string, en: string) => (isEn ? en : zh);
   const [selectedVoice, setSelectedVoice] = useState<string>(getSelectedRealtimeVoice);
-  const [appshotsConsent, setAppshotsConsent] = useState<boolean>(getRealtimeAppshotsConsent);
+  const [appshotsConsent, setAppshotsConsent] = useState<boolean>(false);
   const [micPermission, setMicPermission] = useState<"unknown" | "granted" | "denied" | "prompt">("unknown");
   const [checkingMic, setCheckingMic] = useState(false);
 
@@ -116,7 +107,6 @@ export default function RealtimeVoiceOnboardingModal({
   const handleConfirm = () => {
     try {
       localStorage.setItem(REALTIME_VOICE_STORAGE_KEY, selectedVoice);
-      localStorage.setItem(REALTIME_APPSHOTS_CONSENT_KEY, String(appshotsConsent));
       localStorage.setItem(REALTIME_ONBOARDING_DONE_KEY, "true");
     } catch {
       // Ignore storage restrictions.

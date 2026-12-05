@@ -3803,3 +3803,150 @@ test("W11SET-06 / W5FE2-06: supports all 21 Codex SITE_CATEGORIES natively and e
     });
   }
 });
+
+test("W4FE2-07: inline permission prompt mode emits permission-requested, enforces window ownership on respondGuestPermission, and persists sitePolicy", async () => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const root = makeTestDirectory(path.join(os.tmpdir(), "minicode-browser-inline-perm-"));
+  const settingsFile = path.join(root, "browser-settings.json");
+
+  let permissionHandler = null;
+  let dialogCalls = 0;
+  const sentEvents = [];
+  const makeWin = (wcId) => {
+    const children = new Set();
+    return {
+      isDestroyed: () => false,
+      getContentBounds: () => ({ width: 1000, height: 700 }),
+      webContents: {
+        id: wcId,
+        getZoomFactor: () => 1,
+        send: (channel, payload) => { sentEvents.push({ channel, payload }); },
+      },
+      contentView: {
+        addChildView: (view) => children.add(view),
+        removeChildView: (view) => children.delete(view),
+      },
+    };
+  };
+  const ownerWin = makeWin(101);
+  const sharedSession = {
+    setPermissionCheckHandler() {},
+    setPermissionRequestHandler(handler) { permissionHandler = handler; },
+    setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {},
+    on() {},
+    webRequest: { onBeforeRequest() {}, onHeadersReceived() {}, onBeforeSendHeaders() {} },
+    setProxy: async () => {},
+  };
+  let guestView = null;
+  class FakeWebContentsView {
+    constructor() {
+      const wc = new EventEmitter();
+      let currentUrl = "about:blank";
+      let destroyed = false;
+      wc.id = 901;
+      wc.session = sharedSession;
+      wc.isDestroyed = () => destroyed;
+      wc.getURL = () => currentUrl;
+      wc.getTitle = () => "Permission Fixture";
+      wc.isLoading = () => false;
+      wc.navigationHistory = { canGoBack: () => false, canGoForward: () => false };
+      wc.setWindowOpenHandler = () => {};
+      wc.setBackgroundThrottling = () => {};
+      wc.loadURL = async (url) => { currentUrl = url; };
+      wc.close = () => { destroyed = true; };
+      this.bounds = { x: 0, y: 0, width: 0, height: 0 };
+      this.webContents = wc;
+      guestView = this;
+    }
+    getBounds() { return this.bounds; }
+    setBounds(bounds) { this.bounds = { ...bounds }; }
+    setVisible() {}
+  }
+
+  const box = { exports: {} };
+  const source = fs.readFileSync(path.join(__dirname, "embedded-browser-manager.js"), "utf8");
+  vm.runInNewContext(source, {
+    module: box,
+    exports: box.exports,
+    __dirname,
+    __filename: path.join(__dirname, "embedded-browser-manager.js"),
+    Buffer,
+    URL,
+    URLSearchParams,
+    AbortController,
+    TextDecoder,
+    setTimeout,
+    clearTimeout,
+    console,
+    process,
+    require: (name) => {
+      if (name === "electron") {
+        return {
+          WebContentsView: FakeWebContentsView,
+          app: { getPath: () => root, isPackaged: false, getLocale: () => "zh-CN" },
+          dialog: { showMessageBox: async () => { dialogCalls += 1; return { response: 0 }; } },
+          Menu: {},
+          shell: { openExternal: async () => {} },
+          session: { fromPartition: () => sharedSession },
+        };
+      }
+      if (name === "node:dns") {
+        return { promises: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] } };
+      }
+      return require(name);
+    },
+  });
+
+  const manager = box.exports;
+  manager.init({
+    browserSettingsPath: settingsFile,
+    getWindowByInstanceId: (id) => (id === "win-owner" ? ownerWin : null),
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  await manager.create({ id: "tab-perm", url: "https://example.com/", conversation_id: "conv-perm", window_instance_id: "win-owner" });
+  manager.activate("tab-perm", "conv-perm", "win-owner");
+  manager.setBounds({ id: "tab-perm", conversation_id: "conv-perm", window_instance_id: "win-owner", x: 0, y: 0, width: 600, height: 400 });
+  assert.equal(typeof permissionHandler, "function");
+
+  assert.deepEqual({ ...manager.setPermissionPromptMode(101, "inline") }, { mode: "inline" });
+
+  // 1) Requesting camera triggers inline permission-requested without dialog, blocks cross-window respondGuestPermission, resolves on allow-once.
+  let firstDecision = null;
+  permissionHandler(guestView.webContents, "media", (allowed) => { firstDecision = allowed; }, {
+    requestingUrl: "https://example.com/call",
+    mediaTypes: ["video"],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(dialogCalls, 0);
+  const req1 = sentEvents.find((e) => e.payload?.type === "permission-requested")?.payload;
+  assert.ok(req1 && req1.requestId);
+  assert.equal(req1.origin, "https://example.com");
+  assert.equal(req1.permission, "camera");
+
+  assert.deepEqual({ ...manager.respondGuestPermission({ requestId: req1.requestId, decision: "allow" }, 999) }, { ok: false, handled: false });
+  assert.equal(firstDecision, null);
+
+  assert.deepEqual({ ...manager.respondGuestPermission({ requestId: req1.requestId, decision: "allow-once" }, 101) }, { ok: true, handled: true });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(firstDecision, true);
+  assert.ok(sentEvents.some((e) => e.payload?.type === "permission-resolved" && e.payload?.requestId === req1.requestId));
+
+  // 2) Persistent allow decision is written to sitePolicy for origin.
+  let secondDecision = null;
+  permissionHandler(guestView.webContents, "geolocation", (allowed) => { secondDecision = allowed; }, {
+    requestingUrl: "https://example.com/map",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const req2 = sentEvents.filter((e) => e.payload?.type === "permission-requested").at(-1)?.payload;
+  assert.ok(req2 && req2.requestId);
+  assert.deepEqual({ ...manager.respondGuestPermission({ requestId: req2.requestId, decision: "allow" }, 101) }, { ok: true, handled: true });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(secondDecision, true);
+  const savedSite = manager.getSitePolicy().sites.find((s) => s.origin === "https://example.com");
+  assert.equal(savedSite?.settings?.geolocation, "allow");
+
+  manager.disposeAll();
+});

@@ -6,6 +6,7 @@ import { dictationController } from "./dictation-controller";
 import { realtimeController } from "./realtime-controller";
 import { VoiceInput } from "./VoiceInput";
 import { getDraftExtendedOptions } from "../stores/conversation-drafts";
+import { desktop } from "../desktop/runtime";
 import "./realtime.css";
 
 const RealtimeVoiceOnboardingModal = lazy(() => import("./RealtimeVoiceOnboardingModal"));
@@ -250,8 +251,11 @@ export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode 
           <RealtimeVoiceOnboardingModal
             open={onboardingOpen}
             onClose={() => setOnboardingOpen(false)}
-            onComplete={({ voice }) => {
+            onComplete={({ voice, appshotsConsent }) => {
               setOnboardingOpen(false);
+              if (appshotsConsent) {
+                void desktop()?.appshots?.acceptIntro?.().catch(() => {});
+              }
               void realtimeController.start(capability, { voice });
             }}
           />

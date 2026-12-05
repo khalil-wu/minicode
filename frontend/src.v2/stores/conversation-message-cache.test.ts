@@ -213,4 +213,31 @@ describe("conversation transcript renderer cache", () => {
     expect(retainedAtts[0]?.dataUrl).toBeUndefined();
     expect(retainedAtts[1]?.dataUrl).toBe(bigDataUrl);
   });
+
+  it("PERF-04: strips re-fetchable Base64 payloads even when inactive sessions are within MAX_INACTIVE_CONVERSATION_TRANSCRIPTS", () => {
+    const bigDataUrl = "data:image/png;base64," + "B".repeat(12_000);
+    const makeAtts = (id: string) => [
+      { name: "refetchable.png", type: "image/png", artifactId: `art-${id}`, dataUrl: bigDataUrl },
+      { name: "local-only.png", type: "image/png", dataUrl: bigDataUrl },
+    ];
+    useAppStore.setState({
+      conversationId: "small-active",
+      conversations: [
+        { id: "small-active", title: "Active", updatedAt: new Date(2026, 0, 2).toISOString() },
+        { id: "small-inactive", title: "Inactive", updatedAt: new Date(2026, 0, 1).toISOString() },
+      ],
+      messages: [{ ...message("small-active"), attachmentRefs: makeAtts("small-active") }],
+      isStreaming: false,
+      conversationStreaming: {},
+      conversationMessages: {
+        "small-active": [{ ...message("small-active"), attachmentRefs: makeAtts("small-active") }],
+        "small-inactive": [{ ...message("small-inactive"), attachmentRefs: makeAtts("small-inactive") }],
+      },
+    });
+
+    const state = useAppStore.getState();
+    expect(state.conversationMessages["small-active"]?.[0]?.attachmentRefs?.[0]?.dataUrl).toBe(bigDataUrl);
+    expect(state.conversationMessages["small-inactive"]?.[0]?.attachmentRefs?.[0]?.dataUrl).toBeUndefined();
+    expect(state.conversationMessages["small-inactive"]?.[0]?.attachmentRefs?.[1]?.dataUrl).toBe(bigDataUrl);
+  });
 });

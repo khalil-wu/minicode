@@ -123,6 +123,7 @@ export type DictationState = {
   errorCategory?: DictationErrorCategory;
   retainedAudioUrl?: string;
   lastTranscript?: string;
+  soundsMuted?: boolean;
   warningMessage?: string;
   showGlobalNudge?: boolean;
 };
@@ -155,7 +156,7 @@ type Capture = {
 };
 
 const listeners = new Set<() => void>();
-let state: DictationState = { phase: "idle", seconds: 0, level: 0, activeConversationId: null };
+let state: DictationState = { phase: "idle", seconds: 0, level: 0, activeConversationId: null, soundsMuted: isDictationSoundMuted() };
 let capture: Capture | null = null;
 let watchingOwner = false;
 let persistenceError: unknown;
@@ -541,6 +542,9 @@ async function saveAndTranscribe(current: Capture) {
     const rawText = await transcribeDictationRecording(record.id, current.service!, current.preferences.speechModel,
       dictionary, current.request.signal);
     const text = applyDictationDictionary(rawText, dictionary);
+    if (text.trim()) {
+      publish({ lastTranscript: text.trim() });
+    }
     historyChanged();
     if (current.request.signal.aborted) return;
     if (!text.trim() && current.sampledTicks >= 8 && current.peakLevel < 0.002) {
@@ -615,6 +619,26 @@ export const dictationController = {
   getWaveform: () => capture?.waveform,
   hasPendingAudio: () => capture !== null,
   isActive: () => state.phase === "checking" || state.phase === "recording",
+  isSoundsMuted: () => isDictationSoundMuted(),
+  setSoundsMuted(muted: boolean): void {
+    try {
+      localStorage.setItem(DICTATION_SOUNDS_MUTED_KEY, muted ? "true" : "false");
+    } catch {
+      // Ignore storage failures.
+    }
+    publish({ soundsMuted: muted });
+  },
+  async insertLastTranscript(): Promise<boolean> {
+    const text = state.lastTranscript?.trim();
+    if (!text) return false;
+    if (insertTextAtActiveComposerCursor(text)) {
+      return true;
+    }
+    const target = capture?.target ?? composerDictationTarget();
+    if (!target) return false;
+    await deliverTranscriptToTarget(target, text);
+    return true;
+  },
   dismissGlobalNudge(): void {
     try {
       localStorage.setItem(DICTATION_GLOBAL_NUDGE_DISMISSED_KEY, "true");

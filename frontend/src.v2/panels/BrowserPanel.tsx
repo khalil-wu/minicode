@@ -817,48 +817,34 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     return () => { cancelled = true; };
   }, [browserVisible, activeTab?.url, addressFocused, conversationId]);
   useEffect(() => {
-    const onPrompt = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        id?: string;
-        tabId?: string;
-        conversationId?: string;
-        origin?: string;
-        permission?: string;
-        category?: import("../desktop/runtime").BrowserSiteCategory;
-      }>).detail;
-      if (!detail || !detail.origin || !detail.permission) return;
-      if (detail.conversationId && detail.conversationId !== ownerRef.current) return;
-      const targetTabId = detail.tabId || activeIdRef.current;
-      if (!targetTabId) return;
-      setSitePermissionPrompt({
-        id: detail.id || `${targetTabId}:${detail.origin}:${detail.permission}`,
-        tabId: targetTabId,
-        origin: detail.origin,
-        permission: detail.permission,
-        category: detail.category,
-      });
+    if (!isDesktop()) return;
+    void desktop()?.embeddedBrowser?.setPermissionPromptMode?.("inline").catch(() => {});
+    return () => {
+      void desktop()?.embeddedBrowser?.setPermissionPromptMode?.("dialog").catch(() => {});
     };
-    window.addEventListener("browser:permission-prompt", onPrompt);
-    return () => window.removeEventListener("browser:permission-prompt", onPrompt);
   }, []);
   const resolveSitePermissionPrompt = async (decision: "allow-once" | "allow" | "block") => {
     const prompt = sitePermissionPrompt;
     if (!prompt) return;
     setSitePermissionPrompt(null);
-    const category = (prompt.category ?? prompt.permission) as import("../desktop/runtime").BrowserSiteCategory;
-    if (decision === "allow" || decision === "block") {
-      const api = desktop()?.embeddedBrowser;
-      if (api?.setSitePolicy) {
-        try {
-          await api.setSitePolicy({ origin: prompt.origin, category, setting: decision });
-        } catch (error) {
-          pushToast(error instanceof Error ? error.message : String(error), "error");
-        }
+    const api = desktop()?.embeddedBrowser;
+    if (typeof api?.respondPermission === "function") {
+      try {
+        await api.respondPermission({ requestId: prompt.id, decision });
+        return;
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+        return;
       }
     }
-    window.dispatchEvent(new CustomEvent("browser:permission-prompt-decision", {
-      detail: { id: prompt.id, tabId: prompt.tabId, origin: prompt.origin, permission: prompt.permission, decision },
-    }));
+    const category = (prompt.category ?? prompt.permission) as import("../desktop/runtime").BrowserSiteCategory;
+    if ((decision === "allow" || decision === "block") && api?.setSitePolicy) {
+      try {
+        await api.setSitePolicy({ origin: prompt.origin, category, setting: decision });
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+      }
+    }
   };
   const dismissSuggestedSite = (origin: string) => {
     setDismissedSites((current) => {
@@ -975,7 +961,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           y: 0,
           width: 0,
           height: 0,
-        });
+        })?.catch(() => {});
       }
     }
     ownerRef.current = conversationId;
@@ -1074,7 +1060,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     if (!browserVisibleRef.current) {
       occlusion.current = null;
       setOccludedSnapshot(null);
-      void embeddedBrowserSetBounds({ id, conversationId: owner, x: 0, y: 0, width: 0, height: 0 });
+      void embeddedBrowserSetBounds({ id, conversationId: owner, x: 0, y: 0, width: 0, height: 0 })?.catch(() => {});
       return;
     }
     const rect = element.getBoundingClientRect();
@@ -1203,7 +1189,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       width: obscured ? 0 : frame.width,
       height: obscured ? 0 : frame.height,
       viewport: viewportRef.current && device ? { ...viewportRef.current, scale: device.scale } : null,
-    });
+    })?.catch(() => {});
   }, []);
   useLayoutEffect(() => { syncBounds(); }, [browserVisible, syncBounds]);
   useEffect(() => { syncBounds(); }, [viewport, floatingComposerVisible, syncBounds]);
@@ -1347,7 +1333,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     if (!owner) return;
     if (!createdIdsRef.current.has(activeId)) {
       for (const id of createdIdsRef.current) {
-        void embeddedBrowserSetBounds({ id, conversationId: owner, x: 0, y: 0, width: 0, height: 0 });
+        void embeddedBrowserSetBounds({ id, conversationId: owner, x: 0, y: 0, width: 0, height: 0 })?.catch(() => {});
       }
       const savedTab = tabsRef.current.find(tab => tab.id === activeId);
       if (savedTab?.url && savedPagesToRestoreRef.current.has(activeId)) void performNativeNavigation(savedTab.id, savedTab.url);
@@ -1472,14 +1458,24 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         }
         return;
       }
-      const permissionEvent = event as EmbeddedBrowserState & { permission?: string; origin?: string; requestId?: string };
+      const permissionEvent = event as EmbeddedBrowserState & {
+        permission?: string;
+        categories?: import("../desktop/runtime").BrowserSiteCategory[];
+        origin?: string;
+        requestId?: string;
+      };
       if ((event.type as string) === "permission-requested" && permissionEvent.permission && permissionEvent.origin) {
         setSitePermissionPrompt({
           id: permissionEvent.requestId || `${event.id}:${permissionEvent.origin}:${permissionEvent.permission}`,
           tabId: event.id,
           origin: permissionEvent.origin,
           permission: permissionEvent.permission,
+          category: permissionEvent.categories?.[0],
         });
+        return;
+      }
+      if ((event.type as string) === "permission-resolved" && permissionEvent.requestId) {
+        setSitePermissionPrompt((current) => (current?.id === permissionEvent.requestId ? null : current));
         return;
       }
       if (event.type === "numbered-shortcut" || event.type === "external-link-request") {
@@ -1554,7 +1550,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const owner = ownerRef.current;
     for (const id of createdIdsRef.current) {
       if (owner) {
-        void embeddedBrowserSetBounds({ id, conversationId: currentBrowserOwnerId(owner), x: 0, y: 0, width: 0, height: 0 });
+        void embeddedBrowserSetBounds({ id, conversationId: currentBrowserOwnerId(owner), x: 0, y: 0, width: 0, height: 0 })?.catch(() => {});
       }
     }
     visibleIdsRef.current.clear();

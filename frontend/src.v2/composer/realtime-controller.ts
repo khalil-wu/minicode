@@ -248,9 +248,19 @@ export class RealtimeController {
       audio.setMicrophoneMuted(this.state.microphoneMuted);
       audio.setOutputMuted(this.state.outputMuted);
       this.requested = true;
+      let resolvedVoice = typeof options.voice === "string" && options.voice.trim() ? options.voice.trim() : "";
+      if (!resolvedVoice) {
+        try {
+          const storedVoice = localStorage.getItem("minicode.realtime.voice");
+          if (storedVoice && storedVoice.trim()) resolvedVoice = storedVoice.trim();
+        } catch {
+          // Ignore storage restrictions.
+        }
+      }
       const result = await sendClientCommandAwaitResult({ type: "thread/realtime/start", threadId: conversationId,
         conversation_id: conversationId, outputModality: "audio", version: capability.version,
         transport: { type: "websocket" }, flushTranscriptTailOnSessionEnd: true,
+        ...(resolvedVoice ? { voice: resolvedVoice } : {}),
         ...(this.nativeClaim ? { desktopVoice: this.nativeClaim } : {}),
         ...(options.context ? { initialItems: [{ role: "developer" as const,
           text: `The user transferred this voice conversation from another MiniCode task. Continue naturally using this handoff context: ${options.context}` }] } : {}) }, "thread/realtime/start");

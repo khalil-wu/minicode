@@ -1621,6 +1621,8 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:embeddedBrowser:listSitePermissions", withMainSender("minicode:embeddedBrowser:listSitePermissions", () => ctx.embeddedBrowserManager.listSitePermissions()));
   ipcMain.handle("minicode:embeddedBrowser:getSitePolicy", withMainSender("minicode:embeddedBrowser:getSitePolicy", () => ctx.embeddedBrowserManager.getSitePolicy()));
   ipcMain.handle("minicode:embeddedBrowser:setSitePolicy", withMainSender("minicode:embeddedBrowser:setSitePolicy", (_event, request) => ctx.embeddedBrowserManager.setSitePolicy(request)));
+  ipcMain.handle("minicode:embeddedBrowser:setPermissionPromptMode", withMainSender("minicode:embeddedBrowser:setPermissionPromptMode", (event, mode) => ctx.embeddedBrowserManager.setPermissionPromptMode(event.sender.id, mode)));
+  ipcMain.handle("minicode:embeddedBrowser:respondPermission", withMainSender("minicode:embeddedBrowser:respondPermission", (event, request) => ctx.embeddedBrowserManager.respondGuestPermission(request, event.sender.id)));
   ipcMain.handle("minicode:embeddedBrowser:removeSiteDevice", withMainSender("minicode:embeddedBrowser:removeSiteDevice", (_event, request) => ctx.embeddedBrowserManager.removeSiteDevice(request)));
   ipcMain.on("minicode:browserPassword:submitted", (event, request) => {
     try { void ctx.embeddedBrowserManager?.handlePasswordSubmission?.(event, request); } catch {}

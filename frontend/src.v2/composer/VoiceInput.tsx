@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Check, Copy, LoaderCircle, Mic, RotateCcw, Settings, StopFill, X } from "../lib/icons";
+import { Check, Copy, CornerDownLeft, LoaderCircle, Mic, RotateCcw, Settings, StopFill, Volume2, VolumeX, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
 import { dictationController } from "./dictation-controller";
@@ -48,6 +48,8 @@ export function VoiceInput() {
     errorMessage,
     errorCategory,
     retainedAudioUrl,
+    lastTranscript,
+    soundsMuted,
     warningMessage,
     showGlobalNudge,
   } = useSyncExternalStore(dictationController.subscribe, dictationController.getSnapshot);
@@ -179,15 +181,28 @@ export function VoiceInput() {
         {isRetryableError ? <RotateCcw size={16} /> : phase === "recording" ? <StopFill size={14} /> : phase !== "idle" ? <LoaderCircle size={16} className="animate-spin" /> : <Mic size={16} />}
       </button>
       {phase === "recording" && (
-        <button
-          type="button"
-          className="composer-voice-btn"
-          aria-label={pick("放弃录音", "Discard recording")}
-          title={pick("放弃录音", "Discard recording")}
-          onClick={() => dictationController.stop("cancelled")}
-        >
-          <X size={14} />
-        </button>
+        <>
+          <button
+            type="button"
+            className="composer-voice-btn"
+            data-testid="dictation-sound-toggle"
+            aria-pressed={Boolean(soundsMuted)}
+            aria-label={soundsMuted ? pick("开启听写提示音", "Unmute dictation chimes") : pick("静音听写提示音", "Mute dictation chimes")}
+            title={soundsMuted ? pick("开启听写提示音", "Unmute dictation chimes") : pick("静音听写提示音", "Mute dictation chimes")}
+            onClick={() => dictationController.setSoundsMuted(!soundsMuted)}
+          >
+            {soundsMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+          </button>
+          <button
+            type="button"
+            className="composer-voice-btn"
+            aria-label={pick("放弃录音", "Discard recording")}
+            title={pick("放弃录音", "Discard recording")}
+            onClick={() => dictationController.stop("cancelled")}
+          >
+            <X size={14} />
+          </button>
+        </>
       )}
       {(phase === "transcribe-error" || phase === "permission-error") && (
         <button
@@ -222,6 +237,27 @@ export function VoiceInput() {
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {errorMessage || statusText}
           </span>
+          {lastTranscript && (
+            <span
+              data-testid="dictation-recovery-transcript"
+              title={lastTranscript}
+              style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 120, color: "var(--text-primary)" }}
+            >
+              {lastTranscript}
+            </span>
+          )}
+          {lastTranscript && (
+            <button
+              type="button"
+              className="composer-voice-btn"
+              data-testid="dictation-insert-transcript"
+              aria-label={pick("插入已转写内容", "Insert transcript")}
+              title={pick("插入已转写内容", "Insert transcript")}
+              onClick={() => void dictationController.insertLastTranscript()}
+            >
+              <CornerDownLeft size={13} />
+            </button>
+          )}
           {retainedAudioUrl && (
             <audio
               data-testid="dictation-retained-audio"

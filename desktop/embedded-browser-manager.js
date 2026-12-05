@@ -1523,6 +1523,35 @@ function permissionCategories(permission, details) {
   return SITE_CATEGORIES.some(item => item.id === permission && !["sound", "images", "javascript", "popups", "cookies", "ads", "backgroundSync", "embeddedContent", "pdfDocuments", "insecureContent", "automaticDownloads"].includes(permission)) ? [permission] : [];
 }
 
+const pendingGuestPermissionPrompts = new Map();
+const inlinePermissionPromptWindows = new Set();
+let guestPermissionPromptSeq = 0;
+
+function setPermissionPromptMode(webContentsId, mode) {
+  if (typeof webContentsId !== "number") return { mode: "dialog" };
+  const normalized = mode === "inline" ? "inline" : "dialog";
+  if (normalized === "inline") inlinePermissionPromptWindows.add(webContentsId);
+  else inlinePermissionPromptWindows.delete(webContentsId);
+  return { mode: normalized };
+}
+
+function respondGuestPermission(request, senderWebContentsId) {
+  const requestId = typeof request?.requestId === "string" ? request.requestId.trim() : "";
+  const decision = request?.decision;
+  if (!requestId || !["allow-once", "allow", "block"].includes(decision)) {
+    return { ok: false, handled: false };
+  }
+  const pending = pendingGuestPermissionPrompts.get(requestId);
+  if (!pending) return { ok: false, handled: false };
+  if (typeof senderWebContentsId === "number" && pending.ownerWebContentsId != null && pending.ownerWebContentsId !== senderWebContentsId) {
+    return { ok: false, handled: false };
+  }
+  pendingGuestPermissionPrompts.delete(requestId);
+  const response = decision === "allow" ? 2 : decision === "allow-once" ? 1 : 0;
+  pending.resolve({ response });
+  return { ok: true, handled: true };
+}
+
 function requestGuestPermission(contents, permission, callback, details) {
   const entry = entriesByWebContentsId.get(contents.id);
   const origin = normalizeOrigin(details.requestingUrl || details.securityOrigin || contents.getURL());
@@ -1544,6 +1573,10 @@ function settleGuestPermissions(entry) {
     if (!blocked && !allowed) continue;
     entry.permissionRequests.delete(request);
     request.controller?.abort();
+    if (request.promptId) {
+      pendingGuestPermissionPrompts.delete(request.promptId);
+      emit(entry, "permission-resolved", { requestId: request.promptId });
+    }
     request.callback(!blocked);
   }
 }
@@ -1552,6 +1585,10 @@ function dismissGuestPermissions(entry) {
   for (const request of entry.permissionRequests) {
     entry.permissionRequests.delete(request);
     request.controller?.abort();
+    if (request.promptId) {
+      pendingGuestPermissionPrompts.delete(request.promptId);
+      emit(entry, "permission-resolved", { requestId: request.promptId });
+    }
     request.callback(false);
   }
 }
@@ -1568,10 +1605,47 @@ async function presentGuestPermission(entry) {
   const controller = new AbortController();
   request.controller = controller;
   entry.permissionPrompt = request;
+  const ownerWebContentsId = entry.window && !entry.window.isDestroyed() ? entry.window.webContents?.id : null;
+  const useInlineBar = typeof ownerWebContentsId === "number" && inlinePermissionPromptWindows.has(ownerWebContentsId);
   try {
-    const { response } = await dialog.showMessageBox(entry.window, { type: "question", message: browserText(`Allow ${new URL(origin).hostname} to access ${description}?`, `允许 ${new URL(origin).hostname} 访问${description}吗？`),
-      buttons: [browserText("Block", "阻止"), browserText("Allow this time", "本次允许"), browserText("Allow", "允许")], defaultId: 0, cancelId: 0, noLink: true,
-      signal: controller.signal });
+    let response = 0;
+    if (useInlineBar) {
+      const requestId = `perm-${++guestPermissionPromptSeq}`;
+      request.promptId = requestId;
+      response = (await new Promise((resolve) => {
+        const onAbort = () => {
+          pendingGuestPermissionPrompts.delete(requestId);
+          resolve({ response: 0 });
+        };
+        if (controller.signal.aborted) {
+          resolve({ response: 0 });
+          return;
+        }
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+        pendingGuestPermissionPrompts.set(requestId, {
+          entry,
+          request,
+          ownerWebContentsId,
+          resolve: (result) => {
+            controller.signal.removeEventListener("abort", onAbort);
+            resolve(result);
+          },
+        });
+        emit(entry, "permission-requested", {
+          requestId,
+          origin,
+          permission: categories[0],
+          categories,
+          description,
+        });
+      })).response;
+      pendingGuestPermissionPrompts.delete(requestId);
+      emit(entry, "permission-resolved", { requestId });
+    } else {
+      ({ response } = await dialog.showMessageBox(entry.window, { type: "question", message: browserText(`Allow ${new URL(origin).hostname} to access ${description}?`, `允许 ${new URL(origin).hostname} 访问${description}吗？`),
+        buttons: [browserText("Block", "阻止"), browserText("Allow this time", "本次允许"), browserText("Allow", "允许")], defaultId: 0, cancelId: 0, noLink: true,
+        signal: controller.signal }));
+    }
     if (controller.signal.aborted || !entry.permissionRequests.has(request)) return;
     const setting = categories.map(category => effectiveSiteSetting(origin, category));
     if (setting.includes("block")) { entry.permissionRequests.delete(request); request.callback(false); return; }
@@ -6287,6 +6361,8 @@ function disposeAll() {
   clearAllDraggedImages();
   clearPendingCursorArrivalsForEntry();
   clearBrowserOwnerPermissions();
+  pendingGuestPermissionPrompts.clear();
+  inlinePermissionPromptWindows.clear();
   pendingNavigations.clear();
   for (const entry of Array.from(views.values())) closeEntry(entry);
   activeViewIds.clear();
@@ -6295,6 +6371,14 @@ function disposeAll() {
 function releaseWindow(windowInstanceId) {
   clearDraggedImagesForWindow(windowInstanceId);
   clearBrowserOwnerPermissions(windowInstanceId);
+  const ownerWin = getWindowByInstanceId(windowInstanceId);
+  const ownerWcId = ownerWin && !ownerWin.isDestroyed?.() ? ownerWin.webContents?.id : null;
+  if (typeof ownerWcId === "number") inlinePermissionPromptWindows.delete(ownerWcId);
+  for (const [reqId, pending] of pendingGuestPermissionPrompts) {
+    if (pending.entry?.windowInstanceId === windowInstanceId || (typeof ownerWcId === "number" && pending.ownerWebContentsId === ownerWcId)) {
+      pendingGuestPermissionPrompts.delete(reqId);
+    }
+  }
   for (const [key, request] of pendingNavigations) {
     if (request.windowInstanceId === windowInstanceId) pendingNavigations.delete(key);
   }
@@ -6365,6 +6449,8 @@ module.exports = {
   setBrowserSettings,
   getSitePolicy,
   setSitePolicy,
+  setPermissionPromptMode,
+  respondGuestPermission,
   removeSiteDevice,
   handlePasswordSubmission,
   handleLinkClick,
