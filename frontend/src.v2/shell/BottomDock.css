@@ -1,3 +1,5 @@
+@import "../styles/editor-tokens.css";
+
 .mc-bottom-drawer {
   position: relative;
   z-index: 1;
@@ -242,6 +244,22 @@
   background: var(--mc-code-panel-bg, var(--surface-base));
 }
 
+.mc-bottom-drawer[data-app-mode="code"] .mc-bottom-drawer-badge {
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+.mc-bottom-drawer[data-app-mode="code"] .mc-bottom-drawer-actions .mc-icon-button {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: var(--mc-code-radius-control, 4px);
+}
+
 .mc-output-toolbar {
   display: flex;
   align-items: center;
@@ -390,6 +408,24 @@
 .mc-dap-section-header::-webkit-details-marker { display: none; }
 .mc-dap-section-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 8px; }
 .mc-dap-muted { color: var(--text-muted); font-size: 11px; line-height: 20px; }
+.mc-dap-row-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.mc-dap-row-action:hover {
+  background: var(--mc-code-list-hover, var(--surface-hover));
+  color: var(--text-primary);
+}
 .mc-dap-eval-btn {
   height: 22px;
   padding: 0 7px;

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.services.code_review_service import prepare_code_review_on_executor
 from backend.services.git_settings_service import get_git_preferences
 from backend.ws.command_scope import CommandScope
@@ -18,7 +19,7 @@ async def create_review_context(session, owner: CommandScope, data, *, delivery:
     from backend.ws.handlers.conversation import _broadcast_conversation_lists
     from backend.workspace.executor_activation import ExecutorWorkspaceActivation
 
-    source = session.conversation_repo.get_conversation(owner.conversation_id)
+    source = await to_thread_cancel_safe(session.conversation_repo.get_conversation, owner.conversation_id)
     if source is None or source.archived:
         raise ValueError("Select an available conversation before starting code review.")
     selected_delivery = get_git_preferences().review_delivery if delivery is None else delivery
@@ -28,7 +29,8 @@ async def create_review_context(session, owner: CommandScope, data, *, delivery:
             data.get("base_branch", ""), data.get("merge_base_sha", ""), data.get("request_message", ""))
         review = source
         if selected_delivery == "detached":
-            review = session.conversation_repo.create_conversation(
+            review = await to_thread_cancel_safe(
+                session.conversation_repo.create_conversation,
                 title=f"Review: {source.title}", thread_source="review", conversation_type="main",
                 permission_mode=source.permission_mode, agent_mode=source.agent_mode,
                 permission_deny_rules=list(source.permission_deny_rules), permission_overrides=dict(source.permission_overrides),
@@ -53,7 +55,7 @@ async def queue_detached_review(session, source_conversation_id: str, scope, *, 
     import hashlib
     from backend.agent.message import UserCommand
 
-    source = session.conversation_repo.get_conversation(source_conversation_id)
+    source = await to_thread_cancel_safe(session.conversation_repo.get_conversation, source_conversation_id)
     directory = source.execution_cwd or source.worktree_path or source.workspace_root
     owner = CommandScope(source.id, directory, input_id)
     prepared = await create_review_context(session, owner, {

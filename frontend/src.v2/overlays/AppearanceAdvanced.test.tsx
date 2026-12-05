@@ -11,11 +11,16 @@ import type { DesktopPreferences, DesktopPreferencesPatch, DockIconPreviews, Min
 import { defaultWorkbenchPreferences } from "../lib/workbench-preferences";
 import { pushToast } from "./ToastContainer";
 import CodeThemeHighlighter from "../chat/messages/CodeThemeHighlighter";
+import { MarkdownRenderer } from "../chat/messages/MarkdownRenderer";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { writable: true,
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
 const native = vi.hoisted(() => ({ api: undefined as MiniCodeDesktop | undefined }));
-vi.mock("../desktop/runtime", () => ({ isDesktop: () => Boolean(native.api), desktop: () => native.api }));
+vi.mock("../desktop/runtime", async (load) => ({
+  ...(await load<typeof import("../desktop/runtime")>()),
+  isDesktop: () => Boolean(native.api),
+  desktop: () => native.api,
+}));
 vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
 let removeTokens: () => void;
 beforeEach(() => {
@@ -283,5 +288,47 @@ it("keeps the contrast slider track gradient fixed at the 32% accent stop across
     await waitFor(() => expect(slider.value).toBe(String(value)));
     expect(slider.style.background).toBe(expected);
   }
+});
+
+it("SETTINGS-06: tracks and resets fullWidthPages and smartPunctuation, and applies smart punctuation live to Markdown prose while skipping code", async () => {
+  useAppStore.getState().setWorkbenchPreferences({ proseSize: 18, fullWidthPages: false, smartPunctuation: false });
+  render(
+    <>
+      <AppearanceTab />
+      <MarkdownRenderer content={'He said "hello" -- wait... a -> b, x != y and `code -> "raw"`'} />
+    </>,
+  );
+  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  expect(screen.queryByRole("button", { name: "重置为默认设置", exact: true })).toBeNull();
+
+  // Off by default: prose keeps straight quotes/arrows
+  expect(document.querySelector(".md-body p")?.textContent).toContain('"hello"');
+  expect(document.querySelector(".md-body code")?.textContent).toBe('code -> "raw"');
+
+  // Toggling smartPunctuation exposes reset and updates rendered Markdown prose live while preserving inline code
+  fireEvent.click(screen.getByRole("switch", { name: "智能标点" }));
+  expect(useAppStore.getState().workbenchPreferences.smartPunctuation).toBe(true);
+  expect(screen.getByRole("button", { name: "重置为默认设置", exact: true })).toBeTruthy();
+  await waitFor(() => {
+    const paragraph = document.querySelector(".md-body p")?.textContent ?? "";
+    expect(paragraph).toContain("\u201Chello\u201D");
+    expect(paragraph).toContain("\u2014");
+    expect(paragraph).toContain("\u2026");
+    expect(paragraph).toContain("\u2192");
+    expect(paragraph).toContain("\u2260");
+  });
+  expect(document.querySelector(".md-body code")?.textContent).toBe('code -> "raw"');
+
+  // Toggle fullWidthPages too, then Reset to default restores both without clearing proseSize
+  fireEvent.click(screen.getByRole("switch", { name: "全宽页面" }));
+  expect(useAppStore.getState().workbenchPreferences.fullWidthPages).toBe(true);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true }));
+  });
+  expect(useAppStore.getState().workbenchPreferences.fullWidthPages).toBe(false);
+  expect(useAppStore.getState().workbenchPreferences.smartPunctuation).toBe(false);
+  expect(useAppStore.getState().workbenchPreferences.proseSize).toBe(18);
+  expect(screen.queryByRole("button", { name: "重置为默认设置", exact: true })).toBeNull();
+  await waitFor(() => expect(document.querySelector(".md-body p")?.textContent).toContain('"hello"'));
 });
 

@@ -55,7 +55,7 @@ export function useDebugGutterDecorations({
     }
 
     const bps = getFileDebugBreakpoints(workingDirectory, relativePath);
-    const session = getActiveDebugSession();
+    const session = workingDirectory ? getActiveDebugSession(workingDirectory) : null;
     const stoppedFrame = session?.status === "paused" ? session.stack_frames[0] : undefined;
     const stoppedHere = Boolean(
       stoppedFrame && stoppedFrame.path.replace(/\\/g, "/").replace(/^\/+/, "") === relativePath,
@@ -100,7 +100,7 @@ export function useDebugGutterDecorations({
       if (testScan?.cases.some((tc) => tc.line === lineNumber)) return;
 
       const updated = toggleDebugBreakpoint(workingDirectory, relativePath, lineNumber);
-      const currentSession = getActiveDebugSession();
+      const currentSession = workingDirectory ? getActiveDebugSession(workingDirectory) : null;
       if (currentSession && (currentSession.status === "paused" || currentSession.status === "running")) {
         void syncDebugBreakpoints(workingDirectory, currentSession.session_id, relativePath, updated).catch(() => {});
       }

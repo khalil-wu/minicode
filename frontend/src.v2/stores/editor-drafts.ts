@@ -20,10 +20,24 @@ const declaredPaths = new Map<string, string[]>();
 const loads = new Map<string, Promise<Map<string, EditorTab>>>();
 const pending = new Map<string, DraftSnapshot>();
 const failures = new Map<string, unknown>();
+const pendingListeners = new Set<() => void>();
+let lastReportedPending = false;
 let openFailure: unknown;
 let dbGeneration = 0;
 let database: Promise<IDBDatabase> | undefined;
 let writing: Promise<void> | null = null;
+
+function notifyPendingEditorDrafts() {
+  const current = hasPendingEditorDrafts();
+  if (current === lastReportedPending) return;
+  lastReportedPending = current;
+  for (const listener of Array.from(pendingListeners)) listener();
+}
+
+export function subscribePendingEditorDrafts(listener: () => void): () => void {
+  pendingListeners.add(listener);
+  return () => { pendingListeners.delete(listener); };
+}
 
 function openDatabase() {
   return database ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -159,6 +173,7 @@ export function persistEditorDrafts(workspace: string, tabs: EditorTab[], legacy
   pending.set(key, { workspace, ownerId, tabs, legacy, legacyKey, index, legacyIndex, closed });
   failures.delete(key);
   openFailure = undefined;
+  notifyPendingEditorDrafts();
   startWriting();
 }
 
@@ -220,6 +235,7 @@ function startWriting() {
           if (!changes.length && !removed.length && !indexChanged) {
             failures.delete(key);
             if (pending.get(key) === latest) pending.delete(key);
+            notifyPendingEditorDrafts();
             break;
           }
           const transaction = db.transaction(["drafts", "workspaces"], "readwrite");
@@ -243,6 +259,7 @@ function startWriting() {
             indexes.set(key, index);
           }
           if (pending.get(key) === latest) pending.delete(key);
+          notifyPendingEditorDrafts();
           break;
         } catch (error) {
           if (generation !== dbGeneration && attempts < 3) {
@@ -264,8 +281,13 @@ function startWriting() {
     }
   })().finally(() => {
     writing = null;
-    if (openFailure === undefined && [...pending.keys()].some(key => !failures.has(key))) startWriting();
+    if (openFailure === undefined && [...pending.keys()].some(key => !failures.has(key))) {
+      startWriting();
+    } else {
+      notifyPendingEditorDrafts();
+    }
   });
+  notifyPendingEditorDrafts();
 }
 
 export const hasPendingEditorDrafts = () => Boolean(writing || pending.size);
@@ -296,6 +318,7 @@ export async function resetEditorDraftStorageForTests(preserveDatabase = false) 
   pending.clear();
   failures.clear();
   openFailure = undefined;
+  notifyPendingEditorDrafts();
   if (preserveDatabase) return;
   await new Promise<void>((resolve, reject) => {
     const request = indexedDB.deleteDatabase("minicode-editor-drafts");

@@ -2,6 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
 import { AttachmentStrip } from "./AttachmentStrip";
 import * as desktopRuntime from "../desktop/runtime";
@@ -185,13 +186,64 @@ describe("AttachmentStrip", () => {
 
     render(<AttachmentStrip />);
 
-    expect(screen.getByText("20,001 chars")).toBeTruthy();
+    expect(screen.getByText("20,001 字符")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "重新上传 pasted-7.txt" }));
     expect(uploadMocks.retryComposerAttachment).toHaveBeenCalledWith("pasted-failed");
 
     fireEvent.click(screen.getByRole("button", { name: "移除 pasted-7.txt" }));
     expect(uploadMocks.cancelComposerUpload).toHaveBeenCalledWith("pasted-failed");
     expect(useAppStore.getState().attachments).toHaveLength(0);
+  });
+
+  it("W5FE2-14: hides dead retry button for unretryable image errors, avoids broken img when disconnected, localizes chars in en-US, and guards SideChat removal", () => {
+    useAppStore.setState({
+      isConnected: false,
+      attachments: [
+        {
+          id: "offline-image-error",
+          name: "offline.png",
+          type: "image/png",
+          size: 512,
+          status: "error",
+          artifactId: "art-1",
+          conversationId: "conv-1",
+          error: "Upload failed permanently",
+        },
+        {
+          id: "pasted-en",
+          name: "paste.txt",
+          type: "text/plain",
+          size: 100,
+          status: "ready",
+          inputSource: "pasted_text",
+          sourceCharCount: 1234,
+        },
+      ],
+    });
+    const view = render(<LanguageProvider locale="en-US"><AttachmentStrip /></LanguageProvider>);
+    expect(view.container.querySelector("img")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry|重试/ })).toBeNull();
+    expect(screen.getByRole("status", { name: "offline.png Upload failed" })).toBeTruthy();
+    expect(screen.getByText("1,234 chars")).toBeTruthy();
+    view.unmount();
+
+    // SideChat removal safely handles a concurrently cleared thread without throwing TypeError
+    useAppStore.setState({
+      sideChats: {
+        "side-1": {
+          id: "side-1",
+          ownerConversationId: "conv-1",
+          workingDirectory: "/repo",
+          messages: [],
+          draft: "",
+          contextRefs: [],
+          attachments: [{ id: "side-att", name: "a.txt", type: "text/plain", size: 10, status: "ready" }],
+        } as never,
+      },
+    });
+    render(<AttachmentStrip conversationId="side-1" />);
+    useAppStore.setState({ sideChats: {} });
+    expect(() => fireEvent.click(screen.getByRole("button", { name: "移除 a.txt" }))).not.toThrow();
   });
 
   it("W10ICO-12 & W10UX-07: renders monochrome Codex file/folder icons and expands pasted_text chip back into composer text field", async () => {

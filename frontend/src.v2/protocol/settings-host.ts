@@ -12,8 +12,13 @@ export async function listSettingsHosts(): Promise<SettingsHost[]> {
 }
 
 export async function settingsRequest<T>(hostId: string, action: SettingsAction, payload?: unknown, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) {
+    throw new DOMException("The operation was aborted.", "AbortError");
+  }
   const native = desktop()?.settings;
-  if (native) return await native.request(hostId, action, payload) as T;
+  if (native && typeof native.request === "function") {
+    return await native.request(hostId, action, payload) as T;
+  }
   if (hostId !== currentSettingsHost().id) throw new Error("This settings host is not connected to this page.");
   const operations = {
     "read-memory": ["GET", "/api/settings/memory"], "update-memory": ["PUT", "/api/settings/memory"],
@@ -23,16 +28,27 @@ export async function settingsRequest<T>(hostId: string, action: SettingsAction,
     "read-code-navigation": ["GET", "/api/settings/code-navigation"],
     "update-code-navigation": ["PUT", "/api/settings/code-navigation"],
     "stop-code-navigation-server": ["POST", "/api/settings/code-navigation/servers/stop"],
+    "remove-code-navigation-server": ["POST", "/api/settings/code-navigation/servers/remove"],
     "read-viewer-catalog": ["GET", "/api/settings/file-type-handlers/catalog"],
     "open-plugin-viewer": ["POST", "/api/mcp/apps/viewer/open"],
     "read-hooks": ["GET", "/api/settings/hooks"],
     "update-hooks": ["PUT", "/api/settings/hooks"],
+    "read-worktrees": ["GET", "/api/settings/worktrees"],
+    "read-worktrees-managed": ["GET", "/api/settings/worktrees/managed"],
+    "read-worktrees-repositories": ["GET", "/api/settings/worktrees/repositories"],
+    "update-worktrees": ["PUT", "/api/settings/worktrees"],
+    "update-worktrees-repositories": ["PUT", "/api/settings/worktrees/repositories"],
+    "remove-worktree": ["POST", "/api/settings/worktrees/remove"],
+    "read-storage": ["GET", "/api/settings/storage"],
   } as const;
   const [method, path] = operations[action];
   const url = new URL(path, apiBase());
   if (action === "read-config") {
     const { workspace_root } = payload as { workspace_root: string | null };
     if (workspace_root !== null) url.searchParams.set("workspace_root", workspace_root);
+  } else if (action === "read-storage") {
+    const { workspace_root } = (payload as { workspace_root?: string | null } | undefined) ?? {};
+    if (workspace_root !== undefined && workspace_root !== null) url.searchParams.set("workspace_root", String(workspace_root));
   } else if (action === "read-code-navigation") {
     const { workspace_root } = (payload as { workspace_root?: string } | undefined) ?? {};
     url.searchParams.set("host_id", "local");
@@ -45,7 +61,7 @@ export async function settingsRequest<T>(hostId: string, action: SettingsAction,
     const { workspace_root } = (payload as { workspace_root?: string } | undefined) ?? {};
     if (workspace_root) url.searchParams.set("workspace_root", workspace_root);
   }
-  const bodyPayload = (action === "update-code-navigation" || action === "stop-code-navigation-server")
+  const bodyPayload = (action === "update-code-navigation" || action === "stop-code-navigation-server" || action === "remove-code-navigation-server")
     ? { ...(payload && typeof payload === "object" ? payload as Record<string, unknown> : {}), host_id: "local" }
     : payload;
   const response = await fetchWithTimeout(url, { method, headers: authHeaders({ "content-type": "application/json" }),

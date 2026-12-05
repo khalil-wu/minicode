@@ -19,8 +19,164 @@ from backend.config_requirements import (
 )
 from backend.runtime_env import ShellEnvironmentPolicy, ShellEnvironmentPolicyError
 from backend.workspace.path_filters import is_local_filename
-from backend.feature_flags import normalize_feature_config
+from backend.feature_flags import (
+    _FEATURE_KEY_ALIASES,
+    DEFAULT_FEATURE_FLAGS,
+    normalize_feature_config,
+)
 from backend.memory.settings import normalize_memory_config
+
+
+_KNOWN_TOP_LEVEL_CONFIG_KEYS = frozenset(
+    {
+        # Codex standard ConfigToml keys
+        "model",
+        "review_model",
+        "model_provider",
+        "model_providers",
+        "model_context_window",
+        "model_auto_compact_token_limit",
+        "model_reasoning_effort",
+        "plan_mode_reasoning_effort",
+        "model_reasoning_summary",
+        "model_supports_reasoning_summaries",
+        "model_verbosity",
+        "model_catalog_json",
+        "personality",
+        "approval_policy",
+        "approvals_reviewer",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "permissions",
+        "default_permissions",
+        "file_opener",
+        "web_search",
+        "profile",
+        "profiles",
+        "features",
+        "feature_flags",
+        "mcp_servers",
+        "plugins",
+        "apps",
+        "marketplaces",
+        "hooks",
+        "agents",
+        "projects",
+        "project_root_markers",
+        "project_doc_max_bytes",
+        "project_doc_fallback_filenames",
+        "instructions",
+        "developer_instructions",
+        "base_instructions",
+        "compact_prompt",
+        "shell_environment_policy",
+        "history",
+        "memories",
+        "memory",
+        "otel",
+        "analytics",
+        "feedback",
+        "notify",
+        "tui",
+        "check_for_update_on_startup",
+        "show_raw_agent_reasoning",
+        "disable_paste_burst",
+        "windows",
+        "windows_wsl_setup_acknowledged",
+        "network",
+        "network_proxy",
+        "application",
+        "service_tier",
+        "openai_base_url",
+        "chatgpt_base_url",
+        "apps_mcp_product_sku",
+        "experimental_realtime_webrtc_call_base_url",
+        "experimental_realtime_ws_base_url",
+        "realtime",
+        "audio",
+        "voice",
+        "ghost_snapshot",
+        "tools",
+        "skills",
+        "goals",
+        "code_mode",
+        "guardian",
+        "environments",
+        "exec_server",
+        "default_environment_id",
+        # MiniCode AppConfig / settings.json keys
+        "agent",
+        "llm",
+        "ui",
+        "ui_preferences",
+        "appearance",
+        "theme",
+        "language",
+        "locale",
+        "personalization",
+        "context_window_config",
+        "token_budget",
+        "token_budget_startup_config",
+        "model_request_policy",
+        "application_network_policy",
+        "enable_network_credential_masking",
+        "enable_shell_snapshot",
+        "guardian_denial_reconsideration",
+        "include_collaboration_mode_instructions",
+        "include_environment_context",
+        "include_environment_context_time",
+        "include_permissions_instructions",
+        "mcp_lazy_startup",
+        "mcp_non_prefixed_tool_names",
+        "mcp_optional_startup_grace_ms",
+        "retain_client_developer_messages",
+        "subagent_clear_inherited_context_window",
+        "update_plan_enabled",
+        "providers",
+        "default_provider",
+        "default_model",
+        "workspaces",
+        "workspace_trust",
+        "automations",
+        "browser",
+        "dictation",
+        "terminal",
+        "editor",
+        "git",
+        "shortcuts",
+        "notifications",
+        "telemetry",
+        "storage",
+        "privacy",
+        "sandbox",
+        "lsp",
+        "extensions",
+        "allow_login_shell",
+    }
+)
+
+_DEPRECATED_TOP_LEVEL_KEYS: dict[str, tuple[str, str]] = {
+    "experimental_network": (
+        "network_proxy",
+        "Top-level key 'experimental_network' is deprecated; use 'network_proxy' instead.",
+    ),
+    "feature_requirements": (
+        "features",
+        "Top-level key 'feature_requirements' is deprecated; use 'features' instead.",
+    ),
+    "experimental_use_exec_command_tool": (
+        "features.unified_exec",
+        "'experimental_use_exec_command_tool' is deprecated; set 'features.unified_exec' instead.",
+    ),
+    "experimental_use_unified_exec_tool": (
+        "features.unified_exec",
+        "'experimental_use_unified_exec_tool' is deprecated; set 'features.unified_exec' instead.",
+    ),
+    "hide_agent_reasoning": (
+        "show_raw_agent_reasoning",
+        "'hide_agent_reasoning' is deprecated; use 'show_raw_agent_reasoning' instead.",
+    ),
+}
 
 
 _PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -183,6 +339,8 @@ class ConfigLayerStack:
     startup_warnings: tuple[str, ...] = ()
     managed_policy_errors: tuple[str, ...] = ()
     project_trusted: bool = True
+    config_warnings: tuple[dict[str, Any], ...] = ()
+    deprecation_notices: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if self.managed_policy_errors:
@@ -398,6 +556,8 @@ class ConfigLayerStack:
             },
             "requirements": self.requirements.to_payload(),
             "startup_warnings": [*self.startup_warnings, *legacy_warnings],
+            "config_warnings": [copy.deepcopy(item) for item in self.config_warnings],
+            "deprecation_notices": [copy.deepcopy(item) for item in self.deprecation_notices],
             "managed_policy_errors": list(self.managed_policy_errors),
         }
 
@@ -459,24 +619,63 @@ def load_config_layers_state(
         user_config = user_json_config
     layers.append(ConfigLayer(ConfigLayerSource("user", file=str(user_file)), user_config))
 
+    # Codex config.toml top-level `profile = "<name>"` activation when no explicit
+    # CLI/env profile override was supplied.
+    toml_declared_profile = ""
+    if not selected_profile and isinstance(user_toml_config.get("profile"), str):
+        candidate_profile = str(user_toml_config.get("profile") or "").strip()
+        if candidate_profile:
+            if _PROFILE_NAME_RE.fullmatch(candidate_profile) is None:
+                raise ConfigLayerError(f"Invalid config profile name: {candidate_profile!r}")
+            selected_profile = candidate_profile
+            toml_declared_profile = candidate_profile
+
     if selected_profile:
-        legacy_profile = user_config.get("profile") == selected_profile
-        legacy_profiles = user_config.get("profiles")
-        legacy_table = isinstance(legacy_profiles, Mapping) and selected_profile in legacy_profiles
-        if legacy_profile or legacy_table:
+        legacy_json_profile = user_json_config.get("profile") == selected_profile
+        legacy_json_profiles = user_json_config.get("profiles")
+        legacy_json_table = (
+            isinstance(legacy_json_profiles, Mapping)
+            and selected_profile in legacy_json_profiles
+        )
+        if legacy_json_profile or legacy_json_table:
             raise ConfigLayerError(
                 f"Profile {selected_profile!r} cannot use both legacy settings.json profile data "
                 "and a profile-v2 config file"
             )
-        profile_path = (root / f"{selected_profile}.config.toml").resolve()
-        layers.append(
-            ConfigLayer(
-                ConfigLayerSource(
-                    "user", file=str(profile_path), profile=selected_profile
-                ),
-                _load_toml_object(profile_path, required=False),
+        toml_profiles = user_toml_config.get("profiles")
+        if isinstance(toml_profiles, Mapping) and selected_profile in toml_profiles:
+            resolved_toml_profile = _resolve_toml_profile_table(
+                toml_profiles, selected_profile, source_path=user_toml_path
             )
-        )
+            layers.append(
+                ConfigLayer(
+                    ConfigLayerSource(
+                        "user", file=str(user_toml_path), profile=selected_profile
+                    ),
+                    resolved_toml_profile,
+                )
+            )
+        profile_path = (root / f"{selected_profile}.config.toml").resolve()
+        if profile_path.is_file() or not (
+            isinstance(toml_profiles, Mapping) and selected_profile in toml_profiles
+        ):
+            if (
+                toml_declared_profile
+                and not profile_path.is_file()
+                and not (isinstance(toml_profiles, Mapping) and selected_profile in toml_profiles)
+            ):
+                warnings.append(
+                    f"Config profile {selected_profile!r} declared in {user_toml_path} "
+                    f"was not found in [profiles.{selected_profile}] or {profile_path}."
+                )
+            layers.append(
+                ConfigLayer(
+                    ConfigLayerSource(
+                        "user", file=str(profile_path), profile=selected_profile
+                    ),
+                    _load_toml_object(profile_path, required=False),
+                )
+            )
 
     session_layer = ConfigLayer(ConfigLayerSource("session_flags"), session_flags) if session_flags else None
     policy_layers = tuple(policy_config_layers)
@@ -556,13 +755,183 @@ def load_config_layers_state(
         enterprise_layers=enterprise_requirements_layers,
         mdm_layers=mdm_requirements_layers,
     )
+    config_warnings, deprecation_notices = _collect_config_diagnostics(
+        layers,
+        user_toml_path=str(user_toml_path) if user_toml_config else "",
+        user_toml_keys=frozenset(str(k) for k in user_toml_config.keys()) if user_toml_config else frozenset(),
+        user_toml_feature_keys=frozenset(
+            f"{sec}.{str(k).strip().lower()}"
+            for sec in ("features", "feature_flags")
+            if isinstance(user_toml_config.get(sec), Mapping)
+            for k in user_toml_config.get(sec, {}).keys()
+        )
+        if user_toml_config
+        else frozenset(),
+    )
+    for item in config_warnings:
+        summary = str(item.get("summary") or "").strip()
+        if summary and summary not in warnings:
+            warnings.append(summary)
+    for item in deprecation_notices:
+        summary = str(item.get("summary") or "").strip()
+        if summary and summary not in warnings:
+            warnings.append(summary)
     return ConfigLayerStack(
         tuple(layers),
         requirements,
         tuple(warnings),
         tuple(str(item) for item in managed_policy_errors if str(item)),
         project_trusted=project_trusted,
+        config_warnings=tuple(config_warnings),
+        deprecation_notices=tuple(deprecation_notices),
     )
+
+
+def _resolve_toml_profile_table(
+    profiles: Mapping[str, Any],
+    profile_name: str,
+    *,
+    source_path: Path,
+) -> dict[str, Any]:
+    """Resolve `[profiles.<name>]` with cycle-safe nested `profile` inheritance."""
+    chain: list[dict[str, Any]] = []
+    visited: set[str] = set()
+    current: str | None = profile_name
+    while current:
+        if current in visited:
+            raise ConfigLayerError(
+                f"Cyclic config profile inheritance detected at {current!r} in {source_path}"
+            )
+        visited.add(current)
+        entry = profiles.get(current)
+        if not isinstance(entry, Mapping):
+            raise ConfigLayerError(
+                f"Config profile {current!r} in {source_path} must be a TOML table"
+            )
+        copied = copy.deepcopy(dict(entry))
+        parent = copied.pop("profile", None)
+        copied.pop("profiles", None)
+        chain.append(copied)
+        if parent is None:
+            current = None
+        elif isinstance(parent, str) and parent.strip():
+            parent_name = parent.strip()
+            if _PROFILE_NAME_RE.fullmatch(parent_name) is None:
+                raise ConfigLayerError(
+                    f"Invalid inherited profile name {parent_name!r} in {source_path}"
+                )
+            if parent_name not in profiles:
+                raise ConfigLayerError(
+                    f"Inherited profile {parent_name!r} referenced by {current!r} not found in {source_path}"
+                )
+            current = parent_name
+        else:
+            raise ConfigLayerError(
+                f"Invalid nested profile reference in [profiles.{current}] of {source_path}"
+            )
+    merged: dict[str, Any] = {}
+    for table in reversed(chain):
+        _deep_merge(merged, table)
+    return merged
+
+
+def _collect_config_diagnostics(
+    layers: Iterable[ConfigLayer],
+    *,
+    user_toml_path: str = "",
+    user_toml_keys: frozenset[str] = frozenset(),
+    user_toml_feature_keys: frozenset[str] = frozenset(),
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Produce Codex-style structured `configWarning` and `deprecationNotice` payloads."""
+    config_warnings: list[dict[str, Any]] = []
+    deprecation_notices: list[dict[str, Any]] = []
+    seen_warnings: set[tuple[str, str]] = set()
+    seen_deprecations: set[tuple[str, str]] = set()
+
+    for layer in layers:
+        layer_path = layer.source.file or layer.source.project_config_folder or layer.source.kind
+        is_base_user_layer = layer.source.kind == "user" and not layer.source.profile and bool(user_toml_path)
+        if layer.is_disabled:
+            dedup_key = (layer_path, "disabled_layer")
+            if dedup_key not in seen_warnings:
+                seen_warnings.add(dedup_key)
+                config_warnings.append(
+                    {
+                        "summary": f"Skipped config layer at {layer_path}",
+                        "details": str(layer.disabled_reason or ""),
+                        "path": layer_path,
+                        "kind": "disabled_layer",
+                    }
+                )
+            continue
+        if layer.source.kind in {"policy", "session_flags"}:
+            continue
+        for key in sorted(layer.config.keys()):
+            key_str = str(key)
+            effective_path = (
+                user_toml_path if is_base_user_layer and key_str in user_toml_keys else layer_path
+            )
+            if key_str in _DEPRECATED_TOP_LEVEL_KEYS:
+                replacement, details = _DEPRECATED_TOP_LEVEL_KEYS[key_str]
+                dedup_key = (effective_path, key_str)
+                if dedup_key not in seen_deprecations:
+                    seen_deprecations.add(dedup_key)
+                    deprecation_notices.append(
+                        {
+                            "summary": f"Deprecated config key '{key_str}' in {effective_path}",
+                            "details": details,
+                            "path": effective_path,
+                            "key": key_str,
+                            "replacement": replacement,
+                        }
+                    )
+                continue
+            if key_str not in _KNOWN_TOP_LEVEL_CONFIG_KEYS:
+                dedup_key = (effective_path, key_str)
+                if dedup_key not in seen_warnings:
+                    seen_warnings.add(dedup_key)
+                    config_warnings.append(
+                        {
+                            "summary": f"Unknown config key '{key_str}' in {effective_path}",
+                            "details": (
+                                f"Key '{key_str}' is not recognized by MiniCode/Codex config schema "
+                                "and will be ignored."
+                            ),
+                            "path": effective_path,
+                            "key": key_str,
+                            "kind": "unknown_key",
+                        }
+                    )
+        for section_name in ("features", "feature_flags"):
+            section = layer.config.get(section_name)
+            if not isinstance(section, Mapping):
+                continue
+            for raw_flag in sorted(section.keys()):
+                flag_key = str(raw_flag).strip().lower()
+                if flag_key in _FEATURE_KEY_ALIASES:
+                    replacement = _FEATURE_KEY_ALIASES[flag_key]
+                    feature_ref = f"{section_name}.{flag_key}"
+                    effective_path = (
+                        user_toml_path
+                        if is_base_user_layer and feature_ref in user_toml_feature_keys
+                        else layer_path
+                    )
+                    dedup_key = (effective_path, feature_ref)
+                    if dedup_key not in seen_deprecations:
+                        seen_deprecations.add(dedup_key)
+                        deprecation_notices.append(
+                            {
+                                "summary": f"Deprecated feature flag '{flag_key}' in {effective_path}",
+                                "details": (
+                                    f"Feature flag '{flag_key}' is deprecated; "
+                                    f"use '{replacement}' instead."
+                                ),
+                                "path": effective_path,
+                                "key": feature_ref,
+                                "replacement": f"{section_name}.{replacement}",
+                            }
+                        )
+    return config_warnings, deprecation_notices
 
 
 def _load_toml_object(path: Path, *, required: bool) -> dict[str, Any]:

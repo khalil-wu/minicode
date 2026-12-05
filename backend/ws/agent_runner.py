@@ -4002,7 +4002,7 @@ class SessionAgentRunnerMixin:
                     )
                     next_scope_kind = "session"
                 else:
-                    conversation = self.conversation_repo.get_conversation(scope_id)
+                    conversation = await to_thread_cancel_safe(self.conversation_repo.get_conversation, scope_id)
                     workspace_root = (
                         self.session_lifecycle.workspace_root_for_conversation(conversation)
                         if conversation is not None
@@ -4055,7 +4055,7 @@ class SessionAgentRunnerMixin:
             try:
                 run_workspace = getattr(getattr(run_context, "workspace_context", None), "root_path", None)
                 if run_workspace is None:
-                    conversation = self.conversation_repo.get_conversation(conversation_id)
+                    conversation = await to_thread_cancel_safe(self.conversation_repo.get_conversation, conversation_id)
                     run_workspace = (
                         self.session_lifecycle.workspace_root_for_conversation(conversation)
                         if conversation is not None
@@ -4089,7 +4089,7 @@ class SessionAgentRunnerMixin:
             extension_scope_ids.append(active_conversation_id)
 
         for conversation_id in extension_scope_ids:
-            conversation = self.conversation_repo.get_conversation(conversation_id)
+            conversation = await to_thread_cancel_safe(self.conversation_repo.get_conversation, conversation_id)
             if conversation is None:
                 report["warnings"].append(
                     f"Skipped extension refresh for missing conversation {conversation_id}"
@@ -4171,8 +4171,9 @@ class SessionAgentRunnerMixin:
                     get_enabled_composer_command_catalog,
                 )
 
-                active_conversation = self.conversation_repo.get_conversation(
-                    active_conversation_id
+                active_conversation = await to_thread_cancel_safe(
+                    self.conversation_repo.get_conversation,
+                    active_conversation_id,
                 )
                 active_workspace_root = (
                     self.session_lifecycle.workspace_root_for_conversation(active_conversation)
@@ -4296,7 +4297,7 @@ class SessionAgentRunnerMixin:
                     run_context=run_context, cancel_event=cancel_event, attachments=attachments)
                 return
             if (run_context.start_request is None
-                    and self.conversation_repo.get_conversation_summary(target_conversation_id) is not None):
+                    and await to_thread_cancel_safe(self.conversation_repo.get_conversation_summary, target_conversation_id) is not None):
                 run_context.start_request = self.capture_agent_run_request(target_conversation_id)
             conversation_store_id = await asyncio.to_thread(self.conversation_repo.store_instance_id)
             run_context.environment_thread_runtime = self.execution_contexts.thread_runtime(
@@ -4800,7 +4801,8 @@ class SessionAgentRunnerMixin:
                     or _runtime_get_provider(run_model_runtime, migrated_id) is not None
                 ):
                     run_provider = migrated_id
-                    self.conversation_repo.update_model_selection(
+                    await to_thread_cancel_safe(
+                        self.conversation_repo.update_model_selection,
                         conversation.id,
                         provider=migrated_id,
                         model=str(task_selection.get("model") or "").strip(),
@@ -5020,8 +5022,11 @@ class SessionAgentRunnerMixin:
                 requested_run_thinking,
             )
             if not task_selection:
-                self.conversation_repo.update_model_selection(
-                    conversation.id, provider=run_provider, model=run_model,
+                await to_thread_cancel_safe(
+                    self.conversation_repo.update_model_selection,
+                    conversation.id,
+                    provider=run_provider,
+                    model=run_model,
                     reasoning_effort=str(run_config.llm.reasoning_effort or ""),
                     only_if_unset=True,
                 )
@@ -5385,7 +5390,7 @@ class SessionAgentRunnerMixin:
 
             owner_id = conversation.id
             target_mode = normalize_permission_mode(str(mode or "")) or "confirm"
-            current = self.conversation_repo.get_conversation(owner_id)
+            current = await to_thread_cancel_safe(self.conversation_repo.get_conversation, owner_id)
             if current is None:
                 return
 
@@ -5406,7 +5411,7 @@ class SessionAgentRunnerMixin:
                     target_mode = previous
                 plan_path = None
 
-            updated = self.conversation_repo.update_permission_mode(owner_id, target_mode)
+            updated = await to_thread_cancel_safe(self.conversation_repo.update_permission_mode, owner_id, target_mode)
             if updated is None:
                 return
 
@@ -7407,7 +7412,7 @@ class SessionAgentRunnerMixin:
                 if goal is not None:
                     current_summary = (await to_thread_cancel_safe(self.conversation_repo.publish_thread_attention,
                         conversation.id, assistant_message) if assistant_message is not None
-                        else self.conversation_repo.get_conversation_summary(conversation.id))
+                        else await to_thread_cancel_safe(self.conversation_repo.get_conversation_summary, conversation.id))
                     if conversation_summary_payload is not None:
                         conversation_summary_payload.update(revision=current_summary.revision, updated_at=current_summary.updated_at,
                             read_state=current_summary.read_state, has_unread_turn=current_summary.has_unread_turn)

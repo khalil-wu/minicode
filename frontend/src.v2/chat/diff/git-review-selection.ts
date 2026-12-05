@@ -9,11 +9,32 @@ export interface ReviewSelection {
 }
 export type ReviewScope = "review" | "history" | "git";
 const key = "last-explicit-review-diff-filter";
+const PERSISTED_REVIEW_SOURCES = new Set<ReviewSelection["source"]>([
+  "branch",
+  "uncommitted",
+  "unstaged",
+  "staged",
+  "last-turn",
+]);
 const owners = new Map<string, { cwd: string; selection: ReviewSelection; scope?: ReviewScope }>();
 const listeners = new Set<() => void>();
 let revision = 0;
 const notify = () => { revision++; listeners.forEach(listener => listener()); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+
+function readPersistedSource(): ReviewSelection["source"] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return "branch";
+    const parsed = JSON.parse(raw);
+    if (typeof parsed === "string" && PERSISTED_REVIEW_SOURCES.has(parsed as ReviewSelection["source"])) {
+      return parsed as ReviewSelection["source"];
+    }
+  } catch {
+    // Corrupted JSON or restricted storage environment must fall back safely.
+  }
+  return "branch";
+}
 
 function save(owner: string, cwd: string, selection: ReviewSelection, scope?: ReviewScope) {
   const previous = owners.get(owner);
@@ -27,8 +48,20 @@ export function clearGitReviewSelection(owner: string) { owners.delete(owner); n
 
 function readSelection(owner: string, cwd: string): ReviewSelection {
   const stored = owners.get(owner);
-  return stored && workspaceRootsEqual(stored.cwd, cwd) ? stored.selection
-    : { source: stored?.selection.source ?? JSON.parse(localStorage.getItem(key) ?? '"branch"') };
+  if (stored && workspaceRootsEqual(stored.cwd, cwd)) {
+    if (stored.selection.source === "commit" && !stored.selection.commitSha) {
+      return { source: readPersistedSource() };
+    }
+    return stored.selection;
+  }
+  // Never carry a thread/repo-scoped "commit" selection across a cwd change without its commitSha.
+  const preservedSource =
+    stored?.selection.source
+    && stored.selection.source !== "commit"
+    && PERSISTED_REVIEW_SOURCES.has(stored.selection.source)
+      ? stored.selection.source
+      : readPersistedSource();
+  return { source: preservedSource };
 }
 
 /** Review, history and Git use the same owner scope when opening file search. */
@@ -56,7 +89,13 @@ export function useGitReviewSelection(owner: string, cwd: string) {
   const update = (next: ReviewSelection | ((current: ReviewSelection) => ReviewSelection), explicitSource = false) => {
     const value = typeof next === "function" ? next(selection) : next;
     // A selected commit belongs to its thread scope, never the global preference.
-    if (explicitSource && value.source !== "commit") localStorage.setItem(key, JSON.stringify(value.source));
+    if (explicitSource && value.source !== "commit" && PERSISTED_REVIEW_SOURCES.has(value.source)) {
+      try {
+        localStorage.setItem(key, JSON.stringify(value.source));
+      } catch {
+        // Storage quota/security error must not block in-memory selection updates.
+      }
+    }
     save(owner, cwd, value);
   };
   return [selection, update] as const;

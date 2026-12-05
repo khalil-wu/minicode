@@ -278,4 +278,21 @@ describe("BottomDock", () => {
       expect(useAppStore.getState().draft).toBe("Keep bottom close draft");
     } finally { window.removeEventListener("close-tab", otherPanelRoute); }
   });
+
+  it("W8ED-12 & W8ED-14: exposes Code-mode maximize/restore toggle and avoids unrelated chat WS DebugLog in Debug tab", async () => {
+    useAppStore.setState({ appMode: "code", dockCollapsed: false, activeBottomTab: "debug" });
+    const { container } = render(<BottomDock />);
+    const drawer = container.querySelector<HTMLElement>(".mc-bottom-drawer")!;
+    expect(drawer.getAttribute("data-app-mode")).toBe("code");
+    const maxBtn = screen.getByRole("button", { name: "最大化底部面板" });
+    expect(maxBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(maxBtn);
+    expect(drawer.getAttribute("data-maximized")).toBe("true");
+    const restoreBtn = screen.getByRole("button", { name: "还原底部面板大小" });
+    expect(restoreBtn.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(restoreBtn);
+    expect(drawer.getAttribute("data-maximized")).toBeNull();
+    // Debug tab must never flash unrelated chat WS connection stats
+    expect(screen.queryByText(/流式输出：/)).toBeNull();
+  });
 });

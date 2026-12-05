@@ -576,4 +576,56 @@ describe('InspectorTab control-plane refresh', () => {
     act(() => useAppStore.setState({ conversationId: 'conv-inspector' }))
     expect(view.container.textContent).toContain('late-imported-owner-model')
   })
+
+  it('W4FE2-12 & W4FE2-20: imports offline traces when conversationId is null in one batch >50 without evicting other chats, supports search/pagination/clear', async () => {
+    const { providerTraceExportPackage } = await import('../../chat/providerTrace')
+    // Seed a record owned by another conversation to verify batch import never evicts it.
+    useAppStore.setState({
+      conversationId: null,
+      conversations: [],
+      inspectorEntries: [{
+        targetKind: 'provider',
+        targetId: 'other-conv-entry',
+        conversationId: 'conv-other-kept',
+        timestamp: 1,
+        payload: { kind: 'provider_trace', provider: 'openai', model: 'kept-other-model' },
+      }],
+    })
+
+    const lines = Array.from({ length: 65 }, (_, index) => JSON.stringify(providerTraceExportPackage({
+      provider: 'openai',
+      model: index === 64 ? 'needle-model-64' : `batch-model-${index}`,
+      request_id: `req-batch-${index}`,
+      usage: { input_tokens: 10, output_tokens: 5 },
+    }))).join('\n')
+    const file = { size: lines.length, text: async () => lines } as unknown as File
+
+    const view = render(<LanguageProvider locale="zh-CN"><InspectorTab /></LanguageProvider>)
+    fireEvent.click(screen.getByRole('button', { name: /高级诊断/ }))
+    const fileInput = view.container.querySelector('input[type="file"]') as HTMLInputElement
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [file] } })
+      await Promise.resolve()
+    })
+
+    // All 65 offline traces + 1 other-conversation entry retained (no 50-entry truncation or cross-owner eviction).
+    await waitFor(() => expect(useAppStore.getState().inspectorEntries).toHaveLength(66))
+    expect(useAppStore.getState().inspectorEntries.some((e) => e.targetId === 'other-conv-entry')).toBe(true)
+    expect(screen.getByText('65 次')).toBeTruthy()
+
+    // Pagination replaces hardcoded .slice(-10): default page 20 + Load more (45) + Show all (65).
+    expect(screen.getByRole('button', { name: '加载更多 (45)' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '显示全部 (65)' }))
+    expect(screen.queryByRole('button', { name: /加载更多/ })).toBeNull()
+
+    // Search narrows raw diagnostics.
+    const search = screen.getByRole('searchbox', { name: '搜索原始诊断…' })
+    fireEvent.change(search, { target: { value: 'needle-model-64' } })
+    expect(view.container.textContent).toContain('needle-model-64')
+    expect(view.container.textContent).not.toContain('batch-model-0')
+
+    // Clear button invokes clearInspector().
+    fireEvent.click(screen.getByRole('button', { name: '清空诊断记录' }))
+    expect(useAppStore.getState().inspectorEntries).toEqual([])
+  })
 })

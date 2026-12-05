@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { ClipboardCopy, Code2, DisableRichView, DisableWordWrap, EnableRichView, EnableWordWrap, ExternalLink, FileDiff, Github, Table2 } from "../lib/icons";
+import { ClipboardCopy, Code2, DisableRichView, DisableWordWrap, EnableRichView, EnableWordWrap, ExternalLink, FileDiff, GitBranch, Github, Table2 } from "../lib/icons";
 import { ChevronDown, ChevronUp, LoaderCircle, MoreHorizontal, Search, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
@@ -9,15 +9,19 @@ import { FileOpenTargetIcon } from "../components/FileOpenTargetIcon";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useDesktopPreferenceTargets } from "../hooks/useDesktopPreferenceTargets";
 import { useFileChangeRevision } from "../hooks/useFileChangeRevision";
-import { desktop, runtime, type FileOpenTargetId } from "../desktop/runtime";
+import { getWebSocket } from "../hooks/useWebSocket";
+import { desktop, isDesktop, runtime, type FileOpenTargetId } from "../desktop/runtime";
 import { openPreferredWebLink, preferredFileTargetForWorkspace } from "../lib/open-preferred-target";
 import { workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
 import { guessLanguageFromPath, useColorizedLines } from "../lib/monaco-colorize";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
+import { appendWorkspaceOwner } from "../protocol/workspace-owner";
 import { fileWorkspaceComparisonOwner, readFileWorkspaceBranches, readFileWorkspaceComparisonDiff, readFileWorkspaceComparisonOriginal, readFileWorkspaceComparisonPreview,
   readFileWorkspaceDiff, readFileWorkspaceOriginal, readFileWorkspacePreview, reconcileWorkspaceFileTab, workspaceFileAbsolutePath, type FileWorkspaceBranches } from "../protocol/file-workspace";
 import type { WorkspaceFilePreviewResponse } from "../protocol/workspace";
 import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
+import { formatRelativeBlameTime, type GitBlameLineEntry } from "./useGitBlameDecoration";
+import { toWorkspaceRelativePath } from "./useGitGutterDecorations";
 import {
   buildGitHubBlobUrl,
   describeUnsupportedBinaryFile,
@@ -55,11 +59,39 @@ import "./FileViewerPanel.css";
 const LazyPdfAttachmentPreview = lazy(() =>
   import("./PdfAttachmentPreview").then((module) => ({ default: module.PdfAttachmentPreview })),
 );
+const LazyHexBinaryViewer = lazy(() =>
+  import("./HexBinaryViewer").then((module) => ({ default: module.HexBinaryViewer })),
+);
+
+const RICH_PREVIEW_STORAGE_KEY = "fileViewerRichPreview.1";
+const RICH_PREVIEW_EVENT = "minicode:file-viewer-rich-preview-change";
+
+function readStoredRichPreviewPreference(): boolean | null {
+  try {
+    const raw = localStorage.getItem(RICH_PREVIEW_STORAGE_KEY);
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+  } catch {
+    // Ignore storage read restrictions.
+  }
+  return null;
+}
+
+function writeStoredRichPreviewPreference(enabled: boolean): void {
+  try {
+    localStorage.setItem(RICH_PREVIEW_STORAGE_KEY, String(enabled));
+  } catch {
+    // Ignore storage quota errors.
+  }
+  window.dispatchEvent(new CustomEvent<boolean>(RICH_PREVIEW_EVENT, { detail: enabled }));
+}
 
 export interface FileViewerPanelProps { tabId: string; active?: boolean }
 const NO_COLORIZED_FILE_ROWS: ReturnType<typeof fileViewerRows> = [];
 type FileViewerChange = { kind: "addition" | "modification" | "deletion"; placement: "line" | "before" | "after" };
 const NO_FILE_CHANGES: ReadonlyMap<number, FileViewerChange[]> = new Map();
+const NO_BLAME_LINES: ReadonlyMap<number, GitBlameLineEntry> = new Map();
+const viewerBlameCache = new Map<string, ReadonlyMap<number, GitBlameLineEntry>>();
 // Match the native workspace-text query's freshness; revisions still revalidate.
 const FILE_PREVIEW_FRESHNESS_MS = 5_000;
 
@@ -89,9 +121,10 @@ function fileViewerSourceChanges(rows: FileViewerRow[]) {
 
 type FileViewerFindHit = { row: number; start: number; end: number; ordinal: number };
 
-const FileViewerCode = memo(function FileViewerCode({ rows, syntax, query, activeHit, revealRow, changes, activeJumpLine, onLineContextMenu }: {
+const FileViewerCode = memo(function FileViewerCode({ rows, syntax, query, activeHit, revealRow, changes, blameByLine, activeJumpLine, onLineContextMenu }: {
   rows: FileViewerRow[]; syntax: string[] | null; query: string; activeHit: FileViewerFindHit | null; revealRow: number;
   changes: ReadonlyMap<number, FileViewerChange[]>;
+  blameByLine?: ReadonlyMap<number, GitBlameLineEntry>;
   activeJumpLine?: number | null;
   onLineContextMenu?: (event: ReactMouseEvent<HTMLDivElement>, lineNumber: number, text: string) => void;
 }) {
@@ -100,6 +133,7 @@ const FileViewerCode = memo(function FileViewerCode({ rows, syntax, query, activ
     if (revealRow >= 0) codeRoot.current?.querySelector(`[data-file-row="${revealRow}"]`)?.scrollIntoView({ block: "center" });
   }, [revealRow, activeHit?.ordinal, rows, query, activeJumpLine]);
   const normalizedQuery = query.toLocaleLowerCase();
+  const hasBlame = Boolean(blameByLine && blameByLine.size > 0);
   const highlight = (rowIndex: number, text: string) => {
     const normalizedText = text.toLocaleLowerCase();
     const values: ReactNode[] = []; let from = 0, index = normalizedText.indexOf(normalizedQuery);
@@ -113,11 +147,44 @@ const FileViewerCode = memo(function FileViewerCode({ rows, syntax, query, activ
   };
   return <div ref={codeRoot} className="mc-file-viewer-code">{rows.map((row, index) => {
     const number = row.newLine!;
+    const blame = hasBlame ? blameByLine?.get(number) : undefined;
+    const blameTitle = blame
+      ? (blame.uncommitted
+        ? "Not Committed Yet"
+        : `${blame.short_sha} · ${blame.author}${blame.author_time ? ` · ${formatRelativeBlameTime(blame.author_time)}` : ""}${blame.summary ? ` — ${blame.summary}` : ""}`)
+      : undefined;
+    const blameLabel = blame
+      ? (blame.uncommitted
+        ? "Uncommitted"
+        : `${blame.author} · ${blame.short_sha}${blame.author_time ? ` · ${formatRelativeBlameTime(blame.author_time)}` : ""}`)
+      : "";
     return <div key={index} data-file-row={index} data-line-number={number} className="mc-file-viewer-line" data-search-hit={activeHit?.row === index} data-jump-target={activeJumpLine === number ? "true" : undefined} onContextMenu={(event) => onLineContextMenu?.(event, number, row.text)}>
       <span className="mc-file-viewer-number">{changes.get(number)?.map((change, changeIndex) => <span key={changeIndex}
         className="mc-file-viewer-change" aria-hidden="true" data-file-change-kind={change.kind} data-file-change-placement={change.placement}
         data-file-change-run-start={change.placement === "line" && !changes.get(number - 1)?.some(value => value.kind === change.kind && value.placement === "line") ? "" : undefined}
         data-file-change-run-end={change.placement === "line" && !changes.get(number + 1)?.some(value => value.kind === change.kind && value.placement === "line") ? "" : undefined} />)}{number}</span>
+      {hasBlame && (
+        <span
+          className="mc-file-viewer-blame"
+          data-file-blame="true"
+          title={blameTitle}
+          style={{
+            flexShrink: 0,
+            width: 176,
+            padding: "0 8px",
+            marginRight: 8,
+            borderRight: "1px solid var(--border-subtle)",
+            color: "var(--text-muted)",
+            fontSize: "11px",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            userSelect: "none",
+          }}
+        >
+          {blameLabel}
+        </span>
+      )}
       {query ? <code>{highlight(index, row.text) || " "}</code> : syntax?.[index] ? <code dangerouslySetInnerHTML={{ __html: syntax[index] }} /> : <code>{row.text || " "}</code>}
     </div>;
   })}</div>;
@@ -221,7 +288,34 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const [mediaSource, setMediaUrl] = useState<{ key: string; url: string }>();
   const mediaUrl = mediaSource?.key === refreshKey ? mediaSource.url : "";
   const [mediaLoading, setMediaLoading] = useState(false);
-  const [renderMarkdown, setRenderMarkdown] = useState(Boolean(tab.isPreview));
+  const [renderRich, setRenderRichState] = useState<boolean>(() => readStoredRichPreviewPreference() ?? Boolean(tab.isPreview));
+  const setRenderRich = (next: boolean) => {
+    setRenderRichState(next);
+    writeStoredRichPreviewPreference(next);
+  };
+  useEffect(() => {
+    const syncPreference = (event: Event) => {
+      const detail = (event as CustomEvent<boolean>).detail;
+      if (typeof detail === "boolean") setRenderRichState(detail);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== RICH_PREVIEW_STORAGE_KEY) return;
+      const stored = readStoredRichPreviewPreference();
+      if (stored !== null) setRenderRichState(stored);
+    };
+    window.addEventListener(RICH_PREVIEW_EVENT, syncPreference);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(RICH_PREVIEW_EVENT, syncPreference);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+  const [showGitBlame, setShowGitBlame] = useState(false);
+  const [blameState, setBlameState] = useState<{ key: string; lines: ReadonlyMap<number, GitBlameLineEntry> }>();
+  const [showHexBinary, setShowHexBinary] = useState(false);
+  useEffect(() => {
+    setShowHexBinary(false);
+  }, [fileKey]);
   const findInput = useRef<HTMLInputElement>(null);
   const viewerContentRef = useRef<HTMLDivElement>(null);
   const withinComparisonRoot = workspacePathWithin(absolutePath, comparisonRoot);
@@ -303,7 +397,10 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     return () => { operation.abort(); if (url) URL.revokeObjectURL(url); setMediaUrl(undefined); setMediaLoading(false); };
   }, [fileKey, active, connected, media, nativeMedia, version, previewCurrent]);
 
-  const previewingMarkdown = renderMarkdown && media === "text/markdown" && !find;
+  const isHtmlFile = media === "text/html" || /\.html?$/i.test(tab.path);
+  const supportsRichView = media === "text/markdown" || isHtmlFile;
+  const previewingMarkdown = renderRich && media === "text/markdown" && !find;
+  const previewingHtml = renderRich && isHtmlFile && !find && !nativeMedia && preview?.kind !== "binary";
   const previewingCsv = Boolean(delimitedType) && renderCsvTable && !find && !goToLineOpen && !nativeMedia && preview?.kind !== "binary";
   const rows = useMemo(() => {
     const source = fileViewerRows(preview?.content ?? "", "", false);
@@ -313,7 +410,53 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     : fileViewerSourceChanges(fileViewerRows(preview?.content ?? "", patch, true)), [preview?.content, patch, comparisonError, comparisonLoading, isGitRepo]);
   const changeHunks = useMemo(() => extractFileChangeHunks(sourceChanges), [sourceChanges]);
   const visibleChanges = showChanges ? sourceChanges : NO_FILE_CHANGES;
-  const showSource = preview !== null && !nativeMedia && preview.kind !== "binary" && !previewingMarkdown && !previewingCsv;
+  const showSource = preview !== null && !nativeMedia && preview.kind !== "binary" && !previewingMarkdown && !previewingHtml && !previewingCsv;
+  const blameRequestKey = `${comparisonRoot}\0${absolutePath}\0${version}`;
+  useEffect(() => {
+    if (!showGitBlame || !active || !connected || !isGitRepo || !showSource) return;
+    const relativePath = toWorkspaceRelativePath(absolutePath, comparisonRoot) || tab.path;
+    if (!relativePath || !comparisonRoot) return;
+    const cached = viewerBlameCache.get(blameRequestKey);
+    if (cached) {
+      setBlameState({ key: blameRequestKey, lines: cached });
+      return;
+    }
+    const controller = new AbortController();
+    const url = new URL("/api/workspace/git/blame", apiBase());
+    url.searchParams.set("file", relativePath);
+    url.searchParams.set("workspace_root", comparisonRoot);
+    if (isDesktop()) url.searchParams.set("path", comparisonRoot);
+    const sessionId = getWebSocket()?.sessionId?.trim() || "";
+    const ownerConversationId = tab.owner.conversationId?.trim() || "";
+    if (sessionId && ownerConversationId) {
+      appendWorkspaceOwner(url, {
+        session_id: sessionId,
+        conversation_id: ownerConversationId,
+        ...(tab.owner.environmentId ? { environment_id: tab.owner.environmentId } : {}),
+      });
+    }
+    void fetchWithTimeout(url, {
+      method: "GET",
+      signal: controller.signal,
+      headers: authHeaders(),
+    }).then(async (response) => {
+      if (!response.ok || controller.signal.aborted) return;
+      const payload = (await response.json()) as { available?: boolean; lines?: GitBlameLineEntry[] };
+      if (controller.signal.aborted || !payload.available || !Array.isArray(payload.lines)) return;
+      const map = new Map<number, GitBlameLineEntry>();
+      for (const entry of payload.lines) map.set(entry.line, entry);
+      if (viewerBlameCache.size >= 32) {
+        const oldest = viewerBlameCache.keys().next().value;
+        if (oldest !== undefined) viewerBlameCache.delete(oldest);
+      }
+      viewerBlameCache.set(blameRequestKey, map);
+      setBlameState({ key: blameRequestKey, lines: map });
+    }).catch(() => {
+      // Blame is best-effort enrichment; keep source view usable on error.
+    });
+    return () => controller.abort();
+  }, [showGitBlame, active, connected, isGitRepo, showSource, absolutePath, comparisonRoot, tab.path, tab.owner.conversationId, tab.owner.environmentId, blameRequestKey]);
+  const visibleBlame = showGitBlame && blameState?.key === blameRequestKey ? blameState.lines : NO_BLAME_LINES;
   const language = guessLanguageFromPath(tab.path);
   const monacoTokens = useAppStore(state => language !== "plaintext" && !state.appearanceThemes[state.resolvedTheme]);
   const syntax = useColorizedLines(active && showSource ? rows : NO_COLORIZED_FILE_ROWS, language);
@@ -506,9 +649,10 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     { label: t("复制路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(); } },
     { label: t("复制相对路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(true); } },
     ...(isGitRepo ? [{ label: isEn ? "Open on GitHub" : "在 GitHub 上打开", icon: <Github size={16} />, onClick: () => { void openOnGitHub(); } }] : []),
+    ...(isGitRepo && !nativeMedia && preview?.kind !== "binary" ? [{ label: t(showGitBlame ? "隐藏 Git Blame" : "显示 Git Blame"), icon: <GitBranch size={16} />, onClick: () => setShowGitBlame(value => !value) }] : []),
     ...(!nativeMedia && preview?.kind !== "binary" ? [{ label: t("复制文件内容"), icon: <ClipboardCopy size={16} />, onClick: () => { void copy(); } }] : []),
     ...(delimitedType ? [{ label: renderCsvTable ? (isEn ? "View raw text" : "查看源码原文") : (isEn ? "View structured table" : "启用表格预览"), icon: <Table2 size={16} />, onClick: () => setRenderCsvTable(value => !value) }] : []),
-    ...(media === "text/markdown" ? [{ label: t(renderMarkdown ? "禁用富文本视图" : "启用富文本视图"), icon: renderMarkdown ? <DisableRichView size={16} /> : <EnableRichView size={16} />, onClick: () => setRenderMarkdown(value => !value) }] : []),
+    ...(supportsRichView ? [{ label: t(renderRich ? "禁用富文本视图" : "启用富文本视图"), icon: renderRich ? <DisableRichView size={16} /> : <EnableRichView size={16} />, onClick: () => setRenderRich(!renderRich) }] : []),
     ...(!nativeMedia && preview?.kind !== "binary" ? [{ label: t(wordWrap ? "禁用自动换行" : "启用自动换行"), icon: wordWrap ? <DisableWordWrap size={16} /> : <EnableWordWrap size={16} />, onClick: () => setWordWrap(!wordWrap) }] : []),
   ];
   const toggleMenu = (kind: "viewer" | "open", button: HTMLButtonElement) => {
@@ -679,13 +823,39 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           )
           : mediaUrl && media.startsWith("audio/") ? <audio className="mc-file-viewer-media" controls src={mediaUrl} />
           : mediaUrl && media.startsWith("video/") ? <video className="mc-file-viewer-media" controls src={mediaUrl} />
-          : preview?.kind === "binary" ? (
-            <div className="mc-file-viewer-message" style={{ flexDirection: "column", gap: 10 }}>
-              <div>{describeUnsupportedBinaryFile(tab.path, media, isEn)}</div>
-              {(() => {
-                const artifactKind = detectArtifactTypeForPath(tab.path);
-                if (!artifactKind) return null;
-                return (
+          : preview?.kind === "binary" ? (() => {
+            const artifactKind = detectArtifactTypeForPath(tab.path);
+            const sessionId = getWebSocket()?.sessionId?.trim() || "";
+            const ownerConversationId = tab.owner.conversationId?.trim() || "";
+            const binaryOwner = sessionId && ownerConversationId
+              ? {
+                  session_id: sessionId,
+                  conversation_id: ownerConversationId,
+                  ...(tab.owner.environmentId ? { environment_id: tab.owner.environmentId } : {}),
+                }
+              : undefined;
+            const showHex = !artifactKind || showHexBinary;
+            return showHex ? (
+              <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+                {artifactKind && (
+                  <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, padding: "6px 12px", borderBottom: "1px solid var(--border-subtle)" }}>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() => setShowHexBinary(false)}
+                    >
+                      {t("返回文件摘要")}
+                    </button>
+                  </div>
+                )}
+                <Suspense fallback={<div className="mc-file-viewer-message" role="status"><LoaderCircle size={18} className="animate-spin" aria-label={t("正在加载文件…")} /></div>}>
+                  <LazyHexBinaryViewer path={absolutePath} workingDirectory={tab.owner.executionCwd} owner={binaryOwner} />
+                </Suspense>
+              </div>
+            ) : (
+              <div className="mc-file-viewer-message" style={{ flexDirection: "column", gap: 10 }}>
+                <div>{describeUnsupportedBinaryFile(tab.path, media, isEn)}</div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
                   <button
                     type="button"
                     data-testid="file-viewer-open-rich-editor"
@@ -709,10 +879,17 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
                       ? (isEn ? "Open in Workbook Editor" : "在电子表格编辑器中打开")
                       : (isEn ? "Open in Presentation Editor" : "在演示文稿编辑器中打开")}
                   </button>
-                );
-              })()}
-            </div>
-          )
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => setShowHexBinary(true)}
+                  >
+                    {t("以十六进制查看")}
+                  </button>
+                </div>
+              </div>
+            );
+          })()
           : previewingCsv && delimitedType ? (
             <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
               <div style={{ display: "flex", justifyContent: "flex-end", padding: "6px 12px", borderBottom: "1px solid var(--border-subtle)" }}>
@@ -742,9 +919,19 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
               <FileViewerCsvPreview content={preview?.content ?? ""} delimiter={delimitedType} onShowRaw={() => setRenderCsvTable(false)} />
             </div>
           )
+          : previewingHtml ? (
+            <iframe
+              className="mc-file-viewer-html-preview"
+              data-testid="file-viewer-html-preview"
+              title={t("HTML 预览")}
+              sandbox=""
+              srcDoc={preview?.content ?? ""}
+              style={{ width: "100%", height: "100%", minHeight: 320, border: 0, background: "#ffffff" }}
+            />
+          )
           : previewingMarkdown ? <div className="md-prose mc-file-viewer-markdown"><MarkdownRenderer content={preview?.content ?? ""} workspaceRoot={tab.owner.browserRoot} documentDirectory={absolutePath.replace(/[\\/][^\\/]*$/, "")} conversationId={tab.owner.conversationId ?? undefined} fileOwner={tab.owner} /></div>
           : <FileViewerRenderScope wordWrap={wordWrap} monacoTokens={sourceMonacoTokens}><FileViewerCode rows={rows} syntax={sourceSyntax} query={query}
-            activeHit={activeHit} revealRow={revealRow} changes={visibleChanges} activeJumpLine={jumpLine} onLineContextMenu={handleLineContextMenu} /></FileViewerRenderScope>}
+            activeHit={activeHit} revealRow={revealRow} changes={visibleChanges} blameByLine={visibleBlame} activeJumpLine={jumpLine} onLineContextMenu={handleLineContextMenu} /></FileViewerRenderScope>}
       </>}
       {!loading && !error && !mediaUrl && preview?.kind !== "binary" && (
         <SelectedTextOverlay

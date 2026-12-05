@@ -14,8 +14,10 @@ import {
   Sparkles,
   X,
 } from "../lib/icons";
+import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
+import { fetchWorkspaceGitStatus } from "../protocol/workspace";
 import { appendWorkspaceOwner, workspaceRequestOwner } from "../protocol/workspace-owner";
 import {
   checkoutWorkspacePullRequest,
@@ -28,6 +30,7 @@ import {
 import { useAppStore } from "../stores";
 import { consumePendingPullRequestCreate, consumePendingPullRequestSelection } from "../lib/changes-panel";
 import { openCodeReview, parsePullRequestUrl } from "../lib/code-review-navigation";
+import { workspaceRootsEqual } from "../lib/workspace-path";
 import "./CommandPalette.css";
 import "./UnifiedSearchDialog.css";
 import "./PullRequestsModal.css";
@@ -36,7 +39,7 @@ function PrStatusIcon({ item }: { item: WorkspacePullRequestItem }) {
   if (item.isDraft) {
     return <GitPullRequestDraft size={15} className="mc-pr-icon-draft" aria-hidden="true" />;
   }
-  const normalized = item.state.toUpperCase();
+  const normalized = String(item.state || "").toUpperCase();
   if (normalized === "CLOSED" || normalized === "MERGED") {
     return <GitPullRequestClosed size={15} className={normalized === "MERGED" ? "mc-pr-icon-merged" : "mc-pr-icon-closed"} aria-hidden="true" />;
   }
@@ -87,18 +90,27 @@ export function PullRequestsModal({
   const [createBusy, setCreateBusy] = useState(false);
   const [generatingPr, setGeneratingPr] = useState(false);
   const [createError, setCreateError] = useState("");
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listRequestSeqRef = useRef(0);
 
   const loadList = useCallback(async () => {
+    listAbortRef.current?.abort();
+    const requestSeq = ++listRequestSeqRef.current;
     if (!workingDirectory) {
+      listAbortRef.current = null;
+      setLoading(false);
       setItems([]);
       setEmptyReason(tr("请先选择或打开一个工作区目录"));
       return;
     }
+    const controller = new AbortController();
+    listAbortRef.current = controller;
     setLoading(true);
     setError("");
     setEmptyReason("");
     try {
-      const res = await fetchWorkspacePullRequests(workingDirectory, stateFilter);
+      const res = await fetchWorkspacePullRequests(workingDirectory, stateFilter, 30, controller.signal);
+      if (controller.signal.aborted || requestSeq !== listRequestSeqRef.current) return;
       setItems(res.items);
       if (res.items.length === 0) {
         setEmptyReason(res.message || tr("当前筛选条件下暂无 Pull Request"));
@@ -113,15 +125,22 @@ export function PullRequestsModal({
         );
       }
     } catch (err) {
+      if (controller.signal.aborted || requestSeq !== listRequestSeqRef.current) return;
       setItems([]);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && requestSeq === listRequestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [stateFilter, tr, workingDirectory]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      listAbortRef.current?.abort();
+      listAbortRef.current = null;
+      return;
+    }
     const applyTarget = (raw: string) => {
       const prNumber = parsePullRequestNumber(raw);
       if (prNumber !== null) {
@@ -151,6 +170,8 @@ export function PullRequestsModal({
     void loadList();
     window.setTimeout(() => inputRef.current?.focus(), 0);
     return () => {
+      listAbortRef.current?.abort();
+      listAbortRef.current = null;
       window.removeEventListener("pull-requests:select", onSelect);
       window.removeEventListener("pull-requests:open-create", onOpenCreate);
     };
@@ -283,21 +304,21 @@ export function PullRequestsModal({
       setDetailError("");
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setDetailLoading(true);
     setDetailError("");
-    void fetchWorkspacePullRequestDetail(workingDirectory, selectedNumber)
+    void fetchWorkspacePullRequestDetail(workingDirectory, selectedNumber, controller.signal)
       .then((res) => {
-        if (!cancelled) setDetail(res);
+        if (!controller.signal.aborted) setDetail(res);
       })
       .catch((err) => {
-        if (!cancelled) setDetailError(err instanceof Error ? err.message : String(err));
+        if (!controller.signal.aborted) setDetailError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (!cancelled) setDetailLoading(false);
+        if (!controller.signal.aborted) setDetailLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [open, selectedNumber, workingDirectory]);
 
@@ -332,9 +353,55 @@ export function PullRequestsModal({
 
   const handleCheckout = async (prNumber: number) => {
     if (!workingDirectory || checkingOut) return;
+    const storeBefore = useAppStore.getState();
+    const dirtyTabs = (storeBefore.editorTabs ?? []).filter((tab) => tab.content !== tab.original);
+    const prItem = items.find((item) => item.number === prNumber) ?? (detail?.number === prNumber ? detail : null);
+    const branchLabel = prItem?.headRefName ? ` (${prItem.headRefName})` : "";
+    const dirtyPreview = dirtyTabs
+      .slice(0, 5)
+      .map((tab) => tab.path.split(/[\\/]/).pop() || tab.path)
+      .join(", ");
+    const confirmed = await showConfirm({
+      title: dirtyTabs.length > 0
+        ? (isEn ? `Unsaved changes before checking out PR #${prNumber}` : `检出 PR #${prNumber} 前检测到未保存修改`)
+        : (isEn ? `Checkout PR #${prNumber}${branchLabel}?` : `确认检出 PR #${prNumber}${branchLabel}？`),
+      message: dirtyTabs.length > 0
+        ? (isEn
+            ? `You have ${dirtyTabs.length} unsaved editor tab(s) (${dirtyPreview}${dirtyTabs.length > 5 ? "…" : ""}). Checking out this PR branch changes workspace files on disk and may conflict with unsaved drafts. Continue?`
+            : `当前编辑器中有 ${dirtyTabs.length} 个未保存标签页（${dirtyPreview}${dirtyTabs.length > 5 ? "…" : ""}）。检出 PR 分支会切换磁盘文件，可能与未保存草稿冲突，确定继续吗？`)
+        : (isEn
+            ? `Switch the current workspace to PR #${prNumber}${branchLabel} and refresh Git status and workspace files?`
+            : `将当前工作区切换至 PR #${prNumber}${branchLabel} 并刷新 Git 状态与文件树？`),
+      confirmLabel: isEn ? "Checkout" : "检出分支",
+      cancelLabel: tr("取消"),
+      danger: dirtyTabs.length > 0,
+    });
+    if (!confirmed) return;
+
     setCheckingOut(true);
     try {
       await checkoutWorkspacePullRequest(workingDirectory, prNumber);
+      const store = useAppStore.getState();
+      try {
+        const status = await fetchWorkspaceGitStatus(workingDirectory);
+        const latestStore = useAppStore.getState();
+        if (status && workspaceRootsEqual(latestStore.workingDirectory, workingDirectory)) {
+          const previous = latestStore.workspaceGit;
+          latestStore.setWorkspaceGit({
+            branch: status.branch || prItem?.headRefName || previous?.branch || "",
+            isWorktree: previous?.isWorktree ?? false,
+            currentPath: workingDirectory,
+            mainRepoPath: previous?.mainRepoPath,
+            worktreeCount: previous?.worktreeCount,
+            isolatedCount: previous?.isolatedCount,
+          });
+        }
+      } catch {
+        // Fall back to requestGitChanges / invalidateGitOverview below.
+      }
+      store.requestGitChanges();
+      store.invalidateGitOverview(workingDirectory);
+      store.bumpFileTreeVersion();
       pushToast(tr("已检出 PR #{v0} 分支", { v0: prNumber }), "success");
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");

@@ -194,4 +194,29 @@ describe("workspace bulk-edit Undo/Redo", () => {
     const sibling = monaco.editor.createModel("x", "plaintext", monaco.Uri.parse("file:///workspace/other.txt"));
     await expect(service.apply([new ResourceFileEdit(target.uri, sibling.uri)])).rejects.toThrow("only text edits are supported");
   });
+
+  it("W7FE3-04: non-LIFO disposal of an older workspace undo registration does not strip the newer active wrapper", async () => {
+    const service = StandaloneServices.get<BulkEditService>(IBulkEditService);
+    const originalApply = service.apply;
+    const oldReg = installWorkspaceBulkEditUndo(monaco, (uri) => uri.scheme === "file" && uri.path.startsWith("/old/"));
+    const newReg = installWorkspaceBulkEditUndo(monaco, (uri) => uri.scheme === "file" && uri.path.startsWith("/new/"));
+    registrations.push(newReg);
+
+    // Dispose older registration FIRST (non-LIFO)
+    oldReg.dispose();
+    expect(service.apply).not.toBe(originalApply);
+
+    const a = monaco.editor.createModel("const value = 1;", "typescript", monaco.Uri.parse("file:///new/a.ts"));
+    const b = monaco.editor.createModel("export { value };", "typescript", monaco.Uri.parse("file:///new/b.ts"));
+    const typed = [a.getValue(), b.getValue()];
+    await service.apply({ edits: [...renameEdits(a), ...renameEdits(b)] });
+    expect(a.getValue()).toContain("renamed");
+    expect(b.getValue()).toContain("renamed");
+    // Single-step cross-file undo still works for the active registration
+    await a.undo();
+    expect([a.getValue(), b.getValue()]).toEqual(typed);
+
+    newReg.dispose();
+    expect(service.apply).toBe(originalApply);
+  });
 });

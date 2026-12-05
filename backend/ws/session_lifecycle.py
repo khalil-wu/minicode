@@ -733,7 +733,7 @@ class SessionLifecycle:
             # ``create_conversation`` allocates a fresh id, so this cannot
             # delete an older user conversation.
             try:
-                self._session.conversation_repo.delete_conversation(conversation.id)
+                await to_thread_cancel_safe(self._session.conversation_repo.delete_conversation, conversation.id)
             except Exception:
                 logger.error(
                     "Failed to remove provisional isolated conversation %s after worktree failure",

@@ -80,6 +80,7 @@ from backend.api.routes_health import router as health_router
 from backend.api.routes_mcp_apps import router as mcp_apps_router
 from backend.api.routes_computer_use import router as computer_use_router
 from backend.api.routes_visualizations import router as visualizations_router
+from backend.api.routes_app_tools import router as app_tools_router
 from backend.mcp.app_ui import is_app_sandbox_hostname, is_app_sandbox_origin
 from backend.api import _state
 
@@ -239,6 +240,8 @@ async def lifespan(app: FastAPI):
             await stop_import_sync()
             from backend.services.official_agents_service import close_official_agents_service
             await close_official_agents_service()
+            from backend.workspace.dap_debugger import get_dap_session_manager
+            await get_dap_session_manager().aclose_all()
     finally:
         bootstrap.begin_drain()
         bootstrap_closed = False
@@ -450,6 +453,7 @@ app.include_router(health_router)
 app.include_router(mcp_apps_router)
 app.include_router(computer_use_router)
 app.include_router(visualizations_router)
+app.include_router(app_tools_router)
 
 
 # ── Workspace router ──
@@ -560,9 +564,14 @@ async def get_ui_preferences(session_id: str = Query(..., min_length=1)) -> dict
     """Get user UI preferences (layout, panel sizes, theme overrides)."""
     store = UIPreferencesStore(DATA_ROOT / "ui_preferences")
     try:
-        prefs = store.get(session_id)
+        prefs = await asyncio.to_thread(store.get, session_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="UI preferences store is temporarily busy; please retry.",
+        ) from exc
     return prefs.to_dict()
 
 
@@ -574,9 +583,14 @@ async def update_ui_preferences(
     """Save UI preferences."""
     store = UIPreferencesStore(DATA_ROOT / "ui_preferences")
     try:
-        updated = store.update(session_id, preferences)
+        updated = await asyncio.to_thread(store.update, session_id, preferences)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="UI preferences store is temporarily busy; please retry.",
+        ) from exc
     return {"status": "ok", "preferences": updated.to_dict()}
 
 

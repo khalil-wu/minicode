@@ -913,9 +913,12 @@ export type DesktopVoiceClaim = { claimId: string; hostId: string; captureScreen
 export interface SettingsHost { id: string; displayName: string; kind: "local" | "ssh" | "wsl"; color?: RemoteConnectionColor | null }
 export type SettingsAction = "read-memory" | "update-memory" | "read-instructions" | "update-instructions" | "reset-memory"
   | "read-config" | "update-config"
-  | "read-code-navigation" | "update-code-navigation" | "stop-code-navigation-server"
+  | "read-code-navigation" | "update-code-navigation" | "stop-code-navigation-server" | "remove-code-navigation-server"
   | "read-viewer-catalog" | "open-plugin-viewer"
-  | "read-hooks" | "update-hooks";
+  | "read-hooks" | "update-hooks"
+  | "read-worktrees" | "read-worktrees-managed" | "read-worktrees-repositories"
+  | "update-worktrees" | "update-worktrees-repositories" | "remove-worktree"
+  | "read-storage";
 export type DesktopVoiceRequest = { type: "cancel"; requestId: string } | {
   type: "capture" | "prepare" | "stop" | "start"; requestId: string; claimId: string; callId: string;
   threadId?: string; transferId?: string; context?: string; capability?: import("../protocol/realtime-types").RealtimeCapability;

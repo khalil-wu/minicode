@@ -20,16 +20,6 @@ import { desktop, isDesktop, revealPath } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout, LONG_HTTP_TIMEOUT_MS } from "../protocol/api";
 import {
-  compareWriteWorkspaceFile,
-  createWorkspaceDirectory,
-  deleteWorkspacePath,
-  listWorkspaceTree,
-  readWorkspaceFile,
-  renameWorkspacePath,
-  writeWorkspaceFile,
-  type WorkspaceTreeNode,
-} from "../protocol/workspace";
-import {
   closePluginEditor,
   PLUGIN_MAX_ARCHIVE_FILES,
   PLUGIN_MAX_FILE_BYTES,
@@ -49,6 +39,85 @@ interface PluginFileTreeEntry {
   isDir: boolean;
   sizeBytes: number;
   depth: number;
+}
+
+class PluginFileApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "PluginFileApiError";
+    this.status = status;
+  }
+}
+
+interface PluginFilesTreeResponse {
+  plugin_id?: string;
+  root?: string;
+  editable?: boolean;
+  files?: Array<{
+    path: string;
+    name: string;
+    is_dir?: boolean;
+    size_bytes?: number;
+    depth?: number;
+  }>;
+}
+
+interface PluginFileContentResponse {
+  plugin_id?: string;
+  path?: string;
+  editable?: boolean;
+  content: string;
+  size_bytes?: number;
+  etag?: string;
+  content_hash?: string;
+  mtime_ns?: number;
+}
+
+interface PluginFileWriteResponse {
+  plugin_id?: string;
+  path?: string;
+  created?: boolean;
+  size_bytes?: number;
+  etag?: string;
+  content_hash?: string;
+  mtime_ns?: number;
+}
+
+function buildPluginFilesUrl(
+  pluginId: string,
+  suffix: string,
+  params?: Record<string, string | undefined>,
+): URL {
+  const url = new URL(`/api/plugins/${encodeURIComponent(pluginId)}/files${suffix}`, apiBase());
+  if (params) {
+    for (const [key, value] of Object.entries(params)) {
+      if (value) url.searchParams.set(key, value);
+    }
+  }
+  return url;
+}
+
+async function fetchPluginFilesJson<T>(
+  url: URL,
+  init?: RequestInit,
+  timeoutMs?: number,
+): Promise<T> {
+  const res = await fetchWithTimeout(
+    url,
+    {
+      ...init,
+      headers: authHeaders(init?.headers as Record<string, string> | undefined),
+    },
+    timeoutMs ? { timeoutMs } : undefined,
+  );
+  if (!res.ok) {
+    const rawText = await res.text().catch(() => "");
+    const message = errorMessageFromResponseText(rawText, res.statusText || `HTTP ${res.status}`);
+    throw new PluginFileApiError(message, res.status);
+  }
+  return (await res.json()) as T;
 }
 
 interface PluginValidationResult {
@@ -172,16 +241,9 @@ function serializeManifestDraft(draft: PluginManifestDraft): string {
   return `${JSON.stringify(next, null, 2)}\n`;
 }
 
-function isSystemInstalledPluginPath(path: string): boolean {
-  const normalized = path.replaceAll("\\", "/").toLowerCase();
-  return (
-    normalized.includes("/extensions/plugins/installed")
-    || normalized.includes("/.minicode/plugins/")
-    || normalized.includes("/plugins/installed/")
-  );
-}
-
-function isProtectedWorkspaceError(message: string): boolean {
+function isProtectedPluginError(error: unknown): boolean {
+  if (error instanceof PluginFileApiError && error.status === 403) return true;
+  const message = error instanceof Error ? error.message : String(error ?? "");
   const lower = message.toLowerCase();
   return (
     lower.includes("403")
@@ -189,12 +251,36 @@ function isProtectedWorkspaceError(message: string): boolean {
     || lower.includes("not trusted")
     || lower.includes("untrusted")
     || lower.includes("protected")
-    || lower.includes("sensitive")
-    || lower.includes("outside")
     || lower.includes("permission denied")
     || lower.includes("read-only")
     || lower.includes("只读")
   );
+}
+
+function formatPluginFileError(error: unknown, isEn: boolean): string {
+  if (error instanceof PluginFileApiError) {
+    if (error.status === 413) {
+      return isEn
+        ? `File exceeds the 1 MiB text editor limit (${error.message}).`
+        : `文件超出 1 MiB 文本编辑上限（${error.message}）。`;
+    }
+    if (error.status === 415) {
+      return isEn
+        ? `Binary or non-UTF-8 files cannot be edited as text (${error.message}).`
+        : `二进制或非 UTF-8 文件不支持文本编辑（${error.message}）。`;
+    }
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+function remapPathKey(key: string, fromPath: string, toPath: string): string {
+  if (key === fromPath) return toPath;
+  if (key.startsWith(`${fromPath}/`)) return `${toPath}${key.slice(fromPath.length)}`;
+  return key;
+}
+
+function matchesPathOrChild(key: string, targetPath: string): boolean {
+  return key === targetPath || key.startsWith(`${targetPath}/`);
 }
 
 function formatByteSize(bytes: number): string {
@@ -232,6 +318,7 @@ export function PluginEditorPage({
   const [treeLoading, setTreeLoading] = useState(false);
   const [treeError, setTreeError] = useState("");
   const [readOnlyFsFallback, setReadOnlyFsFallback] = useState(false);
+  const [useDesktopFsRead, setUseDesktopFsRead] = useState(false);
   const [readOnlyReason, setReadOnlyReason] = useState("");
 
   const [selectedPath, setSelectedPath] = useState<string>(DEFAULT_MANIFEST_PATH);
@@ -260,6 +347,7 @@ export function PluginEditorPage({
   const [actionError, setActionError] = useState("");
 
   const pluginRoot = plugin?.path ?? "";
+  const activePluginId = plugin?.id || target.pluginId;
 
   const handleClose = useCallback(() => {
     if (onClose) onClose();
@@ -308,43 +396,43 @@ export function PluginEditorPage({
     return () => { active = false; };
   }, [target.pluginId, target.pluginPath, workingDirectory, isEn]);
 
-  // 2. Load recursive file tree for the plugin directory
-  const loadFileTree = useCallback(async (rootPath: string) => {
-    if (!rootPath) return;
+  // 2. Load recursive file tree via allowlisted /api/plugins/{plugin_id}/files/tree
+  const loadFileTree = useCallback(async (pluginId: string, rootPath: string) => {
+    if (!pluginId) return;
     setTreeLoading(true);
     setTreeError("");
     setReadOnlyFsFallback(false);
+    setUseDesktopFsRead(false);
     setReadOnlyReason("");
-    const collected: PluginFileTreeEntry[] = [];
-    const seen = new Set<string>();
 
-    const walkWorkspace = async (relPath: string, depth: number) => {
-      if (depth > 8 || collected.length >= PLUGIN_MAX_ARCHIVE_FILES) return;
-      const tree = await listWorkspaceTree(rootPath, relPath);
-      const children: WorkspaceTreeNode[] = tree?.children ?? [];
-      const sorted = [...children].sort((a, b) =>
-        a.is_dir !== b.is_dir ? (a.is_dir ? -1 : 1) : a.name.localeCompare(b.name),
+    try {
+      const payload = await fetchPluginFilesJson<PluginFilesTreeResponse>(
+        buildPluginFilesUrl(pluginId, "/tree", { workspace_root: workingDirectory || undefined }),
       );
-      for (const child of sorted) {
-        const cleanPath = child.path.replaceAll("\\", "/").replace(/^\/+/, "");
+      const rawFiles = Array.isArray(payload.files) ? payload.files : [];
+      const seen = new Set<string>();
+      const collected: PluginFileTreeEntry[] = [];
+      for (const item of rawFiles) {
+        const cleanPath = String(item.path || "").replaceAll("\\", "/").replace(/^\/+/, "");
         if (!cleanPath || seen.has(cleanPath)) continue;
         seen.add(cleanPath);
         collected.push({
           path: cleanPath,
-          name: child.name,
-          isDir: Boolean(child.is_dir),
-          sizeBytes: typeof child.size_bytes === "number" ? child.size_bytes : 0,
-          depth,
+          name: item.name || cleanPath.split("/").pop() || cleanPath,
+          isDir: Boolean(item.is_dir),
+          sizeBytes: typeof item.size_bytes === "number" ? item.size_bytes : 0,
+          depth: typeof item.depth === "number" ? item.depth : Math.max(0, cleanPath.split("/").length - 1),
         });
-        if (child.is_dir) {
-          await walkWorkspace(cleanPath, depth + 1);
-        }
       }
-    };
-
-    try {
-      await walkWorkspace(".", 0);
       setTreeEntries(collected);
+      if (payload.editable === false) {
+        setReadOnlyFsFallback(true);
+        setReadOnlyReason(
+          isEn
+            ? "Bundled or untrusted plugin directory is read-only. You can browse files, Validate, Download ZIP, or Edit with Agent."
+            : "该内置或未信任插件目录为只读模式。你仍可浏览源码、执行“校验插件”、“导出 ZIP”或“用智能体编辑”。",
+        );
+      }
       const manifestEntry = collected.find((e) => !e.isDir && e.path.endsWith("plugin.json"));
       const firstFile = manifestEntry ?? collected.find((e) => !e.isDir);
       if (firstFile) {
@@ -353,10 +441,12 @@ export function PluginEditorPage({
         );
       }
     } catch (error) {
-      const apiMsg = error instanceof Error ? error.message : String(error);
-      const protectedDir = isSystemInstalledPluginPath(rootPath) || isProtectedWorkspaceError(apiMsg);
+      const apiMsg = formatPluginFileError(error, isEn);
+      const protectedDir = isProtectedPluginError(error);
       const nativeFs = desktop()?.fs;
-      if (nativeFs && typeof nativeFs.listTree === "function") {
+      if (rootPath && nativeFs && typeof nativeFs.listTree === "function") {
+        const collected: PluginFileTreeEntry[] = [];
+        const seen = new Set<string>();
         try {
           const walkDesktop = async (absDir: string, relPrefix: string, depth: number) => {
             if (depth > 8 || collected.length >= PLUGIN_MAX_ARCHIVE_FILES) return;
@@ -385,14 +475,15 @@ export function PluginEditorPage({
           await walkDesktop(rootPath, "", 0);
           setTreeEntries(collected);
           setReadOnlyFsFallback(true);
+          setUseDesktopFsRead(true);
           setReadOnlyReason(
             protectedDir
               ? (isEn
-                  ? "System-installed plugin directory is protected (read-only preview). You can still Validate, Download ZIP, Edit with Agent, or edit a workspace-local development plugin."
-                  : "该插件位于受保护的系统安装目录，当前处于只读预览模式。你仍可执行“校验插件”、“导出 ZIP”、“用智能体编辑”，或在工作区开发插件目录中进行可写编辑。")
+                  ? "This plugin directory is read-only. Showing desktop read-only preview; you can still Validate, Download ZIP, or Edit with Agent."
+                  : "该插件目录处于只读受保护状态，当前为桌面只读预览模式。你仍可执行“校验插件”、“导出 ZIP”或“用智能体编辑”。")
               : (isEn
-                  ? `Workspace API refused direct write access (${apiMsg}). Showing desktop read-only preview; use Validate, Download ZIP, or Edit with Agent.`
-                  : `工作区文件 API 拒绝了该插件目录写访问（${apiMsg}）。当前为桌面只读预览模式，可直接校验、导出 ZIP 或用智能体编辑。`),
+                  ? `Plugin file API unavailable (${apiMsg}). Showing desktop read-only preview; use Validate, Download ZIP, or Edit with Agent.`
+                  : `插件文件接口暂不可用（${apiMsg}）。当前为桌面只读预览模式，可直接校验、导出 ZIP 或用智能体编辑。`),
           );
           const manifestEntry = collected.find((e) => !e.isDir && e.path.endsWith("plugin.json"));
           const firstFile = manifestEntry ?? collected.find((e) => !e.isDir);
@@ -402,8 +493,8 @@ export function PluginEditorPage({
             setReadOnlyFsFallback(true);
             setReadOnlyReason(
               isEn
-                ? "System-installed plugin directory is protected (read-only). Use Validate, Download ZIP, or Edit with Agent, or open a plugin inside your trusted workspace."
-                : "该插件位于受保护的系统安装目录，工作区文件 API 不允许直接写访问。你仍可使用顶栏“校验插件”、“导出 ZIP”或“用智能体编辑”，或编辑受信任工作区中的开发插件源码。",
+                ? "This plugin directory is protected (read-only). Use Validate, Download ZIP, or Edit with Agent."
+                : "该插件目录受保护（只读模式），请使用“校验插件”、“导出 ZIP”或“用智能体编辑”。",
             );
           } else {
             setTreeError(fallbackErr instanceof Error ? fallbackErr.message : apiMsg);
@@ -413,8 +504,8 @@ export function PluginEditorPage({
         setReadOnlyFsFallback(true);
         setReadOnlyReason(
           isEn
-            ? "System-installed plugin directory is protected and read-only via the workspace API. Use Validate, Download ZIP, or Edit with Agent, or edit a development plugin inside your trusted workspace."
-            : "该插件位于受保护的系统安装目录（HTTP 403 / 非工作区目录），当前切换为受保护只读模式。请使用“校验插件”、“导出 ZIP”或“用智能体编辑”，或打开工作区内的开发插件目录进行直写编辑。",
+            ? "This plugin directory is protected (read-only). Use Validate, Download ZIP, or Edit with Agent."
+            : "该插件目录受保护（只读模式），请使用“校验插件”、“导出 ZIP”或“用智能体编辑”。",
         );
       } else {
         setTreeError(apiMsg);
@@ -422,16 +513,16 @@ export function PluginEditorPage({
     } finally {
       setTreeLoading(false);
     }
-  }, [isEn]);
+  }, [isEn, workingDirectory]);
 
   useEffect(() => {
-    if (pluginRoot) void loadFileTree(pluginRoot);
-  }, [pluginRoot, loadFileTree]);
+    if (activePluginId && pluginRoot) void loadFileTree(activePluginId, pluginRoot);
+  }, [activePluginId, pluginRoot, loadFileTree]);
 
-  // 3. Load selected file content
+  // 3. Load selected file content via allowlisted /api/plugins/{plugin_id}/files/content
   useEffect(() => {
-    if (!pluginRoot || !selectedPath) return;
-    if (readOnlyFsFallback && !desktop()?.fs?.readFile) {
+    if (!activePluginId || !pluginRoot || !selectedPath) return;
+    if (useDesktopFsRead && !desktop()?.fs?.readFile) {
       setFileLoading(false);
       setFileError("");
       return;
@@ -443,48 +534,62 @@ export function PluginEditorPage({
     let active = true;
     setFileLoading(true);
     setFileError("");
-    const loadContent = async (): Promise<{ content: string; contentHash?: string; blockedReadOnly?: boolean }> => {
+    const loadContent = async (): Promise<{
+      content: string;
+      etag?: string;
+      editable?: boolean;
+      blockedReadOnly?: boolean;
+    }> => {
       try {
-        if (readOnlyFsFallback && desktop()?.fs?.readFile) {
+        if (useDesktopFsRead && desktop()?.fs?.readFile) {
           const joined = `${pluginRoot.replace(/[/\\]+$/, "")}/${selectedPath}`;
           const res = await desktop()!.fs.readFile(joined);
-          return { content: res.content };
+          return { content: res.content, editable: false };
         }
-        const res = await readWorkspaceFile(selectedPath, pluginRoot);
-        return { content: res.content, contentHash: res.content_hash };
+        const res = await fetchPluginFilesJson<PluginFileContentResponse>(
+          buildPluginFilesUrl(activePluginId, "/content", {
+            path: selectedPath,
+            workspace_root: workingDirectory || undefined,
+          }),
+        );
+        return {
+          content: res.content,
+          etag: res.etag || res.content_hash,
+          editable: res.editable,
+        };
       } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        const isProtected = isProtectedWorkspaceError(msg) || isSystemInstalledPluginPath(pluginRoot);
+        const isProtected = isProtectedPluginError(error);
         if (isProtected) {
           setReadOnlyFsFallback(true);
           setReadOnlyReason(
             isEn
-              ? "System-installed plugin directory is protected (read-only). Use Validate, Download ZIP, or Edit with Agent."
+              ? "This plugin directory is protected (read-only). Use Validate, Download ZIP, or Edit with Agent."
               : "该插件目录受保护（只读模式），请使用“校验插件”、“导出 ZIP”或“用智能体编辑”。",
           );
-        }
-        if (desktop()?.fs?.readFile) {
-          const joined = `${pluginRoot.replace(/[/\\]+$/, "")}/${selectedPath}`;
-          const res = await desktop()!.fs.readFile(joined);
-          setReadOnlyFsFallback(true);
-          return { content: res.content };
-        }
-        if (isProtected) {
+          if (desktop()?.fs?.readFile) {
+            const joined = `${pluginRoot.replace(/[/\\]+$/, "")}/${selectedPath}`;
+            const res = await desktop()!.fs.readFile(joined);
+            setUseDesktopFsRead(true);
+            return { content: res.content, editable: false };
+          }
           return { content: "", blockedReadOnly: true };
         }
         throw error;
       }
     };
     void loadContent()
-      .then(({ content, contentHash, blockedReadOnly }) => {
+      .then(({ content, etag, editable, blockedReadOnly }) => {
         if (!active) return;
         if (blockedReadOnly) {
           setFileError("");
           setFileLoading(false);
           return;
         }
-        if (typeof contentHash === "string" && contentHash) {
-          fileHashesRef.current[selectedPath] = contentHash;
+        if (editable === false) {
+          setReadOnlyFsFallback(true);
+        }
+        if (typeof etag === "string" && etag) {
+          fileHashesRef.current[selectedPath] = etag;
         }
         setSavedBuffers((prev) => ({ ...prev, [selectedPath]: content }));
         setDraftBuffers((prev) => (selectedPath in prev ? prev : { ...prev, [selectedPath]: content }));
@@ -492,12 +597,12 @@ export function PluginEditorPage({
       })
       .catch((error) => {
         if (active) {
-          setFileError(error instanceof Error ? error.message : String(error));
+          setFileError(formatPluginFileError(error, isEn));
           setFileLoading(false);
         }
       });
     return () => { active = false; };
-  }, [pluginRoot, selectedPath, readOnlyFsFallback]);
+  }, [activePluginId, pluginRoot, selectedPath, useDesktopFsRead, workingDirectory, isEn]);
 
   const fileEntries = useMemo(() => treeEntries.filter((entry) => !entry.isDir), [treeEntries]);
   const allExistingPaths = useMemo(() => treeEntries.map((entry) => entry.path), [treeEntries]);
@@ -535,28 +640,34 @@ export function PluginEditorPage({
   };
 
   const reloadCurrentFileFromDisk = async () => {
-    if (!pluginRoot || !selectedPath) return;
+    if (!activePluginId || !selectedPath) return;
     setFileLoading(true);
     setFileError("");
     setSaveConflict(null);
     setActionError("");
     try {
-      const res = await readWorkspaceFile(selectedPath, pluginRoot);
-      if (res.content_hash) {
-        fileHashesRef.current[selectedPath] = res.content_hash;
+      const res = await fetchPluginFilesJson<PluginFileContentResponse>(
+        buildPluginFilesUrl(activePluginId, "/content", {
+          path: selectedPath,
+          workspace_root: workingDirectory || undefined,
+        }),
+      );
+      const nextEtag = res.etag || res.content_hash;
+      if (nextEtag) {
+        fileHashesRef.current[selectedPath] = nextEtag;
       }
       setSavedBuffers((prev) => ({ ...prev, [selectedPath]: res.content }));
       setDraftBuffers((prev) => ({ ...prev, [selectedPath]: res.content }));
       pushToast(isEn ? `Reloaded ${selectedPath} from disk.` : `已从磁盘重新加载 ${selectedPath}。`, "info", 3000);
     } catch (error) {
-      setFileError(error instanceof Error ? error.message : String(error));
+      setFileError(formatPluginFileError(error, isEn));
     } finally {
       setFileLoading(false);
     }
   };
 
   const handleSaveCurrentFile = async () => {
-    if (!pluginRoot || !selectedPath || savingFile || readOnlyFsFallback) return;
+    if (!activePluginId || !selectedPath || savingFile || readOnlyFsFallback) return;
     if (!currentSizeCheck.ok) {
       setActionError(currentSizeCheck.message || (isEn ? "File exceeds plugin size limits." : "文件超出插件体积限制。"));
       return;
@@ -565,24 +676,41 @@ export function PluginEditorPage({
     setActionError("");
     setSaveConflict(null);
     try {
-      let expectedHash = fileHashesRef.current[selectedPath];
-      if (!expectedHash) {
-        const latest = await readWorkspaceFile(selectedPath, pluginRoot);
-        expectedHash = latest.content_hash || "";
-        if (expectedHash) fileHashesRef.current[selectedPath] = expectedHash;
+      let expectedEtag = fileHashesRef.current[selectedPath];
+      if (!expectedEtag) {
+        const latest = await fetchPluginFilesJson<PluginFileContentResponse>(
+          buildPluginFilesUrl(activePluginId, "/content", {
+            path: selectedPath,
+            workspace_root: workingDirectory || undefined,
+          }),
+        );
+        expectedEtag = latest.etag || latest.content_hash || "";
+        if (expectedEtag) fileHashesRef.current[selectedPath] = expectedEtag;
       }
-      const result = await compareWriteWorkspaceFile(selectedPath, expectedHash, currentContent, pluginRoot);
-      if (result.ok) {
-        if (result.file?.content_hash) {
-          fileHashesRef.current[selectedPath] = result.file.content_hash;
-        }
-        setSavedBuffers((prev) => ({ ...prev, [selectedPath]: currentContent }));
-        pushToast(isEn ? `Saved ${selectedPath}` : `已保存 ${selectedPath}`, "success", 3000);
-        await loadFileTree(pluginRoot);
-        return;
+      const saved = await fetchPluginFilesJson<PluginFileWriteResponse>(
+        buildPluginFilesUrl(activePluginId, "/content"),
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            path: selectedPath,
+            content: currentContent,
+            expected_etag: expectedEtag,
+            ...(workingDirectory ? { workspace_root: workingDirectory } : {}),
+          }),
+        },
+        LONG_HTTP_TIMEOUT_MS,
+      );
+      const nextEtag = saved.etag || saved.content_hash;
+      if (nextEtag) {
+        fileHashesRef.current[selectedPath] = nextEtag;
       }
-      if (result.conflict) {
-        setSaveConflict({ path: selectedPath, message: result.message, actualHash: result.actualHash });
+      setSavedBuffers((prev) => ({ ...prev, [selectedPath]: currentContent }));
+      pushToast(isEn ? `Saved ${selectedPath}` : `已保存 ${selectedPath}`, "success", 3000);
+      await loadFileTree(activePluginId, pluginRoot);
+    } catch (error) {
+      if (error instanceof PluginFileApiError && error.status === 409) {
+        setSaveConflict({ path: selectedPath, message: error.message });
         pushToast(
           isEn ? `Save conflict on ${selectedPath}: file changed on disk.` : `${selectedPath} 保存冲突：磁盘文件已被外部修改。`,
           "warning",
@@ -590,24 +718,13 @@ export function PluginEditorPage({
         );
         return;
       }
-      if (isProtectedWorkspaceError(result.message)) {
+      const msg = formatPluginFileError(error, isEn);
+      if (isProtectedPluginError(error)) {
         setReadOnlyFsFallback(true);
         setReadOnlyReason(
           isEn
-            ? "This installed plugin directory is protected (read-only). Use Validate, Download ZIP, or Edit with Agent."
-            : "该已安装插件目录受保护（只读），无法通过工作区 API 直接覆盖。请使用“校验插件”、“导出 ZIP”或“用智能体编辑”。",
-        );
-      }
-      setActionError(result.message);
-      pushToast(result.message, "error", 5000);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (isProtectedWorkspaceError(msg)) {
-        setReadOnlyFsFallback(true);
-        setReadOnlyReason(
-          isEn
-            ? "This installed plugin directory is protected (read-only). Use Validate, Download ZIP, or Edit with Agent."
-            : "该已安装插件目录受保护（只读），无法直接写入。请使用“校验插件”、“导出 ZIP”或“用智能体编辑”。",
+            ? "This plugin directory is protected (read-only). Use Validate, Download ZIP, or Edit with Agent."
+            : "该插件目录受保护（只读模式），无法直接写入。请使用“校验插件”、“导出 ZIP”或“用智能体编辑”。",
         );
       }
       setActionError(msg);
@@ -619,7 +736,7 @@ export function PluginEditorPage({
 
   const handleCreateSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!pluginRoot || !createKind || readOnlyFsFallback) return;
+    if (!activePluginId || !createKind || readOnlyFsFallback) return;
     const validation = validatePluginRelativePath(createPathInput, allExistingPaths);
     if (!validation.ok) {
       setCreateError(validation.message || (isEn ? "Invalid path." : "路径不合法。"));
@@ -639,16 +756,40 @@ export function PluginEditorPage({
     setCreateError("");
     try {
       if (createKind === "folder") {
-        await createWorkspaceDirectory(validation.normalized, pluginRoot);
+        await fetchPluginFilesJson<{ created?: boolean }>(
+          buildPluginFilesUrl(activePluginId, "/mkdir"),
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              path: validation.normalized,
+              ...(workingDirectory ? { workspace_root: workingDirectory } : {}),
+            }),
+          },
+        );
       } else {
         const initialContent = validation.normalized.endsWith(".json")
           ? "{\n}\n"
           : validation.normalized.endsWith("SKILL.md")
             ? "---\nname: new-skill\ndescription: Describe when to use this skill\n---\n\n# Instructions\n"
             : "";
-        const created = await writeWorkspaceFile(validation.normalized, initialContent, pluginRoot);
-        if (created?.content_hash) {
-          fileHashesRef.current[validation.normalized] = created.content_hash;
+        const created = await fetchPluginFilesJson<PluginFileWriteResponse>(
+          buildPluginFilesUrl(activePluginId, "/content"),
+          {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              path: validation.normalized,
+              content: initialContent,
+              expected_etag: "",
+              ...(workingDirectory ? { workspace_root: workingDirectory } : {}),
+            }),
+          },
+          LONG_HTTP_TIMEOUT_MS,
+        );
+        const createdEtag = created.etag || created.content_hash;
+        if (createdEtag) {
+          fileHashesRef.current[validation.normalized] = createdEtag;
         }
         setSavedBuffers((prev) => ({ ...prev, [validation.normalized]: initialContent }));
         setDraftBuffers((prev) => ({ ...prev, [validation.normalized]: initialContent }));
@@ -657,20 +798,23 @@ export function PluginEditorPage({
       }
       setCreateKind(null);
       setCreatePathInput("");
-      await loadFileTree(pluginRoot);
+      await loadFileTree(activePluginId, pluginRoot);
       pushToast(
         isEn ? `Created ${validation.normalized}` : `已创建 ${validation.normalized}`,
         "success",
         3000,
       );
     } catch (error) {
-      setCreateError(error instanceof Error ? error.message : String(error));
+      if (isProtectedPluginError(error)) {
+        setReadOnlyFsFallback(true);
+      }
+      setCreateError(formatPluginFileError(error, isEn));
     }
   };
 
   const handleRenameSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!pluginRoot || !renamingPath || readOnlyFsFallback) return;
+    if (!activePluginId || !renamingPath || readOnlyFsFallback) return;
     const otherPaths = allExistingPaths.filter((p) => p !== renamingPath);
     const validation = validatePluginRelativePath(renameInput, otherPaths);
     if (!validation.ok) {
@@ -679,19 +823,54 @@ export function PluginEditorPage({
     }
     setRenameError("");
     try {
-      await renameWorkspacePath(renamingPath, validation.normalized, pluginRoot);
-      if (selectedPath === renamingPath) setSelectedPath(validation.normalized);
+      await fetchPluginFilesJson<{ from_path?: string; to_path?: string }>(
+        buildPluginFilesUrl(activePluginId, "/rename"),
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            from_path: renamingPath,
+            to_path: validation.normalized,
+            ...(workingDirectory ? { workspace_root: workingDirectory } : {}),
+          }),
+        },
+      );
+      const nextHashes: Record<string, string> = {};
+      for (const [key, hash] of Object.entries(fileHashesRef.current)) {
+        nextHashes[remapPathKey(key, renamingPath, validation.normalized)] = hash;
+      }
+      fileHashesRef.current = nextHashes;
+      setSavedBuffers((prev) => {
+        const next: Record<string, string> = {};
+        for (const [key, val] of Object.entries(prev)) {
+          next[remapPathKey(key, renamingPath, validation.normalized)] = val;
+        }
+        return next;
+      });
+      setDraftBuffers((prev) => {
+        const next: Record<string, string> = {};
+        for (const [key, val] of Object.entries(prev)) {
+          next[remapPathKey(key, renamingPath, validation.normalized)] = val;
+        }
+        return next;
+      });
+      if (matchesPathOrChild(selectedPath, renamingPath)) {
+        setSelectedPath(remapPathKey(selectedPath, renamingPath, validation.normalized));
+      }
       setRenamingPath(null);
       setRenameInput("");
-      await loadFileTree(pluginRoot);
+      await loadFileTree(activePluginId, pluginRoot);
       pushToast(isEn ? `Renamed to ${validation.normalized}` : `已重命名为 ${validation.normalized}`, "success", 3000);
     } catch (error) {
-      setRenameError(error instanceof Error ? error.message : String(error));
+      if (isProtectedPluginError(error)) {
+        setReadOnlyFsFallback(true);
+      }
+      setRenameError(formatPluginFileError(error, isEn));
     }
   };
 
   const handleDeleteEntry = async (entry: PluginFileTreeEntry) => {
-    if (!pluginRoot || readOnlyFsFallback) return;
+    if (!activePluginId || readOnlyFsFallback) return;
     const confirmed = await showConfirm({
       title: isEn ? `Delete "${entry.path}"?` : `删除 “${entry.path}”？`,
       message: isEn
@@ -702,12 +881,41 @@ export function PluginEditorPage({
     });
     if (!confirmed) return;
     try {
-      await deleteWorkspacePath(entry.path, pluginRoot, entry.isDir);
-      if (selectedPath === entry.path) setSelectedPath("");
-      await loadFileTree(pluginRoot);
+      await fetchPluginFilesJson<{ deleted?: boolean }>(
+        buildPluginFilesUrl(activePluginId, "", {
+          path: entry.path,
+          workspace_root: workingDirectory || undefined,
+        }),
+        { method: "DELETE" },
+      );
+      for (const key of Object.keys(fileHashesRef.current)) {
+        if (matchesPathOrChild(key, entry.path)) delete fileHashesRef.current[key];
+      }
+      setSavedBuffers((prev) => {
+        const next: Record<string, string> = {};
+        for (const [key, val] of Object.entries(prev)) {
+          if (!matchesPathOrChild(key, entry.path)) next[key] = val;
+        }
+        return next;
+      });
+      setDraftBuffers((prev) => {
+        const next: Record<string, string> = {};
+        for (const [key, val] of Object.entries(prev)) {
+          if (!matchesPathOrChild(key, entry.path)) next[key] = val;
+        }
+        return next;
+      });
+      if (saveConflict && matchesPathOrChild(saveConflict.path, entry.path)) {
+        setSaveConflict(null);
+      }
+      if (matchesPathOrChild(selectedPath, entry.path)) setSelectedPath("");
+      await loadFileTree(activePluginId, pluginRoot);
       pushToast(isEn ? `Deleted ${entry.path}` : `已删除 ${entry.path}`, "success", 3000);
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error", 5000);
+      if (isProtectedPluginError(error)) {
+        setReadOnlyFsFallback(true);
+      }
+      pushToast(formatPluginFileError(error, isEn), "error", 5000);
     }
   };
 
@@ -914,7 +1122,7 @@ export function PluginEditorPage({
                   className="mc-icon-btn"
                   aria-label={tr("刷新")}
                   disabled={treeLoading}
-                  onClick={() => { void loadFileTree(pluginRoot); }}
+                  onClick={() => { void loadFileTree(activePluginId, pluginRoot); }}
                 >
                   <RefreshCw size={13} className={treeLoading ? "animate-spin" : undefined} aria-hidden="true" />
                 </button>

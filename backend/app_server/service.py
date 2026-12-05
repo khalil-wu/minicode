@@ -12,6 +12,7 @@ import errno
 import hashlib
 import inspect
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -40,6 +41,8 @@ except ImportError:  # pragma: no cover - Windows fallback
 from typing import Any, Callable
 from urllib.parse import quote, urlsplit, urlunsplit
 import uuid
+
+logger = logging.getLogger(__name__)
 
 from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.agent.message import UserCommand
@@ -3097,8 +3100,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._session_end_fired: set[str] = set()
         self._extra_skill_roots: list[str] = []
         self._owns_skill_roots = False
-        self._fs_watches: dict[str, tuple[Any, Path, Path | None]] = {}
-        self._fuzzy_sessions: dict[str, list[Path]] = {}
+        self._fs_watches: dict[tuple[int, str], tuple[Any, Path, Path | None, bool]] = {}
+        self._fuzzy_sessions: dict[tuple[int, str], dict[str, Any]] = {}
         self._exec_processes: dict[tuple[int, str], dict[str, Any]] = {}
         self._spawned_processes: dict[str, dict[str, Any]] = {}
         self._spawned_tasks: set[asyncio.Task[Any]] = set()
@@ -4228,6 +4231,23 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if entry is not None:
                 self._terminate_exec_entry(entry)
                 self._close_exec_entry_fds(entry)
+        for watch_key in [k for k in self._fs_watches if k[0] == session_key]:
+            watch_entry = self._fs_watches.pop(watch_key, None)
+            if watch_entry is not None:
+                try:
+                    watch_entry[0].stop()
+                except Exception:
+                    logger.debug("Ignoring error stopping fs watcher on unbind %s", watch_key, exc_info=True)
+        for fuzzy_key in [k for k in self._fuzzy_sessions if k[0] == session_key]:
+            fuzzy_entry = self._fuzzy_sessions.pop(fuzzy_key, None)
+            if isinstance(fuzzy_entry, dict):
+                for evt_key in ("cancel", "query_cancel"):
+                    evt = fuzzy_entry.get(evt_key)
+                    if evt is not None:
+                        evt.set()
+                warm_task = fuzzy_entry.get("warm_task")
+                if warm_task is not None and not warm_task.done():
+                    warm_task.cancel()
         for tid in list(self._thread_subscribers):
             subscribers = self._thread_subscribers.get(tid)
             if subscribers is not None:
@@ -4594,12 +4614,21 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self._environment_manager = None
         if self._owns_skill_roots and self.runtime_skill_roots is not None:
             await self.runtime_skill_roots.aclose()
-        for watcher, _, _ in list(self._fs_watches.values()):
+        for watch_entry in list(self._fs_watches.values()):
             try:
-                watcher.stop()
+                watch_entry[0].stop()
             except Exception:
                 logger.debug("Ignoring error stopping fs watcher during shutdown", exc_info=True)
         self._fs_watches.clear()
+        for fuzzy_entry in list(self._fuzzy_sessions.values()):
+            if isinstance(fuzzy_entry, dict):
+                for evt_key in ("cancel", "query_cancel"):
+                    evt = fuzzy_entry.get(evt_key)
+                    if evt is not None:
+                        evt.set()
+                warm_task = fuzzy_entry.get("warm_task")
+                if warm_task is not None and not warm_task.done():
+                    warm_task.cancel()
         self._fuzzy_sessions.clear()
         for entry in list(self._exec_processes.values()):
             self._terminate_exec_entry(entry)
@@ -5205,6 +5234,30 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 }
                 for layer in stack.get_layers(include_disabled=True)
             ]
+        if stack.config_warnings or stack.deprecation_notices:
+            emitted = getattr(_session, "_emitted_config_diagnostics", None)
+            if emitted is None:
+                emitted = set()
+                setattr(_session, "_emitted_config_diagnostics", emitted)
+            if stack.fingerprint not in emitted:
+                emitted.add(stack.fingerprint)
+                for warning in stack.config_warnings:
+                    await _session.notify(
+                        "configWarning",
+                        {
+                            "summary": warning.get("summary", ""),
+                            "details": warning.get("details"),
+                            "path": warning.get("path"),
+                        },
+                    )
+                for notice in stack.deprecation_notices:
+                    await _session.notify(
+                        "deprecationNotice",
+                        {
+                            "summary": notice.get("summary", ""),
+                            "details": notice.get("details"),
+                        },
+                    )
         return {
             "config": dict(stack.effective_config()),
             "origins": origins_map,
@@ -7898,6 +7951,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     )
                 except Exception:
                     logger.debug("AppServer failed to clean goal attachments on delete for %s", tid, exc_info=True)
+                await self._cleanup_deleted_thread_secondary_stores(tid)
                 prior_cwd_raw = (
                     str(getattr(prior_record, "execution_cwd", "") or getattr(prior_record, "workspace_root", "") or "").strip()
                     if prior_record is not None
@@ -7952,6 +8006,39 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if scheduler_fenced and scheduler is not None and callable(getattr(scheduler, "end_conversation_delete", None)):
                 scheduler.end_conversation_delete(tid)
             _THREAD_COORDINATOR.end_closing(store_id, tid, operation)
+
+    async def _cleanup_deleted_thread_secondary_stores(self, tid: str) -> None:
+        """Mirror WS conversation.delete cleanup so AppServer thread/delete leaks zero sidecars."""
+        def _purge_sync() -> None:
+            from backend.agent.diagnostic_store import DiagnosticStore
+            from backend.agent.runtime import default_runtime_if_initialized, purge_persisted_conversation_runtime
+            from backend.artifact.store import ArtifactStore
+            from backend.attachments.store import AttachmentStore
+            from backend.checkpoint import CheckpointManager
+            from backend.ws.fork_registry import ForkRegistry
+
+            stores: list[tuple[str, Any]] = [
+                ("attachments", lambda: AttachmentStore().delete_for_conversation(tid)),
+                ("artifacts", lambda: ArtifactStore().delete_for_conversation(tid)),
+                ("checkpoints", lambda: CheckpointManager().delete_for_conversation(tid)),
+                ("diagnostics", lambda: DiagnosticStore().delete_for_conversation(tid)),
+                ("forks", lambda: ForkRegistry().delete_for_conversation_across_sessions(tid)),
+            ]
+            runtime = default_runtime_if_initialized()
+            if runtime is not None:
+                stores.append(("agent_runtime", lambda: runtime.purge_conversation(tid)))
+            else:
+                stores.append(("agent_runtime", lambda: purge_persisted_conversation_runtime(tid)))
+            for label, action in stores:
+                try:
+                    action()
+                except Exception:
+                    logger.debug("AppServer secondary delete cleanup failed for %s (%s)", tid, label, exc_info=True)
+
+        try:
+            await to_thread_cancel_safe(_purge_sync)
+        except Exception:
+            logger.debug("AppServer secondary store cleanup interrupted for %s", tid, exc_info=True)
 
     async def handle_thread_archive(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
@@ -8642,7 +8729,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         conflict = _THREAD_COORDINATOR.try_register_turn(store_id, tid, active)
         if conflict is not None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread cannot accept turn ({conflict}): {tid}")
-        refreshed = self.repository.get_conversation_summary(tid)
+        refreshed = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
         if refreshed is None or getattr(refreshed, "archived", False):
             _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
             raise JsonRpcError(
@@ -9307,6 +9394,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_plugin_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         resolved_cwds = _resolve_cwds_param(params)
+        include_hidden = bool(isinstance(params, Mapping) and params.get("includeHidden"))
+        surface = "executor" if include_hidden else "ui"
 
         async def _list_for_cwd(target_cwd: Path | None) -> list[dict[str, Any]]:
             stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=target_cwd)
@@ -9315,7 +9404,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     config_stack=stack,
                     workspace_root=target_cwd,
                     include_bundled=True,
-                ).list()
+                ).list(surface=surface)
             )
 
         if not resolved_cwds:
@@ -9347,8 +9436,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
         else:
             raise JsonRpcError(INVALID_PARAMS, "installSuggestionPluginNames must be an array of strings")
 
+        include_hidden = bool(isinstance(params, Mapping) and params.get("includeHidden"))
+        surface = "executor" if include_hidden else "ui"
+        from backend.plugins.bundled_policy import filter_plugins_for_surface
+
         snapshot = await to_thread_cancel_safe(get_plugin_settings)
-        installed_plugins = list(snapshot.get("plugins") or [])
+        installed_plugins = filter_plugins_for_surface(
+            list(snapshot.get("plugins") or []),
+            surface=surface,
+        )
         installed_by_id: dict[str, dict[str, Any]] = {}
         for item in installed_plugins:
             if not isinstance(item, Mapping):
@@ -9364,7 +9460,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     config_stack=stack,
                     workspace_root=target_cwd,
                     include_bundled=True,
-                ).list()
+                ).list(surface=surface)
             )
 
         if not resolved_cwds:
@@ -10587,33 +10683,56 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from backend.workspace.file_watcher import WorkspaceFileWatcher
 
         target = _resolve_fs_path(params.get("path"), self.default_workspace)
-        if not target.exists():
-            raise _map_fs_os_error(FileNotFoundError(errno.ENOENT, "No such file or directory", str(target)))
-
         raw_watch_id = params.get("watchId")
         if raw_watch_id is not None and not isinstance(raw_watch_id, str):
             raise JsonRpcError(INVALID_PARAMS, "watchId must be a string")
         watch_id = (raw_watch_id or "").strip() or f"watch_{uuid.uuid4().hex[:12]}"
+        watch_key = (id(session), watch_id)
 
-        previous = self._fs_watches.pop(watch_id, None)
+        previous = self._fs_watches.pop(watch_key, None)
         if previous is not None:
             try:
                 previous[0].stop()
             except Exception:
                 logger.debug("Ignoring error stopping replaced fs watcher %s", watch_id, exc_info=True)
 
-        if target.is_dir():
-            watch_root = target.resolve()
-            exact_file: Path | None = None
+        target_resolved = target.expanduser().resolve(strict=False)
+        if target_resolved.exists():
+            if target_resolved.is_dir():
+                watch_root = target_resolved
+                exact_target: Path | None = None
+                recursive = True
+                ancestor_fallback = False
+            else:
+                watch_root = target_resolved.parent
+                exact_target = target_resolved
+                recursive = False
+                ancestor_fallback = False
         else:
-            watch_root = target.parent.resolve()
-            exact_file = target.resolve()
+            # Codex file-watcher parity: watch the nearest existing ancestor when target
+            # does not exist yet (e.g. pending config/plan file creation).
+            ancestor = target_resolved.parent
+            while not ancestor.exists() and ancestor != ancestor.parent:
+                ancestor = ancestor.parent
+            if not ancestor.exists() or not ancestor.is_dir():
+                raise _map_fs_os_error(FileNotFoundError(errno.ENOENT, "No such file or directory", str(target)))
+            watch_root = ancestor
+            exact_target = target_resolved
+            recursive = ancestor != target_resolved.parent
+            ancestor_fallback = True
 
         async def _on_change(changed_path: Path, _event_type: str) -> None:
-            if watch_id not in self._fs_watches:
+            if watch_key not in self._fs_watches:
                 return
-            if exact_file is not None and changed_path.resolve() != exact_file:
-                return
+            changed_resolved = changed_path.expanduser().resolve(strict=False)
+            if exact_target is not None:
+                matches_exact = (
+                    changed_resolved == exact_target
+                    or changed_resolved.is_relative_to(exact_target)
+                    or (ancestor_fallback and exact_target.is_relative_to(changed_resolved))
+                )
+                if not matches_exact:
+                    return
             try:
                 await session.notify(
                     "fs/changed",
@@ -10629,16 +10748,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
             workspace_root=watch_root,
             on_change=_on_change,
             stability_threshold=0.2,
+            recursive=recursive,
+            use_default_ignores=False,
+            invalidate_workspace_caches=False,
         )
         watcher.start()
-        self._fs_watches[watch_id] = (watcher, watch_root, exact_file)
+        self._fs_watches[watch_key] = (watcher, watch_root, exact_target, ancestor_fallback)
         return {"watchId": watch_id, "path": str(target)}
 
-    async def handle_fs_unwatch(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+    async def handle_fs_unwatch(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         watch_id = str(params.get("watchId") or "").strip()
         if not watch_id:
             raise JsonRpcError(INVALID_PARAMS, "watchId is required")
-        entry = self._fs_watches.pop(watch_id, None)
+        entry = self._fs_watches.pop((id(session), watch_id), None)
         if entry is not None:
             try:
                 entry[0].stop()
@@ -10669,34 +10791,53 @@ class AppServerService(AppServerExtendedHandlersMixin):
         roots: list[Path],
         query: str,
         limit: int = 100,
+        cancel_event: threading.Event | None = None,
     ) -> list[dict[str, Any]]:
         from backend.workspace.fuzzy_search import get_global_fuzzy_search
 
         stripped = query.strip()
-        if not stripped:
+        if not stripped or limit <= 0:
             return []
+
+        class _SearchCancelled(Exception):
+            pass
+
+        def _check_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _SearchCancelled()
+
         collected: list[tuple[float, str, str, dict[str, Any]]] = []
-        for root in roots:
-            engine = get_global_fuzzy_search(root)
-            matches = engine.search(stripped, max_results=limit)
-            for match in matches:
-                match_path = Path(match.path)
-                try:
-                    rel_posix = match_path.resolve().relative_to(root).as_posix()
-                except ValueError:
-                    rel_posix = Path(os.path.relpath(match_path, root)).as_posix()
-                collected.append((
-                    -float(match.score),
-                    str(root),
-                    rel_posix,
-                    {
-                        "root": str(root),
-                        "path": rel_posix,
-                        "file_name": match_path.name,
-                        "match_type": "file",
-                        "score": match.score,
-                    },
-                ))
+        try:
+            for root in roots:
+                _check_cancelled()
+                engine = get_global_fuzzy_search(root)
+                matches = engine.search(
+                    stripped,
+                    max_results=limit,
+                    include_directories=True,
+                    check_cancelled=_check_cancelled,
+                )
+                for match in matches:
+                    match_path = Path(match.path)
+                    try:
+                        rel_posix = match_path.resolve().relative_to(root).as_posix()
+                    except ValueError:
+                        rel_posix = Path(os.path.relpath(match_path, root)).as_posix()
+                    collected.append((
+                        -float(match.score),
+                        str(root),
+                        rel_posix,
+                        {
+                            "root": str(root),
+                            "path": rel_posix,
+                            "file_name": match_path.name,
+                            "match_type": match.match_type,
+                            "score": match.score,
+                            "indices": list(match.matched_indices),
+                        },
+                    ))
+        except _SearchCancelled:
+            return []
         collected.sort(key=lambda item: (item[0], item[1], item[2]))
         return [item[3] for item in collected[:limit]]
 
@@ -10711,13 +10852,47 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_fuzzy_file_search_session_start(
         self,
         params: dict[str, Any],
-        _session: JsonRpcSession,
+        session: JsonRpcSession,
     ) -> dict[str, Any]:
         session_id = str(params.get("sessionId") or "").strip()
         if not session_id:
             raise JsonRpcError(INVALID_PARAMS, "sessionId is required")
         roots = self._resolve_fuzzy_roots(params.get("roots"))
-        self._fuzzy_sessions[session_id] = roots
+        fuzzy_key = (id(session), session_id)
+        previous = self._fuzzy_sessions.pop(fuzzy_key, None)
+        if isinstance(previous, dict):
+            prev_cancel = previous.get("cancel")
+            if prev_cancel is not None:
+                prev_cancel.set()
+            prev_warm = previous.get("warm_task")
+            if prev_warm is not None and not prev_warm.done():
+                prev_warm.cancel()
+
+        cancel_evt = threading.Event()
+
+        def _warm_roots() -> None:
+            from backend.workspace.fuzzy_search import get_global_fuzzy_search
+
+            def _check() -> None:
+                if cancel_evt.is_set():
+                    raise RuntimeError("cancelled")
+
+            for root in roots:
+                if cancel_evt.is_set():
+                    break
+                try:
+                    get_global_fuzzy_search(root).warm_cache(check_cancelled=_check)
+                except Exception:
+                    break
+
+        warm_task = asyncio.create_task(to_thread_cancel_safe(_warm_roots))
+        self._spawned_tasks.add(warm_task)
+        warm_task.add_done_callback(self._spawned_tasks.discard)
+        self._fuzzy_sessions[fuzzy_key] = {
+            "roots": roots,
+            "cancel": cancel_evt,
+            "warm_task": warm_task,
+        }
         return {}
 
     async def handle_fuzzy_file_search_session_update(
@@ -10728,13 +10903,28 @@ class AppServerService(AppServerExtendedHandlersMixin):
         session_id = str(params.get("sessionId") or "").strip()
         if not session_id:
             raise JsonRpcError(INVALID_PARAMS, "sessionId is required")
-        roots = self._fuzzy_sessions.get(session_id)
-        if roots is None:
+        fuzzy_key = (id(session), session_id)
+        entry = self._fuzzy_sessions.get(fuzzy_key)
+        if entry is None:
             raise JsonRpcError(INVALID_PARAMS, f"Fuzzy file search session not found: {session_id}")
         query = params.get("query")
         if not isinstance(query, str):
             raise JsonRpcError(INVALID_PARAMS, "query must be a string")
-        files = await to_thread_cancel_safe(self._run_fuzzy_search_across_roots, roots, query)
+        prev_query_cancel = entry.get("query_cancel")
+        if prev_query_cancel is not None:
+            prev_query_cancel.set()
+        query_cancel = threading.Event()
+        entry["query_cancel"] = query_cancel
+        roots = entry["roots"]
+        files = await to_thread_cancel_safe(
+            self._run_fuzzy_search_across_roots,
+            roots,
+            query,
+            100,
+            query_cancel,
+        )
+        if query_cancel.is_set() or fuzzy_key not in self._fuzzy_sessions:
+            return {}
         await session.notify(
             "fuzzyFileSearch/sessionUpdated",
             {"sessionId": session_id, "query": query, "files": files},
@@ -10748,12 +10938,20 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_fuzzy_file_search_session_stop(
         self,
         params: dict[str, Any],
-        _session: JsonRpcSession,
+        session: JsonRpcSession,
     ) -> dict[str, Any]:
         session_id = str(params.get("sessionId") or "").strip()
         if not session_id:
             raise JsonRpcError(INVALID_PARAMS, "sessionId is required")
-        self._fuzzy_sessions.pop(session_id, None)
+        entry = self._fuzzy_sessions.pop((id(session), session_id), None)
+        if isinstance(entry, dict):
+            for key in ("cancel", "query_cancel"):
+                evt = entry.get(key)
+                if evt is not None:
+                    evt.set()
+            warm_task = entry.get("warm_task")
+            if warm_task is not None and not warm_task.done():
+                warm_task.cancel()
         return {}
 
     async def handle_fs_copy(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -12733,25 +12931,66 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_review_start(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         from backend.services.code_review_service import prepare_code_review_on_executor
 
+        thread_id = str(params.get("threadId") or params.get("thread_id") or "").strip()
+        target = params.get("target")
         raw_mode = str(params.get("mode") or "").strip()
-        mode = "base-branch" if raw_mode == "base_branch" else raw_mode
-        if not mode:
-            raise JsonRpcError(INVALID_PARAMS, "mode is required")
-        cwd = _resolve_fs_path(params.get("cwd") or ".", self.default_workspace)
         base_branch = str(params.get("baseBranch") or params.get("base_branch") or "")
         merge_base_sha = str(params.get("mergeBaseSha") or params.get("merge_base_sha") or "")
         request_message = str(params.get("requestMessage") or params.get("request_message") or "")
+        commit_sha = str(params.get("commitSha") or params.get("commit_sha") or params.get("sha") or "")
+        commit_title = str(params.get("commitTitle") or params.get("commit_title") or params.get("title") or "")
+        custom_instructions = str(params.get("instructions") or "")
+
+        if isinstance(target, Mapping):
+            target_type = str(target.get("type") or "").strip()
+            if target_type in {"uncommittedChanges", "uncommitted"}:
+                mode = "uncommitted"
+            elif target_type in {"baseBranch", "base-branch", "base_branch"}:
+                mode = "base-branch"
+                base_branch = str(target.get("branch") or target.get("baseBranch") or base_branch)
+                merge_base_sha = str(target.get("mergeBaseSha") or merge_base_sha)
+            elif target_type == "commit":
+                mode = "commit"
+                commit_sha = str(target.get("sha") or target.get("commitSha") or commit_sha)
+                commit_title = str(target.get("title") or target.get("commitTitle") or commit_title)
+            elif target_type == "custom":
+                mode = "custom"
+                custom_instructions = str(target.get("instructions") or custom_instructions)
+            else:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"Unsupported review target type: {target_type!r}",
+                )
+        else:
+            mode = "base-branch" if raw_mode in {"base_branch", "baseBranch"} else (
+                "uncommitted" if raw_mode == "uncommittedChanges" else raw_mode
+            )
+            if not mode:
+                raise JsonRpcError(INVALID_PARAMS, "mode or target is required")
+
+        raw_cwd = params.get("cwd")
+        if not raw_cwd and thread_id:
+            summary = self._safe_get_summary(thread_id)
+            if summary is not None:
+                raw_cwd = summary.execution_cwd or summary.worktree_path or summary.workspace_root or "."
+        cwd = _resolve_fs_path(raw_cwd or ".", self.default_workspace)
         try:
-            return await prepare_code_review_on_executor(
+            prepared = await prepare_code_review_on_executor(
                 str(cwd),
                 None,
                 mode,
                 base_branch=base_branch,
                 merge_base_sha=merge_base_sha,
                 request_message=request_message,
+                commit_sha=commit_sha,
+                commit_title=commit_title,
+                custom_instructions=custom_instructions,
             )
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        if thread_id:
+            prepared = {**prepared, "reviewThreadId": thread_id}
+        return prepared
 
     async def handle_thread_queue_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         from .extended_handlers import _paginate_slice, _parse_offset_cursor, _parse_page_limit as _parse_ext_limit

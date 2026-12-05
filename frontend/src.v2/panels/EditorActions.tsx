@@ -25,7 +25,7 @@ import {
 } from "../lib/icons";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { useAppStore } from "../stores";
-import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
+import { EDITOR_INLINE_AI_EDIT_SHORTCUT, formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import "./EditorActions.css";
 
 export type EditorAction = "find" | "replace" | "gotoLine" | "foldAll" | "unfoldAll" | "format" | "definition" | "references" | "rename";
@@ -109,7 +109,7 @@ export function EditorActions({ onAction, supportedActions, actionShortcuts, wor
     ...(hideFindButton && supports("find") ? [{ label: tr("查找"), icon: <Search size={14} />, shortcut: findShortcut || undefined, onClick: () => onAction("find") }] : []),
     ...(supports("replace") && !readOnly ? [{ label: tr("查找并替换"), icon: <FileSearch size={14} />, shortcut: replaceShortcut || undefined, onClick: () => onAction("replace") }] : []),
     ...(supports("format") && !readOnly ? [{ label: tr("格式化文档"), icon: <Code2 size={14} />, shortcut: formatShortcut || undefined, onClick: () => onAction("format") }] : []),
-    ...(!readOnly && onInlineAiEdit ? [{ label: tr("行内 AI 编辑"), icon: <Sparkles size={14} />, onClick: onInlineAiEdit }] : []),
+    ...(!readOnly && onInlineAiEdit ? [{ label: tr("行内 AI 编辑"), icon: <Sparkles size={14} />, shortcut: formatShortcutForDisplay(EDITOR_INLINE_AI_EDIT_SHORTCUT), onClick: onInlineAiEdit }] : []),
     ...(!readOnly && onNextEditPrediction ? [{ label: tr("下一步编辑预测"), icon: <Zap size={14} />, shortcut: formatShortcutForDisplay("Alt+Shift+E"), onClick: onNextEditPrediction }] : []),
     ...(supports("foldAll") ? [
       { label: tr("折叠所有区域"), icon: <FoldVertical size={14} />, onClick: () => onAction("foldAll") },

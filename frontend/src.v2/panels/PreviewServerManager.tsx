@@ -10,10 +10,23 @@ import {
   runPreviewServiceCommand, type PreviewServiceScope,
 } from "../lib/preview-server-actions";
 import type { PreviewLaunchProcessInfo } from "../protocol/events";
+import type { PreviewVerificationInfo } from "../stores/types";
 import { pushToast } from "../overlays/ToastContainer";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { usePanelVisible } from "../shell/panelVisibility";
 import "./PreviewServerManager.css";
+
+const isAllowedHttpPreviewUrl = (rawUrl: string): boolean => {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+const serviceVerificationKey = (name: string, process: PreviewLaunchProcessInfo): string =>
+  `${name}\u0000${process.pid ?? ""}\u0000${process.url ?? ""}`;
 
 const processLabel = (tr: Translate, process?: PreviewLaunchProcessInfo): string => {
   if (!process) return tr("未启动");
@@ -79,8 +92,10 @@ const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnava
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const actionRevisionRef = useRef(0);
+  const reloadRevisionRef = useRef(0);
   const [selectedName, setSelectedName] = useState("");
   const [stoppedLogs, setStoppedLogs] = useState<Record<string, PreviewLaunchProcessInfo>>({});
+  const [verificationsByService, setVerificationsByService] = useState<Record<string, PreviewVerificationInfo>>({});
   const [position, setPosition] = useState({ left: 12, top: 12, maxHeight: Math.max(0, window.innerHeight - 24) });
   const menuRef = useRef<HTMLElement>(null);
   const pendingFocusTargetRef = useRef<HTMLElement | null>(null);
@@ -98,13 +113,51 @@ const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnava
     hadMenuFocusRef.current = true;
   }, []);
   const reload = useCallback(async () => {
+    const revision = ++reloadRevisionRef.current;
     captureFocusBeforeDisable();
     setLoading(true); setError("");
     try { await runPreviewServiceCommand({ type: "preview.launch.config", ...scope }); }
-    catch (failure) { if (previewServiceScopeIsCurrent(scope)) setError(failure instanceof Error ? failure.message : String(failure)); }
-    finally { setLoading(false); }
+    catch (failure) {
+      if (revision === reloadRevisionRef.current && previewServiceScopeIsCurrent(scope)) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+      }
+    }
+    finally {
+      if (revision === reloadRevisionRef.current) setLoading(false);
+    }
   }, [scope.conversation_id, scope.workspace_root, captureFocusBeforeDisable]);
   useEffect(() => { if (scoped && connected) void reload(); }, [scoped, connected, reload]);
+  useEffect(() => {
+    if (!verification?.url) return;
+    const matched = processes.filter(
+      (process) => !["exited", "crashed"].includes(process.status) && process.url === verification.url,
+    );
+    if (matched.length === 0) return;
+    setVerificationsByService((previous) => {
+      let changed = false;
+      const next = { ...previous };
+      for (const process of matched) {
+        const key = serviceVerificationKey(process.name, process);
+        if (next[key] !== verification) {
+          next[key] = verification;
+          changed = true;
+        }
+      }
+      return changed ? next : previous;
+    });
+  }, [verification, processes]);
+  useEffect(() => {
+    const activeKeys = new Set(
+      processes
+        .filter((process) => !["exited", "crashed"].includes(process.status))
+        .map((process) => serviceVerificationKey(process.name, process)),
+    );
+    setVerificationsByService((previous) => {
+      const entries = Object.entries(previous);
+      if (entries.every(([key]) => activeKeys.has(key))) return previous;
+      return Object.fromEntries(entries.filter(([key]) => activeKeys.has(key)));
+    });
+  }, [processes]);
   useLayoutEffect(() => {
     const menu = menuRef.current!;
     const place = () => {
@@ -206,26 +259,61 @@ const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnava
         const result = await runPreviewServiceCommand(action === "verify"
           ? { type: "preview.verify", ...scope, url: process!.url }
           : { type: action === "stop" ? "preview.launch.stop" : "preview.launch.start", ...scope, name });
-        if (action === "stop") rememberStopped(result.data?.stopped);
+        if (action === "stop") {
+          rememberStopped(result.data?.stopped);
+          if (process) {
+            const staleKey = serviceVerificationKey(name, process);
+            setVerificationsByService((previous) => {
+              if (!(staleKey in previous)) return previous;
+              const next = { ...previous };
+              delete next[staleKey];
+              return next;
+            });
+          }
+        }
+        if (action === "verify" && process && revision === actionRevisionRef.current && previewServiceScopeIsCurrent(scope)) {
+          const verified = result.data?.verification;
+          if (verified) {
+            const key = serviceVerificationKey(name, process);
+            setVerificationsByService((previous) => ({
+              ...previous,
+              [key]: { ...verified, checkedAt: Date.now() },
+            }));
+          }
+        }
       }
       if (revision === actionRevisionRef.current && previewServiceScopeIsCurrent(scope) && action !== "verify") await reload();
     } catch (failure) { if (revision === actionRevisionRef.current && previewServiceScopeIsCurrent(scope)) setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { if (revision === actionRevisionRef.current) setBusy(""); }
   };
   const editConfiguration = async () => {
+    const revision = ++actionRevisionRef.current;
+    captureFocusBeforeDisable();
     setBusy("config"); setError("");
     try {
       const draft = await openPreviewLaunchConfiguration(scope, configs);
-      if (previewServiceScopeIsCurrent(scope)) {
+      if (revision === actionRevisionRef.current && previewServiceScopeIsCurrent(scope)) {
         if (draft) pushToast(tr("配置草稿已打开，请保存后刷新服务列表。"), "info");
         onClose();
       }
-    } catch (failure) { if (previewServiceScopeIsCurrent(scope)) setError(failure instanceof Error ? failure.message : String(failure)); }
-    finally { setBusy(""); }
+    } catch (failure) {
+      if (revision === actionRevisionRef.current && previewServiceScopeIsCurrent(scope)) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+      }
+    }
+    finally { if (revision === actionRevisionRef.current) setBusy(""); }
   };
   const openService = (process: PreviewLaunchProcessInfo) => {
-    if (isDesktop()) useAppStore.getState().openLivePreview(process.url, scope.conversation_id);
-    else window.open(process.url, "_blank", "noopener,noreferrer");
+    if (isDesktop()) {
+      useAppStore.getState().openLivePreview(process.url, scope.conversation_id);
+      onClose();
+      return;
+    }
+    if (!isAllowedHttpPreviewUrl(process.url)) {
+      pushToast(tr("仅支持打开 http 或 https 预览地址"), "error");
+      return;
+    }
+    window.open(process.url, "_blank", "noopener,noreferrer");
     onClose();
   };
   return <section ref={menuRef} role="dialog" aria-label={tr("预览服务管理")} tabIndex={-1} className="mc-preview-services-menu" style={position}
@@ -241,15 +329,19 @@ const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnava
     {!loading && scoped && connected && !rows.length && !error && <p className="mc-preview-services-note">{tr("此项目尚无服务配置。打开配置草稿，填写真实启动命令并保存。")}</p>}
     <div className="mc-preview-services-list">{rows.map(({ config, process, name }) => {
       const active = Boolean(process && (!["exited", "crashed"].includes(process.status) || process.cleanup_pending));
-      const checked = process && verification?.url === process.url ? verification : null;
+      const serviceKey = process ? serviceVerificationKey(name, process) : "";
+      const scopedVerification = process && active
+        ? (verificationsByService[serviceKey] ?? (verification?.url === process.url ? verification : null))
+        : null;
+      const checked = active && process && scopedVerification?.url === process.url ? scopedVerification : null;
       const readyUrl = Boolean(process?.url && (process.status === "ready" || checked?.ok) && active);
       return <article key={name} data-selected={selected?.name === name}>
         <button type="button" className="mc-preview-service-copy" onClick={() => setSelectedName(name)} aria-label={tr("查看 {v0} 日志", { v0: name })}>
           <strong>{name}</strong><span>{processLabel(tr, process)}{process?.exit_code != null ? tr(" · 退出码 {v0}", { v0: process.exit_code }) : ""}</span>
-          <code>{process?.command || config!.command}</code>{config?.source && <span>{tr("配置来源：")}{config.source}</span>}
+          <code>{process?.command || config?.command || tr("未知命令")}</code>{config?.source && <span>{tr("配置来源：")}{config.source}</span>}
         </button>
         {process?.url && <button type="button" className="mc-preview-service-url" disabled={!readyUrl} onClick={() => openService(process)} title={process.url}>{process.url}</button>}
-        {process && <span className="mc-preview-service-http" data-ok={checked?.ok ?? false}>{checked ? checked.ok ? tr("HTTP 已就绪{v0}", { v0: checked.status_code ? ` · ${checked.status_code}` : "" }) : tr("HTTP 尚未就绪{v0}：{v1}", { v0: checked.status_code ? ` · ${checked.status_code}` : "", v1: checked.error || tr("未响应") }) : tr("HTTP 尚未检测")}</span>}
+        {process && active && <span className="mc-preview-service-http" data-ok={checked?.ok ?? false}>{checked ? checked.ok ? tr("HTTP 已就绪{v0}", { v0: checked.status_code ? ` · ${checked.status_code}` : "" }) : tr("HTTP 尚未就绪{v0}：{v1}", { v0: checked.status_code ? ` · ${checked.status_code}` : "", v1: checked.error || tr("未响应") }) : tr("HTTP 尚未检测")}</span>}
         {(process?.last_error || process?.cleanup_pending) && <p className="mc-preview-services-error">{process.last_error || tr("旧进程的退出尚未确认，请重试停止后再启动。")}</p>}
         <div className="mc-preview-service-actions">
           {!active && config && <button type="button" disabled={!connected || loading || Boolean(busy)} onClick={() => void act("start", name)}><Play size={13} />{busy === `start:${name}` ? tr("正在启动…") : tr("启动")}</button>}

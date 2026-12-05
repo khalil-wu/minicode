@@ -9,6 +9,7 @@ from typing import Any, TYPE_CHECKING
 from uuid import uuid4
 
 from backend.agent.message import AgentEvent
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.ws.command_results import emit_command_error
 from backend.ws.command_scope import CommandScope, resolve_command_scope
 
@@ -57,7 +58,10 @@ async def _resolve_terminal_scope(
         scope = resolve_command_scope(session, data)
         if command in {"terminal.create", "terminal.exec"}:
             if not scope.workspace_root:
-                conversation = session.conversation_repo.get_conversation(scope.conversation_id)
+                conversation = await to_thread_cancel_safe(
+                    session.conversation_repo.get_conversation,
+                    scope.conversation_id,
+                )
                 session.session_lifecycle.bind_execution_for_operation(conversation)
             scope = resolve_command_scope(session, data, require_workspace=True)
         return scope
@@ -547,7 +551,10 @@ async def handle_terminal_exec(session: "WebSocketSession", data: dict[str, Any]
             return True
     cwd = str(resolve_workspace_cwd(workspace_root, str(data.get("cwd", "")).strip() or None))
     checker = session.permission_checker.with_workspace_root(workspace_root)
-    target_conversation = session.conversation_repo.get_conversation(conversation_id)
+    target_conversation = await to_thread_cancel_safe(
+        session.conversation_repo.get_conversation,
+        conversation_id,
+    )
     if target_conversation is None:
         await emit_command_error(
             session,

@@ -67,7 +67,7 @@ class LifecycleObserverOwner:
         if self.observer is None:
             return None
         try:
-            await self.observer.start()
+            await asyncio.wait_for(self.observer.start(), timeout=_OBSERVER_FINISH_TIMEOUT_SECONDS)
         except Exception as exc:
             logger.warning(
                 "Lifecycle observer start failed; continuing canonical run",
@@ -83,7 +83,7 @@ class LifecycleObserverOwner:
         if self.observer is None:
             return None
         try:
-            await self.observer.observe(event)
+            await asyncio.wait_for(self.observer.observe(event), timeout=_OBSERVER_FINISH_TIMEOUT_SECONDS)
         except Exception as exc:
             logger.warning(
                 "Lifecycle observer event failed; continuing canonical run",

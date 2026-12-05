@@ -18,6 +18,7 @@ import { useAppStore } from "../stores";
 import {
   clearFileTreeClipboard,
   copyWorkspaceTreePathWithFallback,
+  markDeletedPathsInEditor,
   moveWorkspaceTreePath,
   resolveDropOrPasteTarget,
   setFileTreeClipboard,
@@ -222,6 +223,7 @@ export const FileContextMenu = ({
       } else {
         await deleteWorkspacePath(menu.path, workingDirectory, menu.isDir);
       }
+      await markDeletedPathsInEditor([{ path: menu.path, isDir: menu.isDir }], workingDirectory);
       onRefresh();
     } catch (error) {
       await showAlert({ title: tr("删除失败"), message: error instanceof Error ? error.message : tr("无法删除：{v0}", { v0: menu.path }) });

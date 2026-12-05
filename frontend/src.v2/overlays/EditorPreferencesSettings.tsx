@@ -59,7 +59,7 @@ export function EditorPreferencesSettings({ children, canReset = false, resettin
             <option value={preferences.rulers.join(",")}>{preferences.rulers.join(", ")}</option>
           )}
         </SelectMenu></label>
-        <label className="settings-row"><span className="settings-row-title">{t("行高比例")}</span><SelectMenu ariaLabel={t("行高比例")} className="settings-select" align="end" value={String(preferences.lineHeightRatio)} onValueChange={(value) => save({ lineHeightRatio: Number(value) })}>{[1.4, 1.6, 1.8, 2.0].map((ratio) => <option key={ratio} value={ratio}>{ratio}×</option>)}</SelectMenu></label>
+        <label className="settings-row"><span className="settings-row-title">{t("行高比例")}</span><SelectMenu ariaLabel={t("行高比例")} className="settings-select" align="end" value={String(preferences.lineHeightRatio)} onValueChange={(value) => save({ lineHeightRatio: Number(value) })}>{[1.4, 1.55, 1.6, 1.8, 2.0].map((ratio) => <option key={ratio} value={ratio}>{ratio}×</option>)}</SelectMenu></label>
         <label className="settings-row"><span className="settings-row-title">{t("渲染空白字符")}</span><SelectMenu ariaLabel={t("渲染空白字符")} className="settings-select" align="end" value={preferences.renderWhitespace} onValueChange={(value) => save({ renderWhitespace: value as WorkbenchPreferences["renderWhitespace"] })}>
           <option value="none">{t("无")}</option>
           <option value="boundary">{t("边界")}</option>

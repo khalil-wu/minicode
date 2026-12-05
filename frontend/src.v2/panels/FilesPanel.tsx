@@ -5,7 +5,7 @@ import { ConversationFilesTree } from "../shell/tabs/ConversationFilesTree";
 import { currentFileWorkspaceOwner, fileWorkspaceComparisonOwner, fileWorkspaceScope, workspaceFileSystemRoot } from "../protocol/file-workspace";
 import { useEffect, useMemo, useRef } from "react";
 import { FileBrowserControls, FileBrowserFrame, OpenFileEmptyState } from "./FileBrowserFrame";
-import { useFileBrowserShell } from "./file-browser-state";
+import { hasPersistedTreePreference, useFileBrowserShell } from "./file-browser-state";
 
 /** A selected directory changes the browser, while the task retains its execution owner. */
 export function FilesPanel({ active = true, reuseCodeExplorer = false }: { active?: boolean; reuseCodeExplorer?: boolean }) {
@@ -28,7 +28,9 @@ export function FilesPanel({ active = true, reuseCodeExplorer = false }: { activ
   useEffect(() => {
     if (active && !reuseCodeExplorer && !pendingSwitch && !opened.current) {
       opened.current = true;
-      useFileBrowserShell.getState().setTreeVisible(true, { animate: false });
+      if (!hasPersistedTreePreference()) {
+        useFileBrowserShell.getState().setTreeVisible(true, { animate: false, persist: false });
+      }
     }
   }, [active, pendingSwitch, reuseCodeExplorer]);
 

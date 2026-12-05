@@ -650,4 +650,93 @@ describe("SettingsCenter conditional navigation for Viewers", () => {
     await savePreferredFileViewer("local", "tsv", BUILT_IN_VIEWER_SELECTION);
     vi.unstubAllGlobals();
   });
+
+  it("W6FE2-16, W7FE1-02 & W5FE1-14: resets isFetching on disable, refreshes viewer catalog on plugin change, guards corrupted git review selection, and forwards workspace owner", async () => {
+    const { usePluginViewerCatalog } = await import("../hooks/usePluginViewerCatalog");
+    const { captureExtensionSettingsOwner, publishExtensionSettingsChange } = await import("../lib/extension-settings-events");
+    const { SUPPORTED_CODE_NAVIGATION_LANGUAGES, SUPPORTED_CODE_NAVIGATION_SERVERS } = await import("../protocol/code-navigation-settings");
+    const { clearGitReviewSelection, useGitReviewSelection } = await import("../chat/diff/git-review-selection");
+    const { writeWorkspaceFile, fetchWorkspaceGitStatus } = await import("../protocol/workspace");
+
+    // W6FE2-16: full 12-language / 10-server code navigation contract
+    expect(SUPPORTED_CODE_NAVIGATION_LANGUAGES).toEqual(
+      expect.arrayContaining(["python", "typescript", "javascript", "rust", "go", "java", "kotlin", "swift", "latex", "yaml", "c", "cpp"]),
+    );
+    expect(SUPPORTED_CODE_NAVIGATION_SERVERS).toEqual(
+      expect.arrayContaining(["pyright", "typescript-language-server", "rust-analyzer", "gopls", "jdtls", "kotlin-language-server", "sourcekit-lsp", "texlab", "yaml-language-server", "clangd"]),
+    );
+
+    // W6FE2-16: disabling usePluginViewerCatalog mid-flight resets isFetching, and extension plugin events trigger catalog refetch
+    const { desktop } = await import("../desktop/runtime");
+    let catalogFetches = 0;
+    let resolveFirstCatalog!: (val: unknown) => void;
+    createDesktopStub({
+      catalogs: { local: { hostId: "local", fileViewers: [], urlViewers: [] } },
+    });
+    const activeDesktop = desktop()!;
+    const origRequest = activeDesktop.settings!.request;
+    activeDesktop.settings!.request = vi.fn(async (hostId, action, payload) => {
+      if (action === "read-viewer-catalog") {
+        catalogFetches += 1;
+        if (catalogFetches === 1) {
+          return new Promise((resolve) => { resolveFirstCatalog = resolve; });
+        }
+        return { hostId: "local", fileViewers: [ALPHA_VIEWER], urlViewers: [] };
+      }
+      return origRequest(hostId, action, payload);
+    });
+
+    let latestState: ReturnType<typeof usePluginViewerCatalog> | null = null;
+    function Probe({ enabled }: { enabled: boolean }) {
+      latestState = usePluginViewerCatalog("local", enabled);
+      return <span data-testid="probe">{`${latestState.isFetching}:${latestState.catalog.fileViewers.length}`}</span>;
+    }
+    const probeView = render(<Probe enabled={true} />);
+    expect(latestState!.isFetching).toBe(true);
+    // Disable while first fetch is still pending -> isFetching must immediately reset to false
+    probeView.rerender(<Probe enabled={false} />);
+    expect(latestState!.isFetching).toBe(false);
+    resolveFirstCatalog({ hostId: "local", fileViewers: [], urlViewers: [] });
+    // Re-enable and emit plugin extension commit -> triggers live refetch
+    probeView.rerender(<Probe enabled={true} />);
+    await waitFor(() => expect(latestState!.catalog.fileViewers).toHaveLength(1));
+    const countBeforeEvent = catalogFetches;
+    act(() => publishExtensionSettingsChange("plugins", captureExtensionSettingsOwner(), {}));
+    await waitFor(() => expect(catalogFetches).toBeGreaterThan(countBeforeEvent));
+    probeView.unmount();
+
+    // W7FE1-02: corrupted localStorage JSON / "null" does not crash DiffPanel, and cwd change drops commit source without commitSha
+    localStorage.setItem("last-explicit-review-diff-filter", "{bad-json");
+    let currentSel: ReturnType<typeof useGitReviewSelection> | null = null;
+    function ReviewProbe({ owner, cwd }: { owner: string; cwd: string }) {
+      currentSel = useGitReviewSelection(owner, cwd);
+      return <span data-testid="review-sel">{`${currentSel[0].source}:${currentSel[0].commitSha ?? ""}`}</span>;
+    }
+    clearGitReviewSelection("w7fe1-owner");
+    const reviewView = render(<ReviewProbe owner="w7fe1-owner" cwd="/repo-a" />);
+    expect(currentSel![0].source).toBe("branch");
+    act(() => currentSel![1]({ source: "commit", commitSha: "abc123" }, true));
+    expect(currentSel![0]).toEqual({ source: "commit", commitSha: "abc123" });
+    // Switching cwd must NOT retain dangling { source: "commit", commitSha: undefined }
+    reviewView.rerender(<ReviewProbe owner="w7fe1-owner" cwd="/repo-b" />);
+    expect(currentSel![0].source).toBe("branch");
+    expect(currentSel![0].commitSha).toBeUndefined();
+    reviewView.unmount();
+    clearGitReviewSelection("w7fe1-owner");
+    localStorage.removeItem("last-explicit-review-diff-filter");
+
+    // W5FE1-14: protocol/workspace.ts write and git helpers forward explicit owner params
+    const seenUrls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      seenUrls.push(String(input));
+      return Response.json({ path: "a.ts", content: "x", branch: "main", modified: [], staged: [], untracked: [] });
+    }));
+    await writeWorkspaceFile("a.ts", "x", "/repo", { conversation_id: "conv-owner-1", environment_id: "env-1" });
+    await fetchWorkspaceGitStatus("/repo", "", { conversation_id: "conv-owner-1", environment_id: "env-1" });
+    expect(seenUrls[0]).toContain("conversation_id=conv-owner-1");
+    expect(seenUrls[0]).toContain("environment_id=env-1");
+    expect(seenUrls[1]).toContain("conversation_id=conv-owner-1");
+    expect(seenUrls[1]).toContain("environment_id=env-1");
+    vi.unstubAllGlobals();
+  });
 });

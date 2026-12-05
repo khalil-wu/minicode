@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SandboxSettings } from "./SandboxSettings";
+import { LanguageProvider } from "../i18n";
 
 const mocks = vi.hoisted(() => ({ desktop: vi.fn(), runtime: vi.fn(), fetch: vi.fn(), setup: vi.fn(), inspect: vi.fn() }));
 vi.mock("../desktop/runtime", () => ({ desktop: mocks.desktop, runtime: mocks.runtime }));
@@ -179,4 +180,14 @@ it("requires the current network settings to be confirmed after successful nativ
   expect(screen.getByText(pending.network_provisioning.reason)).toBeTruthy();
   expect(screen.getByText(pending.network_provisioning.sandbox_home)).toBeTruthy();
   expect(mocks.inspect).not.toHaveBeenCalled();
+});
+
+it("W6FE2-15: exposes remote Windows sandbox status on macOS/Linux desktop clients and localizes detail copy in English", async () => {
+  mocks.desktop.mockReturnValue({ platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" } });
+  mocks.runtime.mockReturnValue({ remoteHost: { platform: "windows" } });
+  render(<LanguageProvider locale="en-US"><SandboxSettings /></LanguageProvider>);
+  const button = await screen.findByRole("button", { name: "Set up" });
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/Default permission: Confirm/)).toBeTruthy();
+  expect(document.body.textContent).not.toContain("默认权限：确认");
 });

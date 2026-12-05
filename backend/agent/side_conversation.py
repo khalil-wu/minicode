@@ -75,8 +75,12 @@ def side_conversation_policy_instructions(
     mode: SideConversationMode = "temporary",
     *,
     existing: str | None = None,
+    parent_thread_id: str | None = None,
+    parent_host_id: str | None = None,
 ) -> str:
     """Render side-chat developer policy instructions mirroring `SideConversationPolicy::instructions`."""
+    import json
+
     clean_existing = str(existing or "").strip()
     instructions = (
         f"{clean_existing}\n\n{SIDE_DEVELOPER_INSTRUCTIONS}"
@@ -85,6 +89,16 @@ def side_conversation_policy_instructions(
     )
     if str(mode or "temporary").strip().lower() == "temporary":
         instructions = f"{instructions}\n\n{TEMPORARY_WORKTREE_RESTRICTION}"
+    clean_parent = str(parent_thread_id or "").strip()
+    if clean_parent:
+        host_val = str(parent_host_id or "").strip() or "local"
+        ref_json = json.dumps({"threadId": clean_parent, "hostId": host_val}, separators=(",", ":"), ensure_ascii=False)
+        instructions = (
+            f"{instructions}\n\n"
+            f"Parent chat: {ref_json}\n"
+            "Use this reference with read_thread, send_message_to_thread, or wait_threads when those tools are available. "
+            "Sending a message requires explicit user authorization in this side conversation."
+        )
     return instructions
 
 
@@ -92,9 +106,16 @@ def render_side_conversation_policy_fragment(
     mode: SideConversationMode = "temporary",
     *,
     existing: str | None = None,
+    parent_thread_id: str | None = None,
+    parent_host_id: str | None = None,
 ) -> str:
     """Wrap side-conversation developer policy in `<side_conversation>` markers."""
-    body = side_conversation_policy_instructions(mode, existing=existing)
+    body = side_conversation_policy_instructions(
+        mode,
+        existing=existing,
+        parent_thread_id=parent_thread_id,
+        parent_host_id=parent_host_id,
+    )
     return f"{SIDE_CONVERSATION_OPEN_TAG}\n{body}\n{SIDE_CONVERSATION_CLOSE_TAG}"
 
 
@@ -105,12 +126,19 @@ def side_conversation_boundary_text() -> str:
 
 def build_side_conversation_fork_entries(
     mode: SideConversationMode = "temporary",
+    *,
+    parent_thread_id: str | None = None,
+    parent_host_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return serialized snapshot history items matching `SideConversationPolicy::fork_items`."""
     return [
         {
             "role": "developer",
-            "content": render_side_conversation_policy_fragment(mode),
+            "content": render_side_conversation_policy_fragment(
+                mode,
+                parent_thread_id=parent_thread_id,
+                parent_host_id=parent_host_id,
+            ),
             "content_kind": SIDE_CONVERSATION_POLICY_KIND,
             "timestamp_ms": None,
         },

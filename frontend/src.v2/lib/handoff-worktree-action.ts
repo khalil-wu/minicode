@@ -43,20 +43,22 @@ export async function runHandoff(id: string, taskName: string, target: "local" |
     initialTarget: target,
     initialPreflight: initialData,
     initialPreflightMessage: initial.message,
-    onPreflight: async ({ target: nextTarget, dirtyAction, localBranch }) => {
+    onPreflight: async ({ target: nextTarget, dirtyAction, localBranch, branchName, existingWorktreePath }) => {
       const response = await request({
         type: "conversation.worktree.handoff.preflight",
         conversation_id: id,
         target: nextTarget,
         ...(dirtyAction ? { dirty_action: dirtyAction } : {}),
         ...(localBranch ? { local_branch: localBranch } : {}),
-      });
+        ...(branchName ? { branch_name: branchName } : {}),
+        ...(existingWorktreePath ? { existing_worktree_path: existingWorktreePath } : {}),
+      } as ClientCommand);
       return {
         data: (response.data ?? {}) as HandoffPreflightPayload,
         message: response.message,
       };
     },
-    onExecute: async ({ target: nextTarget, fingerprint, dirtyAction, localBranch, reuseBranch, branchName }) => {
+    onExecute: async ({ target: nextTarget, fingerprint, dirtyAction, localBranch, reuseBranch, branchName, existingWorktreePath }) => {
       executeRef.current = (async () => {
         const completed = await request({
           type: "conversation.worktree.handoff.execute",
@@ -66,6 +68,7 @@ export async function runHandoff(id: string, taskName: string, target: "local" |
           dirty_action: dirtyAction,
           ...(reuseBranch && localBranch ? { local_branch: localBranch } : {}),
           ...(branchName ? { branch_name: branchName } : {}),
+          ...(existingWorktreePath ? { existing_worktree_path: existingWorktreePath } : {}),
         } as ClientCommand);
         const ok = Boolean(completed.data?.completed && completed.level !== "warning");
         const message = completed.message || (getAppLocale() === "en-US" ? "Worktree handoff did not complete." : "工作树移交未完成");

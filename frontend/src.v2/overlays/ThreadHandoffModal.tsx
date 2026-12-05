@@ -41,6 +41,8 @@ export interface HandoffPreflightPayload {
   local_branches?: string[];
   local_checkout_branch?: string;
   supports_custom_branch?: boolean;
+  supports_reuse_worktree?: boolean;
+  reuse_existing_worktree?: boolean;
 }
 
 export interface ManagedWorktreeSummary {
@@ -69,6 +71,8 @@ export interface ThreadHandoffModalController {
     target: "local" | "worktree";
     dirtyAction?: "block" | "stash";
     localBranch?: string;
+    branchName?: string;
+    existingWorktreePath?: string;
   }): Promise<{ data: HandoffPreflightPayload; message: string }>;
   onExecute(params: {
     target: "local" | "worktree";
@@ -77,6 +81,7 @@ export interface ThreadHandoffModalController {
     localBranch?: string;
     reuseBranch?: boolean;
     branchName?: string;
+    existingWorktreePath?: string;
   }): Promise<{ ok: boolean; message: string; recoveryRequired?: boolean }>;
   onClose(outcome: HandoffModalExecutionOutcome): void;
 }
@@ -165,7 +170,8 @@ function ThreadHandoffModalView({
   const blockingClientGuards = clientGuards.filter((g) => g.severity === "blocking");
 
   const defaultDestinationBranch = preflight.destination?.branch ?? "";
-  const supportsCustomBranch = Boolean(preflight.supports_custom_branch);
+  const supportsCustomBranch = Boolean(preflight.supports_custom_branch || initialPreflight.supports_custom_branch);
+  const supportsReuseWorktree = Boolean(preflight.supports_reuse_worktree || initialPreflight.supports_reuse_worktree);
   const branchValidation = useMemo(() => {
     if (!supportsCustomBranch || targetMode !== "new-worktree" || preflight.reuse_branch || !customBranch.trim()) {
       return { valid: true, level: "ok" as const };
@@ -191,16 +197,22 @@ function ThreadHandoffModalView({
     }
     const base = target === "local"
       ? tr("移除干净的隔离工作区，并把本地检出切换到此任务分支。")
-      : preflight.reuse_branch
-        ? tr("在 Worktree 中继续分支 {branch}。", { branch: preflight.destination?.branch ?? "" })
-        : tr("为此任务创建干净、隔离的 Worktree。");
+      : targetMode === "reuse-worktree" && supportsReuseWorktree && selectedWorktreePath
+        ? (isEn
+            ? `Attach this task to the selected managed worktree (${selectedWorktreePath}).`
+            : `将此任务移交至所选托管 Worktree（${selectedWorktreePath}）。`)
+        : preflight.reuse_branch
+          ? tr("在 Worktree 中继续分支 {branch}。", { branch: preflight.destination?.branch ?? "" })
+          : tr("为此任务创建干净、隔离的 Worktree。");
     return [base, ...warningChecks.map((check) => check.message)].join("\n\n");
-  }, [hasDirtyBlock, target, preflight.reuse_branch, preflight.destination?.branch, warningChecks, tr]);
+  }, [hasDirtyBlock, target, targetMode, supportsReuseWorktree, selectedWorktreePath, isEn, preflight.reuse_branch, preflight.destination?.branch, warningChecks, tr]);
 
   const runPreflightAgain = async (options: {
     nextTarget?: "local" | "worktree";
     dirtyAction?: "block" | "stash";
     nextLocalBranch?: string;
+    branchName?: string;
+    existingWorktreePath?: string;
   }) => {
     const resolvedTarget = options.nextTarget ?? target;
     setPreflightBusy(true);
@@ -210,6 +222,8 @@ function ThreadHandoffModalView({
         target: resolvedTarget,
         dirtyAction: options.dirtyAction,
         localBranch: options.nextLocalBranch,
+        branchName: options.branchName,
+        existingWorktreePath: options.existingWorktreePath,
       });
       setTarget(resolvedTarget);
       setPreflight(result.data);
@@ -231,7 +245,12 @@ function ThreadHandoffModalView({
   };
 
   const handleStashAndContinue = async () => {
-    const updated = await runPreflightAgain({ dirtyAction: "stash" });
+    const updated = await runPreflightAgain({
+      dirtyAction: "stash",
+      ...(targetMode === "reuse-worktree" && supportsReuseWorktree && selectedWorktreePath
+        ? { existingWorktreePath: selectedWorktreePath }
+        : {}),
+    });
     if (updated && !updated.data.allowed) {
       const blockingMessage = (updated.data.checks ?? [])
         .filter((check) => check.severity === "blocking")
@@ -253,15 +272,22 @@ function ThreadHandoffModalView({
       return;
     }
     if (targetMode === "reuse-worktree") {
-      const msg = managedWorktrees.length === 0
-        ? (isEn
+      if (managedWorktrees.length === 0 || !selectedWorktreePath) {
+        setExecutionError(
+          isEn
             ? "No reusable managed worktrees are available. Switch to 'New worktree' to create an isolated checkout."
-            : "暂无可复用的托管 Worktree，请切回“新建 Worktree”以创建隔离工作树。")
-        : (isEn
+            : "暂无可复用的托管 Worktree，请切回“新建 Worktree”以创建隔离工作树。",
+        );
+        return;
+      }
+      if (!supportsReuseWorktree) {
+        setExecutionError(
+          isEn
             ? "Reusing an arbitrary existing worktree path requires backend handoff protocol support for `existing_worktree_path`. Switch to 'New worktree' to execute with the active backend."
-            : "复用指定已有 Worktree 目录需要后端移交命令扩展 `existing_worktree_path` 参数；请切回“新建 Worktree”以执行当前后端支持的隔离移交。");
-      setExecutionError(msg);
-      return;
+            : "复用指定已有 Worktree 目录需要后端移交命令扩展 `existing_worktree_path` 参数；请切回“新建 Worktree”以执行当前后端支持的隔离移交。",
+        );
+        return;
+      }
     }
     if (!branchValidation.valid) {
       setExecutionError(branchValidation.message || (isEn ? "Invalid branch name." : "分支名不合法。"));
@@ -273,7 +299,53 @@ function ThreadHandoffModalView({
     }
 
     let activePreflight = preflight;
-    if (activePreflight.reuse_branch && localBranch && localBranch !== activePreflight.local_checkout_branch) {
+    const isReusingExistingWorktree = targetMode === "reuse-worktree" && supportsReuseWorktree && Boolean(selectedWorktreePath);
+    if (isReusingExistingWorktree) {
+      const needsRefresh =
+        !activePreflight.reuse_existing_worktree
+        || activePreflight.destination?.path !== selectedWorktreePath
+        || !activePreflight.allowed;
+      if (needsRefresh) {
+        const refreshed = await runPreflightAgain({
+          nextTarget: "worktree",
+          dirtyAction: activePreflight.dirty_action === "stash" ? "stash" : "block",
+          existingWorktreePath: selectedWorktreePath,
+        });
+        if (!refreshed) return;
+        if (!refreshed.data.allowed) {
+          const refreshedChecks = refreshed.data.checks ?? [];
+          const refreshedDirtyOnly = refreshedChecks.some(
+            (check) => check.code === "source.dirty" && check.severity === "blocking",
+          );
+          if (!refreshedDirtyOnly) {
+            const blockingMessage = refreshedChecks
+              .filter((check) => check.severity === "blocking")
+              .map((check) => check.message)
+              .join("\n") || refreshed.message;
+            setExecutionError(blockingMessage);
+            pushToast(blockingMessage, "warning", 6000);
+          }
+          return;
+        }
+        activePreflight = refreshed.data;
+      }
+    } else if (targetMode === "new-worktree" && activePreflight.reuse_existing_worktree) {
+      const refreshed = await runPreflightAgain({
+        nextTarget: "worktree",
+        dirtyAction: activePreflight.dirty_action === "stash" ? "stash" : "block",
+      });
+      if (!refreshed) return;
+      if (!refreshed.data.allowed) {
+        const blockingMessage = (refreshed.data.checks ?? [])
+          .filter((check) => check.severity === "blocking")
+          .map((check) => check.message)
+          .join("\n") || refreshed.message;
+        setExecutionError(blockingMessage);
+        pushToast(blockingMessage, "warning", 6000);
+        return;
+      }
+      activePreflight = refreshed.data;
+    } else if (activePreflight.reuse_branch && localBranch && localBranch !== activePreflight.local_checkout_branch) {
       const refreshed = await runPreflightAgain({
         dirtyAction: activePreflight.dirty_action === "stash" ? "stash" : "block",
         nextLocalBranch: localBranch,
@@ -322,6 +394,7 @@ function ThreadHandoffModalView({
         ...(supportsCustomBranch && targetMode === "new-worktree" && !activePreflight.reuse_branch && customBranch.trim()
           ? { branchName: customBranch.trim() }
           : {}),
+        ...(isReusingExistingWorktree ? { existingWorktreePath: selectedWorktreePath } : {}),
       });
       if (result.ok) {
         const doneSteps: HandoffStepState[] = initialSteps.map((step) => ({
@@ -426,9 +499,17 @@ function ThreadHandoffModalView({
     onClose({ ok: false, cancelled: true });
   };
 
-  const isUnsupportedTargetMode = targetMode === "reuse-worktree" || targetMode === "remote-worktree";
+  const isUnsupportedTargetMode =
+    targetMode === "remote-worktree"
+    || (targetMode === "reuse-worktree" && (!supportsReuseWorktree || !selectedWorktreePath));
+  const needsReusePreflightRefresh =
+    (targetMode === "reuse-worktree"
+      && supportsReuseWorktree
+      && Boolean(selectedWorktreePath)
+      && (!preflight.reuse_existing_worktree || preflight.destination?.path !== selectedWorktreePath))
+    || (targetMode === "new-worktree" && Boolean(preflight.reuse_existing_worktree));
   const canMove = Boolean(
-    preflight.allowed
+    (preflight.allowed || needsReusePreflightRefresh)
     && !preflightBusy
     && phase !== "executing"
     && !isUnsupportedTargetMode
@@ -594,10 +675,14 @@ function ThreadHandoffModalView({
                           </button>
                         ))}
                       </div>
-                      <p className="mc-handoff-subtitle" role="status">
-                        {isEn
-                          ? "Reusing an existing worktree path requires backend support for `existing_worktree_path`. Switch to 'New worktree' to execute now."
-                          : "复用已有 Worktree 路径需要后端扩展 `existing_worktree_path` 协议支持；请切回“新建 Worktree”立即执行。"}
+                      <p className="mc-handoff-subtitle" role="status" data-testid={supportsReuseWorktree ? "handoff-reuse-ready-hint" : undefined}>
+                        {supportsReuseWorktree
+                          ? (isEn
+                              ? "The task will attach to the selected managed worktree after preflight verification."
+                              : "将在前置检查通过后复用所选托管 Worktree 目录。")
+                          : (isEn
+                              ? "Reusing an existing worktree path requires backend support for `existing_worktree_path`. Switch to 'New worktree' to execute now."
+                              : "复用已有 Worktree 路径需要后端扩展 `existing_worktree_path` 协议支持；请切回“新建 Worktree”立即执行。")}
                       </p>
                     </>
                   )}
@@ -741,7 +826,12 @@ function ThreadHandoffModalView({
                   onClick={() => {
                     lastFailureOutcomeRef.current = null;
                     setPhase("configure");
-                    void runPreflightAgain({ dirtyAction: preflight.dirty_action === "stash" ? "stash" : "block" });
+                    void runPreflightAgain({
+                      dirtyAction: preflight.dirty_action === "stash" ? "stash" : "block",
+                      ...(targetMode === "reuse-worktree" && supportsReuseWorktree && selectedWorktreePath
+                        ? { existingWorktreePath: selectedWorktreePath }
+                        : {}),
+                    });
                   }}
                 >
                   <RefreshCw size={13} aria-hidden="true" />

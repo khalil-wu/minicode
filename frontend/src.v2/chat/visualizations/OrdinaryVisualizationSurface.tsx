@@ -1,6 +1,8 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { desktop, type DesktopWindowState, type MiniCodeDesktop } from "../../desktop/runtime";
 import { useI18n } from "../../i18n";
+import { showConfirm } from "../../overlays/DialogService";
+import { pushToast } from "../../overlays/ToastContainer";
 import { useAppStore } from "../../stores";
 import { usePanelVisible } from "../../shell/panelVisibility";
 import { OrdinaryVisualizationRegistry } from "./visualization-registry";
@@ -10,9 +12,48 @@ import { visualizationThreadStatus } from "./visualization-production-owner";
 import type { resolveOrdinaryVisualizationAppearance } from "./visualization-appearance-owner";
 import { nativeVisualizationLabelsForLocale } from "./visualization-labels";
 import type { VisualizationDesktopService, VisualizationFrameOptions } from "./visualization-controller";
-import type { OrdinaryVisualizationPresentation, VisualizationWindowChrome } from "./visualization-presentation";
+import type { OrdinaryVisualizationPresentation, VisualizationExternalLinkDialogBinding, VisualizationWindowChrome } from "./visualization-presentation";
 import type { NativeVisualizationAppearance } from "./visualization-theme";
 import type { VisualizationSandboxPrewarm } from "./visualization-prewarm";
+
+function createExternalLinkDialogController(): {
+  binding: VisualizationExternalLinkDialogBinding;
+  enter: () => void;
+  leave: () => void;
+} {
+  let openCount = 0;
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of Array.from(listeners)) listener();
+  };
+  return {
+    binding: {
+      getSnapshot: () => openCount > 0,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    },
+    enter: () => {
+      openCount += 1;
+      if (openCount === 1) notify();
+    },
+    leave: () => {
+      openCount = Math.max(0, openCount - 1);
+      if (openCount === 0) notify();
+    },
+  };
+}
+
+function parseSafeExternalHttpUrl(href: string): URL | null {
+  try {
+    const parsed = new URL(href);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export interface OrdinaryVisualizationRuntime {
   active: boolean;
@@ -53,8 +94,12 @@ function windowChrome(nativeDesktop: MiniCodeDesktop, state: DesktopWindowState)
 
 /** One stable owner per renderer window keeps retained roots outside virtual rows. */
 export function OrdinaryVisualizationProvider({ active = true, children }: { active?: boolean; children: ReactNode }) {
-  const [owners] = useState(() => ({ registry: new OrdinaryVisualizationRegistry(),
-    sourceCache: new VisualizationSourceCache(), nativeDesktop: desktop() ?? null }));
+  const [owners] = useState(() => ({
+    registry: new OrdinaryVisualizationRegistry(),
+    sourceCache: new VisualizationSourceCache(),
+    nativeDesktop: desktop() ?? null,
+    externalLinkDialog: createExternalLinkDialogController(),
+  }));
   const [sandbox, setSandbox] = useState<VisualizationDesktopService | null>(null);
   const [windowState, setWindowState] = useState<{ state: DesktopWindowState; chrome: VisualizationWindowChrome } | null>(null);
   const [appearance, setAppearance] = useState<ReturnType<typeof resolveOrdinaryVisualizationAppearance> | null>(null);
@@ -62,7 +107,7 @@ export function OrdinaryVisualizationProvider({ active = true, children }: { act
   const [loadError, setLoadError] = useState<unknown>(null);
   const prewarmContainer = useRef<HTMLDivElement>(null);
   const requested = useSyncExternalStore(owners.registry.subscribe, owners.registry.shouldPrefetch, owners.registry.shouldPrefetch);
-  const { locale } = useI18n();
+  const { locale, t: tr } = useI18n();
   const variant = useAppStore(state => state.resolvedTheme);
   const colors = useAppStore(state => state.appearanceColors[state.resolvedTheme]);
   const selection = useAppStore(state => state.appearanceThemes[state.resolvedTheme]);
@@ -131,17 +176,43 @@ export function OrdinaryVisualizationProvider({ active = true, children }: { act
     setAppearance(presentationRuntime.resolveOrdinaryVisualizationAppearance({ variant, colors, selection, textScale, pointerCursors }));
   }, [nativeDesktop, presentationRuntime, variant, colors, selection, textScale, pointerCursors]);
 
+  const confirmAndOpenExternal = useCallback(async (href: string): Promise<boolean> => {
+    if (nativeDesktop === null) return false;
+    const parsed = parseSafeExternalHttpUrl(href);
+    if (!parsed) {
+      pushToast(tr("仅支持打开 http 或 https 外部链接"), "warning");
+      return false;
+    }
+    owners.externalLinkDialog.enter();
+    try {
+      const confirmed = await showConfirm({
+        title: tr("打开外部链接？"),
+        message: tr("即将使用默认浏览器打开以下链接，请确认地址可信：\n{url}", { url: parsed.href }),
+        confirmLabel: tr("打开"),
+        cancelLabel: tr("取消"),
+      });
+      if (!confirmed) return false;
+      const result = await nativeDesktop.openExternal(parsed.href);
+      return result !== false;
+    } catch (error) {
+      diagnostic("visualization_link.open_failed", error);
+      return false;
+    } finally {
+      owners.externalLinkDialog.leave();
+    }
+  }, [nativeDesktop, owners.externalLinkDialog, tr]);
+
   const openExternal = useMemo<VisualizationFrameOptions["openExternal"]>(() => href => {
-    if (nativeDesktop !== null) void nativeDesktop.openExternal(href).catch(error => diagnostic("visualization_link.open_failed", error));
-  }, [nativeDesktop]);
+    void confirmAndOpenExternal(href);
+  }, [confirmAndOpenExternal]);
   const download = useMemo<VisualizationFrameOptions["download"]>(() => async (blob, name) => {
     await nativeDesktop!.saveFile(name, new Uint8Array(await blob.arrayBuffer()));
   }, [nativeDesktop]);
   const promptCodec = useMemo(() => nativeDesktop === null || presentationRuntime === null ? null : presentationRuntime.createVisualizationPromptCodec({ locale,
-    openExternal: href => nativeDesktop.openExternal(href) }), [nativeDesktop, presentationRuntime, locale]);
+    openExternal: href => confirmAndOpenExternal(href) }), [nativeDesktop, presentationRuntime, locale, confirmAndOpenExternal]);
   const presentation = useMemo<OrdinaryVisualizationRuntime["presentation"]>(() => appearance === null || windowState === null || promptCodec === null
     ? null : { labels: nativeVisualizationLabelsForLocale(locale), promptCodec, chromeVariables: appearance.chromeVariables,
-      windowChrome: windowState.chrome, externalLinkDialog: null }, [appearance, windowState, promptCodec, locale]);
+      windowChrome: windowState.chrome, externalLinkDialog: owners.externalLinkDialog.binding }, [appearance, windowState, promptCodec, locale, owners.externalLinkDialog.binding]);
   const value = useMemo<OrdinaryVisualizationRuntime>(() => ({ ...owners, active, sandbox, prewarm,
     appearance: appearance?.appearance ?? null, presentation, locale, windowZoom: windowState?.state.zoomFactor ?? null,
     openExternal, download, diagnostic, securityViolation, loadError }),

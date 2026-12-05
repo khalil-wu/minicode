@@ -254,7 +254,11 @@ class MonitorTool(BaseTool):
         from backend.permissions.approval_policy import rejected_approval_reason
 
         strict = context.permission.strict_auto_review or context.permission_grants.strict_auto_review_enabled(context.turn_id)
-        if action.sandbox_permissions != "use_default" and not (strict and context.permission.approval_policy == "never"):
+        preapproved = (
+            action.sandbox_permissions == "with_additional_permissions"
+            and bool(getattr(action, "additional_permissions_preapproved", False))
+        )
+        if action.sandbox_permissions != "use_default" and not preapproved and not (strict and context.permission.approval_policy == "never"):
             reason = rejected_approval_reason(context.permission, "sandbox_approval")
             if reason is not None:
                 raise StdinAuthorityError(reason)

@@ -217,3 +217,91 @@ describe("hgm5 gapcursor through the existing ProseMirror modules", () => {
     expect(view.state.selection.head).toBe(2);
   });
 });
+
+describe("FE8-10: OrdinaryVisualizationProvider external link confirmation and fullscreen suspension binding", () => {
+  it("gates external links behind confirmation, updates externalLinkDialog snapshot while open, and blocks non-http(s) protocols", async () => {
+    const React = await import("react");
+    const { render, waitFor } = await import("@testing-library/react");
+    const dialogService = await import("../../overlays/DialogService");
+    const { OrdinaryVisualizationProvider, OrdinaryVisualizationSurface, useOrdinaryVisualizationSurface } = await import("./OrdinaryVisualizationSurface");
+    const openExternal = vi.fn(async () => true);
+    let resolveConfirm!: (value: boolean) => void;
+    const confirmSpy = vi.spyOn(dialogService, "showConfirm").mockImplementation(() => new Promise<boolean>((resolve) => {
+      resolveConfirm = resolve;
+    }));
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { platform: "darwin" },
+        openExternal,
+        saveFile: vi.fn(async () => {}),
+        windowControls: {
+          getState: vi.fn(async () => ({ isMaximized: false, isFullScreen: false, zoomFactor: 1 })),
+          onStateChanged: vi.fn(() => () => {}),
+        },
+        visualizationSandbox: {
+          registration: vi.fn(async () => ({ messagePorts: true, ordinaryVisualization: true })),
+        },
+      } as never,
+    };
+
+    let captured: ReturnType<typeof useOrdinaryVisualizationSurface> = null;
+    function Probe() {
+      const ctx = useOrdinaryVisualizationSurface();
+      captured = ctx;
+      React.useEffect(() => {
+        ctx?.registry.requestPrefetch();
+      }, [ctx]);
+      return null;
+    }
+
+    const view = render(
+      React.createElement(
+        OrdinaryVisualizationProvider,
+        null,
+        React.createElement(
+          OrdinaryVisualizationSurface,
+          { id: "probe", threadId: "t1", active: true },
+          React.createElement(Probe),
+        ),
+      ),
+    );
+    try {
+      await waitFor(() => expect(captured?.presentation?.externalLinkDialog).toBeTruthy());
+      const binding = captured!.presentation!.externalLinkDialog!;
+      const states: boolean[] = [];
+      const unsub = binding.subscribe(() => states.push(binding.getSnapshot()));
+      expect(binding.getSnapshot()).toBe(false);
+
+      // Non-http(s) scheme is rejected without opening confirm or calling desktop openExternal.
+      captured!.openExternal("file:///etc/passwd");
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(openExternal).not.toHaveBeenCalled();
+
+      // Valid https URL opens confirmation and flips externalLinkDialog snapshot to true.
+      captured!.openExternal("https://example.com/safe");
+      await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+      expect(binding.getSnapshot()).toBe(true);
+      expect(openExternal).not.toHaveBeenCalled();
+
+      // Declining closes dialog without opening external link.
+      resolveConfirm(false);
+      await waitFor(() => expect(binding.getSnapshot()).toBe(false));
+      expect(openExternal).not.toHaveBeenCalled();
+
+      // Confirming opens external link via openExternal and restores snapshot.
+      captured!.openExternal("https://example.com/approved");
+      await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(2));
+      expect(binding.getSnapshot()).toBe(true);
+      resolveConfirm(true);
+      await waitFor(() => expect(openExternal).toHaveBeenCalledWith("https://example.com/approved"));
+      await waitFor(() => expect(binding.getSnapshot()).toBe(false));
+      expect(states).toEqual([true, false, true, false]);
+      unsub();
+    } finally {
+      view.unmount();
+      confirmSpy.mockRestore();
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
+  });
+});

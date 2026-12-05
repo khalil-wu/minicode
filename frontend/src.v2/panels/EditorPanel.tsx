@@ -1,8 +1,8 @@
 import { useI18n, type Translate } from "../i18n";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { lazy, Suspense } from "react";
 import type { EditorProps as MonacoEditorProps } from "@monaco-editor/react";
-import { ArrowLeft, ArrowRight, Braces, Circle, CircleAlert, CircleX, FileCode2, FileWarning, FolderTree, GitBranch, GitCompare, Image, LockKeyhole, MessageSquare, MoreHorizontal, Pin, RefreshCw, Sparkles, X } from "../lib/icons";
+import { ArrowLeft, ArrowRight, Braces, ChevronDown, Circle, CircleAlert, CircleX, FileCode2, FileWarning, FolderTree, GitBranch, GitCompare, Image, LockKeyhole, MessageSquare, MoreHorizontal, Pin, RefreshCw, Sparkles, X } from "../lib/icons";
 import { fileGlyphColor, fileIcon } from "../lib/file-icons";
 import { defaultUrlTransform } from "react-markdown";
 import { useAppStore } from "../stores";
@@ -11,7 +11,12 @@ import { editorPathComparisonKey, editorPathsEqual, editorStateForWorkspace, loa
 import { workspaceRawResourceUrlWithToken } from "../protocol/api";
 import { workspaceFileOwner, workspaceHasConversation, workspaceRequestOwner, workspaceViewRoot, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
-import { formatShortcutForDisplay, matchesShortcut } from "../lib/keyboard-shortcuts";
+import {
+  EDITOR_ASK_SELECTION_SHORTCUT,
+  EDITOR_INLINE_AI_EDIT_SHORTCUT,
+  formatShortcutForDisplay,
+  matchesShortcut,
+} from "../lib/keyboard-shortcuts";
 import {
   compareWriteWorkspaceFile,
   readWorkspaceFile,
@@ -62,8 +67,10 @@ import {
   type MergeConflictChoice,
 } from "./editorMergeConflict";
 import {
+  applyEditorConfigToContent,
   invalidateWorkspaceEditorConfigCache,
   resolveEditorConfigForFile,
+  type ResolvedEditorConfig,
 } from "./workspaceEditorConfig";
 import { AgentEditReviewBar } from "../components/AgentEditReviewBar";
 import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewWorkspace";
@@ -533,7 +540,8 @@ function findSymbolTrailAtPosition(
 }
 
 export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" } = {}) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const explorerId = useId();
   const editorExplorerOpen = useAppStore((s) => s.editorExplorerOpen);
   const isCodeWorkbench = useAppStore((s) => s.appMode === "code");
@@ -552,6 +560,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const editorOpenRequests = useAppStore((s) => s.editorOpenRequests);
   const fileChanges = useAppStore((s) => s.fileChanges);
   const gitChanges = useAppStore((s) => s.gitChanges);
+  const gitOverviewInvalidation = useAppStore((s) => s.gitOverviewInvalidation);
   const conversationId = useAppStore((s) => s.conversationId);
   const currentGitBranch = useAppStore((s) => (
     s.workspaceGit?.branch
@@ -569,6 +578,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const togglePanelMaximized = useAppStore((s) => s.togglePanelMaximized);
 
   const tabs = useAppStore((s) => s.editorTabs);
+  const closedEditorTabs = useAppStore((s) => s.closedEditorTabs);
   const activeTabPath = useAppStore((s) => s.activeTabPath);
   const openEditorTab = useAppStore((s) => s.openEditorTab);
   const closeEditorTab = useAppStore((s) => s.closeEditorTab);
@@ -709,6 +719,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     selectedText: string;
     suffix: string;
     range: InlineEditRange;
+    anchorTop?: number;
   } | null>(null);
   const [predictionReady, setPredictionReady] = useState(false);
   const [conflictIndex, setConflictIndex] = useState(0);
@@ -739,7 +750,62 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const savingPathsRef = useRef(new Map<string, Promise<SaveResult>>());
   const [saveStatus, setSaveStatus] = useState<"idle" | "saved" | "error">("idle");
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; path: string; workspaceRoot: string } | null>(null);
+  const [overflowMenuAnchor, setOverflowMenuAnchor] = useState<HTMLButtonElement | null>(null);
+  const [splitRatio, setSplitRatio] = useState(0.5);
+  const [draggingSplitSash, setDraggingSplitSash] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const splitSashCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    splitSashCleanupRef.current?.();
+    splitSashCleanupRef.current = null;
+  }, []);
   const tabListRef = useRef<HTMLDivElement>(null);
+  const [tabOverflow, setTabOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
+  const syncTabOverflow = useCallback(() => {
+    const el = tabListRef.current;
+    if (!el) {
+      setTabOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setTabOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+  useEffect(() => {
+    syncTabOverflow();
+    const el = tabListRef.current;
+    if (!el) return;
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(syncTabOverflow) : null;
+    observer?.observe(el);
+    return () => observer?.disconnect();
+  }, [tabs.length, syncTabOverflow]);
+  const tabDirHints = useMemo(() => {
+    const groups = new Map<string, Array<{ id: string; parts: string[] }>>();
+    for (const tab of tabs) {
+      const display = toWorkspaceDisplayPath(tab.path, workingDirectory).replace(/\\/g, "/");
+      const parts = display.split("/").filter(Boolean);
+      const name = parts[parts.length - 1] ?? basename(tab.path);
+      const list = groups.get(name) ?? [];
+      list.push({ id: tab.id, parts: parts.slice(0, -1) });
+      groups.set(name, list);
+    }
+    const hints = new Map<string, string>();
+    for (const list of groups.values()) {
+      if (list.length < 2) continue;
+      for (const entry of list) {
+        if (entry.parts.length === 0) continue;
+        let depth = 1;
+        while (depth < entry.parts.length) {
+          const candidate = entry.parts.slice(-depth).join("/");
+          const unique = list.every((other) => other.id === entry.id || other.parts.slice(-depth).join("/") !== candidate);
+          if (unique) break;
+          depth += 1;
+        }
+        hints.set(entry.id, entry.parts.slice(-depth).join("/"));
+      }
+    }
+    return hints;
+  }, [tabs, workingDirectory]);
   const pendingCloseTabsRef = useRef(new Map<string, Promise<boolean>>());
   const draggedTabRef = useRef<{ id: string; workspaceRoot: string } | null>(null);
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
@@ -791,9 +857,10 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     viewState: unknown;
   } | null>(null);
   const preferences = useAppStore((state) => state.workbenchPreferences);
-  const wordWrap = preferences.wordWrap;
+  const codeWordWrap = preferences.wordWrap;
+  const [markdownWordWrapOverrides, setMarkdownWordWrapOverrides] = useState<Record<string, boolean>>({});
   const minimap = preferences.minimap;
-  const setWordWrap = (change: (value: boolean) => boolean) => useAppStore.getState().setWorkbenchPreferences({ wordWrap: change(wordWrap) });
+  const setWordWrap = (change: (value: boolean) => boolean) => useAppStore.getState().setWorkbenchPreferences({ wordWrap: change(codeWordWrap) });
   const setMinimap = (change: (value: boolean) => boolean) => useAppStore.getState().setWorkbenchPreferences({ minimap: change(minimap) });
   const markdownSessions = useRef(new Map<string, MarkdownEditorSession>());
   useEffect(() => {
@@ -801,6 +868,15 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     for (const id of [...markdownSessions.current.keys()]) {
       if (!openTabIds.has(id)) markdownSessions.current.delete(id);
     }
+    setMarkdownWordWrapOverrides((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((id) => openTabIds.has(id))) return prev;
+      const next: Record<string, boolean> = {};
+      for (const id of keys) {
+        if (openTabIds.has(id)) next[id] = prev[id];
+      }
+      return next;
+    });
   }, [tabs, workingDirectory]);
   const [markdownSplitPreview, setMarkdownSplitPreview] = useState(false);
   const [splitState, setSplitState] = useState<EditorSplitState>(INITIAL_EDITOR_SPLIT_STATE);
@@ -932,6 +1008,20 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const language = activeTab?.language ?? guessLanguage(activeTabPath ?? "");
   const monacoTheme = miniCodeMonacoThemeName(resolvedTheme);
   const canRenderMarkdown = Boolean(activeTab && isMarkdownPath(activeTab.path) && !activeTab.loading && !activeTab.error && !activeTab.largeFile);
+  // Markdown prose defaults to wrapping even when code files default to wordWrap: false,
+  // while still honoring explicit per-document wrap toggles from the toolbar/menu.
+  const markdownWordWrap = activeTab ? (markdownWordWrapOverrides[activeTab.id] ?? true) : true;
+  const effectiveWordWrap = canRenderMarkdown ? markdownWordWrap : codeWordWrap;
+  const toggleWordWrap = () => {
+    if (canRenderMarkdown && activeTab) {
+      setMarkdownWordWrapOverrides((prev) => ({
+        ...prev,
+        [activeTab.id]: !(prev[activeTab.id] ?? true),
+      }));
+      return;
+    }
+    setWordWrap((value) => !value);
+  };
   const canAskAboutSelection = Boolean(activeTab && !activeTab.loading && !activeTab.error && !activeTab.largeFile
     && !isPreviewableMediaPath(activeTab.path));
   const showEditorToolbar = canRenderMarkdown || canAskAboutSelection;
@@ -1036,7 +1126,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     return next;
   }, [canRenderMarkdown, editorEpoch, activeTabPath, activeTab?.id, workingDirectory, supportedActionsKey, markdownActionShortcuts]);
   const gotoLineShortcut = editorActionShortcuts.gotoLine ?? formatShortcutForDisplay("Ctrl+G");
-  const askSelectionShortcut = formatShortcutForDisplay("Mod+K");
+  const askSelectionShortcut = formatShortcutForDisplay(canRenderMarkdown ? "Mod+K" : EDITOR_ASK_SELECTION_SHORTCUT);
   const outlineShortcut = formatShortcutForDisplay("Mod+Shift+O");
   useEffect(() => {
     const el = toolbarRef.current;
@@ -1266,9 +1356,41 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       if (updates.insertSpaces !== undefined || updates.tabSize !== undefined) {
         model.updateOptions?.(updates);
       }
+      if (resolved.endOfLine && typeof (model as { setEOL?: (eol: number) => void }).setEOL === "function") {
+        const eolEnum = monacoRef.current?.editor?.EndOfLineSequence;
+        const targetEol = resolved.endOfLine === "crlf" ? (eolEnum?.CRLF ?? 1) : (eolEnum?.LF ?? 0);
+        (model as { setEOL?: (eol: number) => void }).setEOL?.(targetEol);
+      }
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [activeTab?.id, activeTab?.path, activeTab?.readOnly, activeTab?.loading, activeTab?.error, activeTab?.largeFile, workingDirectory, editorEpoch, fileTreeVersion]);
+
+  const activeGitGutterRefreshKey = useMemo(() => {
+    const rel = activeTabPath ? editorPathComparisonKey(activeTabPath, workingDirectory) : "";
+    const wt = rel
+      ? gitChanges.workingTree.find((item) => editorPathComparisonKey(item.path, workingDirectory) === rel)
+      : undefined;
+    const st = rel
+      ? gitChanges.staged.find((item) => editorPathComparisonKey(item.path, workingDirectory) === rel)
+      : undefined;
+    const untracked = rel
+      ? gitChanges.untracked.some((item) => editorPathComparisonKey(item, workingDirectory) === rel)
+      : false;
+    const invVer = !gitOverviewInvalidation.workspaceRoot || workspaceRootsEqual(gitOverviewInvalidation.workspaceRoot, workingDirectory)
+      ? gitOverviewInvalidation.version
+      : 0;
+    return `${invVer}\0${currentGitBranch}\0${fileTreeVersion}\0${wt ? `${wt.status}:${wt.additions}:${wt.deletions}` : ""}\0${st ? `${st.status}:${st.additions}:${st.deletions}` : ""}\0${untracked ? "1" : "0"}`;
+  }, [
+    activeTabPath,
+    workingDirectory,
+    gitChanges.workingTree,
+    gitChanges.staged,
+    gitChanges.untracked,
+    gitOverviewInvalidation.workspaceRoot,
+    gitOverviewInvalidation.version,
+    currentGitBranch,
+    fileTreeVersion,
+  ]);
 
   const gitGutter = useGitGutterDecorations({
     editorRef,
@@ -1278,6 +1400,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     workingDirectory,
     owner: activeTab ? resolveEditorWorkspaceOwner(activeTab.workspaceOwner, activeTab.path, workingDirectory) : undefined,
     editorEpoch,
+    refreshKey: activeGitGutterRefreshKey,
     enabled: Boolean(
       activeTab
       && !canRenderMarkdown
@@ -1379,7 +1502,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const line = editorRef.current?.getPosition?.()?.lineNumber;
     if (!rel || !line) return;
     const updated = toggleDebugBreakpoint(workingDirectory, rel, line);
-    const currentSession = getActiveDebugSession();
+    const currentSession = getActiveDebugSession(workingDirectory);
     if (currentSession && (currentSession.status === "paused" || currentSession.status === "running")) {
       void syncDebugBreakpoints(workingDirectory, currentSession.session_id, rel, updated).catch(() => {});
     }
@@ -1784,6 +1907,29 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             useAppStore.getState().adoptEditorModelChanges([{ path: savePath, content: saveContent, original: saveOriginal, contentHash: expectedHash }], saveWorkspace);
           }
         }
+        // Apply .editorconfig formatting rules (trim_trailing_whitespace, end_of_line, insert_final_newline)
+        const resolvedCfg = await resolveEditorConfigForFile(saveWorkspace, savePath).catch(() => ({} as ResolvedEditorConfig));
+        const normalizedContent = applyEditorConfigToContent(saveContent, resolvedCfg);
+        if (normalizedContent !== saveContent) {
+          saveContent = normalizedContent;
+          const monaco = monacoRef.current;
+          const model = monaco?.editor.getModel(monaco.Uri.parse(editorModelUri(savePath, saveWorkspace)));
+          if (model && !model.isDisposed?.()) {
+            if (resolvedCfg.endOfLine && typeof model.setEOL === "function") {
+              model.setEOL(
+                resolvedCfg.endOfLine === "crlf"
+                  ? monaco!.editor.EndOfLineSequence.CRLF
+                  : monaco!.editor.EndOfLineSequence.LF,
+              );
+            }
+            if (model.getValue() !== saveContent) {
+              model.pushStackElement?.();
+              model.applyEdits?.([{ range: model.getFullModelRange(), text: saveContent }]);
+              model.pushStackElement?.();
+            }
+          }
+          useAppStore.getState().adoptEditorModelChanges([{ path: savePath, content: saveContent, original: saveOriginal, contentHash: expectedHash }], saveWorkspace);
+        }
         // Both single-file and project saves share the backend's guarded mutation
         // queue and acknowledge the exact submitted buffer, preserving newer edits.
         const saveOwner = resolveEditorWorkspaceOwner(tab.workspaceOwner, savePath, saveWorkspace);
@@ -2119,6 +2265,18 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const changedPaths = new Map(newChanges.map((change) => [editorPathComparisonKey(change.path, workingDirectory), change]));
     for (const change of changedPaths.values()) {
       const currentState = useAppStore.getState();
+      const isDeleteEvent = change.event === "delete" || change.event === "deleted";
+      if (isDeleteEvent) {
+        const changeKey = editorPathComparisonKey(change.path, currentState.workingDirectory);
+        for (const candidate of currentState.editorTabs) {
+          if (isImagePath(candidate.path) || isPdfPath(candidate.path)) continue;
+          const tabKey = editorPathComparisonKey(candidate.path, currentState.workingDirectory);
+          if (tabKey === changeKey || (changeKey && tabKey.startsWith(`${changeKey}/`))) {
+            markTabExternalChanged(candidate.path);
+          }
+        }
+        continue;
+      }
       const tab = currentState.editorTabs.find((candidate) =>
         editorPathsEqual(candidate.path, change.path, currentState.workingDirectory));
       if (!tab) continue;
@@ -2128,11 +2286,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         markTabExternalChanged(tab.path);
         continue;
       }
-      if (change.event === "delete") {
-        markTabExternalChanged(tab.path);
-      } else {
-        void reloadFileFromDisk(tab.path, { silent: true, preserveEdits: true });
-      }
+      void reloadFileFromDisk(tab.path, { silent: true, preserveEdits: true });
     }
     // reloadFileFromDisk intentionally reads the latest workingDirectory and
     // store snapshot; fileChanges is the event fence for this effect.
@@ -2269,6 +2423,19 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const lineLabel = ctx.range.startLineNumber === ctx.range.endLineNumber
       ? `L${ctx.range.startLineNumber}`
       : `L${ctx.range.startLineNumber}-L${ctx.range.endLineNumber}`;
+    const editorLayout = editor as unknown as {
+      getLayoutInfo?: () => { height?: number } | null;
+      getScrolledVisiblePosition?: (pos: { lineNumber: number; column: number }) => { top?: number; height?: number } | null;
+    } | null;
+    const scrolled = editorLayout?.getScrolledVisiblePosition?.({ lineNumber: ctx.range.startLineNumber, column: 1 });
+    const viewportHeight = editorLayout?.getLayoutInfo?.()?.height;
+    const hasFiniteScroll = Boolean(scrolled && Number.isFinite(scrolled.top) && Number.isFinite(scrolled.height));
+    const rawTop = hasFiniteScroll ? Math.round((scrolled!.top ?? 0) + (scrolled!.height ?? 0) + 6) : 12;
+    const minReservedHeight = 160;
+    const maxSafeTop = typeof viewportHeight === "number" && Number.isFinite(viewportHeight) && viewportHeight > 0
+      ? Math.max(8, Math.min(260, Math.floor(viewportHeight - minReservedHeight)))
+      : 260;
+    const anchorTop = Math.max(8, Math.min(maxSafeTop, rawTop));
     setInlineEditSession({
       path: activeTab.path,
       lineLabel,
@@ -2276,6 +2443,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       selectedText: ctx.selected,
       suffix: ctx.suffix,
       range: ctx.range,
+      anchorTop,
     });
   };
 
@@ -2522,6 +2690,77 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     };
   }, [activeTabPath]);
 
+  const openCompareSavedForTab = (targetTab: EditorTab) => {
+    const targetTabId = targetTab.id;
+    const targetPath = targetTab.path;
+    const targetRoot = workingDirectory;
+    const requestOwner = resolveEditorWorkspaceOwner(targetTab.workspaceOwner, targetPath, targetRoot);
+    const requestSeq = ++compareRequestSeqRef.current;
+    void readFileSnapshot(targetPath, targetRoot, requestOwner)
+      .then((snapshot) => {
+        if (compareRequestSeqRef.current !== requestSeq) return;
+        const current = useAppStore.getState();
+        if (!workspaceRootsEqual(current.workingDirectory, targetRoot)) return;
+        const latestTab = current.editorTabs.find((tab) => tab.id === targetTabId && editorPathsEqual(tab.path, targetPath, targetRoot));
+        if (!latestTab) return;
+        if (snapshot == null) {
+          pushToast(tr("无法读取磁盘上的已保存内容"), "error", 3000);
+          return;
+        }
+        setCompareView({
+          path: latestTab.path,
+          tabId: latestTab.id,
+          workspaceRoot: targetRoot,
+          kind: "saved",
+          title: tr("对比已保存内容"),
+          original: snapshot.content,
+          modified: latestTab.content,
+          editable: !latestTab.readOnly,
+        });
+      })
+      .catch((error) => {
+        if (compareRequestSeqRef.current !== requestSeq) return;
+        const current = useAppStore.getState();
+        if (!workspaceRootsEqual(current.workingDirectory, targetRoot)) return;
+        pushToast(errorMessage(tr, error) || tr("无法读取磁盘上的已保存内容"), "error", 3000);
+      });
+  };
+
+  const revealTabInExplorer = (targetPath: string) => {
+    const store = useAppStore.getState();
+    store.setEditorExplorerOpen(true);
+    store.requestFileTreeReveal(resolveDesktopFsPath(targetPath, workingDirectory));
+  };
+
+  const beginSplitSashDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const container = splitContainerRef.current;
+    if (!container) return;
+    event.preventDefault();
+    splitSashCleanupRef.current?.();
+    setDraggingSplitSash(true);
+    const updateFromClientX = (clientX: number) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = (clientX - rect.left) / rect.width;
+      setSplitRatio(Math.max(0.2, Math.min(0.8, ratio)));
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      updateFromClientX(moveEvent.clientX);
+    };
+    const stop = () => {
+      setDraggingSplitSash(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+      splitSashCleanupRef.current = null;
+    };
+    splitSashCleanupRef.current = stop;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+  };
+
   const editorToolbarActions = <>
     {showSelectionAskFallback && <button
       type="button"
@@ -2538,8 +2777,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       dirtyCount={tabs.filter((tab) => !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile && tab.content !== tab.original).length}
       supportedActions={supportedEditorActions}
       actionShortcuts={editorActionShortcuts}
-      wordWrap={wordWrap}
-      onToggleWordWrap={() => setWordWrap((value) => !value)}
+      wordWrap={effectiveWordWrap}
+      onToggleWordWrap={toggleWordWrap}
       minimap={minimap}
       onToggleMinimap={() => setMinimap((value) => !value)}
       showMinimap={!canRenderMarkdown}
@@ -2583,40 +2822,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       onToggleSplitEditor={activeTab ? toggleSplitEditor : undefined}
       canCompareSaved={Boolean(activeTab && !activeTab.readOnly && (activeTab.content !== activeTab.original || activeTab.externalChanged))}
       onCompareSaved={() => {
-        if (!activeTab) return;
-        const targetTabId = activeTab.id;
-        const targetPath = activeTab.path;
-        const targetRoot = workingDirectory;
-        const requestOwner = resolveEditorWorkspaceOwner(activeTab.workspaceOwner, targetPath, targetRoot);
-        const requestSeq = ++compareRequestSeqRef.current;
-        void readFileSnapshot(targetPath, targetRoot, requestOwner)
-          .then((snapshot) => {
-            if (compareRequestSeqRef.current !== requestSeq) return;
-            const current = useAppStore.getState();
-            if (!workspaceRootsEqual(current.workingDirectory, targetRoot)) return;
-            const latestTab = current.editorTabs.find((tab) => tab.id === targetTabId && editorPathsEqual(tab.path, targetPath, targetRoot));
-            if (!latestTab) return;
-            if (snapshot == null) {
-              pushToast(tr("无法读取磁盘上的已保存内容"), "error", 3000);
-              return;
-            }
-            setCompareView({
-              path: latestTab.path,
-              tabId: latestTab.id,
-              workspaceRoot: targetRoot,
-              kind: "saved",
-              title: tr("对比已保存内容"),
-              original: snapshot.content,
-              modified: latestTab.content,
-              editable: !latestTab.readOnly,
-            });
-          })
-          .catch((error) => {
-            if (compareRequestSeqRef.current !== requestSeq) return;
-            const current = useAppStore.getState();
-            if (!workspaceRootsEqual(current.workingDirectory, targetRoot)) return;
-            pushToast(errorMessage(tr, error) || tr("无法读取磁盘上的已保存内容"), "error", 3000);
-          });
+        if (activeTab) openCompareSavedForTab(activeTab);
       }}
       onCompareClipboard={() => {
         if (!activeTab) return;
@@ -2866,12 +3072,16 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           event.preventDefault(); event.stopPropagation(); navigateHistory(direction);
         }} onKeyDownCapture={(event) => {
       if (!event.defaultPrevented && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
-        && matchesShortcut(event.nativeEvent, "Mod+K") && hasActiveSelection) {
-        event.preventDefault(); event.stopPropagation(); askAboutSelection(editorRef.current!);
+        && matchesShortcut(event.nativeEvent, EDITOR_INLINE_AI_EDIT_SHORTCUT)) {
+        if (!canRenderMarkdown && activeTab && !activeTab.readOnly && isEditablePath(activeTab.path)) {
+          event.preventDefault(); event.stopPropagation(); openInlineAiEdit();
+        } else if (hasActiveSelection && editorRef.current) {
+          event.preventDefault(); event.stopPropagation(); askAboutSelection(editorRef.current);
+        }
       } else if (!event.defaultPrevented && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
-        && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "k"
-        && activeTab && !activeTab.readOnly && !canRenderMarkdown && isEditablePath(activeTab.path)) {
-        event.preventDefault(); event.stopPropagation(); openInlineAiEdit();
+        && matchesShortcut(event.nativeEvent, EDITOR_ASK_SELECTION_SHORTCUT)
+        && !canRenderMarkdown && hasActiveSelection && editorRef.current) {
+        event.preventDefault(); event.stopPropagation(); askAboutSelection(editorRef.current);
       } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "t") {
         event.preventDefault(); event.stopPropagation(); useAppStore.getState().reopenClosedEditorTab();
       } else if ((event.ctrlKey || event.metaKey) && (((event.key.toLowerCase() === "t") && !event.shiftKey && !event.altKey) || (event.shiftKey && event.key.toLowerCase() === "o")) && !canRenderMarkdown) {
@@ -2886,6 +3096,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         toggleSplitEditor();
       }
         }}>
+        {(!isCodeWorkbench || tabs.length > 0) && (
         <div ref={isCodeWorkbench ? toolbarRef : undefined} className="mc-editor-tabbar">
           {!isCodeWorkbench && <button
             type="button"
@@ -2898,6 +3109,18 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           ><FolderTree size={16} aria-hidden="true" /></button>}
       {showEditorTabs && tabs.length > 0 && (
         <div ref={tabListRef} role="tablist" aria-label={tr("打开的文件")} className="mc-editor-tabs"
+          data-overflow-left={tabOverflow.left || undefined}
+          data-overflow-right={tabOverflow.right || undefined}
+          onScroll={syncTabOverflow}
+          onWheel={(event) => {
+            const el = event.currentTarget;
+            if (el.scrollWidth <= el.clientWidth) return;
+            if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
+              event.preventDefault();
+              el.scrollLeft += event.deltaY;
+              syncTabOverflow();
+            }
+          }}
           onDragOver={(event) => {
             const position = tabDropPosition(event.clientX);
             if (!position) return;
@@ -2922,6 +3145,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           {tabs.map((tab, tabIndex) => {
             const tabDirty = tab.content !== tab.original;
             const active = editorPathsEqual(tab.path, activeTabPath, workingDirectory);
+            const dirHint = tabDirHints.get(tab.id);
             return (
               <div
                 key={tab.id}
@@ -2982,6 +3206,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 <span className="overflow-hidden text-ellipsis whitespace-nowrap">
                   {basename(tab.path)}
                 </span>
+                {dirHint && <span className="editor-tab-dir">{dirHint}</span>}
                 </button>
                 <button
                   type="button"
@@ -3004,8 +3229,30 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           })}
         </div>
       )}
-          {isCodeWorkbench && showEditorToolbar && <div className="mc-editor-title-actions" data-compact={compactToolbar ? (veryCompactToolbar ? "tight" : "true") : undefined}>{editorToolbarActions}</div>}
+          {isCodeWorkbench && showEditorToolbar && (
+            <div className="mc-editor-title-actions" data-compact={compactToolbar ? (veryCompactToolbar ? "tight" : "true") : undefined}>
+              {tabs.length > 1 && (tabOverflow.left || tabOverflow.right) && (
+                <button
+                  type="button"
+                  className="mc-editor-tabs-overflow-btn"
+                  data-testid="editor-tabs-overflow-trigger"
+                  aria-label={isEn ? "Show opened editors" : "显示已打开的编辑器"}
+                  title={isEn ? `Show opened editors (${tabs.length})` : `显示已打开的编辑器（${tabs.length}）`}
+                  aria-haspopup="menu"
+                  aria-expanded={Boolean(overflowMenuAnchor)}
+                  onClick={(event) => {
+                    const target = event.currentTarget;
+                    setOverflowMenuAnchor((current) => (current ? null : target));
+                  }}
+                >
+                  <ChevronDown size={14} aria-hidden="true" />
+                </button>
+              )}
+              {editorToolbarActions}
+            </div>
+          )}
         </div>
+        )}
       {showEditorToolbar && (
         <div ref={isCodeWorkbench ? undefined : toolbarRef} className="mc-editor-toolbar" data-compact={compactToolbar ? (veryCompactToolbar ? "tight" : "true") : undefined}>
           {!isCodeWorkbench && !veryCompactToolbar && (
@@ -3017,6 +3264,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           <EditorBreadcrumbs path={activeTab!.path} displayPath={activeDisplayPath} workspaceRoot={workingDirectory}
             owner={resolveEditorWorkspaceOwner(activeTab!.workspaceOwner, activeTab!.path, workingDirectory)} interactive={isCodeWorkbench}
             symbols={breadcrumbSymbols}
+            allSymbols={outlineSymbols}
             onSelectSymbol={(sym) => {
               const ed = editorRef.current;
               if (!ed) return;
@@ -3053,6 +3301,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               if (activeTab.readOnly) return;
               const editor = editorRef.current as unknown as {
                 getModel?: () => { getValue?: () => string } | null;
+                pushUndoStop?: () => boolean | void;
                 executeEdits?: (source: string, edits: Array<{ range: InlineEditRange; text: string; forceMoveMarkers?: boolean }>) => boolean;
                 focus?: () => void;
               } | null;
@@ -3066,9 +3315,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 endLineNumber: Math.max(1, lines.length),
                 endColumn: lastLen + 1,
               };
+              editor?.pushUndoStop?.();
               const applied = Boolean(editor?.executeEdits?.("minicode-timeline-restore", [
                 { range: fullRange, text: snapshotContent, forceMoveMarkers: true },
               ]));
+              editor?.pushUndoStop?.();
               if (!applied) {
                 updateTabContent(activeTab.path, snapshotContent);
               }
@@ -3103,7 +3354,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
 
       {(() => {
         const primaryPane = (
-      <div className="flex-1 min-h-0 overflow-hidden flex flex-col relative" style={{ background: "var(--surface-base)" }}>
+      <div className="mc-editor-primary-pane flex-1 min-h-0 overflow-hidden flex flex-col relative">
         {mergeConflicts.length > 0 && activeTab && !activeTab.readOnly && (
           <div
             role="region"
@@ -3197,6 +3448,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             prefix={inlineEditSession.prefix}
             suffix={inlineEditSession.suffix}
             lineLabel={inlineEditSession.lineLabel}
+            anchorTop={inlineEditSession.anchorTop}
             onApply={(replacement) => {
               if (activeTab.readOnly) {
                 setInlineEditSession(null);
@@ -3204,12 +3456,15 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 return;
               }
               const editor = editorRef.current as unknown as {
+                pushUndoStop?: () => unknown;
                 executeEdits?: (source: string, edits: Array<{ range: InlineEditRange; text: string; forceMoveMarkers?: boolean }>) => boolean;
                 focus?: () => void;
               } | null;
+              editor?.pushUndoStop?.();
               const applied = Boolean(editor?.executeEdits?.("minicode-inline-edit", [
                 { range: inlineEditSession.range, text: replacement, forceMoveMarkers: true },
               ]));
+              editor?.pushUndoStop?.();
               if (!applied && !activeTab.readOnly) {
                 updateTabContent(
                   activeTab.path,
@@ -3338,7 +3593,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                       textScale={textScale}
                       codeFontSize={codeFontSize}
                       fonts={appearanceThemes[resolvedTheme]?.fonts}
-                      wordWrap={wordWrap}
+                      wordWrap={markdownWordWrap}
                       tabSize={preferences.tabSize}
                       insertSpaces={preferences.insertSpaces}
                       scopeId={markdownScopeId}
@@ -3418,8 +3673,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   setPredictionReady(true);
                   const keyDownSubscription = editor.onKeyDown?.((event) => {
                     const hasModifier = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
-                    if (!hasModifier && nextEditRef.current.prediction) {
-                      if (event.browserEvent?.key === "Tab" || event.keyCode === monacoRef.current?.KeyCode.Tab) {
+                    if (!hasModifier && (nextEditRef.current.prediction || nextEditRef.current.loading || nextEditRef.current.hasPending?.())) {
+                      if (nextEditRef.current.prediction && (event.browserEvent?.key === "Tab" || event.keyCode === monacoRef.current?.KeyCode.Tab)) {
                         event.preventDefault();
                         event.stopPropagation();
                         nextEditRef.current.accept();
@@ -3471,12 +3726,17 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   readOnly: Boolean(activeTab.readOnly),
                   fontFamily: codeFontFamily(),
                   fontSize: codeFontSize,
-                  lineHeight: Math.round(codeFontSize * (preferences.lineHeightRatio || 1.8)),
-                  minimap: { enabled: minimap },
+                  lineHeight: Math.round(codeFontSize * (preferences.lineHeightRatio || 1.55)),
+                  minimap: {
+                    enabled: minimap && !compactToolbar,
+                    maxColumn: 80,
+                    showSlider: "mouseover",
+                    renderCharacters: false,
+                  },
                   scrollBeyondLastLine: preferences.scrollBeyondLastLine,
                   rulers: preferences.rulers,
                   columnSelection: preferences.columnSelection,
-                  wordWrap: wordWrap ? "on" : "off",
+                  wordWrap: codeWordWrap ? "on" : "off",
                   fontLigatures: preferences.fontLigatures,
                   tabSize: preferences.tabSize,
                   insertSpaces: preferences.insertSpaces,
@@ -3489,8 +3749,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   renderLineHighlight: "all",
                   renderWhitespace: preferences.renderWhitespace,
                   roundedSelection: false,
-                  padding: { top: 0, bottom: 16 },
-                  lineNumbersMinChars: 1,
+                  padding: { top: isCodeWorkbench ? 6 : 4, bottom: 16 },
+                  lineNumbersMinChars: 4,
                   lineDecorationsWidth: 12,
                   renderFinalNewline: "dimmed",
                   folding: true,
@@ -3498,11 +3758,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   bracketPairColorization: { enabled: true },
                   guides: { indentation: true, bracketPairs: true },
                   smoothScrolling: !reducedMotion,
-                  stickyScroll: { enabled: preferences.stickyScroll },
+                  stickyScroll: { enabled: preferences.stickyScroll, maxLineCount: 5 },
                   scrollbar: {
                     verticalScrollbarSize: 12,
                     horizontalScrollbarSize: 12,
-                    useShadows: false,
+                    useShadows: true,
                     alwaysConsumeMouseWheel: false,
                   },
                   overviewRulerBorder: false,
@@ -3596,19 +3856,67 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             </div>
           )
         ) : (
-          <div className="h-full flex flex-col items-center justify-center gap-2.5 text-sm" style={{ color: "var(--text-muted)", background: "var(--surface-base)" }}>
-            <span className="editor-empty-file-icon" aria-hidden="true"><FileCode2 size={28} strokeWidth={1.8} className="editor-empty-file-icon-svg" /></span>
-            <div className="font-semibold" style={{ color: "var(--text-secondary)" }}>{tr("未打开文件")}</div>
-            <div className="max-w-[420px] text-center">
-              {quickOpenShortcut
-                ? tr("从项目文件中选择文件，或按 {v0} 快速打开。", { v0: quickOpenShortcut })
-                : tr("从项目文件中选择文件。")}</div>
+          <div className="mc-editor-watermark" data-testid="editor-empty-watermark">
+            <div className="mc-editor-watermark-brand">
+              <span className="editor-empty-file-icon mc-editor-watermark-logo" aria-hidden="true">
+                <FileCode2 size={44} strokeWidth={1.25} className="editor-empty-file-icon-svg" />
+              </span>
+              <div className="mc-editor-watermark-title">{tr("未打开文件")}</div>
+            </div>
+            <div className="mc-editor-watermark-grid" role="group" aria-label={isEn ? "Editor shortcuts" : "编辑器快捷操作"}>
+              {[
+                {
+                  id: "command-palette",
+                  label: isEn ? "Show All Commands" : "显示所有命令",
+                  shortcut: formatShortcutForDisplay((shortcutBindings.commandPalette ?? ["Mod+K"]).filter(Boolean)),
+                  run: () => useAppStore.getState().toggleCommandPalette(),
+                },
+                {
+                  id: "quick-open",
+                  label: isEn ? "Go to File" : "转到文件",
+                  shortcut: quickOpenShortcut || formatShortcutForDisplay("Mod+P"),
+                  run: () => useAppStore.getState().toggleQuickOpen(),
+                },
+                {
+                  id: "workspace-search",
+                  label: isEn ? "Find in Files" : "在文件中查找",
+                  shortcut: formatShortcutForDisplay((shortcutBindings.workspaceSearch ?? ["Mod+Shift+F"]).filter(Boolean)),
+                  run: () => useAppStore.getState().openWorkspaceSearch(),
+                },
+                {
+                  id: "toggle-terminal",
+                  label: isEn ? "Toggle Terminal" : "切换终端",
+                  shortcut: formatShortcutForDisplay((shortcutBindings.terminal ?? ["Ctrl+Backquote"]).filter(Boolean)),
+                  run: () => useAppStore.getState().toggleTerminal(),
+                },
+                {
+                  id: "toggle-chat",
+                  label: isEn ? "Toggle AI Chat" : "切换 AI 聊天",
+                  shortcut: formatShortcutForDisplay((shortcutBindings.sidePanel ?? ["Mod+Alt+B"]).filter(Boolean)),
+                  run: () => useAppStore.getState().toggleRightPanel(),
+                },
+              ].map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  className="mc-editor-watermark-row"
+                  data-watermark-action={entry.id}
+                  onClick={entry.run}
+                >
+                  <span className="mc-editor-watermark-label">{entry.label}</span>
+                  <span className="mc-editor-watermark-keys">
+                    {entry.shortcut && <kbd className="mc-editor-watermark-kbd">{entry.shortcut}</kbd>}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </div>
         );
         return (
           <div
+            ref={splitContainerRef}
             className="mc-editor-split-container"
             data-split-open={secondaryTab ? "true" : "false"}
             data-active-editor-group={secondaryTab ? splitState.activeGroup : "primary"}
@@ -3616,11 +3924,47 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             <div
               key="primary-editor-group"
               className="mc-editor-split-primary"
+              style={secondaryTab ? { flex: `0 0 ${(splitRatio * 100).toFixed(2)}%` } : undefined}
               data-active-group={secondaryTab && splitState.activeGroup === "primary" ? "true" : undefined}
               onMouseDown={secondaryTab ? () => setSplitState((prev) => focusEditorGroup(prev, "primary")) : undefined}
             >
               {primaryPane}
             </div>
+            {secondaryTab && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={isEn ? "Resize split editor" : "调整分屏宽度"}
+                aria-valuemin={20}
+                aria-valuemax={80}
+                aria-valuenow={Math.round(splitRatio * 100)}
+                tabIndex={0}
+                className="mc-editor-split-sash"
+                data-testid="editor-split-sash"
+                data-dragging={draggingSplitSash ? "true" : undefined}
+                title={isEn ? "Drag to resize split · Double-click to reset 50/50" : "拖动调整分屏比例 · 双击重置为 50/50"}
+                onPointerDown={beginSplitSashDrag}
+                onDoubleClick={() => setSplitRatio(0.5)}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowLeft") {
+                    event.preventDefault();
+                    setSplitRatio((prev) => Math.max(0.2, Number((prev - 0.05).toFixed(2))));
+                  } else if (event.key === "ArrowRight") {
+                    event.preventDefault();
+                    setSplitRatio((prev) => Math.min(0.8, Number((prev + 0.05).toFixed(2))));
+                  } else if (event.key === "Home") {
+                    event.preventDefault();
+                    setSplitRatio(0.2);
+                  } else if (event.key === "End") {
+                    event.preventDefault();
+                    setSplitRatio(0.8);
+                  } else if (event.key === "Enter" || event.key === "0") {
+                    event.preventDefault();
+                    setSplitRatio(0.5);
+                  }
+                }}
+              />
+            )}
             {secondaryTab && (
               <Suspense fallback={<EditorLoading />}>
                 <LazyEditorSplitPane
@@ -3634,8 +3978,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   monacoTheme={monacoTheme}
                   codeFontSize={codeFontSize}
                   preferences={preferences}
-                  wordWrap={wordWrap}
+                  wordWrap={codeWordWrap}
                   minimap={minimap}
+                  compact={compactToolbar}
                   reducedMotion={reducedMotion}
                   MonacoEditorComponent={LazyMonacoEditor}
                   onSelectPath={(path) => setSplitState((prev) => openInSecondaryGroup(prev, path, workingDirectory))}
@@ -3645,6 +3990,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                     setSplitState(swapped.split);
                     if (swapped.nextPrimaryPath) setActiveTab(swapped.nextPrimaryPath);
                   }}
+                  onPromoteToPrimary={() => {
+                    setActiveTab(secondaryTab.path);
+                    setSplitState(closeSecondaryGroup());
+                  }}
+                  onRevealInExplorer={(path) => revealTabInExplorer(path)}
                   onClose={() => setSplitState(closeSecondaryGroup())}
                   onChangeContent={(path, content) => updateTabContent(path, content)}
                   onSaveTab={(tab) => { void saveTargetTab(tab); }}
@@ -3873,23 +4223,68 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         </div>
       </div>
 
+      {overflowMenuAnchor && (
+        <ContextMenu
+          className="mc-editor-menu-surface"
+          position={{ x: 0, y: 0 }}
+          anchor={overflowMenuAnchor}
+          returnFocusTo={overflowMenuAnchor}
+          side="bottom"
+          align="end"
+          onClose={() => setOverflowMenuAnchor(null)}
+          items={[
+            ...tabs.map((tab) => {
+              const tabDirty = !tab.readOnly && tab.content !== tab.original;
+              const isActive = editorPathsEqual(tab.path, activeTabPath, workingDirectory);
+              const dirHint = tabDirHints.get(tab.id);
+              return {
+                label: `${tabDirty ? "• " : ""}${basename(tab.path)}${dirHint ? ` — ${dirHint}` : ""}`,
+                icon: (
+                  <span style={{ color: fileGlyphColor(tab.path), display: "inline-flex" }}>
+                    {fileIcon(tab.path, { size: 14 })}
+                  </span>
+                ),
+                checked: isActive,
+                checkType: "radio" as const,
+                onClick: () => handleSetActive(tab.path),
+              };
+            }),
+            { separator: true, label: "" },
+            {
+              label: tr("关闭已保存标签"),
+              onClick: () => { void handleCloseTabs(useAppStore.getState().editorTabs.filter((tab) => !tab.pinned && tab.content === tab.original)); },
+            },
+            {
+              label: tr("关闭所有标签页"),
+              onClick: () => { void handleCloseTabs(useAppStore.getState().editorTabs.filter((tab) => !tab.pinned)); },
+            },
+          ]}
+        />
+      )}
+
       {ctxMenu && workspaceRootsEqual(ctxMenu.workspaceRoot, workingDirectory) && (() => {
         const ctxIndex = tabs.findIndex((tab) => editorPathsEqual(tab.path, ctxMenu.path, workingDirectory));
         const ctxTab = ctxIndex >= 0 ? tabs[ctxIndex] : undefined;
         const canKeepTab = Boolean(ctxTab?.preview);
         const canCloseOtherTabs = tabs.some((tab) => !tab.pinned && !editorPathsEqual(tab.path, ctxMenu.path, workingDirectory));
         const canCloseTabsToRight = ctxIndex >= 0 && tabs.slice(ctxIndex + 1).some((tab) => !tab.pinned);
+        const canCompareCtxSaved = Boolean(ctxTab && !ctxTab.readOnly && (ctxTab.content !== ctxTab.original || ctxTab.externalChanged));
+        const closeTabShortcut = formatShortcutForDisplay((shortcutBindings.closeTab ?? ["Mod+W"]).filter(Boolean));
+        const copyPathShortcut = formatShortcutForDisplay("Alt+Mod+C");
+        const copyRelPathShortcut = formatShortcutForDisplay("Shift+Alt+Mod+C");
+        const splitShortcut = formatShortcutForDisplay("Mod+Backslash");
+        const reopenShortcut = formatShortcutForDisplay("Mod+Shift+T");
         return (
         <ContextMenu
           className="mc-editor-menu-surface"
           position={{ x: ctxMenu.x, y: ctxMenu.y }}
           onClose={() => setCtxMenu(null)}
           items={[
-            { label: ctxTab?.pinned ? tr("取消固定标签") : tr("固定标签"),
-              onClick: () => useAppStore.getState().pinEditorTab(ctxMenu.path, !ctxTab?.pinned) },
-            { label: tr("保留标签"), disabled: !canKeepTab, onClick: () => useAppStore.getState().keepEditorTab(ctxMenu.path) },
-            { label: tr("在右侧拆分打开"), onClick: () => setSplitState((prev) => openInSecondaryGroup(prev, ctxMenu.path, workingDirectory)) },
-            { label: tr("关闭标签页"), onClick: () => handleCloseTab(ctxMenu.path, { allowPinned: true }) },
+            {
+              label: tr("关闭标签页"),
+              shortcut: closeTabShortcut || undefined,
+              onClick: () => handleCloseTab(ctxMenu.path, { allowPinned: true }),
+            },
             {
               label: tr("关闭其他标签页"),
               disabled: !canCloseOtherTabs,
@@ -3900,8 +4295,6 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 void handleCloseTabs(targets);
               },
             },
-            { label: tr("关闭所有标签页"), onClick: () => { void handleCloseTabs(useAppStore.getState().editorTabs.filter((tab) => !tab.pinned)); } },
-            { label: tr("关闭已保存标签"), onClick: () => { void handleCloseTabs(useAppStore.getState().editorTabs.filter((tab) => !tab.pinned && tab.content === tab.original)); } },
             {
               label: tr("关闭右侧标签页"),
               disabled: !canCloseTabsToRight,
@@ -3912,9 +4305,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 if (idx >= 0) void handleCloseTabs(state.editorTabs.slice(idx + 1).filter((tab) => !tab.pinned));
               },
             },
+            { label: tr("关闭已保存标签"), onClick: () => { void handleCloseTabs(useAppStore.getState().editorTabs.filter((tab) => !tab.pinned && tab.content === tab.original)); } },
+            { label: tr("关闭所有标签页"), onClick: () => { void handleCloseTabs(useAppStore.getState().editorTabs.filter((tab) => !tab.pinned)); } },
             { separator: true, label: "" },
             {
               label: tr("复制文件路径"),
+              shortcut: copyPathShortcut || undefined,
               onClick: () => {
                 const absolutePath = resolveDesktopFsPath(ctxMenu.path, workingDirectory);
                 void navigator.clipboard.writeText(absolutePath).then(
@@ -3925,6 +4321,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             },
             {
               label: tr("复制相对路径"),
+              shortcut: copyRelPathShortcut || undefined,
               onClick: () => {
                 const relativePath = normalizeEditorPath(ctxMenu.path, workingDirectory);
                 void navigator.clipboard.writeText(relativePath).then(
@@ -3933,12 +4330,42 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 );
               },
             },
+            {
+              label: isEn ? "Reveal in Explorer" : "在资源管理器中定位",
+              onClick: () => revealTabInExplorer(ctxMenu.path),
+            },
             // Revealing a path needs an OS shell; in browser mode the entry did
             // nothing at all, so it is not offered there.
             ...(isDesktop() ? [{
               label: tr("在文件管理器中显示"),
               onClick: () => { void revealPath(resolveDesktopFsPath(ctxMenu.path, workingDirectory)); },
             }] : []),
+            { separator: true, label: "" },
+            {
+              label: ctxTab?.pinned ? tr("取消固定标签") : tr("固定标签"),
+              onClick: () => useAppStore.getState().pinEditorTab(ctxMenu.path, !ctxTab?.pinned),
+            },
+            { label: tr("保留标签"), disabled: !canKeepTab, onClick: () => useAppStore.getState().keepEditorTab(ctxMenu.path) },
+            {
+              label: tr("在右侧拆分打开"),
+              shortcut: splitShortcut || undefined,
+              onClick: () => setSplitState((prev) => openInSecondaryGroup(prev, ctxMenu.path, workingDirectory)),
+            },
+            {
+              label: tr("与已保存内容对比"),
+              disabled: !canCompareCtxSaved,
+              onClick: () => {
+                if (!ctxTab) return;
+                handleSetActive(ctxTab.path);
+                openCompareSavedForTab(ctxTab);
+              },
+            },
+            {
+              label: isEn ? "Reopen Closed Editor" : "重新打开已关闭的标签",
+              shortcut: reopenShortcut || undefined,
+              disabled: closedEditorTabs.length === 0,
+              onClick: () => { useAppStore.getState().reopenClosedEditorTab(); },
+            },
           ]}
         />
         );

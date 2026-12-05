@@ -1041,7 +1041,7 @@ describe("PluginsTab loading", () => {
     expect(parsePluginEditorRoute("/skills/manage/plugins/%E0%A4%A")).toBeNull();
   });
 
-  it("W8FE1-02: opens PluginEditorPage from installed plugin detail and completes manifest edit, save, validate, package, and agent handoff", async () => {
+  it("W8FE1-02: opens PluginEditorPage from installed plugin detail and completes CRUD/save/validate/package/agent handoff via allowlisted /api/plugins/{id}/files/* endpoints", async () => {
     closePluginEditor();
     const installed = {
       id: "demo@local",
@@ -1049,7 +1049,7 @@ describe("PluginsTab loading", () => {
       displayName: "Demo Plugin",
       version: "1.0.0",
       description: "Initial description",
-      path: "/workspace/plugins/demo",
+      path: "/Users/me/.minicode/extensions/plugins/installed/demo",
       enabled: true,
     };
     const manifestJson = JSON.stringify({
@@ -1065,45 +1065,90 @@ describe("PluginsTab loading", () => {
       },
     }, null, 2);
 
-    const compareWrites: Array<{ path: string; expected_hash: string; content: string }> = [];
+    const fileWrites: Array<{ path: string; expected_etag?: string; content: string; workspace_root?: string }> = [];
+    const mkdirCalls: Array<{ path: string }> = [];
+    const renameCalls: Array<{ from_path: string; to_path: string }> = [];
+    const deleteCalls: string[] = [];
+    const workspaceApiCalls: string[] = [];
+    let treeFiles = [
+      { name: "plugin.json", path: "plugin.json", is_dir: false, size_bytes: manifestJson.length, depth: 0 },
+      { name: "skills", path: "skills", is_dir: true, size_bytes: 0, depth: 0 },
+      { name: "SKILL.md", path: "skills/SKILL.md", is_dir: false, size_bytes: 42, depth: 1 },
+    ];
+    const encodedId = encodeURIComponent(installed.id);
+
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
+      if (url.pathname.startsWith("/api/workspace/")) {
+        workspaceApiCalls.push(url.pathname);
+        return new Response(JSON.stringify({ detail: "Forbidden workspace API must not be used" }), { status: 403 });
+      }
       if (url.pathname === "/api/plugins/marketplaces") {
         return Response.json({ marketplaces: [] });
       }
       if (url.pathname === "/api/plugins") {
         return Response.json({ plugins: [installed] });
       }
-      if (url.pathname === "/api/workspace/tree") {
-        const rel = url.searchParams.get("path") || "";
-        if (rel === "skills") {
-          return Response.json({
-            name: "skills",
-            path: "skills",
-            is_dir: true,
-            children: [{ name: "SKILL.md", path: "skills/SKILL.md", is_dir: false, size_bytes: 42 }],
-          });
-        }
+      if (url.pathname === `/api/plugins/${encodedId}/files/tree` && (!init?.method || init.method === "GET")) {
         return Response.json({
-          name: "demo",
-          path: installed.path,
-          is_dir: true,
-          children: [
-            { name: "plugin.json", path: "plugin.json", is_dir: false, size_bytes: manifestJson.length },
-            { name: "skills", path: "skills", is_dir: true, has_children: true },
-          ],
+          plugin_id: installed.id,
+          root: installed.path,
+          editable: true,
+          files: treeFiles,
         });
       }
-      if (url.pathname === "/api/workspace/file" && (!init?.method || init.method === "GET")) {
-        return Response.json({ path: "plugin.json", content: manifestJson, content_hash: "sha-initial-1", mtime: 100 });
+      if (url.pathname === `/api/plugins/${encodedId}/files/content` && (!init?.method || init.method === "GET")) {
+        const reqPath = url.searchParams.get("path") || "";
+        return Response.json({
+          plugin_id: installed.id,
+          path: reqPath,
+          editable: true,
+          content: reqPath === "plugin.json" ? manifestJson : "# Skill",
+          etag: "sha-initial-1",
+          content_hash: "sha-initial-1",
+          size_bytes: manifestJson.length,
+        });
       }
-      if (url.pathname === "/api/workspace/file/compare-write" && init?.method === "PUT") {
-        const body = JSON.parse(String(init.body || "{}")) as { path: string; expected_hash: string; content: string };
-        compareWrites.push(body);
-        return Response.json({ path: body.path, content: body.content, content_hash: "sha-updated-2", mtime: 200 });
+      if (url.pathname === `/api/plugins/${encodedId}/files/content` && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body || "{}")) as {
+          path: string;
+          expected_etag?: string;
+          content: string;
+          workspace_root?: string;
+        };
+        fileWrites.push(body);
+        if (body.expected_etag === "") {
+          treeFiles = [
+            ...treeFiles,
+            { name: body.path.split("/").pop() || body.path, path: body.path, is_dir: false, size_bytes: body.content.length, depth: 0 },
+          ];
+        }
+        return Response.json({
+          plugin_id: installed.id,
+          path: body.path,
+          created: body.expected_etag === "",
+          etag: "sha-updated-2",
+          content_hash: "sha-updated-2",
+          size_bytes: body.content.length,
+        });
       }
-      if (url.pathname === "/api/workspace/file" && init?.method === "PUT") {
-        return new Response(JSON.stringify({ detail: "File already exists" }), { status: 409 });
+      if (url.pathname === `/api/plugins/${encodedId}/files/mkdir` && init?.method === "POST") {
+        const body = JSON.parse(String(init.body || "{}")) as { path: string };
+        mkdirCalls.push(body);
+        treeFiles = [...treeFiles, { name: body.path, path: body.path, is_dir: true, size_bytes: 0, depth: 0 }];
+        return Response.json({ plugin_id: installed.id, path: body.path, created: true });
+      }
+      if (url.pathname === `/api/plugins/${encodedId}/files/rename` && init?.method === "POST") {
+        const body = JSON.parse(String(init.body || "{}")) as { from_path: string; to_path: string };
+        renameCalls.push(body);
+        treeFiles = treeFiles.map((f) => (f.path === body.from_path ? { ...f, path: body.to_path, name: body.to_path } : f));
+        return Response.json({ plugin_id: installed.id, from_path: body.from_path, to_path: body.to_path });
+      }
+      if (url.pathname === `/api/plugins/${encodedId}/files` && init?.method === "DELETE") {
+        const delPath = url.searchParams.get("path") || "";
+        deleteCalls.push(delPath);
+        treeFiles = treeFiles.filter((f) => f.path !== delPath);
+        return Response.json({ plugin_id: installed.id, path: delPath, deleted: true });
       }
       if (url.pathname === "/api/plugins/validate" && init?.method === "POST") {
         return Response.json({
@@ -1132,22 +1177,47 @@ describe("PluginsTab loading", () => {
     expect(getPluginEditorRoute()).toMatchObject({ pluginId: "demo@local", pluginPath: installed.path, mode: "edit" });
     tabView.unmount();
 
-    // 2. Render PluginEditorPage and run full visual manifest edit -> save -> validate -> package -> Agent handoff
+    // 2. Render PluginEditorPage for installed plugin in STATE_ROOT (editable: true!) and run manifest edit -> save -> create/mkdir/rename -> validate -> package -> Agent handoff
     render(
       <LanguageProvider locale="zh-CN">
         <PluginEditorPage target={{ pluginId: "demo@local", pluginPath: installed.path, pluginName: "Demo Plugin", mode: "edit" }} />
       </LanguageProvider>,
     );
     expect(await screen.findByTestId("plugin-manifest-form")).toBeTruthy();
+    expect(screen.queryByTestId("plugin-readonly-banner")).toBeNull();
 
     const versionInput = screen.getByDisplayValue("1.0.0") as HTMLInputElement;
     fireEvent.change(versionInput, { target: { value: "1.2.0" } });
 
     fireEvent.click(screen.getByRole("button", { name: /保存/ }));
-    await waitFor(() => expect(compareWrites).toHaveLength(1));
-    expect(compareWrites[0].path).toBe("plugin.json");
-    expect(compareWrites[0].expected_hash).toBe("sha-initial-1");
-    expect(JSON.parse(compareWrites[0].content)).toMatchObject({ name: "demo", version: "1.2.0" });
+    await waitFor(() => expect(fileWrites).toHaveLength(1));
+    expect(fileWrites[0].path).toBe("plugin.json");
+    expect(fileWrites[0].expected_etag).toBe("sha-initial-1");
+    expect(fileWrites[0].workspace_root).toBe("/workspace");
+    expect(JSON.parse(fileWrites[0].content)).toMatchObject({ name: "demo", version: "1.2.0" });
+
+    // Create folder via POST /api/plugins/{id}/files/mkdir
+    fireEvent.click(screen.getByRole("button", { name: "新建文件夹" }));
+    fireEvent.change(screen.getByLabelText("新文件夹相对路径"), { target: { value: "scripts" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    await waitFor(() => expect(mkdirCalls).toEqual([{ path: "scripts", workspace_root: "/workspace" }]));
+
+    // Create file via PUT /api/plugins/{id}/files/content with expected_etag=""
+    fireEvent.click(screen.getByRole("button", { name: "新建文件" }));
+    fireEvent.change(screen.getByLabelText("新文件相对路径"), { target: { value: "notes.md" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    await waitFor(() => expect(fileWrites).toHaveLength(2));
+    expect(fileWrites[1]).toMatchObject({ path: "notes.md", expected_etag: "" });
+
+    // Rename file via POST /api/plugins/{id}/files/rename
+    fireEvent.click(await screen.findByRole("button", { name: "重命名 notes.md" }));
+    fireEvent.change(screen.getByLabelText("重命名路径"), { target: { value: "README.md" } });
+    fireEvent.click(screen.getByRole("button", { name: "重命名" }));
+    await waitFor(() => expect(renameCalls).toEqual([{ from_path: "notes.md", to_path: "README.md", workspace_root: "/workspace" }]));
+
+    // Never falls back to /api/workspace/*
+    expect(workspaceApiCalls).toEqual([]);
+    expect(deleteCalls).toEqual([]);
 
     fireEvent.click(screen.getByRole("button", { name: /校验插件/ }));
     expect(await screen.findByTestId("plugin-validation-report")).toBeTruthy();
@@ -1158,43 +1228,57 @@ describe("PluginsTab loading", () => {
     expect(screen.getByTestId("plugin-package-report").textContent).toContain("/tmp/demo-1.2.0.zip");
 
     fireEvent.click(screen.getByRole("button", { name: /用智能体编辑/ }));
-    expect(useAppStore.getState().draft).toContain("/workspace/plugins/demo");
-    expect(useAppStore.getState().draft).toContain("plugin.json");
+    expect(useAppStore.getState().draft).toContain(installed.path);
+    expect(useAppStore.getState().draft).toContain("README.md");
     closePluginEditor();
   });
 
-  it("W10FW8-06 + W10FW8-07: handles 409 compare-write conflict with reload and switches protected 403 system plugin dirs to read-only", async () => {
+  it("W10FW8-06 + W10FW8-07 + W8FE1-02: handles 409 etag conflict with reload, editable=false bundled read-only preview, and 413/415 content errors", async () => {
     const manifestV1 = JSON.stringify({ name: "demo", version: "1.0.0" }, null, 2);
     const manifestV2 = JSON.stringify({ name: "demo", version: "2.0.0" }, null, 2);
+    const demoId = encodeURIComponent("demo@local");
     let readCount = 0;
 
-    // Part A: W10FW8-06 409 conflict + reload from disk
+    // Part A: 409 etag conflict on PUT /api/plugins/{id}/files/content + reload from disk
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       if (url.pathname === "/api/plugins") return Response.json({ plugins: [] });
-      if (url.pathname === "/api/workspace/tree") {
+      if (url.pathname === `/api/plugins/${demoId}/files/tree`) {
         return Response.json({
-          name: "demo",
-          path: "/workspace/plugins/demo",
-          is_dir: true,
-          children: [{ name: "plugin.json", path: "plugin.json", is_dir: false, size_bytes: manifestV1.length }],
+          plugin_id: "demo@local",
+          root: "/Users/me/.minicode/extensions/plugins/installed/demo",
+          editable: true,
+          files: [
+            { name: "plugin.json", path: "plugin.json", is_dir: false, size_bytes: manifestV1.length, depth: 0 },
+            { name: "icon.png", path: "icon.png", is_dir: false, size_bytes: 512, depth: 0 },
+            { name: "huge.txt", path: "huge.txt", is_dir: false, size_bytes: 2 * 1024 * 1024, depth: 0 },
+          ],
         });
       }
-      if (url.pathname === "/api/workspace/file" && (!init?.method || init.method === "GET")) {
+      if (url.pathname === `/api/plugins/${demoId}/files/content` && (!init?.method || init.method === "GET")) {
         const reqPath = url.searchParams.get("path") || "";
+        if (reqPath === "icon.png") {
+          return new Response(JSON.stringify({ detail: "Binary or non-UTF-8 plugin files cannot be edited as text." }), { status: 415 });
+        }
+        if (reqPath === "huge.txt") {
+          return new Response(JSON.stringify({ detail: "Plugin file exceeds 1 MiB editor limit." }), { status: 413 });
+        }
         if (reqPath !== "plugin.json") {
           return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 });
         }
         readCount += 1;
         return Response.json({
+          plugin_id: "demo@local",
           path: "plugin.json",
+          editable: true,
           content: readCount === 1 ? manifestV1 : manifestV2,
-          content_hash: readCount === 1 ? "hash-v1" : "hash-v2",
+          etag: readCount === 1 ? "etag-v1" : "etag-v2",
+          content_hash: readCount === 1 ? "etag-v1" : "etag-v2",
         });
       }
-      if (url.pathname === "/api/workspace/file/compare-write" && init?.method === "PUT") {
+      if (url.pathname === `/api/plugins/${demoId}/files/content` && init?.method === "PUT") {
         return new Response(
-          JSON.stringify({ detail: { message: "Disk file modified externally", actual_hash: "hash-v2" } }),
+          JSON.stringify({ detail: "Plugin file changed on disk since it was loaded (etag conflict)." }),
           { status: 409, headers: { "content-type": "application/json" } },
         );
       }
@@ -1203,7 +1287,7 @@ describe("PluginsTab loading", () => {
 
     const conflictView = render(
       <LanguageProvider locale="zh-CN">
-        <PluginEditorPage target={{ pluginId: "demo@local", pluginPath: "/workspace/plugins/demo", pluginName: "Demo", mode: "edit" }} />
+        <PluginEditorPage target={{ pluginId: "demo@local", pluginPath: "/Users/me/.minicode/extensions/plugins/installed/demo", pluginName: "Demo", mode: "edit" }} />
       </LanguageProvider>,
     );
     expect(await screen.findByTestId("plugin-manifest-form")).toBeTruthy();
@@ -1212,14 +1296,35 @@ describe("PluginsTab loading", () => {
     expect(await screen.findByTestId("plugin-save-conflict")).toBeTruthy();
     fireEvent.click(screen.getByTestId("plugin-conflict-reload"));
     expect(await screen.findByDisplayValue("2.0.0")).toBeTruthy();
+
+    // 415 binary & 413 oversized file errors surface cleanly
+    fireEvent.click(screen.getByRole("button", { name: "icon.png" }));
+    expect(await screen.findByText(/二进制或非 UTF-8 文件不支持文本编辑/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "huge.txt" }));
+    expect(await screen.findByText(/文件超出 1 MiB 文本编辑上限/)).toBeTruthy();
     conflictView.unmount();
 
-    // Part B: W10FW8-07 HTTP 403 on protected STATE_ROOT/extensions/plugins/installed switches to read-only banner and disables writes
+    // Part B: bundled/untrusted plugin returns editable: false -> read-only banner + content still readable + write actions disabled
+    const sysId = encodeURIComponent("sys@bundled");
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
       if (url.pathname === "/api/plugins") return Response.json({ plugins: [] });
-      if (url.pathname.startsWith("/api/workspace/")) {
-        return new Response(JSON.stringify({ detail: "403 Forbidden: workspace not trusted" }), { status: 403 });
+      if (url.pathname === `/api/plugins/${sysId}/files/tree`) {
+        return Response.json({
+          plugin_id: "sys@bundled",
+          root: "/app/bundled/plugins/sys",
+          editable: false,
+          files: [{ name: "plugin.json", path: "plugin.json", is_dir: false, size_bytes: 32, depth: 0 }],
+        });
+      }
+      if (url.pathname === `/api/plugins/${sysId}/files/content`) {
+        return Response.json({
+          plugin_id: "sys@bundled",
+          path: "plugin.json",
+          editable: false,
+          content: JSON.stringify({ name: "sys", version: "1.0.0" }),
+          etag: "bundled-etag",
+        });
       }
       if (url.pathname === "/api/plugins/validate") {
         return Response.json({ ok: true, warnings: [], errors: [], excluded: [], plugin: { name: "sys", file_count: 1, total_bytes: 100 } });
@@ -1232,7 +1337,7 @@ describe("PluginsTab loading", () => {
         <PluginEditorPage
           target={{
             pluginId: "sys@bundled",
-            pluginPath: "/Users/me/.minicode/extensions/plugins/installed/sys",
+            pluginPath: "/app/bundled/plugins/sys",
             pluginName: "Sys Plugin",
             mode: "edit",
           }}
@@ -1240,6 +1345,8 @@ describe("PluginsTab loading", () => {
       </LanguageProvider>,
     );
     expect(await screen.findByTestId("plugin-readonly-banner")).toBeTruthy();
+    // Bundled plugin content is still viewable in read-only mode
+    expect((await screen.findByDisplayValue("sys") as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "新建文件" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "新建文件夹" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: /保存/ }) as HTMLButtonElement).disabled).toBe(true);

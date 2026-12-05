@@ -12,6 +12,7 @@ from backend.services.code_navigation_settings import (
     CodeNavigationUpdateRequest,
     SERVER_LANGUAGES,
     get_code_navigation_snapshot,
+    remove_installed_language_server,
     stop_installed_language_server,
     update_code_navigation_settings,
 )
@@ -75,5 +76,23 @@ async def stop_code_navigation_server_api(
             workspace_root=request.workspace_root,
             host_id=request.host_id,
         )
+    except (RuntimeError, OSError) as error:
+        raise HTTPException(500, str(error)) from error
+
+
+@router.post("/api/settings/code-navigation/servers/remove")
+async def remove_code_navigation_server_api(
+    request: CodeNavigationServerStopRequest,
+    response: Response,
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await remove_installed_language_server(
+            request.server_id,
+            workspace_root=request.workspace_root,
+            host_id=request.host_id,
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     except (RuntimeError, OSError) as error:
         raise HTTPException(500, str(error)) from error

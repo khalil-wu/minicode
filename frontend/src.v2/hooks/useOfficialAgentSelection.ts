@@ -104,7 +104,7 @@ export function useOfficialAgentSelection(visible: boolean) {
   const select = async (model: string, reasoning_effort?: string | null) => {
     if (!active || blocked || mutation.current || !current?.selection?.binding || current.selection.unavailable_reason
       || (model === current.selection.binding.model && (reasoning_effort ?? undefined) === current.selection.binding.reasoning_effort)) return;
-    await mutate("PATCH", { model, ...(reasoning_effort !== undefined ? { reasoning_effort } : {}) });
+    await mutate("PATCH", { model, ...(reasoning_effort !== undefined ? { reasoning_effort } : {}) }, notifyOfficialAgentsChanged);
   };
 
   const rebind = useCallback(async (connectionId: string, model: string, reasoning_effort?: string | null) => {

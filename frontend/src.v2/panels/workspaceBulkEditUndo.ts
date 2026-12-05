@@ -51,6 +51,64 @@ export function installStandaloneBulkEditSnippetSupport(): void {
   snippetWrappedServices.add(service);
 }
 
+type UndoRegistration = {
+  monaco: typeof Monaco;
+  ownsResource: (uri: Monaco.Uri) => boolean;
+};
+
+type ServiceUndoDispatch = {
+  baseApply: BulkEditService["apply"];
+  wrappedApply: BulkEditService["apply"];
+  registrations: Set<UndoRegistration>;
+};
+
+const serviceUndoDispatches = new WeakMap<BulkEditService, ServiceUndoDispatch>();
+
+function ensureServiceUndoDispatch(service: BulkEditService): ServiceUndoDispatch {
+  const existing = serviceUndoDispatches.get(service);
+  if (existing) return existing;
+
+  const baseApply = service.apply;
+  const registrations = new Set<UndoRegistration>();
+  const wrappedApply: BulkEditService["apply"] = function (this: BulkEditService, editsIn, options) {
+    const normalizedEditsIn = normalizeSnippetBulkEdits(editsIn);
+    if (registrations.size === 0) {
+      return baseApply.call(this, normalizedEditsIn, options);
+    }
+    const edits = Array.isArray(normalizedEditsIn) ? normalizedEditsIn : normalizedEditsIn.edits;
+    const resourceEdits = edits.filter(ResourceTextEdit.is);
+    if (resourceEdits.length !== edits.length || resourceEdits.length === 0) {
+      return baseApply.call(this, normalizedEditsIn, options);
+    }
+
+    // Prefer the most recently registered active workspace session that owns all edited resources.
+    const activeRegistrations = Array.from(registrations).reverse();
+    const owner = activeRegistrations.find((entry) =>
+      resourceEdits.every((edit) => entry.ownsResource(edit.resource)),
+    );
+    if (!owner) {
+      return baseApply.call(this, normalizedEditsIn, options);
+    }
+
+    const models = [...new Set(resourceEdits.map((edit) => owner.monaco.editor.getModel(edit.resource)))];
+    if (models.length < 2 || models.includes(null)) {
+      return baseApply.call(this, normalizedEditsIn, options);
+    }
+
+    // apply has no await in 0.56.0: the binding ends before Promise users
+    // can make a separate edit with its own history.
+    return withNativeModelUndoGroup(
+      models as Monaco.editor.ITextModel[],
+      () => baseApply.call(this, normalizedEditsIn, options),
+    );
+  };
+
+  service.apply = wrappedApply;
+  const dispatch: ServiceUndoDispatch = { baseApply, wrappedApply, registrations };
+  serviceUndoDispatches.set(service, dispatch);
+  return dispatch;
+}
+
 /**
  * Monaco 0.56.0 validates and applies standalone bulk edits synchronously, but
  * omits TextModel's UndoRedoGroup argument. Bind one group for the duration of
@@ -60,20 +118,19 @@ export function installStandaloneBulkEditSnippetSupport(): void {
  */
 export function installWorkspaceBulkEditUndo(monaco: typeof Monaco, ownsResource: (uri: Monaco.Uri) => boolean): Monaco.IDisposable {
   const service = StandaloneServices.get<BulkEditService>(IBulkEditService);
-  const originalApply = service.apply;
-  service.apply = function (editsIn, options) {
-    const normalizedEditsIn = normalizeSnippetBulkEdits(editsIn);
-    const edits = Array.isArray(normalizedEditsIn) ? normalizedEditsIn : normalizedEditsIn.edits;
-    const resourceEdits = edits.filter(ResourceTextEdit.is);
-    if (resourceEdits.length !== edits.length || resourceEdits.some((edit) => !ownsResource(edit.resource))) {
-      return originalApply.call(this, normalizedEditsIn, options);
-    }
-    const models = [...new Set(resourceEdits.map((edit) => monaco.editor.getModel(edit.resource)))];
-    if (models.length < 2 || models.includes(null)) return originalApply.call(this, normalizedEditsIn, options);
-
-    // apply has no await in 0.56.0: the binding ends before Promise users
-    // can make a separate edit with its own history.
-    return withNativeModelUndoGroup(models as Monaco.editor.ITextModel[], () => originalApply.call(this, normalizedEditsIn, options));
+  const dispatch = ensureServiceUndoDispatch(service);
+  const registration: UndoRegistration = { monaco, ownsResource };
+  dispatch.registrations.add(registration);
+  let disposed = false;
+  return {
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      dispatch.registrations.delete(registration);
+      if (dispatch.registrations.size === 0 && service.apply === dispatch.wrappedApply) {
+        service.apply = dispatch.baseApply;
+        serviceUndoDispatches.delete(service);
+      }
+    },
   };
-  return { dispose: () => { service.apply = originalApply; } };
 }

@@ -80,14 +80,27 @@ const isRichNavLanguage = (language: string) =>
   language === "python" || isCpp(language) || language === "go" || language === "rust";
 const LSP_DISPLAY_NAMES: Record<string, string> = {
   python: "Pyright",
+  typescript: "TypeScript Language Server",
+  javascript: "TypeScript Language Server",
   yaml: "YAML",
   c: "clangd",
   cpp: "clangd",
   go: "gopls",
   rust: "rust-analyzer",
+  java: "Eclipse JDT.LS",
+  kotlin: "Kotlin Language Server",
+  swift: "SourceKit-LSP",
+  latex: "TexLab",
 };
-const SERVER_ID_LANGUAGES: Record<CodeNavigationServerId, readonly string[]> = {
+const SERVER_ID_LANGUAGES: Partial<Record<CodeNavigationServerId, readonly string[]>> = {
   pyright: ["python"],
+  "typescript-language-server": ["typescript", "javascript"],
+  "rust-analyzer": ["rust"],
+  gopls: ["go"],
+  jdtls: ["java"],
+  "kotlin-language-server": ["kotlin"],
+  "sourcekit-lsp": ["swift"],
+  texlab: ["latex"],
   "yaml-language-server": ["yaml"],
   clangd: ["c", "cpp"],
 };
@@ -658,6 +671,7 @@ export interface WorkspaceSymbolMatch {
   path: string;
   line: number;
   column: number;
+  kind?: number;
 }
 
 export async function requestWorkspaceSymbols(
@@ -696,6 +710,7 @@ export async function requestWorkspaceSymbols(
         path: uri.fsPath,
         line: range?.startLineNumber ?? 1,
         column: range?.startColumn ?? 1,
+        ...(typeof item.kind === "number" ? { kind: Math.max(0, item.kind - 1) } : {}),
       });
     }
     return rows;

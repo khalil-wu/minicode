@@ -82,6 +82,10 @@ export const SHORTCUT_DEFINITIONS = [
 export type ShortcutActionId = typeof SHORTCUT_DEFINITIONS[number]["id"];
 export type ShortcutBindings = Record<ShortcutActionId, string[]>;
 
+/** Cursor/VS Code aligned editor-local AI shortcuts (code mode). */
+export const EDITOR_INLINE_AI_EDIT_SHORTCUT = "Mod+K";
+export const EDITOR_ASK_SELECTION_SHORTCUT = "Mod+Shift+K";
+
 const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string>> = {
   spotlightSearch: "Open Spotlight search across chats, actions, files, text, browser tabs, and skills.",
   goToLine: "Jump to a specific line number in the active code editor.",
@@ -165,6 +169,19 @@ export const isCodeShortcut = (action: ShortcutActionId): boolean => {
   const definition = SHORTCUT_DEFINITIONS.find(definition => definition.id === action)!;
   return "codeOnly" in definition && definition.codeOnly;
 };
+
+/** Desktop-shell-only shortcuts that cannot be intercepted or performed in Web/browser mode. */
+export const DESKTOP_ONLY_SHORTCUT_ACTIONS = new Set<ShortcutActionId>([
+  "newWindow",
+  "quit",
+  "fullScreen",
+  "zoomIn",
+  "zoomOut",
+  "zoomReset",
+]);
+
+export const isDesktopOnlyShortcut = (action: ShortcutActionId): boolean =>
+  DESKTOP_ONLY_SHORTCUT_ACTIONS.has(action);
 
 const ELECTRON_KEYS: Record<string, string> = {
   Backquote: "`", Backslash: "\\", BracketLeft: "[", BracketRight: "]", Comma: ",", Equal: "=", Minus: "-",

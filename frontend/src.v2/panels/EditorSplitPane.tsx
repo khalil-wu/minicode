@@ -1,11 +1,12 @@
 import { useEffect, useRef, type ComponentType } from "react";
 import type { EditorProps as MonacoEditorProps } from "@monaco-editor/react";
 import type * as Monaco from "monaco-editor";
-import { RefreshCcw, X } from "../lib/icons";
+import { ArrowLeft, ChevronRight, FolderTree, RefreshCcw, X } from "../lib/icons";
+import { fileGlyphColor, fileIcon } from "../lib/file-icons";
 import { SelectMenu } from "../components/SelectMenu";
 import { useI18n } from "../i18n";
 import { basename } from "../lib/workspace-display";
-import { normalizeWorkspaceRoot } from "../lib/workspace-path";
+import { normalizeWorkspacePath, normalizeWorkspaceRoot, workspacePathWithin } from "../lib/workspace-path";
 import type { EditorTab } from "../stores/types";
 import type { WorkbenchPreferences } from "../lib/workbench-preferences";
 import { isPreviewableMediaPath } from "../lib/media-types";
@@ -33,7 +34,10 @@ interface EditorSplitPaneProps {
   onSelectPath: (path: string) => void;
   onFocus: () => void;
   onSwap: () => void;
+  onPromoteToPrimary?: () => void;
+  onRevealInExplorer?: (path: string) => void;
   onClose: () => void;
+  compact?: boolean;
   onChangeContent: (path: string, content: string) => void;
   onSaveTab: (tab: EditorTab) => void;
   onBlurSave?: (path: string) => void;
@@ -57,16 +61,29 @@ export function EditorSplitPane({
   onSelectPath,
   onFocus,
   onSwap,
+  onPromoteToPrimary,
+  onRevealInExplorer,
   onClose,
+  compact = false,
   onChangeContent,
   onSaveTab,
   onBlurSave,
   onEditorChange,
 }: EditorSplitPaneProps) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   // Share the canonical file:// ITextModel across split views (no synthetic #split URI)
   // so both groups share one undo stack and LSP always tracks a single document_id per file.
   const splitModelUri = editorModelUri(secondaryTab.path, workingDirectory);
+  const splitDisplayPath = (() => {
+    const normPath = normalizeWorkspacePath(secondaryTab.path);
+    const normRoot = normalizeWorkspacePath(workingDirectory).replace(/\/+$/, "");
+    if (normRoot && workspacePathWithin(normPath, normRoot)) {
+      return normPath.slice(normRoot.length).replace(/^\/+/, "") || basename(secondaryTab.path);
+    }
+    return normPath.replace(/^\.\/+/, "") || basename(secondaryTab.path);
+  })();
+  const splitBreadcrumbParts = splitDisplayPath.split("/").filter(Boolean);
   const language = secondaryTab.language ?? guessEditorLanguage(secondaryTab.path);
   const supportedText = !secondaryTab.loading
     && !secondaryTab.error
@@ -84,7 +101,7 @@ export function EditorSplitPane({
   const disposablesRef = useRef<Monaco.IDisposable[]>([]);
 
   useEffect(() => () => {
-    disposablesRef.current.forEach((d) => d.dispose());
+    disposablesRef.current.forEach((d) => d?.dispose?.());
     disposablesRef.current = [];
     onEditorChangeRef.current?.(null);
   }, []);
@@ -104,6 +121,13 @@ export function EditorSplitPane({
       }}
     >
       <div className="mc-editor-split-header">
+        <span
+          className="mc-editor-split-file-icon"
+          style={{ color: fileGlyphColor(secondaryTab.path) }}
+          aria-hidden="true"
+        >
+          {fileIcon(secondaryTab.path, { size: 15 })}
+        </span>
         <SelectMenu
           className="mc-editor-split-select"
           popoverClassName="mc-editor-select-popover"
@@ -121,6 +145,28 @@ export function EditorSplitPane({
           })}
         </SelectMenu>
         <div className="mc-editor-split-controls">
+          {onRevealInExplorer && (
+            <button
+              type="button"
+              className="mc-editor-split-action"
+              aria-label={isEn ? "Reveal in Explorer" : "在资源管理器中定位"}
+              title={isEn ? "Reveal in Explorer" : "在资源管理器中定位"}
+              onClick={() => onRevealInExplorer(secondaryTab.path)}
+            >
+              <FolderTree size={13} aria-hidden="true" />
+            </button>
+          )}
+          {onPromoteToPrimary && (
+            <button
+              type="button"
+              className="mc-editor-split-action"
+              aria-label={isEn ? "Open in primary group" : "移至主编辑区"}
+              title={isEn ? "Open in primary group" : "移至主编辑区"}
+              onClick={onPromoteToPrimary}
+            >
+              <ArrowLeft size={13} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             className="mc-editor-split-action"
@@ -141,6 +187,29 @@ export function EditorSplitPane({
           </button>
         </div>
       </div>
+      <nav className="mc-editor-split-breadcrumbs" aria-label={tr("文件路径")} title={splitDisplayPath}>
+        <ol className="mc-editor-split-breadcrumb-list">
+          {splitBreadcrumbParts.map((part, idx) => (
+            <li key={`${idx}:${part}`} className="mc-editor-split-breadcrumb-seg">
+              {idx > 0 && (
+                <span className="mc-editor-breadcrumb-separator" aria-hidden="true">
+                  <ChevronRight size={13} />
+                </span>
+              )}
+              {idx === splitBreadcrumbParts.length - 1 && (
+                <span
+                  className="mc-editor-breadcrumb-file-icon"
+                  style={{ color: fileGlyphColor(secondaryTab.path) }}
+                  aria-hidden="true"
+                >
+                  {fileIcon(secondaryTab.path, { size: 14 })}
+                </span>
+              )}
+              <span>{part}</span>
+            </li>
+          ))}
+        </ol>
+      </nav>
       <div className="mc-editor-split-body">
         {secondaryTab.loading ? (
           <div className="h-full grid place-items-center text-sm" style={{ color: "var(--text-muted)" }}>
@@ -166,12 +235,12 @@ export function EditorSplitPane({
             value={secondaryTab.content}
             onMount={(editor) => {
               onEditorChangeRef.current?.(editor);
-              disposablesRef.current.forEach((d) => d.dispose());
+              disposablesRef.current.forEach((d) => d?.dispose?.());
               disposablesRef.current = [
-                editor.onDidFocusEditorWidget(() => onFocusRef.current()),
-                editor.onDidBlurEditorWidget(() => onBlurSaveRef.current?.(secondaryPathRef.current)),
-                editor.onDidDispose(() => onEditorChangeRef.current?.(null)),
-              ];
+                editor.onDidFocusEditorWidget?.(() => onFocusRef.current()),
+                editor.onDidBlurEditorWidget?.(() => onBlurSaveRef.current?.(secondaryPathRef.current)),
+                editor.onDidDispose?.(() => onEditorChangeRef.current?.(null)),
+              ].filter((d): d is Monaco.IDisposable => Boolean(d && typeof d.dispose === "function"));
             }}
             onChange={(value) => onChangeContent(secondaryPathRef.current, value ?? "")}
             options={{
@@ -180,8 +249,13 @@ export function EditorSplitPane({
               readOnly: Boolean(secondaryTab.readOnly),
               fontFamily: codeFontFamily(),
               fontSize: codeFontSize,
-              lineHeight: Math.round(codeFontSize * (preferences.lineHeightRatio || 1.8)),
-              minimap: { enabled: minimap },
+              lineHeight: Math.round(codeFontSize * (preferences.lineHeightRatio || 1.55)),
+              minimap: {
+                enabled: minimap && !compact,
+                maxColumn: 80,
+                showSlider: "mouseover",
+                renderCharacters: false,
+              },
               scrollBeyondLastLine: preferences.scrollBeyondLastLine,
               rulers: preferences.rulers,
               columnSelection: preferences.columnSelection,
@@ -192,9 +266,18 @@ export function EditorSplitPane({
               detectIndentation: preferences.detectIndentation,
               linkedEditing: preferences.linkedEditing,
               lineNumbers: preferences.lineNumbers ? "on" : "off",
+              lineNumbersMinChars: 4,
               cursorBlinking: reducedMotion ? "solid" : "smooth",
               renderWhitespace: preferences.renderWhitespace,
+              padding: { top: 6, bottom: 16 },
               smoothScrolling: !reducedMotion,
+              stickyScroll: { enabled: preferences.stickyScroll, maxLineCount: 5 },
+              scrollbar: {
+                verticalScrollbarSize: 12,
+                horizontalScrollbarSize: 12,
+                useShadows: true,
+                alwaysConsumeMouseWheel: false,
+              },
               overviewRulerBorder: false,
             }}
           />

@@ -2,7 +2,7 @@ import { useI18n } from "../i18n";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type * as Monaco from "monaco-editor";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ChevronRight, MoreHorizontal, PreserveCase, Search, X } from "../lib/icons";
+import { ArrowLeft, ChevronRight, FoldVertical, MoreHorizontal, PreserveCase, Search, UnfoldVertical, X } from "../lib/icons";
 import { fileGlyphColor, fileIcon } from "../lib/file-icons";
 import "../../node_modules/monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css";
 import { useAppStore } from "../stores";
@@ -198,6 +198,36 @@ function SearchWorkspace({ workspace, sessionKey: key, onNavigate }: { workspace
       return next;
     });
   };
+  const allFilesCollapsed = files.length > 0 && files.every((file) => collapsedFiles.has(file.path));
+  const toggleCollapseAll = () => {
+    if (allFilesCollapsed) setCollapsedFiles(new Set());
+    else setCollapsedFiles(new Set(files.map((file) => file.path)));
+  };
+  const dismissFile = (filePath: string) => {
+    if (!session.result) return;
+    const removed = session.result.files.find((f) => f.path === filePath);
+    if (!removed) return;
+    const nextFiles = session.result.files.filter((f) => f.path !== filePath);
+    const nextSelected = new Set(session.selected);
+    for (const m of removed.matches) nextSelected.delete(m.id);
+    const matchCount = nextFiles.reduce((sum, f) => sum + f.matches.length, 0);
+    update({ result: { ...session.result, files: nextFiles, match_count: matchCount }, selected: nextSelected });
+  };
+  const dismissMatch = (filePath: string, matchId: string) => {
+    if (!session.result) return;
+    const nextFiles = session.result.files
+      .map((f) => (f.path === filePath ? { ...f, matches: f.matches.filter((m) => m.id !== matchId) } : f))
+      .filter((f) => f.matches.length > 0);
+    const nextSelected = new Set(session.selected);
+    nextSelected.delete(matchId);
+    const matchCount = nextFiles.reduce((sum, f) => sum + f.matches.length, 0);
+    update({ result: { ...session.result, files: nextFiles, match_count: matchCount }, selected: nextSelected });
+  };
+  const { locale } = useI18n();
+  const collapseAllLabel = allFilesCollapsed
+    ? (locale === "en-US" ? "Expand all results" : "展开全部结果")
+    : (locale === "en-US" ? "Collapse all results" : "折叠全部结果");
+  const dismissLabel = locale === "en-US" ? "Dismiss" : "忽略";
   const select = (ids: string[], checked: boolean) => { const selected = new Set(session.selected); for (const id of ids) checked ? selected.add(id) : selected.delete(id); update({ selected }); setApplied(false); };
   const apply = async () => {
     setBusy(true); setError("");
@@ -210,7 +240,14 @@ function SearchWorkspace({ workspace, sessionKey: key, onNavigate }: { workspace
     <header>
       <button type="button" className="mc-icon-button mc-icon-button-compact" aria-label={tr("返回项目文件")} onClick={() => useAppStore.getState().closeWorkspaceSearch()}><ArrowLeft size={14} /></button>
       <strong>{tr("项目内容搜索")}</strong>
-      <button type="button" className="workspace-search-details-toggle" aria-label={tr("切换搜索详情")} title={tr("切换搜索详情")} aria-expanded={detailsVisible} onClick={() => update({ detailsExpanded: !detailsVisible })}><MoreHorizontal size={14} /></button>
+      <div className="workspace-search-header-actions">
+        {files.length > 0 && (
+          <button type="button" className="workspace-search-details-toggle" aria-label={collapseAllLabel} title={collapseAllLabel} onClick={toggleCollapseAll}>
+            {allFilesCollapsed ? <UnfoldVertical size={13} /> : <FoldVertical size={13} />}
+          </button>
+        )}
+        <button type="button" className="workspace-search-details-toggle" aria-label={tr("切换搜索详情")} title={tr("切换搜索详情")} aria-expanded={detailsVisible} onClick={() => update({ detailsExpanded: !detailsVisible })}><MoreHorizontal size={14} /></button>
+      </div>
     </header>
     <form className="workspace-search-form" onSubmit={(event) => { event.preventDefault(); void search(); }}>
       <div className="workspace-search-input">
@@ -273,6 +310,18 @@ function SearchWorkspace({ workspace, sessionKey: key, onNavigate }: { workspace
           {file.from_buffer && <small>{tr("缓冲区")}</small>}
           {file.read_only && <small>{tr("只读")}</small>}
           <span className="workspace-search-count-badge">{file.matches.length}</span>
+          <button
+            type="button"
+            className="workspace-search-dismiss"
+            aria-label={`${dismissLabel} ${file.path}`}
+            title={dismissLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              dismissFile(file.path);
+            }}
+          >
+            <X size={11} aria-hidden="true" />
+          </button>
         </header>
         {!collapsed && file.matches.map((match) => <div key={match.id} className="workspace-search-match">
           {replaceOpen && (
@@ -285,7 +334,20 @@ function SearchWorkspace({ workspace, sessionKey: key, onNavigate }: { workspace
               onChange={(event) => select([match.id], event.target.checked)}
             />
           )}
-          <button type="button" title={match.snippet} onClick={() => { useAppStore.getState().openEditorFile(file.path, undefined, { exact: true, line: match.line, column: match.column, endLine: match.end_line, endColumn: match.end_column }); onNavigate?.(); }}><span>{match.line}:{match.column}</span><code>{renderHighlightedSnippet(match, file.content, session.options)}</code></button></div>)}
+          <button type="button" title={match.snippet} onClick={() => { useAppStore.getState().openEditorFile(file.path, undefined, { exact: true, line: match.line, column: match.column, endLine: match.end_line, endColumn: match.end_column }); onNavigate?.(); }}><span>{match.line}:{match.column}</span><code>{renderHighlightedSnippet(match, file.content, session.options)}</code></button>
+          <button
+            type="button"
+            className="workspace-search-dismiss"
+            aria-label={`${dismissLabel} ${file.path}:${match.line}`}
+            title={dismissLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              dismissMatch(file.path, match.id);
+            }}
+          >
+            <X size={11} aria-hidden="true" />
+          </button>
+        </div>)}
       </section>;
     })}{session.result && files.length === 0 && <p className="workspace-search-notice">{tr("没有匹配项。")}</p>}</div>
     {!!session.result?.issues.length && <details className="workspace-search-issues"><summary>{session.result.issues.length} {tr("个文件未参与搜索")}</summary>{session.result.issues.map((issue) => <p key={issue.path}>{issue.path} · {issue.message}</p>)}</details>}

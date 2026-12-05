@@ -573,3 +573,39 @@ async def stop_installed_language_server(
         workspace_root=workspace_root,
         host_id=resolved_host,
     )
+
+
+async def remove_installed_language_server(
+    server_id: str,
+    *,
+    workspace_root: str = "",
+    host_id: str = "local",
+) -> dict[str, Any]:
+    resolved_host = _normalize_host_id(host_id)
+    if resolved_host != "local":
+        raise ValueError("Removing language servers is only supported on the local host.")
+    inventory = await to_thread_cancel_safe(
+        editor_language_servers.installed_servers_inventory,
+        host_id=resolved_host,
+    )
+    match = next((item for item in inventory if item.get("id") == server_id), None)
+    if match is None or not match.get("can_remove"):
+        raise ValueError(f"Language server '{server_id}' cannot be removed.")
+    target_languages = SERVER_LANGUAGES.get(server_id)
+    if target_languages is None:
+        custom = await to_thread_cancel_safe(load_custom_editor_lsp_servers, workspace_root or None)
+        target_languages = {
+            lang for lang, spec in custom.items() if spec.get("server_id") == server_id
+        } or {server_id}
+    await editor_language_servers.stop_matching(
+        languages=target_languages,
+        host_id=resolved_host,
+        reason="server_removed",
+    )
+    await get_lsp_manager().stop_matching(languages=target_languages)
+    await to_thread_cancel_safe(editor_language_servers.remove_user_managed_server, server_id)
+    return await to_thread_cancel_safe(
+        get_code_navigation_snapshot,
+        workspace_root=workspace_root,
+        host_id=resolved_host,
+    )

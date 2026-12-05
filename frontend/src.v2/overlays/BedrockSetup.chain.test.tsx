@@ -260,3 +260,23 @@ it("rechecks a real GovCloud lookup failure without submitting the credentials a
 });
 
 it("uses the existing packaged Bedrock brand glyph", () => expect(resolveModelBrand("Amazon Bedrock")?.id).toBe("bedrock"));
+
+it("W6FE2-18: trims sessionToken whitespace on submit and surfaces GovCloud recheck rejections", async () => {
+  const current = setup(none, "unverified");
+  fireEvent.click(await screen.findByRole("button", { name: "AWS 访问密钥" }));
+  fireEvent.change(screen.getByLabelText("AWS 访问密钥 ID"), { target: { value: " AKIA-TRIM " } });
+  fireEvent.change(screen.getByLabelText("AWS 私密访问密钥"), { target: { value: " secret-trim " } });
+  fireEvent.change(screen.getByLabelText("AWS 会话令牌（可选）"), { target: { value: "  sts-token-value\n  " } });
+  fireEvent.change(screen.getByLabelText("AWS 区域"), { target: { value: "us-east-2" } });
+  fireEvent.click(screen.getByRole("button", { name: "继续" }));
+  await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith({
+    method: "accessKeys",
+    accessKeyId: "AKIA-TRIM",
+    secretAccessKey: "secret-trim",
+    sessionToken: "sts-token-value",
+    region: "us-east-2",
+  }));
+  current.onCheck.mockRejectedValueOnce(new Error("GovCloud endpoint unreachable"));
+  fireEvent.click(await screen.findByRole("button", { name: "再次检查" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("GovCloud endpoint unreachable");
+});

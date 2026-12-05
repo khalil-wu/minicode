@@ -5,7 +5,7 @@
  * margin bars (add/modify/delete) without touching glyphMarginClassName so
  * agent-edit review glyphs coexist cleanly.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import { normalizeWorkspacePath, workspacePathWithin } from "../lib/workspace-path";
@@ -321,6 +321,41 @@ const GUTTER_CLASS: Record<GitGutterChangeKind, string> = {
   delete: "mc-git-gutter-delete",
 };
 
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let idx = 0; idx < a.length; idx++) {
+    if (a[idx] !== b[idx]) return false;
+  }
+  return true;
+}
+
+/**
+ * Revalidate a candidate hunk against the latest HEAD baseline and live editor text.
+ * Prevents reverting stale line numbers during the 250ms debounce window or after external commits.
+ */
+export function resolveFreshRevertHunk(
+  baseText: string,
+  liveText: string,
+  hunk: GitGutterLineChange,
+): GitGutterLineChange | null {
+  if (hunk.revertable === false) return null;
+  const freshHunks = computeGitLineChanges(baseText, liveText);
+  const contentMatches = freshHunks.filter((candidate) => (
+    candidate.revertable !== false
+    && candidate.kind === hunk.kind
+    && stringArraysEqual(candidate.originalLines, hunk.originalLines)
+    && stringArraysEqual(candidate.modifiedLines, hunk.modifiedLines)
+  ));
+  if (contentMatches.length === 0) return null;
+  const exact = contentMatches.find((candidate) => (
+    candidate.startLine === hunk.startLine
+    && candidate.endLine === hunk.endLine
+    && candidate.insertAfterLine === hunk.insertAfterLine
+  ));
+  if (exact) return exact;
+  return contentMatches.length === 1 ? contentMatches[0] : null;
+}
+
 interface UseGitGutterDecorationsArgs {
   editorRef: {
     current: {
@@ -330,10 +365,14 @@ interface UseGitGutterDecorationsArgs {
       revealLineInCenter?: (lineNumber: number) => void;
       setPosition?: (position: { lineNumber: number; column: number }) => void;
       getModel?: () => {
+        getValue?: () => string;
+        getVersionId?: () => number;
+        isDisposed?: () => boolean;
         getLineCount?: () => number;
         getLineMaxColumn?: (lineNumber: number) => number;
         getFullModelRange?: () => unknown;
       } | null;
+      pushUndoStop?: () => unknown;
       executeEdits?: (source: string, edits: Array<{ range: unknown; text: string }>) => boolean | void;
       focus?: () => void;
     } | null;
@@ -344,6 +383,7 @@ interface UseGitGutterDecorationsArgs {
   workingDirectory: string;
   owner?: WorkspaceRequestOwner;
   editorEpoch: number;
+  refreshKey?: string | number;
   enabled: boolean;
   onApplyContent?: (nextText: string) => void;
 }
@@ -380,34 +420,50 @@ export function useGitGutterDecorations({
   workingDirectory,
   owner,
   editorEpoch,
+  refreshKey,
   enabled,
   onApplyContent,
 }: UseGitGutterDecorationsArgs) {
   const [headBaseline, setHeadBaseline] = useState<{ path: string; root: string; text: string } | null>(null);
   const [hunks, setHunks] = useState<GitGutterLineChange[]>([]);
   const [activeHunk, setActiveHunk] = useState<GitGutterLineChange | null>(null);
+  const computedSnapshotRef = useRef<{
+    path: string;
+    root: string;
+    baselineText: string;
+    content: string;
+    versionId: number | null;
+  } | null>(null);
   const relativePath = path ? toWorkspaceRelativePath(path, workingDirectory) : null;
   const ownerKey = `${owner?.session_id ?? ""}\0${owner?.conversation_id ?? ""}\0${owner?.environment_id ?? ""}`;
 
   useEffect(() => {
-    setActiveHunk(null);
     const editor = editorRef.current;
     if (!enabled || readOnly || !path || !relativePath || !workingDirectory || typeof fetch !== "function" || !editor?.createDecorationsCollection) {
+      setActiveHunk(null);
       setHeadBaseline(null);
       setHunks([]);
+      computedSnapshotRef.current = null;
       return;
     }
+    setHeadBaseline((prev) => (prev && prev.path === path && prev.root === workingDirectory ? prev : null));
     const controller = new AbortController();
     void fetchWorkspaceGitHeadFile(relativePath, workingDirectory, owner, controller.signal)
       .then((text) => {
         if (controller.signal.aborted) return;
-        setHeadBaseline(text === null ? null : { path, root: workingDirectory, text });
+        setHeadBaseline((prev) => {
+          if (text === null) return null;
+          if (prev && prev.path === path && prev.root === workingDirectory && prev.text === text) {
+            return prev;
+          }
+          return { path, root: workingDirectory, text };
+        });
       })
       .catch(() => {
         if (!controller.signal.aborted) setHeadBaseline(null);
       });
     return () => controller.abort();
-  }, [enabled, readOnly, path, relativePath, workingDirectory, ownerKey, editorEpoch]);
+  }, [enabled, readOnly, path, relativePath, workingDirectory, ownerKey, editorEpoch, refreshKey]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -425,13 +481,23 @@ export function useGitGutterDecorations({
     ) {
       setHunks([]);
       setActiveHunk(null);
+      computedSnapshotRef.current = null;
       return;
     }
     let collection: { clear: () => void } | null = null;
     let latestHunks: GitGutterLineChange[] = [];
     const timer = window.setTimeout(() => {
-      const changes = computeGitLineChanges(headBaseline.text, content);
+      const liveModel = editor.getModel?.();
+      const liveText = liveModel?.getValue?.() ?? content;
+      const changes = computeGitLineChanges(headBaseline.text, liveText);
       latestHunks = changes;
+      computedSnapshotRef.current = {
+        path,
+        root: workingDirectory,
+        baselineText: headBaseline.text,
+        content: liveText,
+        versionId: typeof liveModel?.getVersionId === "function" ? liveModel.getVersionId() : null,
+      };
       setHunks(changes);
       setActiveHunk((current) => {
         if (!current) return null;
@@ -495,10 +561,37 @@ export function useGitGutterDecorations({
   }, []);
 
   const revertHunk = useCallback((hunk: GitGutterLineChange | null = activeHunk) => {
-    if (!hunk || hunk.revertable === false || content === undefined) return false;
-    const nextText = revertGitGutterHunk(content, hunk);
+    if (!hunk || hunk.revertable === false || readOnly) return false;
     const editor = editorRef.current;
     const model = editor?.getModel?.();
+    if (model?.isDisposed?.()) return false;
+    const liveText = model?.getValue?.() ?? content;
+    if (liveText === undefined) return false;
+    if (!headBaseline || !path || headBaseline.path !== path || headBaseline.root !== workingDirectory) {
+      setActiveHunk(null);
+      return false;
+    }
+
+    const liveVersionId = typeof model?.getVersionId === "function" ? model.getVersionId() : null;
+    const snap = computedSnapshotRef.current;
+    const snapshotIsFresh = Boolean(
+      snap
+      && snap.path === path
+      && snap.root === workingDirectory
+      && snap.baselineText === headBaseline.text
+      && snap.content === liveText
+      && (liveVersionId === null || snap.versionId === null || snap.versionId === liveVersionId),
+    );
+    const targetHunk = resolveFreshRevertHunk(headBaseline.text, liveText, hunk);
+    if (!targetHunk) {
+      if (!snapshotIsFresh) {
+        setHunks(computeGitLineChanges(headBaseline.text, liveText));
+      }
+      setActiveHunk(null);
+      return false;
+    }
+
+    const nextText = revertGitGutterHunk(liveText, targetHunk);
     const lineCount = model?.getLineCount?.() ?? 0;
     const fullRange = model?.getFullModelRange?.() ?? (
       lineCount > 0 && model?.getLineMaxColumn
@@ -512,7 +605,9 @@ export function useGitGutterDecorations({
     );
     let appliedViaEditor = false;
     if (fullRange && editor?.executeEdits) {
+      editor.pushUndoStop?.();
       const outcome = editor.executeEdits("git-gutter-revert", [{ range: fullRange, text: nextText }]);
+      editor.pushUndoStop?.();
       appliedViaEditor = outcome !== false;
       if (appliedViaEditor) editor.focus?.();
     }
@@ -521,7 +616,7 @@ export function useGitGutterDecorations({
     }
     setActiveHunk(null);
     return true;
-  }, [activeHunk, content, editorRef, onApplyContent]);
+  }, [activeHunk, content, editorRef, headBaseline, onApplyContent, path, readOnly, workingDirectory]);
 
   return {
     hunks,

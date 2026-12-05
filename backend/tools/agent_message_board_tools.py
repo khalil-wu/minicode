@@ -6,8 +6,12 @@ from contextlib import suppress
 from copy import deepcopy
 import logging
 import math
+import sqlite3
+
+import httpx
 
 from backend.agent.message_board import AgentMessageBoard, BoardActor, MessageBoardError, SUPPORTED_BOARD_BACKENDS, encode, validate_channel_description
+from backend.application_network import ApplicationNetworkDenied
 from backend.async_cleanup import CANCELLATION_DRAIN_TIMEOUT_SECONDS
 from backend.permissions.context import ToolExecutionContext
 from backend.tools.base import BaseTool, ToolResult, ToolSchema
@@ -145,7 +149,15 @@ class MessageBoardTool(BaseTool):
                 else:
                     context.run_context.retain_lifecycle_task(task, label=label)
                 raise
-        except ValueError as exc:
+        except (
+            ValueError,
+            MessageBoardError,
+            ApplicationNetworkDenied,
+            httpx.HTTPError,
+            TimeoutError,
+            OSError,
+            sqlite3.Error,
+        ) as exc:
             return self._error_result(str(exc)[:512])
 
 

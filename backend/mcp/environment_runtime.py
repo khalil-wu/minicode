@@ -62,10 +62,15 @@ def _resolve_mcp_startup_policy(
     return "Eager"
 
 
-def remote_mcp_environment_policy(names: tuple[str, ...]) -> dict:
-    core = _MCP_WINDOWS_CORE if os.name == "nt" else _MCP_UNIX_CORE
+def remote_mcp_environment_policy(names: tuple[str, ...], *, platform_os: str | None = None) -> dict:
+    is_windows = (
+        str(platform_os).strip().lower().startswith("win")
+        if platform_os is not None and str(platform_os).strip()
+        else os.name == "nt"
+    )
+    core = _MCP_WINDOWS_CORE if is_windows else _MCP_UNIX_CORE
     return {"inherit": "all" if names else "core", "ignoreDefaultExcludes": True,
-        "exclude": [], "set": {}, "includeOnly": [*core, "SYSTEMROOT", "TEMP", "TMP", *names] if names else []}
+        "exclude": [], "set": {}, "includeOnly": [*core, *names] if names else []}
 
 
 @dataclass
@@ -142,7 +147,10 @@ class MCPEnvironmentRuntime:
                     has_plugin_servers = bool(plugin_rules)
                     rules = plugin_rules.get(declaration.plugin_id) if plugin_rules is not None else None
                     requirement = rules.get(declaration.plugin_server_name) if rules is not None else None
-                    allowed = parsed.requirements != {} and (not has_plugin_servers or requirement is not None and requirement.matches(declaration))
+                    if has_plugin_servers:
+                        allowed = requirement is not None and requirement.matches(declaration)
+                    else:
+                        allowed = parsed.requirements != {}
         return config if allowed else replace(config, enabled=False,
             disabled_reason=f"MCP server is unavailable under environment `{config.environment_id}` authority")
 
@@ -182,36 +190,55 @@ class MCPEnvironmentRuntime:
             raise ValueError("executor MCP servers require stdio or Streamable HTTP transport")
         if config.environment_id != "local" and config.transport == "stdio" and not config.cwd:
             raise ValueError("executor stdio server requires an explicit cwd")
+        platform: str | None = None
+        info: dict[str, Any] | None = None
         if config.environment_id != "local" and config.transport == "stdio":
             info = await lease.environment.info()
-            platform = info.get("platformOs")
+            platform = info.get("platformOs") if isinstance(info, dict) else None
             native = PureWindowsPath(config.cwd) if platform == "windows" else PurePosixPath(config.cwd)
             if not config.cwd.startswith("file:") and not native.is_absolute():
                 raise ValueError("executor stdio server requires an absolute cwd")
             cwd = ExecutorPath.resolve(config.cwd, cwd_uri=cwd, platform_os=platform).uri
         bearer = None
         if config.environment_id != "local" and config.bearer_token_env_var is not None:
-            info = await lease.environment.info()
-            if info["capabilities"].get("httpHeaderEnvVars", False):
+            if info is None:
+                info = await lease.environment.info()
+                platform = info.get("platformOs") if isinstance(info, dict) else None
+            capabilities = info.get("capabilities") if isinstance(info, dict) else None
+            if isinstance(capabilities, dict) and capabilities.get("httpHeaderEnvVars", False):
                 bearer = config.bearer_token_env_var
             elif config.credential_policy == "ExecutorOnly":
                 raise ValueError(f"MCP server '{config.name}' requires executor-side environment credential resolution; "
                     "update the executor to a version that supports it (host fallback is disabled)")
         remote_names = tuple(name for name, source in config.env_vars if source == "remote")
         return MCPExecutionBinding(config.environment_id, lease, cwd, tuple(roots),
-            remote_mcp_environment_policy(remote_names), bearer)
+            remote_mcp_environment_policy(remote_names, platform_os=platform), bearer)
 
     async def aclose(self) -> None:
         self._app_close_requested = True
         if self._app_borrowers:
             return
         async with self._close_lock:
-            for lease in self.borrowed.values():
-                await lease.aclose()
-            self.borrowed.clear()
-            if self.snapshot is not None:
-                await self.snapshot.aclose()
+            errors: list[BaseException] = []
+            try:
+                for lease in list(self.borrowed.values()):
+                    try:
+                        await lease.aclose()
+                    except Exception as exc:
+                        errors.append(exc)
+            finally:
+                self.borrowed.clear()
+                snapshot = self.snapshot
                 self.snapshot = None
+                if snapshot is not None:
+                    try:
+                        await snapshot.aclose()
+                    except Exception as exc:
+                        errors.append(exc)
+            if len(errors) == 1:
+                raise errors[0]
+            if errors:
+                raise BaseExceptionGroup("Failed to close MCP environment runtime leases", errors)
 
 
 @dataclass

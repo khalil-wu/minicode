@@ -13,9 +13,11 @@ from __future__ import annotations
 import logging
 import os
 import stat
+from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+import threading
 from typing import Callable, Literal, Optional
 
 from pathspec.gitignore import GitIgnoreSpec
@@ -33,7 +35,44 @@ _IGNORE_DIRS = {
     ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
     ".idea", ".vscode", ".pytest_cache", ".mypy_cache", ".ruff_cache",
 }
-_IndexedFile = tuple[Path, str, frozenset[str]]
+_IndexedFile = tuple[Path, str, frozenset[str], bool]
+
+
+def _ancestor_gitignore_specs(root: Path) -> tuple[tuple[Path, GitIgnoreSpec], ...]:
+    """Collect parent `.gitignore` and `.git/info/exclude` specs up to the repo root."""
+    resolved = root.resolve()
+    ancestors: list[Path] = []
+    repo_root: Path | None = None
+    current = resolved
+    for _ in range(64):
+        git_marker = current / ".git"
+        if git_marker.exists():
+            repo_root = current
+            if current != resolved:
+                ancestors.append(current)
+            break
+        if current != resolved:
+            ancestors.append(current)
+        if current.parent == current:
+            break
+        current = current.parent
+    specs: list[tuple[Path, GitIgnoreSpec]] = []
+    if repo_root is not None:
+        exclude_file = repo_root / ".git" / "info" / "exclude"
+        try:
+            lines = exclude_file.read_text(encoding="utf-8", errors="replace").splitlines()
+            if lines:
+                specs.append((repo_root, GitIgnoreSpec.from_lines(lines)))
+        except OSError:
+            pass
+    for directory in reversed(ancestors):
+        try:
+            lines = (directory / ".gitignore").read_text(encoding="utf-8", errors="replace").splitlines()
+            if lines:
+                specs.append((directory, GitIgnoreSpec.from_lines(lines)))
+        except OSError:
+            pass
+    return tuple(specs)
 
 
 def iter_search_paths(
@@ -45,7 +84,9 @@ def iter_search_paths(
     check_cancelled: Callable[[], None] | None = None,
 ) -> Iterator[tuple[Path, bool]]:
     """Walk searchable files and folders, pruning ignored and linked directories."""
-    pending: list[tuple[Path, tuple[tuple[Path, GitIgnoreSpec], ...]]] = [(root, ())]
+    resolved_root = root.resolve()
+    initial_specs = _ancestor_gitignore_specs(resolved_root) if ignore_rules != "none" else ()
+    pending: list[tuple[Path, tuple[tuple[Path, GitIgnoreSpec], ...]]] = [(root, initial_specs)]
     while pending:
         if check_cancelled is not None:
             check_cancelled()
@@ -53,31 +94,50 @@ def iter_search_paths(
         ignore_lines = []
         if ignore_rules != "none":
             try:
-                ignore_lines = (directory / ".gitignore").read_text(encoding="utf-8").splitlines()
-            except FileNotFoundError:
+                ignore_lines = (directory / ".gitignore").read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
                 pass
         if ignore_lines:
             ignore_specs = (*ignore_specs, (directory, GitIgnoreSpec.from_lines(ignore_lines)))
 
-        with os.scandir(directory) as entries:
+        try:
+            scandir_ctx = os.scandir(directory)
+        except OSError:
+            continue
+        with scandir_ctx as entries:
             for entry in entries:
                 if check_cancelled is not None:
                     check_cancelled()
-                if (not include_hidden and entry.name.startswith(".")) or entry.is_symlink():
-                    continue
-                path = Path(entry.path)
-                if os.name == "nt" and is_windows_reserved_path(path.name):
-                    continue
-                is_dir = entry.is_dir(follow_symlinks=False)
-                if is_dir and (
-                    entry.name.casefold() in ignore_dirs
-                    or (os.name == "nt" and entry.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
-                ):
+                try:
+                    if (not include_hidden and entry.name.startswith(".")) or entry.is_symlink():
+                        continue
+                    path = Path(entry.path)
+                    if os.name == "nt" and is_windows_reserved_path(path.name):
+                        continue
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                    if is_dir and (
+                        entry.name.casefold() in ignore_dirs
+                        or (os.name == "nt" and entry.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
+                    ):
+                        continue
+                except OSError:
                     continue
 
                 ignored = False
+                resolved_path: Path | None = None
                 for base, spec in ignore_specs:
-                    relative = path.relative_to(base).as_posix() + ("/" if is_dir else "")
+                    try:
+                        relative = path.relative_to(base).as_posix() + ("/" if is_dir else "")
+                    except ValueError:
+                        if resolved_path is None:
+                            try:
+                                resolved_path = resolved_root / path.relative_to(root)
+                            except ValueError:
+                                resolved_path = path.resolve()
+                        try:
+                            relative = resolved_path.relative_to(base).as_posix() + ("/" if is_dir else "")
+                        except ValueError:
+                            continue
                     decision = spec.check_file(relative).include
                     if decision is not None:
                         ignored = decision
@@ -86,8 +146,12 @@ def iter_search_paths(
                 if is_dir:
                     pending.append((path, ignore_specs))
                     yield path, True
-                elif entry.is_file(follow_symlinks=False):
-                    yield path, False
+                else:
+                    try:
+                        if entry.is_file(follow_symlinks=False):
+                            yield path, False
+                    except OSError:
+                        continue
 
 
 @dataclass
@@ -96,6 +160,7 @@ class FuzzyMatch:
     path: Path
     score: float
     matched_indices: list[int]  # 匹配字符的索引位置
+    match_type: Literal["file", "directory"] = "file"
 
 
 class FuzzySearchEngine:
@@ -136,6 +201,9 @@ class FuzzySearchEngine:
         max_results: int = 20,
         include_tests: bool = True,
         is_allowed: Callable[[Path], bool] | None = None,
+        *,
+        include_directories: bool = False,
+        check_cancelled: Callable[[], None] | None = None,
     ) -> list[FuzzyMatch]:
         """
         执行模糊搜索。
@@ -148,15 +216,16 @@ class FuzzySearchEngine:
         Returns:
             匹配结果列表（按分数降序）
         """
-        if not query:
+        stripped = str(query or "").strip()
+        if not stripped or isinstance(max_results, bool) or max_results <= 0:
             return []
 
-        query_lower = query.lower()
+        query_lower = stripped.lower()
 
         # 刷新文件缓存
         generation, files = self._file_cache
         if generation != self._generation:
-            files = self._refresh_file_cache()
+            files = self._refresh_file_cache(check_cancelled=check_cancelled)
 
         # The cache stores the normalized path and its character index once.
         # Rebuilding those sets for every query made repeated searches scale
@@ -166,13 +235,22 @@ class FuzzySearchEngine:
         # 评分和排序
         matches: list[FuzzyMatch] = []
 
-        for path, path_str, path_chars in files:
+        for idx, (path, path_str, path_chars, is_dir) in enumerate(files):
+            if check_cancelled is not None and (idx & 255) == 0:
+                check_cancelled()
+            if is_dir and not include_directories:
+                continue
             # 快速检查：查询中的所有字符是否都在路径中
             if not query_chars.issubset(path_chars):
                 continue
-            match = self._score_match(path, query_lower, path_str=path_str)
+            match = self._score_match(
+                path,
+                query_lower,
+                path_str=path_str,
+                match_type="directory" if is_dir else "file",
+            )
             if match is not None:
-                if self._is_test_file(path):
+                if not is_dir and self._is_test_file(path):
                     if not include_tests:
                         continue
                     match.score += self.PENALTY_TEST_FILE
@@ -193,6 +271,8 @@ class FuzzySearchEngine:
         )
         permitted_matches: list[FuzzyMatch] = []
         for match in matches:
+            if check_cancelled is not None:
+                check_cancelled()
             if len(permitted_matches) == max_results:
                 break
             if is_protected_write_path(
@@ -211,20 +291,31 @@ class FuzzySearchEngine:
         self._generation += 1
         logger.debug("File cache invalidated")
 
-    def _refresh_file_cache(self) -> tuple[_IndexedFile, ...]:
+    def warm_cache(self, *, check_cancelled: Callable[[], None] | None = None) -> int:
+        """Pre-populate the index for this root if stale."""
+        generation, files = self._file_cache
+        if generation != self._generation:
+            files = self._refresh_file_cache(check_cancelled=check_cancelled)
+        return len(files)
+
+    def _refresh_file_cache(
+        self,
+        *,
+        check_cancelled: Callable[[], None] | None = None,
+    ) -> tuple[_IndexedFile, ...]:
         """Publish a complete index; invalidation during a scan remains effective."""
         generation = self._generation
         prefix_length = len(self.workspace_root.as_posix().rstrip("/") + "/")
-        files: list[_IndexedFile] = []
-        for path, is_dir in iter_search_paths(self.workspace_root):
-            if not is_dir:
-                # The walker constructs lexical descendants of this canonical
-                # root. This display key does not make an authorization decision.
-                normalized = path.as_posix()[prefix_length:]
-                files.append((path, normalized, frozenset(normalized.lower())))
-        snapshot = tuple(files)
+        entries: list[_IndexedFile] = []
+        for path, is_dir in iter_search_paths(
+            self.workspace_root,
+            check_cancelled=check_cancelled,
+        ):
+            normalized = path.as_posix()[prefix_length:]
+            entries.append((path, normalized, frozenset(normalized.lower()), is_dir))
+        snapshot = tuple(entries)
         self._file_cache = (generation, snapshot)
-        logger.info("Refreshed file cache: %d files", len(snapshot))
+        logger.info("Refreshed file cache: %d entries", len(snapshot))
         return snapshot
 
 
@@ -234,6 +325,7 @@ class FuzzySearchEngine:
         query: str,
         *,
         path_str: str | None = None,
+        match_type: Literal["file", "directory"] = "file",
     ) -> Optional[FuzzyMatch]:
         """
         计算匹配分数。
@@ -297,6 +389,7 @@ class FuzzySearchEngine:
             path=path,
             score=score,
             matched_indices=matched_indices,
+            match_type=match_type,
         )
 
     def _is_test_file(self, path: Path) -> bool:
@@ -323,35 +416,40 @@ class FuzzySearchEngine:
         return any(pattern in path_str for pattern in test_patterns)
 
 
-# 全局搜索引擎实例
+# Multi-root LRU cache so concurrent multi-root fuzzy searches never thrash a single global slot.
+_GLOBAL_ENGINES_MAX = 32
+_GLOBAL_ENGINES: OrderedDict[Path, FuzzySearchEngine] = OrderedDict()
+_GLOBAL_ENGINES_LOCK = threading.Lock()
 _global_engine: Optional[FuzzySearchEngine] = None
 
 
 def get_global_fuzzy_search(workspace_root: Optional[Path] = None) -> FuzzySearchEngine:
-    """
-    获取全局模糊搜索引擎实例。
-
-    Args:
-        workspace_root: 工作区根目录（首次调用时必须提供）
-
-    Returns:
-        搜索引擎实例
-    """
+    """获取指定根目录的模糊搜索引擎实例（多根 LRU 缓存）。"""
     global _global_engine
 
     resolved_root = workspace_root.resolve() if workspace_root is not None else Path.cwd().resolve()
 
-    engine = _global_engine
-    if engine is None or engine.workspace_root != resolved_root:
-        engine = FuzzySearchEngine(resolved_root)
+    with _GLOBAL_ENGINES_LOCK:
+        engine = _GLOBAL_ENGINES.get(resolved_root)
+        if engine is not None:
+            _GLOBAL_ENGINES.move_to_end(resolved_root)
+        else:
+            engine = FuzzySearchEngine(resolved_root)
+            _GLOBAL_ENGINES[resolved_root] = engine
+            while len(_GLOBAL_ENGINES) > _GLOBAL_ENGINES_MAX:
+                _GLOBAL_ENGINES.popitem(last=False)
         _global_engine = engine
+        return engine
 
-    return engine
 
-
-def invalidate_global_fuzzy_search() -> None:
-    """使全局搜索引擎缓存失效"""
-    global _global_engine
-
-    if _global_engine is not None:
-        _global_engine.invalidate_cache()
+def invalidate_global_fuzzy_search(workspace_root: Optional[Path] = None) -> None:
+    """使指定根目录（或全部已缓存根目录）的模糊搜索引擎缓存失效。"""
+    with _GLOBAL_ENGINES_LOCK:
+        if workspace_root is not None:
+            resolved = workspace_root.resolve()
+            engine = _GLOBAL_ENGINES.get(resolved)
+            if engine is not None:
+                engine.invalidate_cache()
+            return
+        for engine in _GLOBAL_ENGINES.values():
+            engine.invalidate_cache()

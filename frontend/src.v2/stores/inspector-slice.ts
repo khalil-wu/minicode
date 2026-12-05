@@ -40,35 +40,52 @@ export function hasFocusedInspectorRecord(
   return false;
 }
 
+export const MAX_INSPECTOR_ENTRIES_PER_OWNER = 500;
+export const MAX_INSPECTOR_ENTRIES_GLOBAL = 2000;
+
 export const createInspectorSlice: StateCreator<AppStore, [], [], InspectorSlice> = (set, get) => ({
   inspectorEntries: [],
   inspectorFocus: null,
   addInspectorEntry: (entry) => get().addInspectorEntries([entry]),
   addInspectorEntries: (entries) => {
     if (!entries.length) return;
-    set((s) => ({
-      inspectorEntries: entries.reduce((current, entry) => {
+    set((s) => {
+      let next = s.inspectorEntries;
+      for (const entry of entries) {
         const rawOwner = entry.conversationId ?? entry.payload.conversation_id ?? entry.payload.conversationId;
         const conversationId = typeof rawOwner === "string" ? rawOwner.trim() || undefined : undefined;
         const ownedEntry = conversationId ? { ...entry, conversationId } : entry;
-        const deduped = current.filter((candidate) => !(
+        const deduped = next.filter((candidate) => !(
           candidate.conversationId === conversationId
           && candidate.targetKind === entry.targetKind && candidate.targetId === entry.targetId
         ));
-        if (deduped.length <= 49) {
-          return [...deduped, ownedEntry];
-        }
-        const retained = deduped.slice(-49);
         const pinned = deduped.find((candidate) =>
           entryMatchesInspectorFocus(candidate, s.inspectorFocus, s.conversationId),
         );
-        if (!pinned || retained.includes(pinned)) {
-          return [...retained, ownedEntry];
+        // Enforce per-owner retention so importing large traces neither truncates at 50
+        // nor evicts records belonging to other conversations.
+        const sameOwnerEntries = deduped.filter((candidate) => candidate.conversationId === conversationId);
+        if (sameOwnerEntries.length >= MAX_INSPECTOR_ENTRIES_PER_OWNER) {
+          const toDropCount = sameOwnerEntries.length - (MAX_INSPECTOR_ENTRIES_PER_OWNER - 1);
+          const droppable = sameOwnerEntries.filter((candidate) => candidate !== pinned).slice(0, toDropCount);
+          const dropSet = new Set(droppable);
+          next = [...deduped.filter((candidate) => !dropSet.has(candidate)), ownedEntry];
+        } else {
+          next = [...deduped, ownedEntry];
         }
-        const unpinned = deduped.filter((candidate) => candidate !== pinned).slice(-48);
-        return [pinned, ...unpinned, ownedEntry];
-      }, s.inspectorEntries),
-    }));
+        if (next.length > MAX_INSPECTOR_ENTRIES_GLOBAL) {
+          const activeOwner = (s.conversationId ?? "").trim() || undefined;
+          const excess = next.length - MAX_INSPECTOR_ENTRIES_GLOBAL;
+          const evictOrder = [
+            ...next.filter((candidate) => candidate !== pinned && candidate !== ownedEntry && candidate.conversationId !== activeOwner),
+            ...next.filter((candidate) => candidate !== pinned && candidate !== ownedEntry && candidate.conversationId === activeOwner),
+          ];
+          const dropSet = new Set(evictOrder.slice(0, excess));
+          next = next.filter((candidate) => !dropSet.has(candidate));
+        }
+      }
+      return { inspectorEntries: next };
+    });
   },
   setInspectorFocus: (focus) => set({ inspectorFocus: focus
     ? { ...focus, conversationId: focus.conversationId ?? get().conversationId ?? undefined }

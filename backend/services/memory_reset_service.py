@@ -17,7 +17,7 @@ async def reset_host_memory(*, confirmed: bool):
         raise ValueError("清除记忆前需要明确确认。")
     sessions = _state.ws_manager.resource_sessions()
     if sessions:
-        active = _memory_reset_active_conversation_ids(sessions[0])
+        active = await to_thread_cancel_safe(_memory_reset_active_conversation_ids, sessions[0])
     else:
         runtime = default_runtime_if_initialized()
         snapshot = runtime.list_runs(include_subagents=True) if runtime is not None else {"runs": [], "subagents": []}
@@ -36,7 +36,7 @@ async def reset_host_memory(*, confirmed: bool):
         records = await to_thread_cancel_safe(repository.reset_memory_state)
         for session in sessions:
             if session.active_conversation_id:
-                conversation = repository.get_conversation(session.active_conversation_id)
+                conversation = await to_thread_cancel_safe(repository.get_conversation, session.active_conversation_id)
                 if conversation is not None:
                     session.load_active_conversation_snapshot(conversation.id, conversation.context_snapshot, snapshot_revision=conversation.revision)
             await session.send_conversation_list()

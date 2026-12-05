@@ -224,6 +224,9 @@ def build_guardian_prompt(snapshot: GuardianEvidenceSnapshot, action: GuardianAc
         prefix.extend(text if role in {"notice", "user_input"} else role_lines(role, text) for role, text in snapshot.root_messages)
         prefix.append(">>> ROOT CONVERSATION END\n")
     prefix.extend(snapshot.retained.render_retained_instructions())
+    for sender_fragment in getattr(snapshot, "sender_messages", ()):
+        if hasattr(sender_fragment, "render"):
+            prefix.append(sender_fragment.render())
     if snapshot.trusted_skill_paths:
         prefix.append(render_trusted_skills(snapshot.trusted_skill_paths) + "\n")
     answers = snapshot.retained.render_verified_answers()[0]

@@ -92,7 +92,11 @@ async def run_scheduled_task(
         or getattr(task, "conversation_id", "")
         or ""
     ).strip()
-    conversation = repository.get_conversation(requested_conversation_id) if requested_conversation_id else None
+    conversation = (
+        await to_thread_cancel_safe(repository.get_conversation, requested_conversation_id)
+        if requested_conversation_id
+        else None
+    )
     configured_execution_root = task.execution_workspace_root
     workspace_root_text = management_root if configured_execution_root is None else configured_execution_root
     invalid_conversation_reason = ""
@@ -122,7 +126,8 @@ async def run_scheduled_task(
         projectless_base = task.projectless_base
         if not projectless_base:
             raise ValueError("A projectless scheduled task requires its configured task directory.")
-        conversation = repository.create_conversation(
+        conversation = await to_thread_cancel_safe(
+            repository.create_conversation,
             title=f"定时任务：{str(getattr(task, 'name', '') or '未命名任务')}", workspace_root="",
             projectless_base=projectless_base, initial_prompt=task.prompt,
             permission_mode=permission_mode, thread_source="automation",
@@ -136,7 +141,8 @@ async def run_scheduled_task(
         }
     run.execution_workspace_root = str(workspace_root.resolve())
     if conversation is None:
-        conversation = repository.create_conversation(
+        conversation = await to_thread_cancel_safe(
+            repository.create_conversation,
             title=f"定时任务：{str(getattr(task, 'name', '') or '未命名任务')}",
             workspace_root=str(workspace_root.resolve()),
             git_branch=git_branch_for(workspace_root),
@@ -218,7 +224,7 @@ async def run_scheduled_task(
         await replay_pending_conversation_projections(
             repository, run_context.execution_journal, conversation_id=conversation.id,
         )
-        conversation = repository.get_conversation(conversation.id)
+        conversation = await to_thread_cancel_safe(repository.get_conversation, conversation.id)
         if conversation is None:
             raise RuntimeError("The scheduled conversation disappeared before admission.")
         result = await _run_scheduled_task_owned(
@@ -333,6 +339,28 @@ async def _run_scheduled_task_owned(
                     "error": str(error or "Unable to create an isolated worktree for the scheduled task."),
                 }
             if updated is None:
+                # Binding failed after worktree creation (e.g. conversation concurrently deleted):
+                # remove the freshly created worktree and branch so nothing leaks on disk/git.
+                retained_path = str(getattr(creation, "worktree_path", "") or "").strip()
+                if retained_path:
+                    try:
+                        from backend.services.conversation_worktree_handoff_service import delete_local_branch
+                        from backend.workspace.worktree import WorktreeManager
+
+                        cleanup_base = main_worktree_root(workspace_root)
+                        cleanup_manager = await to_thread_cancel_safe(WorktreeManager, cleanup_base)
+                        removed = bool(
+                            await to_thread_cancel_safe(
+                                cleanup_manager.remove_worktree,
+                                Path(retained_path).resolve(),
+                                force=True,
+                                run_environment=False,
+                            )
+                        )
+                        if removed and getattr(creation, "git_branch", ""):
+                            await to_thread_cancel_safe(delete_local_branch, cleanup_base, creation.git_branch)
+                    except Exception:
+                        pass
                 return {
                     "status": "failed",
                     "workspace_root": str(workspace_root.resolve()),
@@ -385,7 +413,8 @@ async def _run_scheduled_task_owned(
             and isinstance(item.get("content"), str)
             and item["content"]
         ]
-    admitted = repository.append_transcript_message(
+    admitted = await to_thread_cancel_safe(
+        repository.append_transcript_message,
         conversation.id,
         {
             "id": f"schedule_{getattr(run, 'id', '')}",
@@ -497,7 +526,8 @@ async def _run_scheduled_task_owned(
             "source_user_message_ids": [f"schedule_{getattr(run, 'id', '')}"],
         },
     ) if journal is not None else None
-    committed = repository.commit_turn_projection(
+    committed = await to_thread_cancel_safe(
+        repository.commit_turn_projection,
         conversation.id,
         assistant_message=assistant_message,
         context_snapshot=next_snapshot,

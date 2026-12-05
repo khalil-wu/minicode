@@ -365,9 +365,32 @@ class ExternalAgentImportService:
             raise ValueError("This file is not registered in a successful import result.")
         return {"path": str(Path(result["target_path"]).resolve()), "workspace_root": result["workspace_root"]}
 
+    @staticmethod
+    def _normalize_provider_id(raw_provider: str) -> tuple[str, bool]:
+        """Normalize Codex migrationSource/provider aliases -> (canonical_provider, separate_synced)."""
+        token = str(raw_provider or "").strip().lower()
+        if token == "claude-code-local-skills":
+            return "claude", True
+        if token in {"claude", "claude-code", "claude_code"}:
+            return "claude", False
+        if token == "cursor":
+            return "cursor", False
+        return token, False
+
     def detect(self, *, workspace_roots: list[str] | None = None, provider_ids: list[str] | None = None,
-               include_home: bool = True, max_session_age_days: int = 30, max_sessions: int = 50) -> dict:
-        providers = provider_ids if provider_ids is not None else list(PROVIDERS)
+               include_home: bool = True, max_session_age_days: int = 30, max_sessions: int = 50,
+               separate_synced_skills: bool = False) -> dict:
+        normalized_providers: list[str] = []
+        if provider_ids is None:
+            normalized_providers = list(PROVIDERS)
+        else:
+            for raw_pid in provider_ids:
+                canonical, sep_flag = self._normalize_provider_id(raw_pid)
+                if sep_flag:
+                    separate_synced_skills = True
+                if canonical not in normalized_providers:
+                    normalized_providers.append(canonical)
+        providers = normalized_providers
         if any(provider not in PROVIDERS for provider in providers):
             raise ValueError("Supported local providers are Claude Code and Cursor.")
         roots = list(dict.fromkeys(str(Path(root).expanduser().resolve()) for root in workspace_roots or []))
@@ -386,7 +409,12 @@ class ExternalAgentImportService:
             scopes += [(Path(root) / directory_name, root) for root in roots]
             for directory, workspace in scopes:
                 try:
-                    scoped = self._scope_items(provider, directory, workspace)
+                    scoped = self._scope_items(
+                        provider,
+                        directory,
+                        workspace,
+                        separate_synced_skills=separate_synced_skills,
+                    )
                     items.extend(scoped)
                     if workspace and scoped:
                         project_roots.add(workspace)
@@ -623,7 +651,14 @@ class ExternalAgentImportService:
             "include_home": include_home,
         }
 
-    def _scope_items(self, provider: str, directory: Path, workspace: str) -> list[ImportItem]:
+    def _scope_items(
+        self,
+        provider: str,
+        directory: Path,
+        workspace: str,
+        *,
+        separate_synced_skills: bool = False,
+    ) -> list[ImportItem]:
         home_scope = not workspace
         root = Path(workspace) if workspace else self.source_home
         target_dir = Path(workspace) / ".minicode" if workspace else self.config_home
@@ -644,9 +679,17 @@ class ExternalAgentImportService:
         skill_roots = [directory / "skills"]
         if provider == "cursor" and home_scope:
             skill_roots.append(directory / "skills-cursor")
+        skipped_skill_dirs = {".trash"}
+        if separate_synced_skills:
+            skipped_skill_dirs.add("synced")
         for skills in skill_roots:
+            if not skills.is_dir():
+                continue
             for skill in sorted(skills.glob("*/SKILL.md")):
-                result.append(ImportItem(provider, "skills", skill.parent.name, skill.parent, target_dir / "skills" / skill.parent.name, workspace))
+                skill_dir_name = skill.parent.name
+                if skill_dir_name.lower() in skipped_skill_dirs:
+                    continue
+                result.append(ImportItem(provider, "skills", skill_dir_name, skill.parent, target_dir / "skills" / skill_dir_name, workspace))
         for category in ("agents", "commands"):
             for source in sorted((directory / category).rglob("*.md")):
                 relative = source.relative_to(directory / category)
@@ -671,7 +714,22 @@ class ExternalAgentImportService:
                 result.append(ImportItem(provider, category, relative.as_posix(), source, target_path, workspace, value=item_val, supported=not reason, reason=reason))
         for source, name, config in migrated_mcp(provider, directory, root, self.source_home, settings):
             target = target_dir / "mcp.json" if workspace else self.state_dir / ".mcp.json"
-            result.append(ImportItem(provider, "mcp", name, source, target, workspace, name, config))
+            clean_config = dict(config) if isinstance(config, dict) else config
+            unsupported_reason = str(clean_config.pop("_unsupported_reason", "") or "").strip() if isinstance(clean_config, dict) else ""
+            result.append(
+                ImportItem(
+                    provider,
+                    "mcp",
+                    name,
+                    source,
+                    target,
+                    workspace,
+                    name,
+                    clean_config,
+                    supported=not unsupported_reason,
+                    reason=unsupported_reason,
+                )
+            )
         source, hooks, unsupported = migrated_hooks(provider, directory, settings, target_config_dir=target_dir)
         if hooks:
             result.append(ImportItem(provider, "hooks", ", ".join(hooks), source, target_dir / "hooks.json" if workspace else self.settings_file,
@@ -945,6 +1003,8 @@ class ExternalAgentImportService:
                     item.target = Path(imported["path"]).parent
                 return {"target_path": str(item.target)}
             if item.source.is_dir():
+                # 1) Pre-validate entire source tree for symlinks before touching destination.
+                source_files: list[Path] = []
                 for source in item.source.rglob("*"):
                     if source.is_symlink():
                         raise ExternalImportSourceError(
@@ -954,9 +1014,34 @@ class ExternalAgentImportService:
                             sub_error_type="symlink_not_followed",
                         )
                     if source.is_file():
-                        destination = target / source.relative_to(item.source)
+                        source_files.append(source)
+                # 2) Stage into a sibling temporary directory and swap atomically so
+                #    stale files removed upstream are cleaned and partial failures never corrupt target.
+                target.parent.mkdir(parents=True, exist_ok=True)
+                staging_dir = target.parent / f".{target.name}.staging.{uuid4().hex[:8]}"
+                backup_dir = target.parent / f".{target.name}.backup.{uuid4().hex[:8]}"
+                staging_dir.mkdir(parents=True, exist_ok=False)
+                swapped_backup = False
+                try:
+                    for source in source_files:
+                        destination = staging_dir / source.relative_to(item.source)
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(source, destination)
+                    if target.exists():
+                        os.replace(target, backup_dir)
+                        swapped_backup = True
+                    os.replace(staging_dir, target)
+                    if swapped_backup and backup_dir.exists():
+                        shutil.rmtree(backup_dir, ignore_errors=True)
+                except BaseException:
+                    if swapped_backup and backup_dir.exists() and not target.exists():
+                        try:
+                            os.replace(backup_dir, target)
+                        except OSError:
+                            pass
+                    if staging_dir.exists():
+                        shutil.rmtree(staging_dir, ignore_errors=True)
+                    raise
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if item.item_type == "agents":

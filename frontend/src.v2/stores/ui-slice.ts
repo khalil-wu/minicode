@@ -14,6 +14,11 @@ import {
   sendClientCommandAwaitResult,
   sendPromptResponseCommand,
 } from "../protocol/ws-outbox";
+import {
+  isGitBasedReviewBypassActive,
+  isGitBasedReviewEnabled,
+  subscribeGitBasedReviewEnabled,
+} from "../protocol/git-preferences";
 import { desktop } from "../desktop/runtime";
 import { normalizeArtifactContentState } from "../lib/artifact-projection";
 import { buildApprovalResponseCommand } from "../protocol/prompt-responses";
@@ -292,7 +297,22 @@ function panelSlotsEqual(left: AppStore["panelSlots"], right: AppStore["panelSlo
   });
 }
 
+let detachGitBasedReviewSubscription: (() => void) | null = null;
+
 export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get) => {
+  detachGitBasedReviewSubscription?.();
+  detachGitBasedReviewSubscription = subscribeGitBasedReviewEnabled((enabled, previous) => {
+    const state = get();
+    if (!enabled) {
+      if (state.gitChanges.loading) {
+        state.setGitChangesLoading(false);
+      }
+      return;
+    }
+    if (!previous && state.conversationId && state.workingDirectory) {
+      state.requestGitChanges();
+    }
+  });
   const appearance = initialAppearanceState();
   const shortcutKeymap = initialShortcutKeymap();
   const themeEditRevision = { light: 0, dark: 0 };
@@ -523,6 +543,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     writeLS(LS.codeFontBase, "12"); writeLS(LS.codeTextScale, "1");
     applyCodeTextScale(1, 12); set({ codeFontBase: 12, codeTextScale: 1 });
     get().setReducedMotionPreference("system"); get().setPointerCursors(false); get().setDiffMarkerStyle("color");
+    get().setWorkbenchPreferences({ fullWidthPages: false, smartPunctuation: false });
     for (const variant of ["light", "dark"] as const) {
       ++themeEditRevision[variant];
       const previous = readAppearanceVariant(variant);
@@ -1238,6 +1259,12 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     })),
   requestGitChanges: () => {
     const state = get();
+    if (!isGitBasedReviewEnabled() && !isGitBasedReviewBypassActive()) {
+      if (state.gitChanges.loading) {
+        set((s) => ({ gitChanges: { ...s.gitChanges, loading: false } }));
+      }
+      return;
+    }
     // A requested navigation still leaves the old conversation visible in
     // the store. Its workspace is already being replaced on the server.
     // The mounted Git surfaces retry when that navigation settles.

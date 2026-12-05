@@ -131,6 +131,51 @@ def _language_services_directory() -> Path:
     )
 
 
+def _user_language_services_directory() -> Path:
+    explicit = os.environ.get("MINICODE_USER_LANGUAGE_SERVICES_DIR")
+    if explicit:
+        return Path(explicit).expanduser()
+    from backend.agent.markdown_scopes import get_minicode_config_home_dir
+
+    return get_minicode_config_home_dir() / "language-services"
+
+
+def _is_within_user_language_services(target: str | Path | None) -> bool:
+    if not target:
+        return False
+    try:
+        resolved_root = _user_language_services_directory().resolve()
+        resolved_target = Path(target).expanduser().resolve()
+        return resolved_target != resolved_root and resolved_target.is_relative_to(resolved_root)
+    except OSError:
+        return False
+
+
+def _user_managed_server_dir(server_id: str) -> Path:
+    cleaned = str(server_id or "").strip()
+    if not cleaned or not CUSTOM_LSP_LANGUAGE_RE.match(cleaned.lower()):
+        raise ValueError(f"Unsupported language server id: {server_id}")
+    return _user_language_services_directory() / cleaned
+
+
+def _find_user_managed_server_binary(server_id: str, binary_name: str) -> Path | None:
+    root = _user_language_services_directory() / server_id
+    if not root.is_dir():
+        return None
+    suffixes = (".exe", ".cmd", ".bat", "") if sys.platform == "win32" else ("",)
+    candidates = [
+        root / f"{binary_name}{suffix}" for suffix in suffixes
+    ] + [
+        root / "bin" / f"{binary_name}{suffix}" for suffix in suffixes
+    ] + [
+        root / "node_modules" / ".bin" / f"{binary_name}{suffix}" for suffix in suffixes
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def _server_id_for_language(language: str, *, custom_spec: dict[str, Any] | None = None) -> str:
     if custom_spec is not None and custom_spec.get("server_id"):
         return str(custom_spec["server_id"])
@@ -244,7 +289,9 @@ def resolve_editor_language_server_binary(
         }
     if normalized in _BUILTIN_SYSTEM_LSP_SERVERS:
         server_id, binary_name, default_args = _BUILTIN_SYSTEM_LSP_SERVERS[normalized]
-        command = shutil.which(binary_name)
+        user_bin = _find_user_managed_server_binary(server_id, binary_name)
+        command = str(user_bin) if user_bin is not None else shutil.which(binary_name)
+        can_remove = bool(user_bin is not None and _is_within_user_language_services(user_bin))
         return {
             "server_id": server_id,
             "installed": bool(command),
@@ -254,17 +301,23 @@ def resolve_editor_language_server_binary(
             "initialization_options": None,
             "settings": {},
             "version": "",
-            "managed": False,
-            "can_remove": False,
+            "managed": can_remove,
+            "can_remove": can_remove,
             "custom": False,
         }
 
     directory = _language_services_directory()
     server_id = _server_id_for_language(normalized)
     if normalized in {"c", "cpp"}:
+        user_bin = _find_user_managed_server_binary(server_id, "clangd")
         bundled = directory / "clangd/clangd_23.1.0/bin/clangd.exe"
         which_clangd = shutil.which("clangd")
-        command = str(bundled) if bundled.is_file() else which_clangd
+        if user_bin is not None:
+            command = str(user_bin)
+            can_remove = _is_within_user_language_services(user_bin)
+        else:
+            command = str(bundled) if bundled.is_file() else which_clangd
+            can_remove = False
         return {
             "server_id": server_id,
             "installed": bool(command),
@@ -272,7 +325,7 @@ def resolve_editor_language_server_binary(
             "entry_path": command,
             "version": _parse_clangd_version(command),
             "managed": True,
-            "can_remove": False,
+            "can_remove": can_remove,
         }
     node_command = os.environ.get("MINICODE_EDITOR_NODE") or shutil.which("node")
     relative_entry = (
@@ -280,8 +333,16 @@ def resolve_editor_language_server_binary(
         if normalized == "python"
         else "yaml-language-server/bin/yaml-language-server"
     )
-    entry = directory / "node_modules" / relative_entry
-    package_json = directory / "node_modules" / server_id / "package.json"
+    user_root = _user_language_services_directory() / server_id
+    user_entry = user_root / "node_modules" / relative_entry
+    if user_entry.is_file() and _is_within_user_language_services(user_entry):
+        entry = user_entry
+        package_json = user_root / "node_modules" / server_id / "package.json"
+        can_remove = True
+    else:
+        entry = directory / "node_modules" / relative_entry
+        package_json = directory / "node_modules" / server_id / "package.json"
+        can_remove = False
     installed = bool(node_command and entry.is_file())
     version = _read_npm_package_version(package_json) if (installed or package_json.is_file()) else ""
     return {
@@ -291,7 +352,7 @@ def resolve_editor_language_server_binary(
         "entry_path": str(entry) if entry.is_file() else None,
         "version": version,
         "managed": True,
-        "can_remove": False,
+        "can_remove": can_remove,
     }
 
 
@@ -1303,9 +1364,17 @@ class EditorLanguageServers:
                 "status": status,
                 "running_count": running_count,
                 "path": resolved.get("entry_path"),
-                "can_remove": False,
+                "can_remove": bool(resolved.get("can_remove", False)),
             })
         return inventory
+
+    def remove_user_managed_server(self, server_id: str) -> bool:
+        """Remove a user-managed LSP installation under the user language-services root."""
+        target = _user_managed_server_dir(server_id)
+        if not target.exists() or target.is_symlink() or not _is_within_user_language_services(target):
+            raise ValueError(f"Language server '{server_id}' is not a removable user-managed installation.")
+        shutil.rmtree(target)
+        return True
 
     async def stop_matching(
         self,

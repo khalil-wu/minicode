@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { LanguageProvider } from '../../i18n'
 import { useAppStore } from '../../stores'
 import { ArtifactsTab, mergeResourceInventory } from './ArtifactsTab'
 import type { ConversationResource, ConversationResourcePage } from '../../protocol/conversation-resources'
@@ -70,5 +71,13 @@ describe('persisted resource inventory', () => {
     act(() => useAppStore.setState({ workingDirectory: '/another-editor-root' }))
     expect(fetchResources).toHaveBeenCalledTimes(1)
     expect(fetchResources).toHaveBeenCalledWith('owner', expect.objectContaining({ workspaceRoot: '/project-a' }))
+  })
+  it('FE8-11: renders ArtifactsTab strings cleanly in en-US without hardcoded Chinese literals', async () => {
+    fetchResources.mockResolvedValue({ ...page([resource()]), has_more: true })
+    const view = render(<LanguageProvider locale="en-US"><ArtifactsTab /></LanguageProvider>)
+    await screen.findByText('historical.txt')
+    expect(screen.getByRole('button', { name: 'Back to chat' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Load more historical resources' })).toBeTruthy()
+    expect(view.container.textContent).not.toMatch(/[\u4e00-\u9fff]/)
   })
 })

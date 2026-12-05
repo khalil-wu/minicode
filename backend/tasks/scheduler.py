@@ -526,9 +526,11 @@ class TaskScheduler:
     def _retained_state_snapshot(
         self,
         tasks: dict[str, ScheduledTask] | None = None,
+        runs: dict[str, ScheduledTaskRun] | None = None,
     ) -> tuple[list[ScheduledTaskRun], dict[str, list[ScheduledTask]], dict[str, list[ScheduledTaskRun]]]:
+        source_runs = self._runs if runs is None else runs
         ordered_runs = sorted(
-            self._runs.values(),
+            source_runs.values(),
             key=lambda run: (run.started_at or run.scheduled_at, run.id),
             reverse=True,
         )
@@ -569,13 +571,14 @@ class TaskScheduler:
         workspace_root: str,
         *,
         tasks: dict[str, ScheduledTask],
+        runs: dict[str, ScheduledTaskRun] | None = None,
         publish: Callable[[], None],
         sync_registry: bool = False,
     ) -> None:
         # Commit the task's owning store before publishing into live state so
         # persistence failures never leak unpersisted edits into memory.
         root = _normalize_workspace_root(workspace_root)
-        _history, tasks_by_workspace, runs_by_workspace = self._retained_state_snapshot(tasks)
+        _history, tasks_by_workspace, runs_by_workspace = self._retained_state_snapshot(tasks, runs)
         self._write_state_file(
             _project_schedule_file(root) if root else SCHEDULE_FILE,
             tasks_by_workspace.get(root, []),
@@ -855,10 +858,31 @@ class TaskScheduler:
         task = self._tasks.get(task_id)
         if task is None or not self._workspace_matches(task.workspace_root, workspace_root):
             return False
+        removed_run_ids = [
+            run_id
+            for run_id, run in list(self._runs.items())
+            if run.task_id == task_id
+        ]
+
+        def publish() -> None:
+            self._tasks.pop(task_id, None)
+            self._unusable_schedule_ids.discard(task_id)
+            for run_id in removed_run_ids:
+                worker = self._run_tasks.pop(run_id, None)
+                if worker is not None and not worker.done():
+                    worker.cancel()
+                run_obj = self._runs.pop(run_id, None)
+                if run_obj is not None:
+                    if run_obj.start_receipt is not None and not run_obj.start_receipt.done():
+                        run_obj.start_receipt.set_result({"status": "cancelled", "error": "Task was deleted."})
+                    if self._heartbeat_target_runs.get(run_obj.conversation_id) == run_id:
+                        self._heartbeat_target_runs.pop(run_obj.conversation_id, None)
+
         self._commit_workspace_mutation(
             task.workspace_root,
             tasks={key: item for key, item in self._tasks.items() if key != task_id},
-            publish=lambda: self._tasks.pop(task_id, None),
+            runs={key: item for key, item in self._runs.items() if item.task_id != task_id},
+            publish=publish,
             sync_registry=bool(task.workspace_root),
         )
         return True
@@ -1438,6 +1462,13 @@ class TaskScheduler:
 
     def _finalize_worker(self, task: ScheduledTask, run: ScheduledTaskRun, worker: asyncio.Task[Any]) -> None:
         if self._run_tasks.get(run.id) is not worker:
+            return
+        if task.id not in self._tasks or run.id not in self._runs:
+            self._run_tasks.pop(run.id, None)
+            if self._heartbeat_target_runs.get(run.conversation_id) == run.id:
+                self._heartbeat_target_runs.pop(run.conversation_id, None)
+            if run.start_receipt is not None and not run.start_receipt.done():
+                run.start_receipt.set_result({"status": "cancelled", "error": "Task was removed before completion."})
             return
         if worker.cancelled() or run.cleanup_requested_at is not None:
             run.status = "cancelled"

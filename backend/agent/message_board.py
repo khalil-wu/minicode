@@ -1,6 +1,7 @@
 """Tree-scoped Source message boards and current-turn-only notification delivery."""
 from __future__ import annotations
 
+import asyncio
 import base64
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -105,6 +106,11 @@ class BoardDatabase:
             path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(str(path) if path is not None else ":memory:", check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA busy_timeout=5000")
+        self.connection.execute("PRAGMA foreign_keys=ON")
+        if path is not None:
+            self.connection.execute("PRAGMA journal_mode=WAL")
+            self.connection.execute("PRAGMA synchronous=NORMAL")
         self.connection.executescript(SCHEMA)
         columns = {row[1] for row in self.connection.execute("PRAGMA table_info(channels)")}
         if "description" not in columns:
@@ -319,7 +325,7 @@ class AgentMessageBoard:
         db.execute("INSERT OR IGNORE INTO subscriptions SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM subscription_opt_outs WHERE board=?1 AND target=?2 AND agent=?3)",
             (self.tree, target, path))
 
-    async def run(self, name: str, args: dict, *, request_id: str = "", limit: int = 20, chars: int = 1000) -> tuple[dict, list[str], dict | None]:
+    def _run_sync(self, name: str, args: dict, request_id: str, limit: int, chars: int) -> tuple[dict, list[str], dict | None]:
         write = name in {"create_channel", "subscribe", "unsubscribe", "post"}
         with self.database.transaction(write=write) as db:
             if db.execute("SELECT 1 FROM deleted_boards WHERE board=?", (self.tree,)).fetchone():
@@ -335,6 +341,9 @@ class AgentMessageBoard:
             if name in {"subscribe", "unsubscribe"}:
                 return self._subscription(db, args, name == "subscribe"), [], None
             return self._read(db, name, args, limit, chars), [], None
+
+    async def run(self, name: str, args: dict, *, request_id: str = "", limit: int = 20, chars: int = 1000) -> tuple[dict, list[str], dict | None]:
+        return await asyncio.to_thread(self._run_sync, name, args, request_id, limit, chars)
 
     def _post(self, db, args: dict, request_id: str):
         destinations = [field for field in ("channel_name", "new_channel_name", "thread_id") if args.get(field) is not None]

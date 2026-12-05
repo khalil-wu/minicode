@@ -279,3 +279,75 @@ it("W10FW8-03 + W10FW8-04: blocks reuse-worktree even when managed list is empty
     vi.unstubAllGlobals();
   }
 });
+
+it("W11UI-20: enables reuse-worktree when backend advertises supports_reuse_worktree, refreshes preflight fingerprint with existing_worktree_path, and executes", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    worktrees: [
+      { path: "/repo/.worktrees/wt-a", branch: "codex/wt-a", repo_root: "/repo" },
+      { path: "/repo/.worktrees/wt-b", branch: "codex/wt-b", repo_root: "/repo" },
+    ],
+  })));
+  try {
+    const { operation } = await start("owner-reuse", "worktree");
+    await act(async () => answer(commands[0], {
+      allowed: true,
+      checks: [],
+      fingerprint: "fp-initial-new",
+      dirty_action: "block",
+      reuse_branch: false,
+      supports_custom_branch: true,
+      supports_reuse_worktree: true,
+      reuse_existing_worktree: false,
+      destination: { path: "/repo/.worktrees/owner-reuse", branch: "codex/owner-reuse" },
+    }));
+    expect(await screen.findByTestId("thread-handoff-modal")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: /复用已有 Worktree/ }));
+    const wtB = await screen.findByRole("option", { name: /codex\/wt-b/ });
+    fireEvent.click(wtB);
+    expect(screen.getByTestId("handoff-reuse-ready-hint")).toBeTruthy();
+
+    const moveBtn = screen.getByRole("button", { name: "移动任务" }) as HTMLButtonElement;
+    expect(moveBtn.disabled).toBe(false);
+    fireEvent.click(moveBtn);
+
+    // 1. Must refresh preflight with existing_worktree_path before execute so fingerprint matches backend
+    await waitFor(() => expect(commands).toHaveLength(2));
+    expect(commands[1]).toMatchObject({
+      type: "conversation.worktree.handoff.preflight",
+      conversation_id: "owner-reuse",
+      target: "worktree",
+      existing_worktree_path: "/repo/.worktrees/wt-b",
+    });
+
+    await act(async () => answer(commands[1], {
+      allowed: true,
+      checks: [],
+      fingerprint: "fp-reuse-wt-b",
+      dirty_action: "block",
+      reuse_branch: false,
+      supports_custom_branch: true,
+      supports_reuse_worktree: true,
+      reuse_existing_worktree: true,
+      destination: { path: "/repo/.worktrees/wt-b", branch: "codex/wt-b" },
+    }));
+
+    // 2. Execute forwards matching refreshed fingerprint and existing_worktree_path
+    await waitFor(() => expect(commands).toHaveLength(3));
+    expect(commands[2]).toMatchObject({
+      type: "conversation.worktree.handoff.execute",
+      conversation_id: "owner-reuse",
+      target: "worktree",
+      fingerprint: "fp-reuse-wt-b",
+      existing_worktree_path: "/repo/.worktrees/wt-b",
+    });
+
+    await act(async () => {
+      answer(commands[2], { completed: true }, "Reused managed worktree.");
+      await operation;
+    });
+    expect(pushToast).toHaveBeenCalledWith("Reused managed worktree.", "success", 5000);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

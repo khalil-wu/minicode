@@ -16,11 +16,20 @@ from backend.permissions.context import ToolExecutionContext
 from backend.security.sensitive_files import is_protected_write_path
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 from backend.workspace.executor_service import FileChangedOnDiskError
-from backend.tools.file_tools_common import _emit_write_diff, _validate_expected_hash, _workspace_display_path, content_hash, external_change_result, record_file_hash
+from backend.tools.file_tools_common import (
+    _emit_write_diff,
+    _validate_expected_hash,
+    _workspace_display_path,
+    content_hash,
+    external_change_result,
+    invalidate_workspace_file_caches,
+    record_file_hash,
+)
 from backend.tools.path_resolution import _is_bypass_mode, _resolve_path
 from backend.workspace.file_state_cache import get_global_file_cache
 
 _CELL_ID_RE = re.compile(r"^cell-(\d+)$")
+_MAX_NOTEBOOK_BYTES = 20 * 1024 * 1024  # 20 MiB cap to avoid OOM on embedded outputs
 
 
 def _parse_cell_id(cell_id: str) -> int | None:
@@ -43,7 +52,7 @@ class NotebookEditTool(BaseTool):
     display_label = "Edit notebook"
     mutates_workspace = True
     read_only = False
-    permission = PermissionLevel.CONFIRM
+    permission = PermissionLevel.DIFF_REVIEW
     workspace_path_fields = ("notebook_path",)
     description = (
         "Edit a Jupyter notebook (.ipynb) cell by its cell_id (the cell's id, or a "
@@ -108,6 +117,41 @@ class NotebookEditTool(BaseTool):
             )
         return result
 
+    def generate_diff(
+        self,
+        args: dict[str, Any],
+        context: ToolExecutionContext | None = None,
+    ) -> dict[str, Any] | None:
+        raw_path = str(args.get("notebook_path") or "").strip()
+        if not raw_path:
+            return None
+        try:
+            path = _resolve_path(raw_path, context, allow_workspace_escape=_is_bypass_mode(context))
+        except Exception:
+            return None
+        if not path.is_file() or path.suffix.lower() != ".ipynb":
+            return None
+        try:
+            if path.stat().st_size > _MAX_NOTEBOOK_BYTES:
+                return None
+            old_content = path.read_bytes().decode("utf-8")
+        except Exception:
+            return None
+        prepared = self._edit_content(args, old_content)
+        if isinstance(prepared, ToolResult):
+            return None
+        new_text, _action, _count = prepared
+        from backend.permissions.review import build_structured_diff_payload, generate_unified_diff
+
+        display_path = _workspace_display_path(path, raw_path, context)
+        patch = generate_unified_diff(display_path, old_content, new_text)
+        return build_structured_diff_payload(
+            display_path,
+            patch,
+            status="modified",
+            size_bytes=len(new_text.encode("utf-8")),
+        )
+
     def _execute(self, args: dict[str, Any], context: ToolExecutionContext | None = None) -> ToolResult:
         raw_path = str(args.get("notebook_path") or "").strip()
         if not raw_path:
@@ -150,6 +194,11 @@ class NotebookEditTool(BaseTool):
             return self._error_result(str(exc))
 
         try:
+            file_size = path.stat().st_size
+            if file_size > _MAX_NOTEBOOK_BYTES:
+                return self._error_result(
+                    f"Notebook exceeds the {_MAX_NOTEBOOK_BYTES // (1024 * 1024)} MiB size limit ({file_size} bytes)."
+                )
             old_content = path.read_bytes().decode("utf-8")
         except Exception as exc:
             return self._error_result(f"Failed to read notebook JSON: {exc}")
@@ -174,6 +223,7 @@ class NotebookEditTool(BaseTool):
                 # Keep cache publication inside the queue; the event/result can
                 # be emitted after release because it does not affect the file.
                 get_global_file_cache().invalidate(path)
+                invalidate_workspace_file_caches(changed_paths=(path,))
         except Exception as exc:
             return self._error_result(f"Failed to write notebook: {exc}")
 
@@ -192,6 +242,8 @@ class NotebookEditTool(BaseTool):
             nb = json.loads(old_content)
         except json.JSONDecodeError as error:
             return self._error_result(f"Failed to read notebook JSON: {error}")
+        if not isinstance(nb, dict):
+            return self._error_result("Notebook JSON root must be an object")
         cells = nb.get("cells")
         if not isinstance(cells, list):
             return self._error_result("Notebook has no cells array")
@@ -212,7 +264,7 @@ class NotebookEditTool(BaseTool):
                 return self._error_result("cell_index must be an integer")
         elif cell_id:
             cell_id = str(cell_id)
-            idx = next((i for i, c in enumerate(cells) if c.get("id") == cell_id), None)
+            idx = next((i for i, c in enumerate(cells) if isinstance(c, dict) and c.get("id") == cell_id), None)
             if idx is None:
                 parsed = _parse_cell_id(cell_id)
                 if parsed is not None:
@@ -245,6 +297,8 @@ class NotebookEditTool(BaseTool):
                 if not 0 <= idx < len(cells):
                     return self._error_result(f"cell_id out of range (0..{len(cells) - 1})")
                 target = cells[idx]
+                if not isinstance(target, dict):
+                    return self._error_result(f"Notebook cell at index {idx} is malformed (expected JSON object)")
                 target["source"] = str(new_source).splitlines(keepends=True)
                 cell_type = str(args.get("cell_type") or target.get("cell_type") or "code").strip().lower()
                 if cell_type not in {"code", "markdown", "raw"}:
@@ -257,8 +311,9 @@ class NotebookEditTool(BaseTool):
                 else:
                     target.pop("execution_count", None)
                     target.pop("outputs", None)
-                # Reuse the existing id so a later call can re-address this cell.
-                action = f"Replaced cell {target.get('id')}"
+                # Reuse the existing id when present; nbformat < 4.5 cells omit id.
+                cell_label = target.get("id") or f"cell-{idx}"
+                action = f"Replaced cell {cell_label}"
 
         nb["cells"] = cells
         new_text = preserve_text_line_endings(

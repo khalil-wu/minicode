@@ -25,6 +25,22 @@ from backend.services.file_disk_usage import file_disk_bytes
 
 _WORKSPACE_DISK_WALK_MAX_ENTRIES = 100_000
 _WORKSPACE_DISK_WALK_DEADLINE_SECONDS = 2.0
+_WORKSPACE_PRUNE_DIRS = frozenset({
+    ".git",
+    "node_modules",
+    "target",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    ".next",
+    ".nuxt",
+    ".cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+})
 
 
 def storage_records() -> FileSwarmStore:
@@ -111,6 +127,7 @@ def disk_usage(root: Path = DATA_ROOT, *, repository=None, worktree_paths=(), vi
                     candidate_workspace,
                     max_entries=_WORKSPACE_DISK_WALK_MAX_ENTRIES,
                     deadline_seconds=_WORKSPACE_DISK_WALK_DEADLINE_SECONDS,
+                    prune_dirs=_WORKSPACE_PRUNE_DIRS,
                 )
     categories = [{"name": name, "bytes": size} for name, size in sizes.items()]
     payload: dict[str, Any] = {
@@ -166,6 +183,7 @@ def _disk_bytes(
     *,
     max_entries: int | None = None,
     deadline_seconds: float | None = None,
+    prune_dirs: frozenset[str] | set[str] | None = None,
 ) -> int:
     if _is_link(path):
         return 0
@@ -189,7 +207,12 @@ def _disk_bytes(
     for current, directories, files in os.walk(path, followlinks=False, onerror=walk_error):
         if deadline is not None and time.monotonic() >= deadline:
             break
-        directories[:] = [name for name in directories if not _is_link(Path(current, name))]
+        directories[:] = [
+            name
+            for name in directories
+            if (prune_dirs is None or name not in prune_dirs)
+            and not _is_link(Path(current, name))
+        ]
         for name in files:
             if max_entries is not None and seen_entries >= max_entries:
                 return size
@@ -358,49 +381,113 @@ def _is_link(path: Path) -> bool:
     return stat.S_ISLNK(metadata.st_mode) or (os.name == "nt" and bool(metadata.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT))
 
 
-def _tree_activity(repo, store: FileSwarmStore) -> dict[str, dict[str, Any]]:
+def _build_single_tree_activity(
+    conversation: Any,
+    store: FileSwarmStore,
+    *,
+    runs: dict[str, dict[str, Any]],
+    children: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    if conversation.thread_source in {"unknown", "cloud_threads.create", "subagent"}:
+        return None
+    fields = ("status", "started_at", "accepted_at", "completed_at", "last_progress_at", "iteration", "tool_count", "checkpoint_id", "mailbox_epoch")
+    scope = store.conversation_agent_ids(conversation.id)
+    if any(run_id not in runs for run_id in scope["run_ids"]) or any(child_id not in children for child_id in scope["subagent_ids"]):
+        return None  # The durable inventory changed between reads; this is not a complete reviewable tree.
+    run_records = [runs[run_id] for run_id in scope["run_ids"]]
+    child_records = [children[child_id] for child_id in scope["subagent_ids"]]
+    activity = [*run_records, *child_records]
+    activity_times = [max(record.get(field) or 0 for field in ("started_at", "accepted_at", "completed_at", "last_progress_at")) for record in activity]
+    if any(updated <= 0 for updated in activity_times):
+        return None
+    last_updated = max([datetime.fromisoformat(conversation.updated_at).timestamp() * 1000, *activity_times])
+
+    def snapshot_record(record, identity):
+        return {
+            "id": record[identity],
+            **{field: record.get(field) for field in fields},
+            "record_hash": hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest(),
+        }
+
+    snapshot = {
+        "revision": conversation.revision,
+        "updated_at": conversation.updated_at,
+        "archived": conversation.archived,
+        "runs": [snapshot_record(run, "run_id") for run in sorted(run_records, key=lambda item: item["run_id"])],
+        "subagents": [snapshot_record(child, "subagent_id") for child in sorted(child_records, key=lambda item: item["subagent_id"])],
+    }
+    return {
+        "id": conversation.id,
+        "title": conversation.title,
+        "updated_at": datetime.fromtimestamp(last_updated / 1000, UTC).isoformat(),
+        "archived": conversation.archived,
+        "subagent_count": len(child_records),
+        "running": any(record["status"] in {"pending", "running"} or record.get("cleanup_pending") for record in activity),
+        "agent_ids": [*scope["run_ids"], *scope["subagent_ids"]],
+        "snapshot": snapshot,
+    }
+
+
+def _tree_activity(repo, store: FileSwarmStore, *, conversation_id: str | None = None) -> dict[str, dict[str, Any]]:
     runs = {run["run_id"]: run for run in store.list_agent_runs()}
     children = {child["subagent_id"]: child for child in store.list_subagents()}
-    results = {}
-    fields = ("status", "started_at", "accepted_at", "completed_at", "last_progress_at", "iteration", "tool_count", "checkpoint_id", "mailbox_epoch")
+    results: dict[str, dict[str, Any]] = {}
+    if conversation_id is not None:
+        summary = repo.get_conversation_summary(conversation_id)
+        if summary is None:
+            return results
+        built = _build_single_tree_activity(summary, store, runs=runs, children=children)
+        if built is not None:
+            results[summary.id] = built
+        return results
     for conversation in repo.list_conversations():
-        if conversation.thread_source in {"unknown", "cloud_threads.create", "subagent"}:
-            continue
-        scope = store.conversation_agent_ids(conversation.id)
-        if any(run_id not in runs for run_id in scope["run_ids"]) or any(child_id not in children for child_id in scope["subagent_ids"]):
-            continue  # The durable inventory changed between reads; this is not a complete reviewable tree.
-        run_records = [runs[run_id] for run_id in scope["run_ids"]]
-        child_records = [children[child_id] for child_id in scope["subagent_ids"]]
-        activity = [*run_records, *child_records]
-        activity_times = [max(record.get(field) or 0 for field in ("started_at", "accepted_at", "completed_at", "last_progress_at")) for record in activity]
-        if any(updated <= 0 for updated in activity_times):
-            continue
-        last_updated = max([datetime.fromisoformat(conversation.updated_at).timestamp() * 1000,
-                            *activity_times])
-        def snapshot_record(record, identity):
-            return {"id": record[identity], **{field: record.get(field) for field in fields},
-                    "record_hash": hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()}
-        snapshot = {"revision": conversation.revision, "updated_at": conversation.updated_at,
-                    "archived": conversation.archived,
-                    "runs": [snapshot_record(run, "run_id") for run in sorted(run_records, key=lambda item: item["run_id"])],
-                    "subagents": [snapshot_record(child, "subagent_id") for child in sorted(child_records, key=lambda item: item["subagent_id"])]}
-        results[conversation.id] = {"id": conversation.id, "title": conversation.title,
-            "updated_at": datetime.fromtimestamp(last_updated / 1000, UTC).isoformat(),
-            "archived": conversation.archived, "subagent_count": len(child_records),
-            "running": any(record["status"] in {"pending", "running"} or record.get("cleanup_pending") for record in activity),
-            "agent_ids": [*scope["run_ids"], *scope["subagent_ids"]],
-            "snapshot": snapshot}
+        built = _build_single_tree_activity(conversation, store, runs=runs, children=children)
+        if built is not None:
+            results[conversation.id] = built
     return results
 
 
-def _conversation_files_bytes(repo, conversation_id: str) -> int:
+def _index_conversation_files_once(storage_root: Path) -> dict[str, set[Path]]:
+    """Single-pass O(M) directory index avoiding O(N*M) per-conversation glob scans."""
+    by_id: dict[str, set[Path]] = {}
+    if not storage_root.is_dir():
+        return by_id
+    try:
+        with os.scandir(storage_root) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    continue
+                path = Path(entry.path)
+                if is_history_temporary(path):
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                cid = entry.name.partition(".")[0]
+                if not cid:
+                    continue
+                logical = plain_history_path(path) if is_history_path(path) else path
+                by_id.setdefault(cid, set()).add(logical)
+    except OSError:
+        return by_id
+    return by_id
+
+
+def _conversation_files_bytes(
+    repo,
+    conversation_id: str,
+    *,
+    indexed_files: dict[str, set[Path]] | None = None,
+) -> int:
     safe_id = validate_storage_id(conversation_id, field_name="conversation_id")
-    # Use the same conversation filename ownership as disk_usage. Count both
-    # physical history representations under their publication lock, never the
-    # decompressed content or a share of the global SQLite file.
-    paths = {plain_history_path(path) if is_history_path(path) else path
-             for path in repo.storage_root.glob(f"{safe_id}.*")
-             if path.is_file() and not is_history_temporary(path) and not _is_link(path)}
+    if indexed_files is not None:
+        paths = indexed_files.get(safe_id, set())
+    else:
+        paths = {plain_history_path(path) if is_history_path(path) else path
+                 for path in repo.storage_root.glob(f"{safe_id}.*")
+                 if path.is_file() and not is_history_temporary(path) and not _is_link(path)}
     size = 0
     for path in paths:
         if is_history_path(path):
@@ -495,10 +582,16 @@ def _conversation_sidecar_resources_bytes(
     return size
 
 
-def _tree_storage_bytes(repo, tree: dict[str, Any], store: FileSwarmStore) -> int:
+def _tree_storage_bytes(
+    repo,
+    tree: dict[str, Any],
+    store: FileSwarmStore,
+    *,
+    indexed_files: dict[str, set[Path]] | None = None,
+) -> int:
     data_root = repo.storage_root.parent
     return (
-        _conversation_files_bytes(repo, tree["id"])
+        _conversation_files_bytes(repo, tree["id"], indexed_files=indexed_files)
         + _agent_journals_bytes(store, set(tree["agent_ids"]))
         + _conversation_sidecar_resources_bytes(data_root, {tree["id"]})
     )
@@ -514,12 +607,13 @@ def measure_cleanup_bytes(
     unique_cids = list(dict.fromkeys(validate_storage_id(cid, field_name="conversation_id") for cid in conversation_ids))
     resolved_agents = {validate_storage_id(aid, field_name="agent_id") for aid in (agent_ids or ())}
     data_root = repo.storage_root.parent
+    indexed_files = _index_conversation_files_once(repo.storage_root)
     with nullcontext(store) if store is not None else storage_records() as records:
         for cid in unique_cids:
             scope = records.conversation_agent_ids(cid)
             resolved_agents.update(validate_storage_id(aid, field_name="agent_id") for aid in (*scope["run_ids"], *scope["subagent_ids"]))
         total_bytes = (
-            sum(_conversation_files_bytes(repo, cid) for cid in unique_cids)
+            sum(_conversation_files_bytes(repo, cid, indexed_files=indexed_files) for cid in unique_cids)
             + _agent_journals_bytes(records, resolved_agents)
             + _conversation_sidecar_resources_bytes(data_root, set(unique_cids))
         )
@@ -532,10 +626,17 @@ def measure_cleanup_bytes(
 
 def review_storage(repo, *, days: int, archived_only: bool, store: FileSwarmStore | None = None, now: datetime | None = None) -> dict[str, Any]:
     cutoff = (now or datetime.now(UTC)) - timedelta(days=days)
+    indexed_files = _index_conversation_files_once(repo.storage_root)
     with nullcontext(store) if store is not None else storage_records() as records:
         trees = _tree_activity(repo, records)
-        inventory = [{**{key: value for key, value in tree.items() if key not in {"agent_ids", "running"}},
-                      "bytes": _tree_storage_bytes(repo, tree, records)} for tree in trees.values() if not tree["running"]]
+        inventory = [
+            {
+                **{key: value for key, value in tree.items() if key not in {"agent_ids", "running"}},
+                "bytes": _tree_storage_bytes(repo, tree, records, indexed_files=indexed_files),
+            }
+            for tree in trees.values()
+            if not tree["running"]
+        ]
     inventory.sort(key=lambda tree: (tree["updated_at"], tree["id"]))
     candidates = [tree for tree in inventory if (not archived_only or tree["archived"])
                   and datetime.fromisoformat(tree["updated_at"]) < cutoff]
@@ -544,5 +645,5 @@ def review_storage(repo, *, days: int, archived_only: bool, store: FileSwarmStor
 
 def storage_review_changed(repo, conversation_id: str, snapshot: dict[str, Any], *, store: FileSwarmStore | None = None) -> bool:
     with nullcontext(store) if store is not None else storage_records() as records:
-        tree = _tree_activity(repo, records).get(conversation_id)
+        tree = _tree_activity(repo, records, conversation_id=conversation_id).get(conversation_id)
     return tree is None or tree["running"] or tree["snapshot"] != snapshot

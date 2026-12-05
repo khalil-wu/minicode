@@ -388,6 +388,7 @@ class DapSession:
     def snapshot(self) -> dict[str, Any]:
         return {
             "session_id": self.session_id,
+            "workspace_root": str(self.workspace_root),
             "program": self.program,
             "status": self.status,
             "stop_reason": self.stop_reason,
@@ -440,6 +441,21 @@ class DapSessionManager:
         stop_on_entry: bool = False,
         adapter_argv: Sequence[str] | None = None,
     ) -> dict[str, Any]:
+        resolved_root = workspace_root.resolve()
+        # Re-launching debugging in the same workspace terminates any prior
+        # session owned by that workspace so paused Python child processes
+        # never accumulate as zombies.
+        stale_same_ws = [
+            sid
+            for sid, existing in list(self._sessions.items())
+            if existing.workspace_root == resolved_root
+        ]
+        for stale_id in stale_same_ws:
+            stale_session = self._sessions.pop(stale_id, None)
+            if stale_session is not None:
+                with suppress(Exception):
+                    await stale_session.aclose()
+
         while len(self._sessions) >= _MAX_SESSIONS:
             victim_id = next(
                 (sid for sid, s in self._sessions.items() if s.status in {"terminated", "error"}),
@@ -449,7 +465,7 @@ class DapSessionManager:
             await victim.aclose()
 
         sid = f"dap-{uuid.uuid4().hex[:12]}"
-        session = DapSession(sid, workspace_root, adapter_argv=adapter_argv)
+        session = DapSession(sid, resolved_root, adapter_argv=adapter_argv)
         self._sessions[sid] = session
         try:
             return await session.launch(
@@ -469,6 +485,21 @@ class DapSessionManager:
         if session is None:
             raise KeyError(f"Unknown DAP session: {session_id}")
         return session
+
+    def get_for_workspace(self, session_id: str, workspace_root: Path) -> DapSession:
+        session = self.get(session_id)
+        if session.workspace_root != workspace_root.resolve():
+            raise PermissionError(
+                f"DAP session {session_id} does not belong to workspace {workspace_root}"
+            )
+        return session
+
+    async def aclose_all(self) -> None:
+        sessions = list(self._sessions.values())
+        self._sessions.clear()
+        for session in sessions:
+            with suppress(Exception):
+                await session.aclose()
 
 
 _MANAGER = DapSessionManager()
