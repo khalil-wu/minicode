@@ -32,8 +32,32 @@ def github_host() -> str:
     return os.environ.get("GH_HOST") or "github.com"
 
 
-def github_command_env() -> dict[str, str]:
-    return {**sanitized_subprocess_env(), "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1", "CLICOLOR": "0"}
+LOGIN_FLOW_TIMEOUT_SECONDS = 300.0
+_MAX_LOGIN_LINE_BYTES = 16 * 1024
+
+
+def github_command_env(*, host: str | None = None, safe_git: bool = False) -> dict[str, str]:
+    env = {**sanitized_subprocess_env(), "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1", "CLICOLOR": "0"}
+    clean_host = str(host or "").strip()
+    if clean_host:
+        env["GH_HOST"] = clean_host
+    if safe_git:
+        # Neutralize untrusted repository hooks, fsmonitor, attributes, and
+        # recursive submodules when `gh pr checkout` invokes underlying git.
+        null_device = os.devnull
+        git_configs = [
+            ("safe.bareRepository", "explicit"),
+            ("core.hooksPath", null_device),
+            ("core.fsmonitor", "false"),
+            ("core.attributesFile", null_device),
+            ("attr.tree", "HEAD"),
+            ("submodule.recurse", "false"),
+        ]
+        env["GIT_CONFIG_COUNT"] = str(len(git_configs))
+        for idx, (cfg_key, cfg_val) in enumerate(git_configs):
+            env[f"GIT_CONFIG_KEY_{idx}"] = cfg_key
+            env[f"GIT_CONFIG_VALUE_{idx}"] = cfg_val
+    return env
 
 
 async def github_connection_status() -> dict:
@@ -68,7 +92,7 @@ def _parse_github_remote(remote: str) -> tuple[str, str, str]:
     cleaned = remote.strip()
     if not cleaned:
         return "", "", ""
-    allowed_hosts = {"github.com", github_host()}
+    allowed_hosts = {"github.com", github_host().strip().lower()}
     host = ""
     raw_path = ""
     if "://" in cleaned:
@@ -148,39 +172,90 @@ async def github_repository_context(root: Path) -> dict:
     }
 
 
+async def _iter_bounded_stream_lines(
+    stream: asyncio.StreamReader,
+    *,
+    total_timeout: float = LOGIN_FLOW_TIMEOUT_SECONDS,
+    max_line_bytes: int = _MAX_LOGIN_LINE_BYTES,
+):
+    """Yield decoded lines from a subprocess stream with total timeout and line cap."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(1.0, float(total_timeout))
+    buffer = bytearray()
+    discarding_long_line = False
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise asyncio.TimeoutError("GitHub login timed out waiting for CLI output")
+        chunk = await asyncio.wait_for(stream.read(4096), timeout=remaining)
+        if not chunk:
+            break
+        start = 0
+        while True:
+            nl = chunk.find(b"\n", start)
+            if nl == -1:
+                tail = chunk[start:]
+                if not discarding_long_line:
+                    if len(buffer) + len(tail) > max_line_bytes:
+                        buffer.extend(tail[: max(0, max_line_bytes - len(buffer))])
+                        discarding_long_line = True
+                    else:
+                        buffer.extend(tail)
+                break
+            piece = chunk[start:nl]
+            if not discarding_long_line:
+                if len(buffer) + len(piece) > max_line_bytes:
+                    buffer.extend(piece[: max(0, max_line_bytes - len(buffer))])
+                else:
+                    buffer.extend(piece)
+            yield bytes(buffer).decode("utf-8", errors="replace").strip()
+            buffer.clear()
+            discarding_long_line = False
+            start = nl + 1
+    if buffer:
+        yield bytes(buffer).decode("utf-8", errors="replace").strip()
+
+
 async def github_login_events(command: str):
     """Own the CLI's browser/device flow for the lifetime of the HTTP stream."""
     host = github_host()
     process = await spawn_exec(command, "auth", "login", "--hostname", host, "--git-protocol", "https", "--web", "--clipboard=false",
-        env=github_command_env(), stdin=asyncio.subprocess.DEVNULL,
+        env=github_command_env(host=host), stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
         yield {"phase": "starting", "message": "正在准备 GitHub 授权…"}
         last_line = ""
-        async for raw_line in process.stdout:
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if line:
-                last_line = line
-            code = re.search(r"one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})", line)
-            if code:
-                yield {"phase": "authorizing", "user_code": code.group(1),
-                    "message": "请复制验证码，然后打开 GitHub 授权页面。"}
-            link = re.search(r"Open this URL to continue in your web browser:\s*(\S+)", line)
-            if link:
-                target = link.group(1)
-                try:
-                    parsed = urlsplit(target)
-                except ValueError as exc:
-                    raise GitHubCommandError("GitHub returned an invalid authorization URL") from exc
-                if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.hostname.casefold() != host.casefold():
-                    raise GitHubCommandError("GitHub returned an invalid authorization URL")
-                yield {"phase": "authorizing", "verification_uri": target,
-                    "message": "请打开 GitHub 授权页面确认连接。"}
-        await process.wait()
+        try:
+            async for line in _iter_bounded_stream_lines(process.stdout):
+                if line:
+                    last_line = line
+                code = re.search(r"one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})", line)
+                if code:
+                    yield {"phase": "authorizing", "user_code": code.group(1),
+                        "message": "请复制验证码，然后打开 GitHub 授权页面。"}
+                link = re.search(r"Open this URL to continue in your web browser:\s*(\S+)", line)
+                if link:
+                    target = link.group(1)
+                    try:
+                        parsed = urlsplit(target)
+                    except ValueError as exc:
+                        raise GitHubCommandError("GitHub returned an invalid authorization URL") from exc
+                    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.hostname.casefold() != host.casefold():
+                        raise GitHubCommandError("GitHub returned an invalid authorization URL")
+                    yield {"phase": "authorizing", "verification_uri": target,
+                        "message": "请打开 GitHub 授权页面确认连接。"}
+            await asyncio.wait_for(process.wait(), timeout=15.0)
+        except asyncio.TimeoutError:
+            yield {"phase": "error", "message": "GitHub 授权超时，请重新连接。", "detail": last_line or "login flow timed out"}
+            return
         if process.returncode:
             yield {"phase": "error", "message": "GitHub 授权未完成，请重新连接。", "detail": last_line}
             return
-        connection = await github_connection_status()
+        try:
+            connection = await github_connection_status()
+        except (GitHubCommandError, OSError, asyncio.TimeoutError) as exc:
+            yield {"phase": "error", "message": "无法确认 GitHub 连接状态，请刷新连接状态。", "detail": str(exc)}
+            return
         if connection["authenticated"]:
             yield {"phase": "connected", "connection": connection}
         else:
@@ -222,6 +297,7 @@ async def list_pull_requests(root: Path, *, state: str = "open", limit: int = 30
         "number,title,state,isDraft,url,headRefName,baseRefName,"
         "author,updatedAt,additions,deletions,changedFiles,reviewDecision,mergeable"
     )
+    repo_host = str(ctx.get("host") or "") or None
     process = await spawn_exec(
         command,
         "pr",
@@ -233,7 +309,7 @@ async def list_pull_requests(root: Path, *, state: str = "open", limit: int = 30
         "--json",
         fields,
         cwd=str(root),
-        env=github_command_env(),
+        env=github_command_env(host=repo_host),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -319,13 +395,15 @@ async def _run_gh(
     *args: str,
     timeout: float = 25,
     stdin_bytes: bytes | None = None,
+    host: str | None = None,
+    safe_git: bool = False,
 ) -> tuple[int, str, str]:
     command = _require_github_cli()
     process = await spawn_exec(
         command,
         *args,
         cwd=str(root),
-        env=github_command_env(),
+        env=github_command_env(host=host, safe_git=safe_git),
         stdin=asyncio.subprocess.PIPE if stdin_bytes is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -425,6 +503,10 @@ async def get_pull_request_detail(root: Path, number: int) -> dict:
     """Fetch full Pull Request details including body, metadata, reviews, comments, files, and check rollup."""
     _validate_pr_number(number)
     command = _require_github_cli()
+    ctx = await github_repository_context(root)
+    if not ctx.get("is_git_repo") or not ctx.get("eligible"):
+        raise GitHubCommandError("当前工作区未关联 GitHub 远程仓库。")
+    repo_host = str(ctx.get("host") or "") or None
 
     fields = (
         "number,title,body,state,isDraft,url,headRefName,baseRefName,headRefOid,"
@@ -440,7 +522,7 @@ async def get_pull_request_detail(root: Path, number: int) -> dict:
         "--json",
         fields,
         cwd=str(root),
-        env=github_command_env(),
+        env=github_command_env(host=repo_host),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -467,6 +549,7 @@ async def get_pull_request_detail(root: Path, number: int) -> dict:
                 "--json",
                 "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed",
                 timeout=10,
+                host=repo_host,
             )
             if rc == 0 and repo_out:
                 repo_caps = json.loads(repo_out)
@@ -482,10 +565,40 @@ async def get_pull_request_detail(root: Path, number: int) -> dict:
     return detail
 
 
-async def checkout_pull_request(root: Path, number: int) -> dict:
+async def checkout_pull_request(root: Path, number: int, *, allow_dirty: bool = False) -> dict:
     """Check out a GitHub pull request locally via `gh pr checkout`."""
+    from backend.services.workspace_api_service import run_ui_git_metadata
+
     _validate_pr_number(number)
-    rc, out_text, err_text = await _run_gh(root, "pr", "checkout", str(number), timeout=30)
+    ctx = await github_repository_context(root)
+    if not ctx.get("is_git_repo") or not ctx.get("eligible"):
+        raise GitHubCommandError("当前工作区未关联 GitHub 远程仓库。")
+    if not allow_dirty:
+        try:
+            status_proc = await to_thread_cancel_safe(
+                run_ui_git_metadata,
+                root,
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=no",
+                timeout=5,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise GitHubCommandError("检查工作区状态超时，已取消检出 Pull Request。") from exc
+        if status_proc.returncode == 0 and (status_proc.stdout or "").strip():
+            raise GitHubCommandError(
+                "Working tree has uncommitted local changes; commit or stash them before checking out a pull request."
+            )
+    repo_host = str(ctx.get("host") or "") or None
+    rc, out_text, err_text = await _run_gh(
+        root,
+        "pr",
+        "checkout",
+        str(number),
+        timeout=30,
+        host=repo_host,
+        safe_git=True,
+    )
     if rc:
         raise GitHubCommandError(err_text or out_text or f"检出 PR #{number} 失败。")
     return {"ok": True, "number": number, "output": out_text or err_text}

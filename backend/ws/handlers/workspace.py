@@ -71,20 +71,40 @@ async def handle_workspace_recent_remove(session: "WebSocketSession", data: dict
     workspace_roots = await asyncio.to_thread(workspace_project_roots, path)
     owners = live_sessions(session)
     # Source removeLocal detaches project membership before deleting the project;
-    # a failed metadata write must leave the project available for a real retry.
+    # a failed metadata write on EITHER store must leave the other consistent for retry.
     repositories = {owner.conversation_repo.storage_root: owner.conversation_repo for owner in owners}
+    previous_memberships: list[tuple[Any, list[tuple[str, str]]]] = []
     membership_changed = set()
     for repository in repositories.values():
+        snapshot_before: list[tuple[str, str]] = []
+        try:
+            list_fn = getattr(repository, "list_conversations", None)
+            if callable(list_fn):
+                for conv in await to_thread_cancel_safe(list_fn):
+                    cid = str(getattr(conv, "id", "") or "")
+                    pid = str(getattr(conv, "project_id", "") or "")
+                    if cid and pid:
+                        snapshot_before.append((cid, pid))
+        except Exception:
+            snapshot_before = []
         changed = await to_thread_cancel_safe(repository.remove_project_memberships, path, workspace_roots)
         if changed:
             membership_changed.add(repository.storage_root)
-    for owner in owners:
-        if owner.is_connected and owner.conversation_repo.storage_root in membership_changed:
-            await owner.send_conversation_list()
+            if snapshot_before:
+                previous_memberships.append((repository, snapshot_before))
     try:
         removed, payload = await to_thread_cancel_safe(remove_workspace_recent, path)
     except RecentProjectPersistenceError:
         logger.exception("Failed to persist removal of recent workspace metadata")
+        # Roll back any detached project memberships so state truly remains unchanged.
+        for repository, prior_items in previous_memberships:
+            for cid, prev_pid in prior_items:
+                try:
+                    current = await to_thread_cancel_safe(repository.get_conversation_summary, cid)
+                    if current is not None and not str(getattr(current, "project_id", "") or ""):
+                        await to_thread_cancel_safe(repository.set_conversation_project, cid, prev_pid)
+                except Exception:
+                    logger.warning("Failed to roll back project membership for %s", cid, exc_info=True)
         await session.emit_command_result(
             "workspace.recent.remove",
             "Recent workspace metadata could not be saved; the list was left unchanged and no project files were touched.",
@@ -92,6 +112,9 @@ async def handle_workspace_recent_remove(session: "WebSocketSession", data: dict
             data={"path": path, "reason": "persistence_failed", "retryable": True},
         )
         return True
+    for owner in owners:
+        if owner.is_connected and owner.conversation_repo.storage_root in membership_changed:
+            await owner.send_conversation_list()
     sections_changed = set()
     for repository in repositories.values():
         if await to_thread_cancel_safe(repository.thread_sections.remove_project, path):
@@ -111,9 +134,20 @@ async def handle_workspace_recent_remove(session: "WebSocketSession", data: dict
 
 
 async def handle_workspace_recent_clear(session: "WebSocketSession", data: dict[str, Any]) -> bool:
-    from backend.services.workspace_service import clear_workspace_recent
+    from backend.services.workspace_service import clear_workspace_recent, list_workspace_recent_payload
+    from backend.services.workspace_history import workspace_project_roots
+    from backend.services.thread_metadata_service import publish_project_metadata
     from backend.workspace.recent_projects import RecentProjectPersistenceError
+    from backend.ws.conversation_activity import live_sessions
 
+    existing_paths: list[str] = []
+    try:
+        existing_payload = await to_thread_cancel_safe(list_workspace_recent_payload)
+        for item in existing_payload.get("projects") or []:
+            if isinstance(item, dict) and str(item.get("path") or "").strip():
+                existing_paths.append(str(item["path"]).strip())
+    except Exception:
+        existing_paths = []
     try:
         removed, payload = await to_thread_cancel_safe(clear_workspace_recent)
     except RecentProjectPersistenceError:
@@ -125,7 +159,20 @@ async def handle_workspace_recent_clear(session: "WebSocketSession", data: dict[
             data={"reason": "persistence_failed", "retryable": True},
         )
         return True
-    await session.send_payload(payload, log_context="workspace.recent.list")
+    owners = live_sessions(session)
+    repositories = {owner.conversation_repo.storage_root: owner.conversation_repo for owner in owners}
+    changed_repos: set[Any] = set()
+    for path in existing_paths:
+        roots = await asyncio.to_thread(workspace_project_roots, path)
+        for repository in repositories.values():
+            if await to_thread_cancel_safe(repository.remove_project_memberships, path, roots):
+                changed_repos.add(repository.storage_root)
+            if await to_thread_cancel_safe(repository.thread_sections.remove_project, path):
+                changed_repos.add(repository.storage_root)
+    for owner in owners:
+        if owner.is_connected and owner.conversation_repo.storage_root in changed_repos:
+            await owner.send_conversation_list()
+    await publish_project_metadata(payload, sessions=owners)
     await session.emit_command_result(
         "workspace.recent.clear",
         "Recent workspace list cleared.",
@@ -188,31 +235,50 @@ async def _start_pr_auto_fix_if_needed(
     automation = payload.get("automation") if isinstance(payload.get("automation"), dict) else {}
     if not automation.get("auto_fix"):
         return
+    conversation_id = str(conversation_id or "").strip()
+    if not conversation_id:
+        return
+    signatures = session.__dict__.setdefault("_pr_auto_fix_signatures", {})
+    if not isinstance(signatures, dict):
+        signatures = {}
+        session._pr_auto_fix_signatures = signatures
     pr = payload.get("pr") if isinstance(payload.get("pr"), dict) else {}
     checks = payload.get("checks") if isinstance(payload.get("checks"), list) else []
     failed = [check for check in checks if isinstance(check, dict) and str(check.get("status") or "").lower() in {"failure", "failed", "error", "cancelled", "canceled"}]
     if not pr or not failed:
-        session.last_pr_auto_fix_signature = ""
+        signatures.pop(conversation_id, None)
+        if getattr(session, "active_conversation_id", "") == conversation_id:
+            session.last_pr_auto_fix_signature = ""
         return
-    if session.run_manager.has_active_run():
+    # Check ONLY the target conversation instead of blocking on unrelated sessions.
+    run_manager = session.run_manager
+    target_busy = (
+        conversation_id in getattr(run_manager, "run_tasks", {})
+        or (
+            callable(getattr(run_manager, "has_pending_lifecycle_cleanup", None))
+            and run_manager.has_pending_lifecycle_cleanup(conversation_id)
+        )
+    )
+    if target_busy:
         return
     signature = f"{pr.get('number')}:{','.join(sorted(str(check.get('name') or '') for check in failed))}"
-    if session.last_pr_auto_fix_signature == signature:
-        return
-    conversation_id = str(conversation_id or "").strip()
-    if not conversation_id:
+    if signatures.get(conversation_id) == signature:
         return
     failed_names = ", ".join(str(check.get("name") or "CI check") for check in failed)
     prompt = (
         f"PR #{pr.get('number')} has failing checks: {failed_names}. "
         "Inspect the failures, implement the smallest correct fix, run the relevant verification, and summarize the result."
     )
-    await session.start_agent_run(
+    started = await session.start_agent_run(
         prompt,
         conversation_id=conversation_id,
         metadata={"source": "pr_auto_fix", "pr_number": pr.get("number")},
     )
-    session.last_pr_auto_fix_signature = signature
+    if started is False:
+        return
+    signatures[conversation_id] = signature
+    if getattr(session, "active_conversation_id", "") == conversation_id:
+        session.last_pr_auto_fix_signature = signature
 
 
 async def handle_git_pr_automation_set(session: "WebSocketSession", data: dict[str, Any]) -> bool:

@@ -4,6 +4,8 @@ import logging
 from collections.abc import Mapping
 from typing import Any, Awaitable, Callable
 
+from backend.async_cleanup import to_thread_cancel_safe
+
 from backend.config import (
     get_anthropic_settings,
     get_custom_settings,
@@ -156,6 +158,7 @@ def _model_discovery_failure(
     exc: Exception | None = None,
     missing_fields: list[str] | None = None,
     empty: bool = False,
+    has_api_key: bool = True,
 ) -> dict[str, Any]:
     """Build one redacted, retry-aware model-discovery result contract."""
 
@@ -193,7 +196,7 @@ def _model_discovery_failure(
         failure_kind = "network_error"
     else:
         failure_kind = "model_discovery_failed"
-    hint = _status_hint_for_provider(provider_id, status_code, True)
+    hint = _status_hint_for_provider(provider_id, status_code, has_api_key)
     if failure_kind == "models_endpoint_not_found":
         hint = "The provider does not expose a compatible /models endpoint. Keep the manual model or correct the Base URL."
     elif failure_kind == "network_error":
@@ -231,7 +234,7 @@ def _selected_model_capability_payload(
         )
     )
     configured = str(section.get("reasoning_effort") or "").strip().lower()
-    effort_supported = wire_api != "anthropic" and bool(levels)
+    effort_supported = bool(levels)
     effective = (
         normalize_reasoning_effort(
             selected_model,
@@ -245,8 +248,8 @@ def _selected_model_capability_payload(
     )
     return {
         "model_metadata": model_metadata,
-        "reasoning_effort_levels": levels if wire_api != "anthropic" else [],
-        "configured_reasoning_effort": configured if wire_api != "anthropic" else "",
+        "reasoning_effort_levels": levels,
+        "configured_reasoning_effort": configured,
         "effective_reasoning_effort": effective,
         "reasoning_effort_supported": effort_supported,
         "context_window": resolved["context_window"],
@@ -331,7 +334,7 @@ async def refresh_llm_models(
         from backend.config_helpers import _load_effective_settings_json
         from backend.llm.gcp import GCP_MODELS, GcpAuth, discover_gcp, provider_config, vertex_base_url
 
-        effective_settings = _load_effective_settings_json()
+        effective_settings = await to_thread_cancel_safe(_load_effective_settings_json)
         current = provider_config(effective_settings)
         incoming = getattr(request, "gcp", None)
         merged: dict[str, Any] = dict(current)
@@ -359,7 +362,10 @@ async def refresh_llm_models(
         source = "manual"
         source_message = ""
         if not discovery_failure:
-            discovered = discover_gcp(credentials_path=str(merged.get("credentials_path") or "") or None)
+            discovered = await to_thread_cancel_safe(
+                discover_gcp,
+                credentials_path=str(merged.get("credentials_path") or "") or None,
+            )
             if not discovered["adc_configured"] and not discovered["gcloud_available"]:
                 discovery_failure = {
                     "failure_kind": "auth_missing",
@@ -367,6 +373,7 @@ async def refresh_llm_models(
                     "message": "Google Cloud ADC / gcloud CLI is not available; using bundled Vertex AI model list.",
                 }
             else:
+                token = ""
                 try:
                     auth_result = await GcpAuth(merged, cwd=Path.cwd()).resolve({"force": False})
                     token = str((auth_result.get("auth") or {}).get("api_key") or "").strip()
@@ -379,9 +386,9 @@ async def refresh_llm_models(
                             auth_header=False,
                         )
                     if not models:
-                        discovery_failure = _model_discovery_failure("gcp", empty=True)
+                        discovery_failure = _model_discovery_failure("gcp", empty=True, has_api_key=bool(token))
                 except Exception as exc:
-                    discovery_failure = _model_discovery_failure("gcp", exc=exc)
+                    discovery_failure = _model_discovery_failure("gcp", exc=exc, has_api_key=bool(token))
         if models:
             source = "live"
             source_message = "Fetched available models from Google Cloud Vertex AI endpoint."
@@ -423,10 +430,13 @@ async def refresh_llm_models(
             resolve_oss_base_url,
         )
 
-        effective_settings = _load_effective_settings_json()
+        effective_settings = await to_thread_cancel_safe(_load_effective_settings_json)
         current = (
-            get_configured_model_provider_settings(
-                provider, effective_settings, resolve_credentials=True
+            await to_thread_cancel_safe(
+                get_configured_model_provider_settings,
+                provider,
+                effective_settings,
+                resolve_credentials=True,
             )
             or {}
         )
@@ -505,9 +515,9 @@ async def refresh_llm_models(
                         await lms_client.check_server()
                         models = await lms_client.fetch_models()
                 if not models:
-                    discovery_failure = _model_discovery_failure(provider, empty=True)
+                    discovery_failure = _model_discovery_failure(provider, empty=True, has_api_key=bool(api_key.strip()))
             except Exception as exc:
-                discovery_failure = _model_discovery_failure(provider, exc=exc)
+                discovery_failure = _model_discovery_failure(provider, exc=exc, has_api_key=bool(api_key.strip()))
                 logger.info(
                     "%s model discovery failed kind=%s status=%s",
                     provider,
@@ -558,13 +568,13 @@ async def refresh_llm_models(
     if not raw_profile_id:
         incoming_for_provider = getattr(request, provider, None)
         raw_profile_id = str(getattr(incoming_for_provider, "profile_id", "") or "").strip().lower()
-    raw_llm = _get_llm_section(_load_settings_json())
+    raw_llm = _get_llm_section(await to_thread_cancel_safe(_load_settings_json))
 
     if provider == "anthropic":
         matched_profile = (
             None
             if raw_profile_mode == "create"
-            else (get_provider_profile_settings(raw_profile_id) if raw_profile_id else None)
+            else (await to_thread_cancel_safe(get_provider_profile_settings, raw_profile_id) if raw_profile_id else None)
         )
         if raw_profile_mode == "create":
             current = {}
@@ -573,7 +583,7 @@ async def refresh_llm_models(
             current = matched_profile
             raw_saved = matched_profile
         else:
-            current = get_anthropic_settings()
+            current = await to_thread_cancel_safe(get_anthropic_settings)
             raw_saved = raw_llm.get("anthropic") if isinstance(raw_llm.get("anthropic"), dict) else {}
         validation_mode = (
             raw_validation_mode
@@ -590,11 +600,16 @@ async def refresh_llm_models(
                 validate_provider_base_url(base_url, field_name="Base URL", mode=validation_mode)
             except SettingsError as exc:
                 discovery_failure = _invalid_base_url_discovery_failure(str(exc))
-        api_key = request.anthropic.api_key.strip() or (
-            (_profile_api_key("anthropic", base_url, profile_id=raw_profile_id) if raw_profile_id else resolve_provider_api_key_for_base_url("anthropic", base_url))
-            if not discovery_failure
-            else ""
-        )
+        api_key = request.anthropic.api_key.strip()
+        if not api_key and not discovery_failure and raw_profile_mode != "create":
+            if raw_profile_id:
+                api_key = await to_thread_cancel_safe(
+                    _profile_api_key, "anthropic", base_url, profile_id=raw_profile_id
+                )
+            else:
+                api_key = await to_thread_cancel_safe(
+                    resolve_provider_api_key_for_base_url, "anthropic", base_url
+                )
         current_model = _request_text_value(request.anthropic, current, "model", blank_is_value=True)
         provider_id = "anthropic"
         models: list[str] = []
@@ -606,6 +621,7 @@ async def refresh_llm_models(
             discovery_failure = _model_discovery_failure(
                 provider_id,
                 missing_fields=["API key required by auth_header=true"],
+                has_api_key=False,
             )
         elif not discovery_failure:
             try:
@@ -624,9 +640,14 @@ async def refresh_llm_models(
                     discovery_failure = _model_discovery_failure(
                         provider_id,
                         empty=True,
+                        has_api_key=bool(api_key.strip()),
                     )
             except Exception as exc:
-                discovery_failure = _model_discovery_failure(provider_id, exc=exc)
+                discovery_failure = _model_discovery_failure(
+                    provider_id,
+                    exc=exc,
+                    has_api_key=bool(api_key.strip()),
+                )
                 logger.info(
                     "Anthropic model discovery failed kind=%s status=%s",
                     discovery_failure["failure_kind"],
@@ -666,7 +687,9 @@ async def refresh_llm_models(
             "source_message": source_message,
             **discovery_failure,
             **_selected_model_capability_payload(
-                current,
+                {**current, "reasoning_effort": _request_text_value(
+                    request.anthropic, current, "reasoning_effort", blank_is_value=True,
+                )},
                 selected_model=selected_model,
                 model_metadata=model_metadata,
                 wire_api="anthropic",
@@ -678,7 +701,7 @@ async def refresh_llm_models(
     matched_profile = (
         None
         if raw_profile_mode == "create"
-        else (get_provider_profile_settings(raw_profile_id) if raw_profile_id else None)
+        else (await to_thread_cancel_safe(get_provider_profile_settings, raw_profile_id) if raw_profile_id else None)
     )
     if raw_profile_mode == "create":
         current = {}
@@ -687,7 +710,9 @@ async def refresh_llm_models(
         current = matched_profile
         raw_saved = matched_profile
     else:
-        current = get_custom_settings() if provider == "custom" else get_openai_settings()
+        current = await to_thread_cancel_safe(
+            get_custom_settings if provider == "custom" else get_openai_settings
+        )
         raw_saved = raw_llm.get(provider) if isinstance(raw_llm.get(provider), dict) else {}
     validation_mode = (
         raw_validation_mode
@@ -705,11 +730,16 @@ async def refresh_llm_models(
             validate_provider_base_url(base_url, field_name="Base URL", mode=validation_mode)
         except SettingsError as exc:
             discovery_failure = _invalid_base_url_discovery_failure(str(exc))
-    api_key = incoming.api_key.strip() or (
-        (_profile_api_key(provider, base_url, profile_id=raw_profile_id) if raw_profile_id else resolve_provider_api_key_for_base_url(provider, base_url))
-        if not discovery_failure
-        else ""
-    )
+    api_key = incoming.api_key.strip()
+    if not api_key and not discovery_failure and raw_profile_mode != "create":
+        if raw_profile_id:
+            api_key = await to_thread_cancel_safe(
+                _profile_api_key, provider, base_url, profile_id=raw_profile_id
+            )
+        else:
+            api_key = await to_thread_cancel_safe(
+                resolve_provider_api_key_for_base_url, provider, base_url
+            )
     current_model = _request_text_value(incoming, current, "model", blank_is_value=True)
     raw_wire_api = str(getattr(incoming, "wire_api", "") or current.get("wire_api", "") or "").strip().lower()
     wire_api = normalize_custom_wire_api(base_url, raw_wire_api, str(current.get("wire_api", "chat")))
@@ -765,9 +795,14 @@ async def refresh_llm_models(
                 discovery_failure = _model_discovery_failure(
                     provider_id,
                     empty=True,
+                    has_api_key=bool(api_key.strip()),
                 )
         except Exception as exc:
-            discovery_failure = _model_discovery_failure(provider_id, exc=exc)
+            discovery_failure = _model_discovery_failure(
+                provider_id,
+                exc=exc,
+                has_api_key=bool(api_key.strip()),
+            )
             logger.info(
                 "%s model discovery failed kind=%s status=%s",
                 provider_id,

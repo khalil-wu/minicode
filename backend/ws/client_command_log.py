@@ -120,7 +120,7 @@ class ClientCommandDedupStore:
                 len(records) > limit
                 or self._file_size_unlocked() > _MAX_CORRUPT_LOG_BYTES
             )
-            should_rewrite = should_rewrite or len(records) > limit
+            should_rewrite = should_rewrite or exceeded_bounds
             if should_rewrite and (not malformed_line_seen or exceeded_bounds):
                 try:
                     if malformed_line_seen:

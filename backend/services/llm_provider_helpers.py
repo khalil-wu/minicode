@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Mapping
 from typing import Any
@@ -15,6 +16,7 @@ from backend.llm.errors import llm_error_status_code as _http_error_status
 from backend.llm.provider_contracts import normalize_model_limit
 
 logger = logging.getLogger(__name__)
+MAX_MODELS_RESPONSE_BYTES = 8 * 1024 * 1024
 
 # ── Normalization / resolution helpers ──
 
@@ -34,7 +36,7 @@ def _model_id_from_item(item: Any) -> str:
         return item.strip()
     if not isinstance(item, dict):
         return ""
-    for key in ("id", "model", "name", "value"):
+    for key in ("id", "slug", "model", "name", "value"):
         value = item.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()
@@ -240,10 +242,33 @@ def _extract_model_discovery(payload: Any) -> ModelDiscovery:
             if default_summary:
                 metadata["default_reasoning_summary"] = default_summary
                 break
-        for key in ("supports_custom_tools", "supports_hosted_web_search", "native_compaction"):
+        for key in (
+            "supports_custom_tools",
+            "supports_hosted_web_search",
+            "native_compaction",
+            "supports_reasoning_effort_updates",
+            "use_responses_lite",
+        ):
             for source in (item, item.get("capabilities") or {}):
                 if isinstance(source, dict) and isinstance(source.get(key), bool):
                     metadata[key] = source[key]
+                    break
+        effective_pct = _positive_model_integer(
+            item, ("effective_context_window_percent", "effectiveContextWindowPercent")
+        )
+        if effective_pct:
+            metadata["effective_context_window_percent"] = effective_pct
+        auto_compact_limit = _positive_model_integer(
+            item, ("auto_compact_token_limit", "autoCompactTokenLimit")
+        )
+        if auto_compact_limit:
+            metadata["auto_compact_token_limit"] = auto_compact_limit
+        for source in (item, item.get("capabilities") if isinstance(item.get("capabilities"), dict) else {}):
+            modalities = source.get("input_modalities") or source.get("inputModalities")
+            if isinstance(modalities, list):
+                clean_modalities = [str(m).strip() for m in modalities if isinstance(m, str) and str(m).strip()]
+                if clean_modalities:
+                    metadata["input_modalities"] = list(dict.fromkeys(clean_modalities))
                     break
         if metadata:
             metadata["source"] = "provider"
@@ -261,6 +286,10 @@ def _build_openai_models_url(base_url: str) -> str:
         return f"{root.rstrip('/')}/models"
 
     path = parsed.path.rstrip("/")
+    for suffix in ("/chat/completions", "/responses", "/completions"):
+        if path.endswith(suffix):
+            path = path[: -len(suffix)].rstrip("/")
+            break
     if path.endswith("/models"):
         next_path = path
     elif not path:
@@ -326,6 +355,20 @@ def _manual_models_from_payload(payload: Any) -> list[str]:
 # ── HTTP model fetching ──
 
 
+def _set_header_case_insensitive(headers: dict[str, str], name: str, value: str) -> None:
+    target_lower = name.lower()
+    for existing in [k for k in headers if k.lower() == target_lower]:
+        headers.pop(existing, None)
+    headers[name] = value
+
+
+def _setdefault_header_case_insensitive(headers: dict[str, str], name: str, value: str) -> None:
+    target_lower = name.lower()
+    if any(k.lower() == target_lower for k in headers):
+        return
+    headers[name] = value
+
+
 def _provider_request_headers(
     *,
     api_key: str,
@@ -344,14 +387,54 @@ def _provider_request_headers(
         raise ValueError("auth_header=true requires an API key")
     if key:
         if auth_header or wire_api != "anthropic":
-            request_headers["Authorization"] = f"Bearer {key}"
+            _set_header_case_insensitive(request_headers, "Authorization", f"Bearer {key}")
         else:
-            request_headers["x-api-key"] = key
+            _set_header_case_insensitive(request_headers, "x-api-key", key)
     if wire_api == "anthropic":
-        request_headers.setdefault("anthropic-version", "2023-06-01")
+        _setdefault_header_case_insensitive(request_headers, "anthropic-version", "2023-06-01")
     if include_content_type:
-        request_headers.setdefault("Content-Type", "application/json")
+        _setdefault_header_case_insensitive(request_headers, "Content-Type", "application/json")
     return request_headers
+
+
+async def _fetch_bounded_models_json(
+    client: Any,
+    models_url: str,
+    *,
+    headers: dict[str, str],
+    max_bytes: int = MAX_MODELS_RESPONSE_BYTES,
+) -> Any:
+    stream_fn = getattr(client, "stream", None)
+    if callable(stream_fn):
+        async with stream_fn("GET", models_url, headers=headers) as response:
+            response.raise_for_status()
+            raw_len = getattr(response, "headers", {}).get("content-length")
+            if raw_len is not None:
+                try:
+                    if int(raw_len) > max_bytes:
+                        raise ValueError(
+                            f"Models endpoint response exceeded maximum allowed size ({max_bytes} bytes)"
+                        )
+                except ValueError as exc:
+                    if "maximum allowed size" in str(exc):
+                        raise
+            chunks = bytearray()
+            async for chunk in response.aiter_bytes():
+                chunks.extend(chunk)
+                if len(chunks) > max_bytes:
+                    raise ValueError(
+                        f"Models endpoint response exceeded maximum allowed size ({max_bytes} bytes)"
+                    )
+            return json.loads(chunks.decode("utf-8", errors="replace"))
+
+    response = await client.get(models_url, headers=headers)
+    response.raise_for_status()
+    raw_content = getattr(response, "content", None)
+    if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > max_bytes:
+        raise ValueError(
+            f"Models endpoint response exceeded maximum allowed size ({max_bytes} bytes)"
+        )
+    return response.json()
 
 
 async def _fetch_openai_compatible_models(
@@ -369,7 +452,8 @@ async def _fetch_openai_compatible_models(
         raise ValueError("Provider models endpoint could not be resolved")
     async with application_http_client(models_url, proxy_mode=proxy_mode,
         timeout=10.0, follow_redirects=False) as client:
-        response = await client.get(
+        payload = await _fetch_bounded_models_json(
+            client,
             models_url,
             headers=_provider_request_headers(
                 api_key=api_key,
@@ -378,17 +462,7 @@ async def _fetch_openai_compatible_models(
                 wire_api="openai",
             ),
         )
-        response.raise_for_status()
-
-        return _extract_model_discovery(response.json())
-
-
-
-
-
-
-
-
+        return _extract_model_discovery(payload)
 
 
 async def _fetch_anthropic_models(
@@ -402,7 +476,8 @@ async def _fetch_anthropic_models(
     models_url = _build_anthropic_models_url(base_url)
     async with application_http_client(models_url, proxy_mode=proxy_mode,
         timeout=10.0, follow_redirects=False) as client:
-        response = await client.get(
+        payload = await _fetch_bounded_models_json(
+            client,
             models_url,
             headers=_provider_request_headers(
                 api_key=api_key,
@@ -411,8 +486,7 @@ async def _fetch_anthropic_models(
                 wire_api="anthropic",
             ),
         )
-        response.raise_for_status()
-        return _extract_model_discovery(response.json())
+        return _extract_model_discovery(payload)
 
 
 # ── Error / status helpers ──

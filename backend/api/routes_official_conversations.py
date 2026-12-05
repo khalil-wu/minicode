@@ -51,6 +51,14 @@ def _session(session_id):
     return session
 
 
+def _assert_conversation_mutable(session, conversation_id) -> None:
+    summary = session.conversation_repo.get_conversation_summary(conversation_id)
+    if summary is None:
+        raise HTTPException(404, "Conversation does not exist")
+    if getattr(summary, "archived", False):
+        raise HTTPException(409, "Archived conversations are read-only")
+
+
 def _snapshot(session, conversation_id):
     if session.conversation_repo.get_conversation_summary(conversation_id) is None:
         raise HTTPException(404, "Conversation does not exist")
@@ -76,6 +84,27 @@ async def get_official_conversation(conversation_id: str, response: Response, se
     return await asyncio.to_thread(_snapshot, _session(session_id), conversation_id)
 
 
+async def _broadcast_sidebar_refresh(session) -> None:
+    try:
+        from backend.ws.handlers.conversation import _broadcast_conversation_lists
+
+        await _broadcast_conversation_lists(session)
+    except Exception:
+        pass
+
+
+async def _recycle_old_official_session(service, old_connection_id: str | None) -> None:
+    clean_old = str(old_connection_id or "").strip()
+    if not clean_old:
+        return
+    stop_sessions = getattr(service, "_stop_sessions", None)
+    if callable(stop_sessions):
+        try:
+            await stop_sessions(clean_old)
+        except Exception:
+            pass
+
+
 @router.patch("/conversations/{conversation_id}")
 async def set_official_conversation_model(conversation_id: str, request: OfficialConversationModel, session_id: str = Query(..., min_length=1)):
     session = _session(session_id)
@@ -86,6 +115,7 @@ async def set_official_conversation_model(conversation_id: str, request: Officia
     if transition is None:
         raise HTTPException(409, "Stop the active turn before changing its model")
     try:
+        await asyncio.to_thread(_assert_conversation_mutable, session, conversation_id)
         snapshot = await asyncio.to_thread(_snapshot, session, conversation_id)
         if snapshot["binding"] is None:
             raise HTTPException(409, "Conversation does not use an official agent")
@@ -93,7 +123,10 @@ async def set_official_conversation_model(conversation_id: str, request: Officia
         async with service._lock(snapshot["binding"]["connection_id"]):
             # Recheck after taking the same lock used by logout, disable and
             # removal; the first snapshot may predate an account mutation.
+            await asyncio.to_thread(_assert_conversation_mutable, session, conversation_id)
             snapshot = await asyncio.to_thread(_snapshot, session, conversation_id)
+            if snapshot["binding"] is None:
+                raise HTTPException(409, "Conversation does not use an official agent")
             if snapshot.get("unavailable_reason"):
                 raise HTTPException(409, "当前聊天的官方智能体账号不可用，请在模型与账号中检查连接。")
             if request.model and request.model not in {m["id"] for m in snapshot["models"]}:
@@ -121,17 +154,30 @@ async def rebind_official_conversation(
     if transition is None:
         raise HTTPException(409, "Stop the active turn before changing its model")
     try:
+        await asyncio.to_thread(_assert_conversation_mutable, session, conversation_id)
         snapshot = await asyncio.to_thread(_snapshot, session, conversation_id)
         connection_id = str(request.connection_id or "").strip()
         store = OfficialSessionStore(session.conversation_repo)
+        service = get_official_agents_service()
         if not connection_id:
-            await asyncio.to_thread(store.delete, conversation_id)
+            old_connection_id = (snapshot.get("binding") or {}).get("connection_id")
+            if old_connection_id:
+                async with service._lock(old_connection_id):
+                    await asyncio.to_thread(_assert_conversation_mutable, session, conversation_id)
+                    snapshot = await asyncio.to_thread(_snapshot, session, conversation_id)
+                    await asyncio.to_thread(store.delete, conversation_id)
+                    await _recycle_old_official_session(service, old_connection_id)
+            else:
+                await asyncio.to_thread(store.delete, conversation_id)
+            await _broadcast_sidebar_refresh(session)
             return await asyncio.to_thread(_snapshot, session, conversation_id)
 
-        service = get_official_agents_service()
+        old_connection_id = None
         async with service._lock(connection_id):
+            await asyncio.to_thread(_assert_conversation_mutable, session, conversation_id)
+            snapshot = await asyncio.to_thread(_snapshot, session, conversation_id)
             try:
-                connection = service.get_connection(connection_id)["connection"]
+                connection = (await asyncio.to_thread(service.get_connection, connection_id))["connection"]
             except OfficialAgentError as error:
                 raise HTTPException(error.status_code, str(error)) from error
             if not connection.get("can_run"):
@@ -152,6 +198,8 @@ async def rebind_official_conversation(
             if existing is not None and existing["connection_id"] == connection_id:
                 await asyncio.to_thread(store.update, conversation_id, model=request.model, reasoning_effort=effort)
             else:
+                if existing is not None:
+                    old_connection_id = existing.get("connection_id")
                 await asyncio.to_thread(
                     store.rebind,
                     conversation_id,
@@ -161,7 +209,11 @@ async def rebind_official_conversation(
                     model=request.model,
                     reasoning_effort=effort,
                 )
-            return await asyncio.to_thread(_snapshot, session, conversation_id)
+        if old_connection_id and old_connection_id != connection_id:
+            async with service._lock(old_connection_id):
+                await _recycle_old_official_session(service, old_connection_id)
+        await _broadcast_sidebar_refresh(session)
+        return await asyncio.to_thread(_snapshot, session, conversation_id)
     finally:
         guard.release_transition(transition)
 
@@ -177,8 +229,19 @@ async def unbind_official_conversation(
     if transition is None:
         raise HTTPException(409, "Stop the active turn before changing its model")
     try:
-        await asyncio.to_thread(_snapshot, session, conversation_id)
-        await asyncio.to_thread(OfficialSessionStore(session.conversation_repo).delete, conversation_id)
+        await asyncio.to_thread(_assert_conversation_mutable, session, conversation_id)
+        snapshot = await asyncio.to_thread(_snapshot, session, conversation_id)
+        old_connection_id = (snapshot.get("binding") or {}).get("connection_id")
+        service = get_official_agents_service()
+        if old_connection_id:
+            async with service._lock(old_connection_id):
+                await asyncio.to_thread(_assert_conversation_mutable, session, conversation_id)
+                await asyncio.to_thread(_snapshot, session, conversation_id)
+                await asyncio.to_thread(OfficialSessionStore(session.conversation_repo).delete, conversation_id)
+                await _recycle_old_official_session(service, old_connection_id)
+        else:
+            await asyncio.to_thread(OfficialSessionStore(session.conversation_repo).delete, conversation_id)
+        await _broadcast_sidebar_refresh(session)
         return await asyncio.to_thread(_snapshot, session, conversation_id)
     finally:
         guard.release_transition(transition)
@@ -186,8 +249,10 @@ async def unbind_official_conversation(
 
 @router.post("/connections/{connection_id}/conversations")
 async def new_official_conversation(connection_id: str, request: NewOfficialConversation):
+    from backend.config_requirements import RequirementViolation
     from backend.workspace.trust import is_workspace_trusted
     from backend.services.workspace_service import parse_workspace_activation_request
+    from backend.ws.permission_runtime import _managed_permission_projection
 
     session = _session(request.session_id)
     service = get_official_agents_service()
@@ -195,7 +260,7 @@ async def new_official_conversation(connection_id: str, request: NewOfficialConv
     # and publishing a newly bound conversation.
     async with service._lock(connection_id):
         try:
-            connection = service.get_connection(connection_id)["connection"]
+            connection = (await asyncio.to_thread(service.get_connection, connection_id))["connection"]
         except OfficialAgentError as error:
             raise HTTPException(error.status_code, str(error)) from error
         if not connection.get("can_run"):
@@ -205,14 +270,38 @@ async def new_official_conversation(connection_id: str, request: NewOfficialConv
         effort = _validated_effort(connection.get("models", []), request.model, request.reasoning_effort)
         workspace = request.workspace_root.strip()
         if workspace:
-            activation = parse_workspace_activation_request(workspace)
+            try:
+                activation = await asyncio.to_thread(parse_workspace_activation_request, workspace)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(422, f"Workspace is not an available local directory: {exc}") from exc
             if activation.error_event is not None:
+                event_data = (
+                    activation.error_event.data
+                    if hasattr(activation.error_event, "data") and isinstance(activation.error_event.data, dict)
+                    else activation.error_event
+                    if isinstance(activation.error_event, dict)
+                    else {}
+                )
+                if event_data.get("error_code") == "workspace_untrusted":
+                    raise HTTPException(403, "Open and trust this project before starting an official agent")
                 raise HTTPException(422, "Workspace is not an available local directory")
             workspace = str(activation.project_path)
-            if not is_workspace_trusted(Path(workspace)):
+            if not await asyncio.to_thread(is_workspace_trusted, Path(workspace)):
                 raise HTTPException(403, "Open and trust this project before starting an official agent")
+        permission_mode = "confirm"
+        try:
+            config = getattr(session, "config", None)
+            configured_policy = getattr(getattr(config, "permissions", None), "approval_policy", None)
+            config_stack = getattr(config, "config_layer_stack", None)
+            permission_mode, _ap, _sm, _src = _managed_permission_projection(
+                "confirm",
+                configured_policy,
+                config_stack=config_stack,
+            )
+        except RequirementViolation as exc:
+            raise HTTPException(403, str(exc)) from exc
         created = await asyncio.to_thread(session.conversation_repo.create_conversation,
-            workspace_root=workspace, execution_cwd=workspace, title="New chat", memory_mode="disabled", permission_mode="confirm")
+            workspace_root=workspace, execution_cwd=workspace, title="New chat", memory_mode="disabled", permission_mode=permission_mode)
         try:
             await asyncio.to_thread(OfficialSessionStore(session.conversation_repo).bind, created.id,
                 connection_id=connection_id, provider=connection["provider"],
@@ -222,4 +311,5 @@ async def new_official_conversation(connection_id: str, request: NewOfficialConv
             # not leave an ordinary API conversation behind the official-agent CTA.
             await asyncio.to_thread(session.conversation_repo.delete_conversation, created.id)
             raise
+        await _broadcast_sidebar_refresh(session)
         return {"conversation_id": created.id}

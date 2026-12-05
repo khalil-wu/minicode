@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from backend.async_cleanup import to_thread_cancel_safe
@@ -12,6 +13,43 @@ from backend.ws.handlers.conversation import _broadcast_conversation_lists
 from backend.ws.conversation_activity import live_sessions
 from backend.ws.lifecycle_scope import handoff_command_lifecycle_prefix
 from backend.conversations.read_state import ReadStateConflict
+
+logger = logging.getLogger(__name__)
+
+
+def _require_bool(data: dict[str, Any], field: str) -> bool:
+    if field not in data or not isinstance(data.get(field), bool):
+        raise ValueError(f"{field} must be a boolean")
+    return bool(data[field])
+
+
+def _require_non_empty_str(data: dict[str, Any], field: str) -> str:
+    value = data.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must be a non-empty string")
+    return value
+
+
+def _require_str(data: dict[str, Any], field: str) -> str:
+    if field not in data or not isinstance(data.get(field), str):
+        raise ValueError(f"{field} must be a string")
+    return str(data[field])
+
+
+def _require_optional_str(data: dict[str, Any], field: str) -> str | None:
+    if field not in data:
+        raise ValueError(f"{field} is required")
+    value = data.get(field)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{field} must be a string or null")
+    return value
+
+
+def _require_str_list(data: dict[str, Any], field: str) -> list[str]:
+    value = data.get(field)
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"{field} must be a list of strings")
+    return value
 
 
 async def _publish(
@@ -45,8 +83,8 @@ async def _publish(
 
 
 async def handle_pin(session, data: dict[str, Any]) -> bool:
-    if not isinstance(data["pinned"], bool):
-        raise ValueError("pinned must be a boolean")
+    pinned = _require_bool(data, "pinned")
+    conversation_id = _require_non_empty_str(data, "conversation_id")
     before_conversation_id = data.get("before_conversation_id")
     if before_conversation_id is not None and not isinstance(before_conversation_id, str):
         raise ValueError("before_conversation_id must be a string")
@@ -63,50 +101,62 @@ async def handle_pin(session, data: dict[str, Any]) -> bool:
     ):
         raise ValueError("previous_section_item_keys must be a list of strings")
 
-    conversation_id = data["conversation_id"]
     thread_sections = getattr(session.conversation_repo, "thread_sections", None)
     previous_placement = None
-    if data["pinned"] and thread_sections is not None and hasattr(thread_sections, "find_thread_placement"):
+    if pinned and thread_sections is not None and hasattr(thread_sections, "find_thread_placement"):
         previous_placement = await to_thread_cancel_safe(thread_sections.find_thread_placement, conversation_id)
 
     if before_conversation_id is not None:
         record = await to_thread_cancel_safe(
             session.conversation_repo.set_conversation_pinned,
             conversation_id,
-            data["pinned"],
+            pinned,
             before_conversation_id=before_conversation_id,
         )
     else:
         record = await to_thread_cancel_safe(
             session.conversation_repo.set_conversation_pinned,
             conversation_id,
-            data["pinned"],
+            pinned,
         )
+
+    extra_data: dict[str, Any] = {}
+    if previous_placement is not None:
+        extra_data["previous_section_id"] = previous_placement["section_id"]
+        extra_data["previous_section_item_keys"] = previous_placement["item_keys"]
 
     if (
         record is not None
-        and not data["pinned"]
+        and not pinned
         and restore_section_id
         and thread_sections is not None
         and hasattr(thread_sections, "restore_thread_placement")
     ):
-        await to_thread_cancel_safe(
-            thread_sections.restore_thread_placement,
-            conversation_id,
-            restore_section_id,
-            before_item_key=before_section_item_key,
-            previous_item_keys=previous_section_item_keys,
-        )
+        try:
+            restored = await to_thread_cancel_safe(
+                thread_sections.restore_thread_placement,
+                conversation_id,
+                restore_section_id,
+                before_item_key=before_section_item_key,
+                previous_item_keys=previous_section_item_keys,
+            )
+            extra_data["section_restored"] = bool(restored)
+        except Exception as exc:
+            logger.warning(
+                "Failed to restore section %s after unpinning %s: %s",
+                restore_section_id,
+                conversation_id,
+                exc,
+            )
+            extra_data["section_restored"] = False
+            extra_data["restore_section_error"] = str(exc)
 
-    extra_data = (
-        {
-            "previous_section_id": previous_placement["section_id"],
-            "previous_section_item_keys": previous_placement["item_keys"],
-        }
-        if previous_placement is not None
-        else None
+    return await _publish(
+        session,
+        "conversation.pin.set",
+        record,
+        extra_data=extra_data or None,
     )
-    return await _publish(session, "conversation.pin.set", record, extra_data=extra_data)
 
 
 async def handle_read_state(session, data: dict[str, Any]) -> bool:
@@ -114,30 +164,45 @@ async def handle_read_state(session, data: dict[str, Any]) -> bool:
 
 
 async def handle_thread_read_state(session, data: dict[str, Any]) -> bool:
-    operation = data["operation"]["type"]
+    raw_operation = data.get("operation")
+    if not isinstance(raw_operation, dict):
+        raise ValueError("operation must be an object with a type field")
+    operation = raw_operation.get("type")
     if operation not in {"read", "unread"}:
         raise ValueError("operation.type must be read or unread")
-    thread = await to_thread_cancel_safe(session.conversation_repo.get_conversation_summary, data["threadId"])
+    thread_id = _require_non_empty_str(data, "threadId")
+    expected_revision = _require_non_empty_str(data, "expectedRevision")
+    thread = await to_thread_cancel_safe(session.conversation_repo.get_conversation_summary, thread_id)
     if thread is None or thread.conversation_type != "main" or thread.thread_source != "user":
         await emit_command_error(session, "thread/readState/update", "Thread read state unavailable")
         return True
-    return await _handle_read_state(session, {"conversation_id": data["threadId"],
-        "has_unread_turn": operation == "unread", "expected_revision": data["expectedRevision"]},
-        command="thread/readState/update")
+    return await _handle_read_state(
+        session,
+        {
+            "conversation_id": thread_id,
+            "has_unread_turn": operation == "unread",
+            "expected_revision": expected_revision,
+        },
+        command="thread/readState/update",
+    )
 
 
 async def _handle_read_state(session, data: dict[str, Any], *, command: str) -> bool:
-    if not isinstance(data["has_unread_turn"], bool):
-        raise ValueError("has_unread_turn must be a boolean")
-    expected = data["expected_revision"]
+    has_unread_turn = _require_bool(data, "has_unread_turn")
+    expected = data.get("expected_revision")
     if not isinstance(expected, str) or not expected:
         raise ValueError("expected_revision must be a non-empty read-state revision")
+    conversation_id = _require_non_empty_str(data, "conversation_id")
     try:
-        record = await to_thread_cancel_safe(session.conversation_repo.set_conversation_read_state,
-            data["conversation_id"], data["has_unread_turn"], expected_revision=expected)
+        record = await to_thread_cancel_safe(
+            session.conversation_repo.set_conversation_read_state,
+            conversation_id,
+            has_unread_turn,
+            expected_revision=expected,
+        )
     except ReadStateConflict as error:
         await session.emit_command_result(command, str(error), level="error", data={
-            "conversation_id": data["conversation_id"], "reason": "readStateConflict", "readState": error.read_state,
+            "conversation_id": conversation_id, "reason": "readStateConflict", "readState": error.read_state,
             "revision": error.metadata_revision})
         return True
     if record is None:
@@ -164,8 +229,15 @@ async def _handle_read_state(session, data: dict[str, Any], *, command: str) -> 
 async def handle_pin_reorder(session, data: dict[str, Any]) -> bool:
     command = "conversation.pin.reorder"
     try:
-        identifiers = await to_thread_cancel_safe(session.conversation_repo.reorder_pinned_conversations,
-            data["moved_conversation_id"], data["before_conversation_id"], data["visible_conversation_ids"])
+        moved_id = _require_non_empty_str(data, "moved_conversation_id")
+        before_id = _require_optional_str(data, "before_conversation_id")
+        visible_ids = _require_str_list(data, "visible_conversation_ids")
+        identifiers = await to_thread_cancel_safe(
+            session.conversation_repo.reorder_pinned_conversations,
+            moved_id,
+            before_id,
+            visible_ids,
+        )
     except ValueError as error:
         await emit_command_error(session, command, error)
         return True
@@ -176,19 +248,18 @@ async def handle_pin_reorder(session, data: dict[str, Any]) -> bool:
 
 
 async def handle_project(session, data: dict[str, Any]) -> bool:
-    project_id = data["project_id"]
-    if not isinstance(project_id, str):
-        raise ValueError("project_id must be a string")
+    project_id = _require_str(data, "project_id")
+    conversation_id = _require_non_empty_str(data, "conversation_id")
     if project_id:
         # Source checks that the requested project exists. Membership does not
         # register an execution root or grant file access to its directory.
         projects = await to_thread_cancel_safe(RecentProjectStore().list)
         project = next((item for item in projects if canonical_file_path_key(item.path) == canonical_file_path_key(project_id)), None)
         if project is None:
-            await emit_command_error(session, "conversation.project.set", f"Project not found: {project_id}", data={"conversation_id": data["conversation_id"]})
+            await emit_command_error(session, "conversation.project.set", f"Project not found: {project_id}", data={"conversation_id": conversation_id})
             return True
         project_id = project.path
-    record = await to_thread_cancel_safe(session.conversation_repo.set_conversation_project, data["conversation_id"], project_id)
+    record = await to_thread_cancel_safe(session.conversation_repo.set_conversation_project, conversation_id, project_id)
     return await _publish(session, "conversation.project.set", record)
 
 
@@ -202,8 +273,11 @@ async def _publish_order(session, command: str) -> bool:
 async def handle_sort_mode(session, data: dict[str, Any]) -> bool:
     command = "sidebar.sort.set"
     try:
-        await to_thread_cancel_safe(session.conversation_repo.set_sidebar_sort_mode,
-            data["mode"], data["project_thread_seeds"])
+        mode = _require_non_empty_str(data, "mode")
+        if "project_thread_seeds" not in data:
+            raise ValueError("project_thread_seeds is required")
+        seeds = data.get("project_thread_seeds")
+        await to_thread_cancel_safe(session.conversation_repo.set_sidebar_sort_mode, mode, seeds)
     except ValueError as error:
         await emit_command_error(session, command, error)
         return True
@@ -214,8 +288,16 @@ async def handle_project_reorder(session, data: dict[str, Any]) -> bool:
     command = "sidebar.project.reorder"
     opened = await to_thread_cancel_safe(RecentProjectStore().list)
     try:
-        await to_thread_cancel_safe(session.conversation_repo.reorder_sidebar_projects,
-            data["moved_project_id"], data["before_project_id"], data["visible_project_ids"], [item.path for item in opened])
+        moved_project_id = _require_non_empty_str(data, "moved_project_id")
+        before_project_id = _require_optional_str(data, "before_project_id")
+        visible_project_ids = _require_str_list(data, "visible_project_ids")
+        await to_thread_cancel_safe(
+            session.conversation_repo.reorder_sidebar_projects,
+            moved_project_id,
+            before_project_id,
+            visible_project_ids,
+            [item.path for item in opened],
+        )
     except ValueError as error:
         await emit_command_error(session, command, error)
         return True
@@ -224,8 +306,16 @@ async def handle_project_reorder(session, data: dict[str, Any]) -> bool:
 
 async def _handle_thread_reorder(session, data: dict[str, Any], *, command: str, project_id: str | None) -> bool:
     try:
-        await to_thread_cancel_safe(session.conversation_repo.reorder_sidebar_threads,
-            project_id, data["moved_conversation_id"], data["before_conversation_id"], data["visible_conversation_ids"])
+        moved_id = _require_non_empty_str(data, "moved_conversation_id")
+        before_id = _require_optional_str(data, "before_conversation_id")
+        visible_ids = _require_str_list(data, "visible_conversation_ids")
+        await to_thread_cancel_safe(
+            session.conversation_repo.reorder_sidebar_threads,
+            project_id,
+            moved_id,
+            before_id,
+            visible_ids,
+        )
     except ValueError as error:
         await emit_command_error(session, command, error)
         return True
@@ -233,7 +323,8 @@ async def _handle_thread_reorder(session, data: dict[str, Any], *, command: str,
 
 
 async def handle_project_thread_reorder(session, data: dict[str, Any]) -> bool:
-    return await _handle_thread_reorder(session, data, command="sidebar.project.thread.reorder", project_id=data["project_id"])
+    project_id = _require_str(data, "project_id")
+    return await _handle_thread_reorder(session, data, command="sidebar.project.thread.reorder", project_id=project_id)
 
 
 async def handle_recent_reorder(session, data: dict[str, Any]) -> bool:
