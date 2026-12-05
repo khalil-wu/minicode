@@ -97,3 +97,31 @@ export const transferDraftBrowserWorkbench = async (draftId: string, conversatio
     activeId: tabs.some(tab => tab.id === latest.activeId) ? latest.activeId : tabs.at(-1)?.id ?? "" });
   localStorage.removeItem(storageKey(fromOwner));
 };
+
+export interface BrowserMediaActivityEntry {
+  tabId: string;
+  conversationId: string;
+  title: string;
+  url: string;
+  audible: boolean;
+  muted: boolean;
+  mediaCapture: boolean;
+}
+
+const activeBrowserMediaByOwner = new Map<string, BrowserMediaActivityEntry[]>();
+const browserMediaListeners = new Set<() => void>();
+
+export function getGlobalBrowserMediaActivities(): BrowserMediaActivityEntry[] {
+  return [...activeBrowserMediaByOwner.values()].flat();
+}
+
+export function subscribeGlobalBrowserMediaActivities(listener: () => void): () => void {
+  browserMediaListeners.add(listener);
+  return () => { browserMediaListeners.delete(listener); };
+}
+
+export function publishBrowserMediaActivity(owner: string, entries: BrowserMediaActivityEntry[]): void {
+  if (entries.length === 0) activeBrowserMediaByOwner.delete(owner);
+  else activeBrowserMediaByOwner.set(owner, entries);
+  for (const listener of browserMediaListeners) listener();
+}

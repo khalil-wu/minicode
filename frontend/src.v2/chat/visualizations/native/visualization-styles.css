@@ -267,7 +267,6 @@ pre code {
 .table-responsive {
   width: 100%;
   overflow-x: auto;
-  scrollbar-width: thin;
 }
 
 .table {

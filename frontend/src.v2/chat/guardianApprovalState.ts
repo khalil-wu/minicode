@@ -11,6 +11,14 @@ const subscribe = (listener: () => void) => { listeners.add(listener); return ()
 export const guardianApprovalState = (conversationId: string): ApprovalState => states.get(conversationId) ?? empty;
 function publish(conversationId: string, state: ApprovalState): void { states.set(conversationId, state); listeners.forEach(listener => listener()); }
 
+export function clearGuardianApprovalState(conversationId: string): void {
+  const key = conversationId.trim();
+  if (!key) return;
+  if (states.delete(key)) {
+    listeners.forEach(listener => listener());
+  }
+}
+
 export function hydrateGuardianApprovedReviews(conversationId: string, reviewIds: readonly string[]): void {
   if (!conversationId || !reviewIds.length) return;
   const current = guardianApprovalState(conversationId);

@@ -1001,6 +1001,40 @@ function normalizeCommandPrompts(value: unknown): Array<{ tool: "run_command"; p
   });
 }
 
+function diffReviewAllowsSessionApproval(request: PendingDiffReview): boolean {
+  const policy = getDiffReviewApprovalPolicy(request.requestId);
+  const reqExt = request as PendingDiffReview & {
+    strictAutoReview?: boolean;
+    strict_auto_review?: boolean;
+    requiresHumanApproval?: boolean;
+    requires_human_approval?: boolean;
+    isRetry?: boolean;
+    is_retry?: boolean;
+    availableDecisions?: unknown[];
+    available_decisions?: unknown[];
+    mcpApproval?: { allow_session_remember?: boolean };
+  };
+  const strictAutoReview = Boolean(
+    reqExt.strictAutoReview ?? reqExt.strict_auto_review ?? policy?.strictAutoReview,
+  );
+  const requiresHumanApproval = Boolean(
+    reqExt.requiresHumanApproval ?? reqExt.requires_human_approval ?? policy?.requiresHumanApproval,
+  );
+  const isRetry = Boolean(
+    reqExt.isRetry ?? reqExt.is_retry ?? policy?.isRetry,
+  );
+  const availableDecisions = reqExt.availableDecisions ?? reqExt.available_decisions ?? policy?.availableDecisions;
+  const allowSessionRemember = reqExt.mcpApproval?.allow_session_remember ?? policy?.allowSessionRemember;
+  return !strictAutoReview
+    && !requiresHumanApproval
+    && !isRetry
+    && allowSessionRemember !== false
+    && (
+      !Array.isArray(availableDecisions)
+      || availableDecisions.some((decision) => decision === "approved_for_session" || decision === "acceptForSession")
+    );
+}
+
 const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
   const { t: tr, locale } = useI18n();
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
@@ -1034,7 +1068,25 @@ const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
       useAppStore.getState().updateDiffReviewStatus(request.requestId, { status: allowed ? "approved" : "rejected", error: undefined }, request);
       clearDiffReviewApprovalPolicy(request.requestId);
       clearConversationAttentionTarget(request.conversationId, request.requestId);
-      useAppStore.getState().clearDiffReview(request.requestId, request);
+      const store = useAppStore.getState();
+      if (allowed && rememberForSession) {
+        const siblingDiffReviews = store.diffReviewQueue.filter((queued) => (
+          queued.requestId !== request.requestId
+          && (!request.conversationId || queued.conversationId === request.conversationId)
+          && diffReviewAllowsSessionApproval(queued)
+        ));
+        if (siblingDiffReviews.length > 0) {
+          for (const sibling of siblingDiffReviews) {
+            clearDiffReviewApprovalPolicy(sibling.requestId);
+            clearConversationAttentionTarget(sibling.conversationId, sibling.requestId);
+          }
+          store.clearDiffReviews(
+            siblingDiffReviews.map((sibling) => sibling.requestId),
+            request.conversationId ? { conversationId: request.conversationId } : undefined,
+          );
+        }
+      }
+      store.clearDiffReview(request.requestId, request);
     } catch (error) {
       setError(error instanceof Error ? error.message : tr("审批提交失败"));
       useAppStore.getState().updateDiffReviewStatus(request.requestId, { status: "error", error: error instanceof Error ? error.message : tr("审批提交失败") }, request);
@@ -1092,37 +1144,7 @@ const DiffApprovalCard = ({ request }: { request: PendingDiffReview }) => {
         <Button variant="ghost" size="sm" onClick={openDiff}>
           <ExternalLink size={14} />{tr("打开差异")}</Button>
         {(() => {
-          const policy = getDiffReviewApprovalPolicy(request.requestId);
-          const reqExt = request as PendingDiffReview & {
-            strictAutoReview?: boolean;
-            strict_auto_review?: boolean;
-            requiresHumanApproval?: boolean;
-            requires_human_approval?: boolean;
-            isRetry?: boolean;
-            is_retry?: boolean;
-            availableDecisions?: unknown[];
-            available_decisions?: unknown[];
-            mcpApproval?: { allow_session_remember?: boolean };
-          };
-          const strictAutoReview = Boolean(
-            reqExt.strictAutoReview ?? reqExt.strict_auto_review ?? policy?.strictAutoReview,
-          );
-          const requiresHumanApproval = Boolean(
-            reqExt.requiresHumanApproval ?? reqExt.requires_human_approval ?? policy?.requiresHumanApproval,
-          );
-          const isRetry = Boolean(
-            reqExt.isRetry ?? reqExt.is_retry ?? policy?.isRetry,
-          );
-          const availableDecisions = reqExt.availableDecisions ?? reqExt.available_decisions ?? policy?.availableDecisions;
-          const allowSessionRemember = reqExt.mcpApproval?.allow_session_remember ?? policy?.allowSessionRemember;
-          const allowsSessionApproval = !strictAutoReview
-            && !requiresHumanApproval
-            && !isRetry
-            && allowSessionRemember !== false
-            && (
-              !Array.isArray(availableDecisions)
-              || availableDecisions.some((decision) => decision === "approved_for_session" || decision === "acceptForSession")
-            );
+          const allowsSessionApproval = diffReviewAllowsSessionApproval(request);
           return (
             <ApprovalActions responding={responding} onDeny={() => void respond(false)} onAllow={() => void respond(true)}
               nativeScopeApproval={allowsSessionApproval ? {

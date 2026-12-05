@@ -19,6 +19,9 @@ const cancelledUploads = new Set<string>();
 const activeCaptures = new Map<string, () => void>();
 const deletedDraftArtifacts = new Set<string>();
 
+export const MAX_COMPOSER_UPLOAD_BYTES = 50 * 1024 * 1024;
+export const MAX_COMPOSER_AUDIO_BYTES = Math.floor(37.5 * 1024 * 1024);
+
 const isArtifactReferencedByTranscript = (
   state: ReturnType<typeof useAppStore.getState>,
   conversationId: string,
@@ -107,6 +110,7 @@ const uploadWarning = (
 const shortUploadError = (value: string): string => {
   const normalized = value.replace(/\s+/g, " ").trim();
   if (!normalized) return "上传失败";
+  if (/413|too\s*large|file\s*size|payload|超出.*限制|文件过大/i.test(normalized)) return "文件过大，超出上传大小限制";
   if (/session|socket|connect/i.test(normalized)) return "连接已断开";
   if (/timed?\s*out|超时/i.test(normalized)) return "上传超时，请重试";
   if (normalized.length > 90) return `${normalized.slice(0, 87)}…`;
@@ -347,27 +351,43 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
     const file = "file" in input ? input.file : undefined;
     const folder = "folder" in input ? input.folder : undefined;
     const isImage = Boolean(file?.type.startsWith("image/"));
+    const isAudio = Boolean(file?.type.startsWith("audio/"));
+    const sizeLimit = isAudio ? MAX_COMPOSER_AUDIO_BYTES : MAX_COMPOSER_UPLOAD_BYTES;
+    const fileTooLarge = Boolean(file && file.size > sizeLimit);
     const pastedText = file ? getPastedTextMetadata(file) : undefined;
+    const sizeError = fileTooLarge
+      ? (isAudio ? "音频文件过大，超过 37.5 MB 上限" : "文件过大，超过 50 MB 上传上限")
+      : undefined;
     return {
       id: attachmentId(),
       name: "file" in input ? input.file.name || (isImage ? "粘贴的图片.png" : "附件") : "folder" in input ? input.folder.name : input.name,
       type: folder ? "inode/directory" : file?.type || "application/octet-stream",
       size: file?.size ?? 0,
-      status: folder ? "ready" : sessionId ? "uploading" : "error",
-      progress: !folder && sessionId ? 0 : undefined,
-      uploadPhase: !folder && sessionId ? "uploading" : undefined,
+      status: folder ? "ready" : fileTooLarge ? "error" : sessionId ? "uploading" : "error",
+      progress: !folder && !fileTooLarge && sessionId ? 0 : undefined,
+      uploadPhase: !folder && !fileTooLarge && sessionId ? "uploading" : undefined,
       conversationId: initialConversationId || undefined,
       draftId: initialDraftId || undefined,
       workspaceRoot: initialWorkspaceRoot,
-      dataUrl: isImage ? URL.createObjectURL(file!) : undefined,
+      dataUrl: isImage && !fileTooLarge ? URL.createObjectURL(file!) : undefined,
       inputSource: folder ? undefined : pastedText?.inputSource ?? "upload",
       sourceCharCount: pastedText?.charCount,
-      localFile: file,
+      localFile: fileTooLarge ? undefined : file,
       contextRef: folder,
       ...("remotePath" in input ? { remoteSourcePath: input.remotePath } : {}),
-      ...(!folder && !sessionId ? { error: "连接已断开，请在重连后上传。" } : {}),
+      ...(sizeError ? { error: sizeError } : !folder && !sessionId ? { error: "连接已断开，请在重连后上传。" } : {}),
     };
   });
+  const oversized = created.filter((item) => item.status === "error" && item.error?.includes("超过"));
+  if (oversized.length > 0) {
+    pushToast(
+      oversized.length === 1
+        ? `“${oversized[0].name}”${oversized[0].error}`
+        : `${oversized.length} 个文件超过上传大小限制，已跳过上传。`,
+      "warning",
+      4500,
+    );
+  }
 
   for (const attachment of created) {
     cancelledUploads.delete(attachment.id);
@@ -424,7 +444,7 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
     }
   }
 
-  const uploads = created.filter(attachment => !attachment.contextRef);
+  const uploads = created.filter(attachment => !attachment.contextRef && attachment.status !== "error");
   if (sessionId && uploads.length > 0) {
     void (async () => {
       const ownerConversationId = initialConversationId || (owner?.resolveConversationId

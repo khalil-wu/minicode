@@ -574,6 +574,12 @@ export interface ConversationCreateCommand {
   official_reasoning_effort?: string;
   permission_mode?: "plan" | "confirm" | "bypass" | "auto";
   agent_mode?: "build" | "plan" | "review" | "explore";
+  ephemeral?: boolean;
+  memory_mode?: "enabled" | "disabled";
+  use_memories?: boolean;
+  environment_name?: string;
+  include_uncommitted?: boolean;
+  remote_host_id?: string;
 }
 
 export interface ConversationSwitchCommand {

@@ -4,7 +4,7 @@ import { useI18n } from "../i18n";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 
 export type SidebarSortMode = "manual" | "updated_at" | "created_at";
-export type SidebarOrganizeMode = "project" | "list";
+export type SidebarOrganizeMode = "project" | "connection" | "list";
 
 export const SidebarSortMenu = ({ section, mode, onSelect, organizeMode, onSelectOrganize, onNewSection }: {
   section: "projects" | "chats";
@@ -31,6 +31,7 @@ export const SidebarSortMenu = ({ section, mode, onSelect, organizeMode, onSelec
           label: pick("组织方式", "Organize sidebar"),
           submenu: [
             { label: pick("按项目", "By project"), checked: organizeMode === "project", onClick: () => onSelectOrganize("project") },
+            { label: pick("按远程主机", "By remote host"), checked: organizeMode === "connection", onClick: () => onSelectOrganize("connection") },
             { label: pick("单列表", "In one list"), checked: organizeMode === "list", onClick: () => onSelectOrganize("list") },
           ],
         }] : []),

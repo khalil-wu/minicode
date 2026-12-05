@@ -499,3 +499,8 @@
     transition: none;
   }
 }
+
+html[data-reduced-motion="true"] .mc-bottom-drawer,
+html[data-reduced-motion="true"] .mc-bottom-drawer-resize::after {
+  transition: none;
+}

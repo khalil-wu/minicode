@@ -178,6 +178,27 @@ export const FRONTEND_CONTEXT_SLASH_COMMANDS: readonly SlashCommand[] = [
     type: "local",
     source: "builtin",
   },
+  {
+    name: "fast",
+    command: "fast",
+    label: "/fast",
+    description: "切换快速推理速度档位 (on / off / flex) / Toggle Fast service tier",
+    type: "local",
+    source: "builtin",
+    args: [
+      { value: "on", description: "开启快速模式 (Fast) / Enable Fast mode" },
+      { value: "off", description: "恢复默认速度 / Reset to default tier" },
+      { value: "flex", description: "切换至 Flex 档位 / Switch to Flex tier" },
+    ],
+  },
+  {
+    name: "memories",
+    command: "memories",
+    label: "/memories",
+    description: "管理当前会话记忆使用与生成设置 / Manage session memory settings",
+    type: "local",
+    source: "builtin",
+  },
 ];
 
 export const mergeFrontendContextSlashCommands = (slashCommands: SlashCommand[]): SlashCommand[] => {
@@ -460,6 +481,62 @@ export const executeRuntimeSlashCommand = async (
     const state = deps.getState();
     state.setAppMode?.("code");
     return result(true, "input");
+  }
+  if (command === "/fast") {
+    const state = deps.getState();
+    const arg = (parsed?.rest ?? "").trim().toLowerCase();
+    const { applyServiceTierSetting, getServiceTier, normalizeServiceTier } = await import("../composer/serviceTierState");
+    const nextTier = !arg
+      ? (getServiceTier(state.conversationId) === "fast" ? "" : "fast")
+      : normalizeServiceTier(arg);
+    const applied = await applyServiceTierSetting(nextTier, state.conversationId);
+    if (typeof window !== "undefined") {
+      const { pushToast } = await import("../overlays/ToastContainer");
+      if (!applied.ok) {
+        pushToast(applied.message || "切换速度档位失败。", "error");
+      } else if (applied.serviceTier === "fast") {
+        pushToast("已开启快速模式 (Fast)", "success", 2500);
+      } else if (applied.serviceTier === "flex") {
+        pushToast("已切换至 Flex 速度档位", "info", 2500);
+      } else {
+        pushToast("已恢复默认速度档位", "info", 2500);
+      }
+    }
+    return result(true, "input");
+  }
+  if (command === "/memories" || command === "/status" || command === "/mcp") {
+    const isTemplate = shouldTokenizeRuntimeSlashCommand(command, deps.getState().slashCommands ?? []);
+    if (!isTemplate && !parsed?.rest && typeof window !== "undefined") {
+      const event = new CustomEvent("composer:open-slash-card", {
+        cancelable: true,
+        detail: { kind: command.slice(1) as "memories" | "status" | "mcp" },
+      });
+      const handled = !window.dispatchEvent(event);
+      if (handled) {
+        return result(true, "input");
+      }
+    }
+  }
+  if (command === "/init") {
+    const state = deps.getState();
+    const workspaceRoot = (state.workingDirectory || "").trim();
+    if (workspaceRoot && !parsed?.rest && typeof window !== "undefined") {
+      try {
+        const { readWorkspaceFile } = await import("../protocol/workspace");
+        const existing = await readWorkspaceFile("AGENTS.md", workspaceRoot);
+        if (existing && typeof existing.content === "string") {
+          const { pushToast } = await import("../overlays/ToastContainer");
+          pushToast(
+            "工作区根目录已存在 AGENTS.md，已跳过 /init 以避免覆盖现有指令文件。",
+            "info",
+            4500,
+          );
+          return result(true, "input");
+        }
+      } catch {
+        // File does not exist (404) or workspace unreadable; continue normal /init flow.
+      }
+    }
   }
   if (command === "/local" || command === "/worktree") {
     const state = deps.getState();

@@ -6,9 +6,46 @@ const preferences = {
   richPreview: { key: "diffRichPreview", initial: false },
   hideWhitespace: { key: "hideDiffWhitespace", initial: false },
   hideImports: { key: "hideDiffImports", initial: false },
+  filterGeneratedFiles: { key: "filterGeneratedDiffFiles", initial: false },
   wrap: { key: "wrapCodeDiff.2", initial: false },
   filesVisible: { key: "app-shell-file-tree-open", initial: false },
 } as const;
+
+const GENERATED_BASENAMES = new Set([
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "cargo.lock",
+  "poetry.lock",
+  "uv.lock",
+  "gemfile.lock",
+  "composer.lock",
+  "go.sum",
+  "podfile.lock",
+  "flake.lock",
+  "mix.lock",
+  "pipfile.lock",
+  "shrinkwrap.yaml",
+]);
+
+const GENERATED_PATH_PATTERNS = [
+  /(?:^|\/)(?:dist|build|out|\.next|\.nuxt|\.svelte-kit|coverage)\//i,
+  /\.(?:min\.(?:js|mjs|cjs|css)|map|snap|pb\.go|pb\.ts|pb\.js|pb\.cc|pb\.h|g\.dart|freezed\.dart|generated\.[a-z0-9]+)$/i,
+  /_pb2(?:_grpc)?\.py$/i,
+  /(?:^|\/)__generated__\//i,
+];
+
+/** Matches lockfiles and common auto-generated build artifacts (Codex filterGeneratedFiles). */
+export function isGeneratedDiffFile(path: string): boolean {
+  const normalized = path.replaceAll("\\", "/").trim();
+  if (!normalized) return false;
+  const slash = normalized.lastIndexOf("/");
+  const base = (slash >= 0 ? normalized.slice(slash + 1) : normalized).toLowerCase();
+  if (GENERATED_BASENAMES.has(base)) return true;
+  return GENERATED_PATH_PATTERNS.some((pattern) => pattern.test(normalized));
+}
 
 export type DiffViewPreference = keyof typeof preferences;
 const listeners = new Set<() => void>();

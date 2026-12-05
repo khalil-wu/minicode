@@ -62,17 +62,25 @@ export function toggleChangesPanel() {
 
 let pendingPullRequestTarget: string | null = null;
 let pendingPullRequestCreate = false;
+let pendingPullRequestCreateDraft: boolean | null = null;
 
-export const requestPullRequestCreate = (): void => {
+export const requestPullRequestCreate = (draft?: boolean): void => {
   pendingPullRequestCreate = true;
+  pendingPullRequestCreateDraft = typeof draft === "boolean" ? draft : null;
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event("pull-requests:open-create"));
+    window.dispatchEvent(new CustomEvent("pull-requests:open-create", { detail: { draft } }));
   }
 };
 
 export const consumePendingPullRequestCreate = (): boolean => {
   const current = pendingPullRequestCreate;
   pendingPullRequestCreate = false;
+  return current;
+};
+
+export const consumePendingPullRequestCreateDraft = (): boolean | null => {
+  const current = pendingPullRequestCreateDraft;
+  pendingPullRequestCreateDraft = null;
   return current;
 };
 

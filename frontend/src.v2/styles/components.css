@@ -33,6 +33,9 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   shape-rendering: geometricPrecision;
+}
+
+:where(svg.lucide) :where(path, circle, rect, line, polyline, polygon, ellipse) {
   vector-effect: non-scaling-stroke;
 }
 
@@ -110,7 +113,7 @@
 }
 
 .btn-ghost:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -189,7 +192,7 @@
 
 .mc-icon-button:focus-visible,
 .mc-icon-btn:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -283,7 +286,7 @@
 }
 
 .mc-sidebar-action:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -546,7 +549,7 @@
 }
 
 .mc-connection-retry:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -601,6 +604,10 @@
   html:not([data-reduced-motion="false"]) .mc-connection-banner[data-kind="reconnecting"] .mc-connection-banner-dot {
     animation: none;
   }
+}
+
+html[data-reduced-motion="true"] .mc-connection-banner[data-kind="reconnecting"] .mc-connection-banner-dot {
+  animation: none;
 }
 
 body:has(.mc-connection-banner) .toast-container {
@@ -727,7 +734,7 @@ html[data-reduced-motion="true"] .mc-loading-indicator {
 }
 
 .toast-dismiss:focus-visible {
-  outline: 2px solid color-mix(in oklch, var(--accent-primary) 55%, transparent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -846,6 +853,10 @@ html[data-reduced-motion="true"] .mc-loading-indicator {
   }
 }
 
+html[data-reduced-motion="true"] .mc-connection-status-spinner {
+  animation: none;
+}
+
 .mc-window-controls {
   align-self: stretch;
   margin-right: -10px;
@@ -878,7 +889,7 @@ html[data-reduced-motion="true"] .mc-loading-indicator {
 }
 
 .mc-window-control:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 

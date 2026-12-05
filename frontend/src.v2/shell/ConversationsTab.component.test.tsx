@@ -7,14 +7,15 @@ beforeAll(async () => { await loadConversationMenu(); });
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { sendClientCommandMock, openWorkspaceFolderMock, showConfirmMock, showPromptMock } = vi.hoisted(() => ({
+const { sendClientCommandMock, openWorkspaceFolderMock, showConfirmMock, showPromptMock, desktopBridgeRef } = vi.hoisted(() => ({
   sendClientCommandMock: vi.fn(() => true),
   openWorkspaceFolderMock: vi.fn(async (): Promise<string | null> => 'C:\\OpenedProject'),
   showConfirmMock: vi.fn(async () => false),
   showPromptMock: vi.fn(async (): Promise<string | null> => null),
+  desktopBridgeRef: { current: undefined as unknown },
 }))
 
-vi.mock('../desktop/runtime', () => ({ isDesktop: () => false, desktop: () => undefined, revealPath: vi.fn() }))
+vi.mock('../desktop/runtime', () => ({ isDesktop: () => Boolean(desktopBridgeRef.current), desktop: () => desktopBridgeRef.current, revealPath: vi.fn() }))
 vi.mock('../overlays/ToastContainer', () => ({ pushToast: vi.fn() }))
 vi.mock('../workspace/openWorkspaceFolder', () => ({ openWorkspaceFolder: openWorkspaceFolderMock }))
 vi.mock('../overlays/DialogService', () => ({ showConfirm: showConfirmMock, showPrompt: showPromptMock }))
@@ -184,7 +185,7 @@ describe('ConversationsTab project navigation', () => {
     expect(screen.queryByRole('menuitem', { name: '清理工作区' })).toBeNull()
     fireEvent.click(screen.getByRole('menuitem', { name: '复制', exact: true }))
     expect(screen.getAllByRole('menuitem').filter(item => item.closest('[role="menu"]')?.getAttribute('aria-label') === '复制').map(item => item.querySelector('.mc-menu-content')!.textContent))
-      .toEqual(['复制深度链接', '复制会话 ID', '复制为 Markdown', '复制工作目录'])
+      .toEqual(['复制深度链接', '复制会话 ID', '复制对话路径', '复制为 Markdown', '复制工作目录'])
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
     readerUnchanged()
   })
@@ -1093,6 +1094,120 @@ describe('ConversationsTab project navigation', () => {
       expect(bgRow.querySelector('.mc-session-unread-dot')).toBeNull()
     } finally {
       resetDotUnreadForTests()
+    }
+  })
+
+  it('W14A-HOLD-01 (W8FE1-16): toggles activity view on sidebar:toggle-activity-view and exits cleanly via reset button', () => {
+    const today = new Date().toISOString()
+    useAppStore.setState({
+      conversationId: 'conv-act-1',
+      conversations: [
+        { id: 'conv-act-1', title: 'Attention chat', updatedAt: today, hasUnreadTurn: true },
+      ],
+    })
+    render(<ConversationsTab conversationId="conv-act-1" onSetConfirmDialog={vi.fn()} />)
+    expect(screen.queryByTestId('sidebar-activity-heading')).toBeNull()
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('sidebar:toggle-activity-view', { cancelable: true }))
+    })
+    expect(screen.getByTestId('sidebar-activity-heading')).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId('sidebar-activity-exit'))
+    expect(screen.queryByTestId('sidebar-activity-heading')).toBeNull()
+  })
+
+  it('W14A-HOLD-04 (W8FE1-19): switches to inactive conversation and waits before sending context.fork', async () => {
+    const today = new Date().toISOString()
+    const wsOutbox = await import('../protocol/ws-outbox')
+    const awaitSpy = vi.mocked(wsOutbox.sendClientCommandAwaitResult)
+    awaitSpy.mockClear()
+    const callOrder: string[] = []
+    const switchMock = vi.fn((targetId: string) => {
+      callOrder.push(`switch:${targetId}`)
+      useAppStore.setState({ pendingConversationSwitchId: targetId })
+      window.setTimeout(() => {
+        useAppStore.setState({ conversationId: targetId, pendingConversationSwitchId: null })
+      }, 15)
+    })
+    awaitSpy.mockImplementation(async (command: { type: string; conversation_id?: string }) => {
+      callOrder.push(`${command.type}:${command.conversation_id ?? ''}`)
+      return {
+        type: 'command.result',
+        command: command.type,
+        level: 'success',
+        message: '',
+        data: { branch_conversation_id: 'conv-forked-2' },
+      } as never
+    })
+    const originalSwitch = useAppStore.getState().requestConversationSwitch
+    useAppStore.setState({
+      conversationId: 'conv-active-1',
+      pendingConversationSwitchId: null,
+      requestConversationSwitch: switchMock,
+      conversations: [
+        { id: 'conv-active-1', title: 'Active chat', updatedAt: today },
+        { id: 'conv-other-2', title: 'Inactive fork target', updatedAt: today },
+      ],
+    })
+    try {
+      render(<ConversationsTab conversationId="conv-active-1" onSetConfirmDialog={vi.fn()} />)
+      const targetBtn = screen.getByRole('button', { name: 'Inactive fork target' })
+      fireEvent.contextMenu(targetBtn)
+      const forkItem = await screen.findByRole('menuitem', { name: /分支聊天|Branch chat/i })
+      fireEvent.click(forkItem)
+
+      await waitFor(() => expect(callOrder).toContain('context.fork:conv-other-2'))
+      expect(callOrder.indexOf('switch:conv-other-2')).toBeLessThan(callOrder.indexOf('context.fork:conv-other-2'))
+    } finally {
+      useAppStore.setState({ requestConversationSwitch: originalSwitch })
+    }
+  })
+
+  it('W14A-HOLD-11 (W11UI-19): isolates Local from disconnected pill, renders remote Reconnect action, and binds remoteHostId on New chat', async () => {
+    const today = new Date().toISOString()
+    const connectMock = vi.fn(async () => {})
+    desktopBridgeRef.current = {
+      connections: {
+        list: vi.fn(async () => [
+          { id: 'ssh-prod', displayName: 'Prod Box', kind: 'ssh', status: 'disconnected', disconnectReason: 'TCP reset' },
+        ]),
+        connect: connectMock,
+        onChanged: vi.fn(() => () => {}),
+      },
+    }
+    const { getDraftExtendedOptions } = await import('../stores/conversation-drafts')
+    localStorage.setItem('minicode.sidebar.organizeMode', 'connection')
+    useAppStore.setState({
+      conversationId: 'conv-local',
+      isConnected: false,
+      conversations: [
+        { id: 'conv-local', title: 'Local chat', updatedAt: today, environment: 'local', workspaceRoot: '/local/app' },
+        { id: 'conv-remote', title: 'Remote chat', updatedAt: today, environment: 'ssh-prod', workspaceRoot: '/srv/prod' },
+      ],
+    })
+    try {
+      render(<ConversationsTab conversationId="conv-local" onSetConfirmDialog={vi.fn()} />)
+      await waitFor(() => expect(screen.getByTestId('connection-status-remote:ssh-prod')).toBeTruthy())
+
+      // Local group must NOT show a disconnected status pill even when global isConnected is false.
+      expect(screen.queryByTestId('connection-status-local')).toBeNull()
+      expect(screen.queryByTestId('reconnect-host-local')).toBeNull()
+
+      // Remote disconnected group renders real Reconnect button calling desktop().connections.connect(id).
+      const reconnectBtn = screen.getByTestId('reconnect-host-remote:ssh-prod')
+      fireEvent.click(reconnectBtn)
+      expect(connectMock).toHaveBeenCalledWith('ssh-prod')
+
+      // New chat on remote host binds remoteHostId in extended draft metadata.
+      const newChatBtn = screen.getByRole('button', { name: /在 Prod Box 新建聊天|New chat on Prod Box/i })
+      fireEvent.click(newChatBtn)
+      const activeDraftId = useAppStore.getState().activeConversationDraftId
+      expect(activeDraftId).toBeTruthy()
+      expect(getDraftExtendedOptions(activeDraftId)).toMatchObject({ remoteHostId: 'ssh-prod' })
+    } finally {
+      desktopBridgeRef.current = undefined
+      localStorage.removeItem('minicode.sidebar.organizeMode')
     }
   })
 })

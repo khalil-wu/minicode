@@ -77,10 +77,10 @@ describe("Codex chrome color contracts", () => {
     });
   });
 
-  it("keeps ChatGPT switch blue separate from authored accent and applies the actual named preset accent", () => {
+  it("keeps ChatGPT switch blue for default codex and applies authored accent for custom accentSource or named presets", () => {
     const colors = { ...defaultAppearanceColors.dark, accent: "#2468ac" };
     expect(appearanceColorTokens(colors, "dark", darkDefaults)["--codex-switch-track-checked"]).toBe("#0285ff");
-    expect(appearanceColorTokens(colors, "dark", { ...darkDefaults, accentSource: "custom" })["--codex-switch-track-checked"]).toBe("#0285ff");
+    expect(appearanceColorTokens(colors, "dark", { ...darkDefaults, accentSource: "custom" })["--codex-switch-track-checked"]).toBe("#2468ac");
     expect(appearanceColorTokens(colors, "dark", { ...darkDefaults, codeThemeId: "github" })["--codex-switch-track-checked"]).toBe("#2468ac");
   });
 

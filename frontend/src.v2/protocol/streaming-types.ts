@@ -336,7 +336,7 @@ export interface ToolResultEvent {
   extraction_status?: "ok" | "partial" | "failed" | string;
   content_preview?: string;
   evidence_type?: "candidate" | "fetched" | "artifact" | "command" | "file" | string;
-  status?: "success" | "failed" | "blocked" | "partial" | "timeout" | string;
+  status?: "success" | "failed" | "blocked" | "partial" | "timeout" | "cancelled" | string;
   duration_ms?: number;
   completed_at_ms?: number;
   cleanup_receipt?: Record<string, unknown>;
@@ -423,7 +423,7 @@ export interface AgentItemEvent {
   kind: "process_text" | "observation" | "status" | "plan" | "tool_group" | string;
   source?: "model" | "runtime" | "system" | "tool" | string;
   role?: "assistant" | "runtime" | string;
-  status?: "running" | "completed" | "failed" | "info" | string;
+  status?: "running" | "completed" | "failed" | "info" | "partial" | "cancelled" | "retracted" | string;
   title?: string;
   content?: string;
   summary?: string;
@@ -447,12 +447,12 @@ export interface AgentProgressEvent {
   message_id: string;
   id: string;
   stage: AgentProgressStage;
-  phase?: AgentProgressPhase;
+  phase: AgentProgressPhase;
   status: AgentProgressStatus;
   message: string;
   label?: string;
   summary?: string;
-  visibility?: "timeline" | "compact" | "debug";
+  visibility: "timeline" | "compact" | "debug";
   detail?: string;
   tool_call_id?: string;
   tool_name?: string;

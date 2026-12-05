@@ -137,7 +137,6 @@
   max-height: min(300px, calc(100dvh - 180px));
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 
 .mc-account-empty-note {

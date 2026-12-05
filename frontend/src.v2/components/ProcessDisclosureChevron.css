@@ -14,3 +14,7 @@
     transition: none;
   }
 }
+
+html[data-reduced-motion="true"] .mc-process-disclosure[data-source-icon="Hc2f"] {
+  transition: none;
+}

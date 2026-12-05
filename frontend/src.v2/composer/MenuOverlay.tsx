@@ -1,7 +1,7 @@
 import { useI18n, type Translate } from "../i18n";
-import { Archive, AtSign, BarChart3, Brain, Bug, Code2, Cpu, DollarSign, Download, File, FileText, Folder,
-  Gauge, GitBranch, History, Info, Laptop, Layers, ListChecks, MessageCircle, MessageCirclePlus, Paperclip,
-  Plugin, RefreshCw, ShieldAlert, ShieldCheck, Skills, Target, Trash2 } from "../lib/icons";
+import { Archive, AtSign, BarChart3, Bot, Brain, Bug, Code2, Cpu, DollarSign, Download, File, FileText, Folder,
+  Gauge, GitBranch, Globe, History, Info, Laptop, Layers, ListChecks, MessageCircle, MessageCirclePlus, Paperclip,
+  Plugin, RefreshCw, Server, ShieldAlert, ShieldCheck, Skills, Target, Trash2, Zap } from "../lib/icons";
 import { chatFileIcon } from "../lib/chat-file-icons";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { isDesktop, fsListTree, fsSearchFiles } from "../desktop/runtime";
@@ -15,8 +15,15 @@ import { useComposerPlugins } from "./useComposerPlugins";
 import { recentGuardianDenials, useGuardianApprovalState } from "../chat/guardianApprovalState";
 import { ComposerReferenceIcon } from "./ComposerReferenceIcon";
 import { composerPluginReference, type InlineComposerReference } from "./composer-references";
-import { workbenchContextReference } from "./workbenchContextSources";
-import type { ConversationMeta, SlashCommand } from "../stores/types";
+import type { ConversationMeta, FileContextRef, McpServerStatus, SlashCommand, SubagentState } from "../stores/types";
+
+const workbenchContextReference = (source: "problems" | "git" | "terminal" | "codebase", name: string) => ({
+  kind: "workbench" as const,
+  source,
+  name,
+  path: `workbench://${source}`,
+});
+import { browserOwnerId, readBrowserWorkbench } from "../stores/browser-workbench";
 import { ContextUsageGlyph, projectContextUsage } from "../shell/UsageRing";
 import { rankComposerSuggestions, type ComposerSuggestionCandidate, type ComposerSuggestionSection } from "./composer-suggestion-match";
 import type { ComposerSuggestionSource } from "./RichComposerEditor";
@@ -53,7 +60,8 @@ type FileItem = MentionFileItem;
 interface MenuItem {
   name: string;
   description: string;
-  type?: "file" | "folder" | "plugin" | "skill" | "command" | "argument" | "conversation" | "workbench";
+  type?: "file" | "folder" | "plugin" | "skill" | "command" | "argument" | "conversation" | "workbench" | "agent" | "browser" | "mcp";
+  disabled?: boolean;
   path?: string;
   section?: string;
   keywords?: string[];
@@ -77,6 +85,10 @@ const SLASH_MENU_LIMIT = 18;
 const ROOT_SLASH_SKILL_PREVIEW_LIMIT = 6;
 const NO_GUARDIAN_MESSAGES = [] as const;
 const NO_CONVERSATIONS: ConversationMeta[] = [];
+const NO_MENTIONS: FileContextRef[] = [];
+const NO_SUBAGENTS: SubagentState[] = [];
+const NO_MCP_SERVERS: McpServerStatus[] = [];
+const MAX_BROWSER_TAB_CONTEXTS = 5;
 
 const rememberMentionResults = (cache: Map<string, FileItem[]>, key: string, results: FileItem[]) => {
   if (!cache.has(key) && cache.size >= MENTION_CACHE_LIMIT) {
@@ -88,8 +100,10 @@ const rememberMentionResults = (cache: Map<string, FileItem[]>, key: string, res
 
 export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above", workspaceRoot, ownerKey, variant, source, composing = false,
   leadingItems = [], onLeadingItemSelect }: Props) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const [activeSelection, setActiveSelection] = useState({ scope: "", index: 0, key: null as string | null });
+  const [mentionTab, setMentionTab] = useState<"all" | "files" | "threads">("all");
   const [fileState, setFileState] = useState({ key: "", items: [] as FileItem[], searching: false, error: "" });
   const listRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLElement | null>>([]);
@@ -102,8 +116,15 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
   const hasGuardianDenials = guardianMessages.length > 0 && recentGuardianDenials(guardianOwner, guardianState.approved).length > 0;
   const availableSkills = useAppStore((s) => s.availableSkills);
   const selectedSkills = useAppStore((s) => s.selectedSkills);
+  const selectedMentions = useAppStore((s) => open && kind === "mention" ? s.selectedMentions : NO_MENTIONS);
+  const subagents = useAppStore((s) => open && kind === "mention" && !source ? s.subagents : NO_SUBAGENTS);
+  const mcpServers = useAppStore((s) => open && kind === "mention" && !source ? s.mcpServers : NO_MCP_SERVERS);
+  const browserOwner = useAppStore((s) => open && kind === "mention" && !source ? browserOwnerId(s) : "");
   const workingDirectory = useAppStore((s) => workspaceRoot ?? s.workingDirectory);
   const conversations = useAppStore(s => open && kind === "mention" && (!source || source === "threads") ? s.conversations : NO_CONVERSATIONS);
+  useEffect(() => {
+    if (!open || source) setMentionTab("all");
+  }, [open, source]);
   const pluginSourceOpen = open && kind === "mention" && (!source || source === "plugins");
   const { plugins: pluginResults, loading: pluginLoading, error: pluginLoadError, refresh: refreshPlugins } = useComposerPlugins(pluginSourceOpen, workingDirectory);
   const fileTreeVersion = useAppStore((s) => s.fileTreeVersion);
@@ -292,7 +313,91 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
           : [])
     : [];
 
-  const selectionScope = `${open}:${kind}:${filter ?? ""}:${workingDirectory}:${ownerKey ?? guardianOwner}:${source ?? "root"}`;
+  const mentionLiveAgentItems: MenuItem[] = kind === "mention" && !source && variant !== "add"
+    ? subagents
+        .filter((agent) => !["done", "cancelled", "error"].includes(agent.status))
+        .map((agent) => ({
+          name: `@agent:${agent.role || agent.id}`,
+          displayName: agent.role || agent.id,
+          description: [agent.model, agent.summary || (agent.status === "running" ? (isEn ? "Running" : "运行中") : agent.status)].filter(Boolean).join(" · "),
+          type: "agent" as const,
+          section: isEn ? "Active agents" : "活跃子代理",
+          path: `subagent:${encodeURIComponent(agent.id)}`,
+          keywords: ["agent", "subagent", agent.role, agent.id, agent.model || ""].filter(Boolean),
+          reference: {
+            kind: "url" as const,
+            name: `@agent:${agent.role || agent.id}`,
+            path: `minicode://subagent/${encodeURIComponent(agent.id)}`,
+          },
+        }))
+    : [];
+
+  const mentionCustomAgentItems: MenuItem[] = kind === "mention" && !source && variant !== "add"
+    ? storeCommands
+        .filter((cmd) => cmd.kind === "agent" || cmd.source === "agent")
+        .map((cmd) => ({
+          name: `@${cmd.name}`,
+          displayName: cmd.name,
+          description: cmd.description || (isEn ? "Custom agent" : "自定义代理"),
+          type: "agent" as const,
+          section: isEn ? "Custom agents" : "自定义代理",
+          path: `custom-agent:${encodeURIComponent(cmd.name)}`,
+          keywords: ["agent", "custom", cmd.name, cmd.description || ""].filter(Boolean),
+          reference: {
+            kind: "url" as const,
+            name: `@${cmd.name}`,
+            path: `minicode://agent/${encodeURIComponent(cmd.name)}`,
+          },
+        }))
+    : [];
+
+  const attachedBrowserTabCount = selectedMentions.filter((m) => m.kind === "url" && m.path.startsWith("browser-tab://")).length;
+  const browserTabLimitReached = attachedBrowserTabCount >= MAX_BROWSER_TAB_CONTEXTS;
+  const mentionBrowserTabItems: MenuItem[] = (() => {
+    if (kind !== "mention" || source || variant === "add" || !browserOwner) return [];
+    const snapshot = readBrowserWorkbench(browserOwner);
+    const tabs = (snapshot?.tabs ?? []).filter((tab) => Boolean(tab.url && tab.url !== "about:blank"));
+    return tabs.map((tab) => ({
+      name: tab.title || tab.url,
+      displayName: tab.title || tab.url,
+      description: browserTabLimitReached
+        ? (isEn ? `Limit reached (${attachedBrowserTabCount}/${MAX_BROWSER_TAB_CONTEXTS})` : `已达上下文上限 (${attachedBrowserTabCount}/${MAX_BROWSER_TAB_CONTEXTS})`)
+        : tab.url,
+      type: "browser" as const,
+      section: isEn ? `Browser tabs (${attachedBrowserTabCount}/${MAX_BROWSER_TAB_CONTEXTS})` : `已打开浏览器标签页 (${attachedBrowserTabCount}/${MAX_BROWSER_TAB_CONTEXTS})`,
+      path: `browser-tab:${encodeURIComponent(tab.id)}`,
+      keywords: ["browser", "tab", tab.title, tab.url],
+      disabled: browserTabLimitReached,
+      reference: {
+        kind: "url" as const,
+        name: tab.title || tab.url,
+        path: `browser-tab://${encodeURIComponent(tab.id)}?url=${encodeURIComponent(tab.url)}`,
+      },
+    }));
+  })();
+
+  const mentionMcpServerItems: MenuItem[] = kind === "mention" && !source && variant !== "add"
+    ? mcpServers
+        .filter((srv) => srv.status === "connected" || srv.status === "starting" || srv.status === "reconnecting")
+        .map((srv) => ({
+          name: `@mcp:${srv.name}`,
+          displayName: srv.title || srv.name,
+          description: typeof srv.tools === "number"
+            ? (isEn ? `${srv.tools} MCP tools` : `${srv.tools} 个 MCP 工具`)
+            : (isEn ? "MCP server" : "MCP 服务器"),
+          type: "mcp" as const,
+          section: isEn ? "MCP servers" : "MCP 服务器",
+          path: `mcp:${encodeURIComponent(srv.name)}`,
+          keywords: ["mcp", "server", srv.name, srv.title || ""].filter(Boolean),
+          reference: {
+            kind: "url" as const,
+            name: `MCP: ${srv.title || srv.name}`,
+            path: `mcp://${encodeURIComponent(srv.name)}`,
+          },
+        }))
+    : [];
+
+  const selectionScope = `${open}:${kind}:${filter ?? ""}:${workingDirectory}:${ownerKey ?? guardianOwner}:${source ?? "root"}:${mentionTab}`;
   useEffect(() => {
     setActiveSelection({ scope: selectionScope, index: 0, key: null });
   }, [selectionScope]);
@@ -443,12 +548,19 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
     key: item.path ?? item.name, label: item.displayName ?? item.name.replace(/^@/, ""), detail: item.description,
     searchTerms: item.keywords, value: item,
   });
-  const mentionSections: ComposerSuggestionSection<MenuItem>[] = [
+  const allMentionSections: ComposerSuggestionSection<MenuItem>[] = [
     { id: "plugins", title: tr("插件"), showTitle: true, items: mentionPluginItems.map(candidate) },
     { id: "files", title: tr("文件"), showTitle: true, queryMatchMode: "source-ranked", items: fileResults.map(candidate) },
     { id: "threads", title: tr("聊天"), showTitle: true, items: mentionConversationItems.map(candidate) },
+    ...(mentionLiveAgentItems.length ? [{ id: "live-agents", title: isEn ? "Active agents" : "活跃子代理", showTitle: true, items: mentionLiveAgentItems.map(candidate) }] : []),
+    ...(mentionCustomAgentItems.length ? [{ id: "custom-agents", title: isEn ? "Custom agents" : "自定义代理", showTitle: true, items: mentionCustomAgentItems.map(candidate) }] : []),
+    ...(mentionBrowserTabItems.length ? [{ id: "browser-tabs", title: isEn ? `Browser tabs (${attachedBrowserTabCount}/${MAX_BROWSER_TAB_CONTEXTS})` : `已打开浏览器标签页 (${attachedBrowserTabCount}/${MAX_BROWSER_TAB_CONTEXTS})`, showTitle: true, items: mentionBrowserTabItems.map(candidate) }] : []),
+    ...(mentionMcpServerItems.length ? [{ id: "mcp-servers", title: isEn ? "MCP servers" : "MCP 服务器", showTitle: true, items: mentionMcpServerItems.map(candidate) }] : []),
     ...(mentionWorkbenchItems.length ? [{ id: "workbench", title: tr("工作台"), showTitle: true, items: mentionWorkbenchItems.map(candidate) }] : []),
   ];
+  const mentionSections = variant !== "add" && !source && mentionTab !== "all"
+    ? allMentionSections.filter((section) => section.id === mentionTab)
+    : allMentionSections;
   const leadingCandidates: ComposerSuggestionCandidate<MenuItem>[] = leadingItems.map(item => ({
     key: item.key, label: item.label, detail: item.detail, searchTerms: item.searchTerms, searchKeywords: item.searchKeywords, group: tr("添加"),
     value: { name: item.label, description: item.detail ?? "", leading: item, menuKey: item.id, path: item.key },
@@ -464,7 +576,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
       : kind === "skill"
         ? explicitSkillItems
       : mentionItems.slice(0, 18);
-  const enabledIndices = items.flatMap((item, index) => item.leading?.disabled ? [] : [index]);
+  const enabledIndices = items.flatMap((item, index) => (item.leading?.disabled || item.disabled) ? [] : [index]);
   const retainedIndex = activeSelection.key === null ? activeSelection.index
     : items.findIndex(item => (item.path ?? item.name) === activeSelection.key);
   // OOvA preserves a navigated item by key as asynchronous source sections change.
@@ -472,6 +584,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
     ? retainedIndex : enabledIndices[0] ?? -1;
   const setActiveIndex = (index: number) => setActiveSelection({ scope: selectionScope, index, key: items[index]?.path ?? items[index]?.name ?? null });
   const selectItem = (item: MenuItem) => {
+    if (item.disabled) return;
     if (item.leading) { if (!item.leading.disabled) onLeadingItemSelect?.(item.leading); return; }
     if (item.reference) onSelect(item.path ?? item.name, item.reference);
     else if (variant === "add" && (item.type === "file" || item.type === "folder")) {
@@ -520,6 +633,12 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
       if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
         e.stopPropagation();
       }
+      if (e.key === "Tab" && kind === "mention" && variant !== "add" && !source) {
+        e.preventDefault();
+        e.stopPropagation();
+        setMentionTab((current) => current === "all" ? "files" : current === "files" ? "threads" : "all");
+        return;
+      }
       if (enabledIndices.length === 0) {
         if (e.key === "Enter" || e.key === "Tab") e.preventDefault();
         if (e.key === "Escape") {
@@ -544,7 +663,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         onSelect("");
       }
     },
-    [open, items, activeIndex, onSelect, composing, selectionScope, onLeadingItemSelect, variant],
+    [open, items, activeIndex, onSelect, composing, selectionScope, onLeadingItemSelect, variant, kind, source],
   );
 
   useEffect(() => {
@@ -579,8 +698,56 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         data-ranking-context={rankingContext}
         data-skills-picker={skillsPickerActive || explicitSkillPickerActive ? "true" : "false"}
         style={menuListStyle}
-        onMouseDown={event => { if ((event.target as Element).closest('[role="menuitem"], [role="option"]')) event.preventDefault(); }}
+        onMouseDown={event => { if ((event.target as Element).closest('[role="menuitem"], [role="option"], [role="tab"]')) event.preventDefault(); }}
       >
+        {kind === "mention" && variant !== "add" && !source && (
+          <div
+            role="tablist"
+            aria-label={isEn ? "Mention category" : "提及分类"}
+            data-testid="composer-mention-category-tabs"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 6,
+              padding: "4px 6px 6px",
+              marginBottom: 4,
+              borderBottom: "1px solid var(--border-subtle)",
+              fontSize: 11,
+            }}
+          >
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              {([
+                { id: "all" as const, label: isEn ? "All" : "全部" },
+                { id: "files" as const, label: isEn ? "Files" : "文件" },
+                { id: "threads" as const, label: isEn ? "Chats" : "聊天" },
+              ]).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={mentionTab === tab.id}
+                  onClick={() => setMentionTab(tab.id)}
+                  style={{
+                    border: "1px solid transparent",
+                    borderRadius: "var(--radius-sm, 5px)",
+                    padding: "2px 7px",
+                    fontSize: 11,
+                    cursor: "pointer",
+                    background: mentionTab === tab.id ? "var(--surface-active)" : "transparent",
+                    color: mentionTab === tab.id ? "var(--text-primary)" : "var(--text-muted)",
+                    fontWeight: mentionTab === tab.id ? 600 : 400,
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <span style={{ color: "var(--text-muted)", fontSize: 10 }}>
+              {isEn ? "Press Tab to search" : "按 Tab 键搜索"}
+            </span>
+          </div>
+        )}
         {fileSearchError && <div role="alert" style={emptyMenuStyle}>{fileSearchError}</div>}
         {pluginSourceOpen && pluginLoadError && (
           <div role="alert" style={{ ...emptyMenuStyle, display: "flex", alignItems: "center", gap: 8 }}>
@@ -778,6 +945,9 @@ function renderMenuIcon(item: MenuItem, workspaceRoot: string, command?: SlashCo
   if (item.leading) return item.leading.icon;
   if (item.type === "folder") return <Folder size={16} />;
   if (item.type === "file") return chatFileIcon(item.name || item.path || "file", { size: 16, className: "composer-context-icon-svg" });
+  if (item.type === "agent") return <Bot size={15} />;
+  if (item.type === "browser") return <Globe size={15} />;
+  if (item.type === "mcp") return <Server size={15} />;
   if (item.type === "skill") return <ComposerReferenceIcon reference={{ kind: "skill", name: item.name, icon: item.icon }} workspaceRoot={workspaceRoot} size={16} />;
   if (item.reference) return <ComposerReferenceIcon reference={item.reference} workspaceRoot={workspaceRoot} size={16} />;
   if (item.type === "argument") return <AtSign size={14} />;
@@ -792,9 +962,9 @@ const commandIcons: Record<string, typeof Archive> = {
   review: Bug, mcp: Paperclip, init: File, new: MessageCirclePlus,
   archive: Archive, unarchive: Archive, status: Gauge, model: Cpu,
   plan: ListChecks, effort: Brain, permissions: ShieldCheck, bypass: ShieldAlert, approve: ShieldCheck,
-  skill: Skills, skills: Skills, plugins: Plugin, goal: Target, memory: Brain, tasks: ListChecks,
+  skill: Skills, skills: Skills, plugins: Plugin, goal: Target, memory: Brain, memories: Brain, tasks: ListChecks,
   usage: BarChart3, context: Layers, cost: DollarSign, clear: Trash2, export: Download, help: Info, resume: History,
-  local: Laptop, worktree: GitBranch, project: Folder, chat: MessageCircle, ide: Code2,
+  local: Laptop, worktree: GitBranch, project: Folder, chat: MessageCircle, ide: Code2, fast: Zap,
 };
 
 function CompactCommandIcon() {

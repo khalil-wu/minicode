@@ -72,6 +72,7 @@
   grid-column: 1;
   grid-row: 1;
   min-width: 0;
+  max-width: min(33.333%, 275px);
   min-height: 0;
   position: relative;
   overflow: visible;
@@ -152,8 +153,8 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
 }
 
 .settings-workspace .settings-search:focus-within {
-  border-color: var(--border-focus);
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 26%, transparent);
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--focus-ring) 26%, transparent);
 }
 
 .settings-search input {
@@ -311,7 +312,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   margin: 0;
   color: var(--text-primary);
   font-size: calc(24px * var(--app-text-scale));
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-regular);
   line-height: 1.25;
   letter-spacing: -0.01em;
 }
@@ -2538,4 +2539,27 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 html[data-reduced-motion="true"] .settings-workspace .settings-search,
 html[data-reduced-motion="true"] .settings-browser-history-day-toggle svg {
   transition: none;
+}
+
+/* Codex v26.1120 centered modal settings dialog surface */
+.settings-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal-backdrop);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--dialog-overlay, #0002);
+  backdrop-filter: blur(4px);
+}
+
+.settings-dialog {
+  width: min(920px, calc(100vw - 48px));
+  height: min(680px, calc(100vh - 48px));
+  display: grid;
+  grid-template-columns: min(33.333%, 275px) minmax(0, 1fr);
+  overflow: hidden;
+  border-radius: var(--radius-3xl, 20px);
+  background: var(--surface-base);
+  box-shadow: var(--codex-shadow-xl-spread);
 }

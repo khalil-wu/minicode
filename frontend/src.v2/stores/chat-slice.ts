@@ -65,8 +65,8 @@ import {
 } from "../lib/tool-call-reducer";
 import { PROVIDER_PROGRESS_TERMINAL_STATUSES, providerProgressLifecycleRegressed } from "../lib/provider-progress";
 import { isTransientProviderReasoning } from "../lib/provider-reasoning";
-import { activeDraftStorageKey, materializeConversationDraft, refreshConversationDraftSelection,
-  savedActiveConversationDraftId, selectConversationDraft, startConversationDraft } from "./conversation-drafts";
+import { activeDraftStorageKey, consumePendingCreateMetadata, materializeConversationDraft, readSelectedLocalEnvironment,
+  refreshConversationDraftSelection, savedActiveConversationDraftId, selectConversationDraft, startConversationDraft } from "./conversation-drafts";
 import { rememberSentCommandProjection } from "../protocol/command-projection";
 import { getDiffCommentScope, readDiffCommentState, restoreSubmittedDiffComments } from "../lib/diff-comment-storage";
 
@@ -839,6 +839,10 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         get().initializeWorkspaceView(id, Boolean(preferences.defaultWorkspaceFullView));
         if (activate && window.__MINICODE_RUNTIME__?.initialNavigation?.popout && preferences.popoutWindowProjectlessDefault && !options?.workspaceRoot) workspaceRoot = "";
       }
+      const extendedMeta = consumePendingCreateMetadata(id);
+      const effectiveEnvName = extendedMeta?.environmentName || (workspaceRoot ? readSelectedLocalEnvironment(workspaceRoot) : "");
+      const effectiveMemoryMode = extendedMeta?.ephemeral ? "disabled" : extendedMeta?.memoryMode;
+      const effectiveUseMemories = extendedMeta?.ephemeral ? false : extendedMeta?.useMemories;
       const createCommand = {
         type: "conversation.create",
         activate,
@@ -852,6 +856,12 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         permission_mode: options?.permissionMode ?? (!preferences
           ? toBackendPermissionMode(state.permissionMode) : preferences.defaultPermissionMode),
         agent_mode: options?.agentMode ?? "build",
+        ...(extendedMeta?.ephemeral ? { ephemeral: true } : {}),
+        ...(effectiveMemoryMode ? { memory_mode: effectiveMemoryMode } : {}),
+        ...(typeof effectiveUseMemories === "boolean" ? { use_memories: effectiveUseMemories } : {}),
+        ...(effectiveEnvName ? { environment_name: effectiveEnvName } : {}),
+        ...(extendedMeta?.includeUncommitted ? { include_uncommitted: true } : {}),
+        ...(extendedMeta?.remoteHostId ? { remote_host_id: extendedMeta.remoteHostId } : {}),
         ...(options?.officialAccount ? { official_connection_id: options.officialAccount.connectionId,
           official_model: options.officialAccount.model,
           ...(options.officialAccount.reasoning_effort ? { official_reasoning_effort: options.officialAccount.reasoning_effort } : {}) } : {}),

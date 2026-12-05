@@ -36,6 +36,7 @@
 
 .settings-toggle[data-active="true"] > span {
   transform: translateX(12px);
+  background: var(--text-on-accent);
 }
 
 .settings-action-button {

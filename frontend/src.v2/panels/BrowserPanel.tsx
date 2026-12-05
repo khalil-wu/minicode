@@ -94,7 +94,20 @@ import { pushToast } from "../overlays/ToastContainer";
 import { captureBrowserAnnotationAttachments } from "./browser-annotation-capture";
 import { liveConversationWorkbenchState } from "../stores/ui-slice";
 import { formatShortcut, matchesShortcut } from "../lib/keyboard-shortcuts";
-import { browserOwnerId, browserWorkbenchLayout, currentBrowserOwnerId, readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
+import {
+  browserOwnerId,
+  browserWorkbenchLayout,
+  currentBrowserOwnerId,
+  publishBrowserMediaActivity,
+  readBrowserWorkbench,
+  writeBrowserWorkbench,
+  type BrowserMediaActivityEntry,
+} from "../stores/browser-workbench";
+export {
+  getGlobalBrowserMediaActivities,
+  subscribeGlobalBrowserMediaActivities,
+  type BrowserMediaActivityEntry,
+} from "../stores/browser-workbench";
 import {
   BROWSER_BOOKMARKS_UPDATED_EVENT,
   BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
@@ -403,6 +416,11 @@ export interface BrowserPanelHandle {
   activate: (id: string) => void;
   close: (id: string) => Promise<boolean>;
   toggleMute?: (id: string) => Promise<void>;
+  duplicate?: (id: string) => void;
+  newTabRight?: (id: string) => void;
+  reload?: (id: string) => Promise<void>;
+  rename?: (id: string, title: string) => void;
+  getTab?: (id: string) => { id: string; title: string; url: string; muted: boolean } | null;
 }
 
 export interface BrowserPanelProps {
@@ -533,7 +551,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       addressRef.current?.select();
     };
     window.addEventListener("browser:focus-address", focusAddress);
-    return () => window.removeEventListener("browser:focus-address", focusAddress);
+    return () => {
+      window.removeEventListener("browser:focus-address", focusAddress);
+    };
   }, [browserVisible]);
   const annotationNoteRef = useRef<HTMLTextAreaElement>(null);
   const activeIdRef = useRef(activeId);
@@ -595,6 +615,26 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const pageKey = JSON.stringify([conversationId, activeId, activeTab.url]);
   const annotationDraft = annotationDrafts[pageKey] ?? EMPTY_ANNOTATION_DRAFT;
   const { open: annotationOpen, note: annotationNote, selector: annotationSelector, pickedElement } = annotationDraft;
+  const annotationOpenRef = useRef(annotationOpen);
+  annotationOpenRef.current = annotationOpen;
+  const activeTabUrlRef = useRef(activeTab.url);
+  activeTabUrlRef.current = activeTab.url;
+  useEffect(() => {
+    const onToggleAnnotation = () => {
+      if (!browserVisible || !activeTabUrlRef.current) return;
+      updateAnnotationDraft({ open: !annotationOpenRef.current });
+    };
+    const onBookmarkPage = () => {
+      if (!browserVisible || !activeTabUrlRef.current) return;
+      handleToggleBookmark();
+    };
+    window.addEventListener("browser:toggle-annotation-mode", onToggleAnnotation);
+    window.addEventListener("browser:bookmark-page", onBookmarkPage);
+    return () => {
+      window.removeEventListener("browser:toggle-annotation-mode", onToggleAnnotation);
+      window.removeEventListener("browser:bookmark-page", onBookmarkPage);
+    };
+  }, [browserVisible]);
   const pickedElements = annotationDraft.elements ?? (pickedElement ? [pickedElement] : []);
   const savedAnnotationPreview = savedAnnotationPreviews[pageKey] ?? null;
   const suggestedSites = useMemo(
@@ -1809,10 +1849,74 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     }
   }, [alwaysOnTop]);
 
+  useEffect(() => {
+    const owner = ownerRef.current || conversationId || "__global__";
+    const activeMedia: BrowserMediaActivityEntry[] = tabs
+      .filter((tab) => {
+        const rec = tab as BrowserTab & { audible?: boolean; isAudible?: boolean; mediaCapture?: boolean; capturingMedia?: boolean };
+        return Boolean(tab.url && (rec.audible || rec.isAudible || rec.mediaCapture || rec.capturingMedia));
+      })
+      .map((tab) => {
+        const rec = tab as BrowserTab & { audible?: boolean; isAudible?: boolean; mediaCapture?: boolean; capturingMedia?: boolean };
+        return {
+          tabId: tab.id,
+          conversationId: owner,
+          title: tab.title || tab.url,
+          url: tab.url,
+          audible: Boolean(rec.audible || rec.isAudible),
+          muted: isTabAudioMuted(tab),
+          mediaCapture: Boolean(rec.mediaCapture || rec.capturingMedia),
+        };
+      });
+    publishBrowserMediaActivity(owner, activeMedia);
+  }, [tabs, conversationId, isTabAudioMuted]);
+
+  useEffect(() => {
+    const onMuteMediaTab = (event: Event) => {
+      const detail = (event as CustomEvent<{ tabId?: string }>).detail;
+      if (detail?.tabId && tabsRef.current.some((tab) => tab.id === detail.tabId)) {
+        void toggleTabAudioMute(detail.tabId);
+      }
+    };
+    window.addEventListener("browser:mute-media-tab", onMuteMediaTab);
+    return () => window.removeEventListener("browser:mute-media-tab", onMuteMediaTab);
+  }, [toggleTabAudioMute]);
+
   useImperativeHandle(ref, () => ({
     close: closeTab,
     activate: id => { useAppStore.getState().setRightStackTab("browser"); setActiveId(id); },
     toggleMute: toggleTabAudioMute,
+    duplicate: id => {
+      const target = tabsRef.current.find(tab => tab.id === id);
+      if (target) openTab(target.url || "");
+    },
+    newTabRight: id => {
+      const idx = tabsRef.current.findIndex(tab => tab.id === id);
+      const nextId = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      openTab("", nextId);
+      if (idx >= 0) {
+        setTabs(current => {
+          const created = current.find(tab => tab.id === nextId);
+          if (!created) return current;
+          const without = current.filter(tab => tab.id !== nextId);
+          without.splice(Math.min(idx + 1, without.length), 0, created);
+          return without;
+        });
+      }
+    },
+    reload: async id => {
+      await runNavigationAction(id, "reload");
+    },
+    rename: (id, title) => {
+      const trimmed = title.trim();
+      if (!trimmed) return;
+      setTabs(current => current.map(tab => (tab.id === id ? { ...tab, title: trimmed } : tab)));
+    },
+    getTab: id => {
+      const target = tabsRef.current.find(tab => tab.id === id);
+      if (!target) return null;
+      return { id: target.id, title: target.title, url: target.url, muted: isTabAudioMuted(target) };
+    },
   }));
 
   const openRecentArtifact = (item: NewTabRecentArtifact, replaceTabId: string, owner: string) => {

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Profiler, useLayoutEffect } from "react";
 import type { ComposerSelection } from "./inputSelection";
 import type { RichComposerDocument } from "./rich-composer-document";
@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("../protocol/ws-outbox", () => ({
+  LONG_COMMAND_RESULT_TIMEOUT_MS: 600_000,
   registerWebSocketSender: vi.fn(),
   sendClientCommand: mocks.sendClientCommand,
   sendClientCommandAwaitResult: mocks.sendClientCommandAwaitResult,
@@ -80,12 +81,16 @@ vi.mock("./ComposerTextarea", async () => {
     onChange,
     onSubmit,
     referenceInsertion,
+    ghostPrediction,
+    onAcceptGhostPrediction,
   }: {
     value: string;
     placeholder?: string;
     onChange: (value: string, selection?: ComposerSelection, document?: RichComposerDocument) => void;
     onSubmit: () => void | Promise<void>;
     referenceInsertion?: ComposerReferenceInsertion;
+    ghostPrediction?: string;
+    onAcceptGhostPrediction?: () => void;
   }) => {
     useLayoutEffect(() => {
       if (!referenceInsertion) return;
@@ -93,18 +98,26 @@ vi.mock("./ComposerTextarea", async () => {
       onChange(next.value, next.selection, next.document);
     }, [referenceInsertion]);
     return (
+    <>
     <textarea
       aria-label="composer"
+      data-ghost-prediction={ghostPrediction || ""}
       value={value}
       placeholder={placeholder}
       onChange={(event) => onChange(event.currentTarget.value)}
       onKeyDown={(event) => {
+        if (event.key === "Tab" && ghostPrediction && onAcceptGhostPrediction) {
+          event.preventDefault();
+          onAcceptGhostPrediction();
+          return;
+        }
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
           void onSubmit();
         }
       }}
     />
+    </>
     );
   },
   };
@@ -134,8 +147,12 @@ import { useAppStore } from "../stores";
 beforeEach(() => useAppStore.setState({ composerPlainTextMode: true }));
 vi.mock("./RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../test/literal-composer-editor")).LiteralComposerEditor }));
 
-import { Composer } from "./Composer";
+import { Composer, loadComposerMenuOverlay, loadPromptHistoryOverlay } from "./Composer";
 import { appendPromptHistory, readPromptHistory } from "./prompt-history";
+
+beforeAll(async () => {
+  await Promise.all([loadComposerMenuOverlay(), loadPromptHistoryOverlay()]);
+});
 
 const originalGetAnimations = Object.getOwnPropertyDescriptor(Element.prototype, "getAnimations");
 
@@ -1505,5 +1522,187 @@ describe("Composer goal bar", () => {
     expect(readPromptHistory({ conversationId: null, workspaceRoot: "/tmp/shared-ws" }))
       .toEqual(["Workspace shared prompt"]);
     expect(readPromptHistory("")).toEqual([]);
+  });
+
+  it("W14A-HOLD-05/07: pre-start /memories stores draft metadata without empty conversation_id and worktree create carries environment_name", async () => {
+    const { getDraftExtendedOptions, writeSelectedLocalEnvironment } = await import("../stores/conversation-drafts");
+    writeSelectedLocalEnvironment("/repo/env-ws", "staging");
+    useAppStore.setState({
+      conversationId: null,
+      activeConversationDraftId: null,
+      workingDirectory: "/repo/env-ws",
+      workspaceGit: { branch: "main", isWorktree: false, currentPath: "/repo/env-ws" },
+      gitChanges: { isGitRepo: true, loading: false, workingTree: [], staged: [], untracked: [] },
+      messages: [],
+      isConnected: true,
+      isStreaming: false,
+      draft: "",
+    });
+    mocks.sendClientCommand.mockClear();
+    mocks.sendClientCommandAwaitResult.mockResolvedValueOnce({
+      type: "command.result",
+      command: "conversation.create",
+      level: "success",
+      message: "",
+      data: { conversation_id: "conv-wt-1" },
+    });
+
+    render(<Composer />);
+    act(() => {
+      window.dispatchEvent(new CustomEvent("composer:open-slash-card", { detail: { kind: "memories" } }));
+    });
+    const useMemoriesCheckbox = await screen.findByLabelText(/使用记忆|Use memories/i);
+    fireEvent.click(useMemoriesCheckbox);
+    // Must NEVER send conversation.memory_mode.set with empty conversation_id
+    expect(mocks.sendClientCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.memory_mode.set" }));
+    const draftId = useAppStore.getState().activeConversationDraftId;
+    expect(draftId).toBeTruthy();
+    expect(getDraftExtendedOptions(draftId)).toMatchObject({ useMemories: false });
+
+    // Switching execution target to worktree carries selected local environment_name
+    act(() => {
+      useAppStore.setState({
+        workspaceGit: { branch: "main", isWorktree: false, currentPath: "/repo/env-ws" },
+        gitChanges: { isGitRepo: true, loading: false, workingTree: [], staged: [], untracked: [] },
+      });
+      window.dispatchEvent(new CustomEvent("composer:switch-execution-target", { detail: { target: "worktree" } }));
+    });
+    await waitFor(() => expect(mocks.sendClientCommandAwaitResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "conversation.create",
+        git_isolated: true,
+        workspace_root: "/repo/env-ws",
+        environment_name: "staging",
+      }),
+      "conversation.create",
+      expect.anything(),
+    ));
+  });
+
+  it("W14A-HOLD-08: derives real ghost prediction from local prompt history and accepts via Tab without custom events", async () => {
+    localStorage.clear();
+    appendPromptHistory({ conversationId: "conv-ghost", workspaceRoot: "/repo/ghost" }, "Refactor authentication middleware for OAuth2");
+    useAppStore.setState({
+      conversationId: "conv-ghost",
+      workingDirectory: "/repo/ghost",
+      isConnected: false,
+      isStreaming: false,
+      draft: "Refactor auth",
+      slashPanelOpen: false,
+      mentionPanelOpen: false,
+      pendingApproval: null,
+      approvalQueue: [],
+    });
+    render(<Composer />);
+    const input = screen.getByLabelText("composer");
+    await waitFor(() => expect(input.getAttribute("data-ghost-prediction")).toBe("Refactor authentication middleware for OAuth2"), { timeout: 1500 });
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(useAppStore.getState().draft).toBe("Refactor authentication middleware for OAuth2");
+  });
+
+  it("W14A-HOLD-09/10: wires real pendingApproval website access, real MCP failure suggestion, real Windows sandbox.setup(), and real desktop().connections reconnect", async () => {
+    const setSettingsMock = vi.fn(async () => ({}));
+    const setSitePolicyMock = vi.fn(async () => ({}));
+    const sandboxSetupMock = vi.fn(async () => ({ ok: true }));
+    const connectMock = vi.fn(async () => {});
+    window.__MINICODE_RUNTIME__ = {
+      remoteHost: { id: "ssh-1", displayName: "Remote Dev", kind: "ssh", platform: "linux", home: "/home/dev", generation: "g1" },
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "win32", arch: "x64" },
+        embeddedBrowser: {
+          setSettings: setSettingsMock,
+          setSitePolicy: setSitePolicyMock,
+          onEvent: vi.fn(() => () => {}),
+        },
+        sandbox: { setup: sandboxSetupMock },
+        connections: {
+          list: vi.fn(async () => [{ id: "ssh-1", displayName: "Remote Dev", kind: "ssh", status: "error", disconnectReason: "SSH handshake timeout" }]),
+          connect: connectMock,
+          onChanged: vi.fn(() => () => {}),
+        },
+      },
+    } as unknown as typeof window.__MINICODE_RUNTIME__;
+
+    useAppStore.setState({
+      conversationId: "conv-hold-910",
+      workingDirectory: "/repo/app",
+      isConnected: true,
+      isStreaming: false,
+      messages: [
+        {
+          id: "msg-a-1",
+          role: "assistant",
+          content: "",
+          timestamp: Date.now(),
+          blocks: [
+            {
+              type: "tool_call",
+              record: {
+                id: "tc-1",
+                name: "mcp__github__list_prs",
+                args: {},
+                status: "failed",
+                startedAt: Date.now(),
+                mcpSource: { server: "github", tool: "list_prs" },
+                userSummary: "MCP server github not connected",
+              },
+            },
+          ],
+        },
+      ],
+      mcpServers: [{ name: "github", title: "GitHub MCP", status: "error", lastError: "Token expired" }],
+      pendingApproval: {
+        requestId: "req-web-1",
+        conversationId: "conv-hold-910",
+        toolName: "browser_navigate",
+        args: { url: "https://docs.example.com/guide" },
+        availableDecisions: ["accept", "decline"],
+        networkApprovalContext: { host: "docs.example.com", protocol: "https" },
+        approvalReason: "Site access required",
+      },
+      runtimeCapabilities: {
+        permission: {
+          sandbox_status: {
+            os: "windows",
+            probe_status: "error",
+            backend_available: false,
+            backend: "windows_appcontainer",
+            reason: "Sandbox container needs setup",
+          },
+        },
+      },
+    });
+
+    try {
+      render(<Composer />);
+      // 1. Real website access prompt from pendingApproval -> allow_site calls setSettings + setSitePolicy + sendPromptResponseCommand
+      const accessBanner = await screen.findByTestId("composer-browser-access-prompt");
+      expect(accessBanner.textContent).toContain("docs.example.com");
+      fireEvent.click(screen.getByRole("button", { name: /仅允许此网站|Allow docs\.example\.com/i }));
+      await waitFor(() => expect(setSettingsMock).toHaveBeenCalledWith({
+        browserUse: { operation: "site", origin: "https://docs.example.com", values: { origin: "allow" } },
+      }));
+      expect(setSitePolicyMock).toHaveBeenCalledWith({ origin: "https://docs.example.com", category: "javascript", setting: "allow" });
+      expect(mocks.promptResponse).toHaveBeenCalled();
+
+      // 2. Real MCP tool suggestion card derived from failed MCP tool call
+      const suggestionCard = screen.getByTestId("composer-tool-suggestion-card");
+      expect(suggestionCard.textContent).toContain("GitHub MCP");
+
+      // 3. Real Windows sandbox banner from runtimeCapabilities.permission.sandbox_status -> Retry calls desktop().sandbox.setup()
+      const sandboxBanner = screen.getByTestId("composer-windows-sandbox-banner");
+      expect(sandboxBanner.textContent).toContain("Sandbox container needs setup");
+      fireEvent.click(screen.getByRole("button", { name: /重试|Retry/i }));
+      await waitFor(() => expect(sandboxSetupMock).toHaveBeenCalledTimes(1));
+
+      // 4. Real SSH reconnect banner from desktop().connections -> non-hardcoded localHistoryMissing (false since messages.length === 1), real errorDetail, Reconnect calls connect("ssh-1")
+      const sshBanner = await screen.findByTestId("composer-ssh-reconnect-banner");
+      expect(sshBanner.textContent).not.toContain("远程历史记录未同步至本地");
+      expect(screen.getByRole("button", { name: /错误详情|Error details/i })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /立即重连|Reconnect/i }));
+      expect(connectMock).toHaveBeenCalledWith("ssh-1");
+    } finally {
+      delete window.__MINICODE_RUNTIME__;
+    }
   });
 });

@@ -1,6 +1,6 @@
 .process-shimmer {
-  --process-shimmer-base: color-mix(in srgb, var(--text-tertiary) 55%, transparent);
-  --process-shimmer-highlight: #ffffffbf;
+  --process-shimmer-base: color-mix(in srgb, var(--text-secondary) 70%, transparent);
+  --process-shimmer-highlight: var(--text-primary);
   position: relative;
   display: inline-block;
   vertical-align: top;
@@ -61,10 +61,18 @@
   to { transform: translateX(-125%); }
 }
 
+[data-theme="light"] .process-shimmer {
+  --process-shimmer-base: color-mix(in srgb, var(--text-secondary) 68%, transparent);
+  --process-shimmer-highlight: var(--text-primary);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html:not([data-reduced-motion="false"]) .process-shimmer[data-sweeping] > .process-shimmer-sweep,
   html:not([data-reduced-motion="false"]) .process-shimmer[data-sweeping] > .process-shimmer-sweep > .process-shimmer-highlight { animation: none; }
 }
+
+html[data-reduced-motion="true"] .process-shimmer[data-sweeping] > .process-shimmer-sweep,
+html[data-reduced-motion="true"] .process-shimmer[data-sweeping] > .process-shimmer-sweep > .process-shimmer-highlight { animation: none; }
 
 .process-line-summary,
 .process-line-summary > .process-shimmer-sweep > .process-shimmer-highlight {

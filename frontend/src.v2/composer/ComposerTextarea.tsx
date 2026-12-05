@@ -47,6 +47,9 @@ interface Props {
   onEscape?: () => boolean;
   conversationId?: string;
   ariaLabel?: string;
+  ghostPrediction?: string;
+  onAcceptGhostPrediction?: () => void;
+  onDismissGhostPrediction?: () => void;
 }
 
 export const ComposerTextarea = ({
@@ -73,6 +76,9 @@ export const ComposerTextarea = ({
   onEscape,
   conversationId,
   ariaLabel,
+  ghostPrediction,
+  onAcceptGhostPrediction,
+  onDismissGhostPrediction,
   rich = false,
   richDocument,
   documentKey,
@@ -212,6 +218,20 @@ export const ComposerTextarea = ({
       return;
     }
     if (menuOpen && e.key !== "Enter") return;
+    if (ghostPrediction && !menuOpen && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "Tab" && onAcceptGhostPrediction) {
+        e.preventDefault();
+        e.stopPropagation();
+        onAcceptGhostPrediction();
+        return;
+      }
+      if (e.key === "Escape" && onDismissGhostPrediction) {
+        e.preventDefault();
+        e.stopPropagation();
+        onDismissGhostPrediction();
+        return;
+      }
+    }
     // Escape interrupts the running turn even while the composer is focused
     // (Escape is a global interrupt). Only acts when the turn is live;
     // otherwise fall through so normal Escape handling still applies.
@@ -364,6 +384,31 @@ export const ComposerTextarea = ({
           composingRef.current = composing;
           onSelectionChange?.(value, { start: ref.current!.selectionStart, end: ref.current!.selectionEnd, composing });
         }} /> : textarea}
+      {ghostPrediction && !menuOpen && (
+        <div
+          data-testid="composer-ghost-prediction"
+          role="status"
+          aria-live="polite"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "2px 4px 0",
+            fontSize: "var(--text-xs)",
+            color: "var(--text-muted)",
+            opacity: 0.78,
+            userSelect: "none",
+          }}
+        >
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontStyle: "italic" }}>
+            {ghostPrediction}
+          </span>
+          <span style={{ flexShrink: 0, fontSize: 10 }}>
+            Tab 采纳 · Esc 忽略
+          </span>
+        </div>
+      )}
     </div>
   );
 };

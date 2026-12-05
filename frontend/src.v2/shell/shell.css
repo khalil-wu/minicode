@@ -361,7 +361,8 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
 .mc-sidebar-catalog-heading { display: flex; align-items: center; min-height: 30px; padding-inline: 8px 6px; color: var(--text-muted); font-size: calc(14px * var(--app-text-scale)); line-height: 21px; font-weight: var(--fw-medium); }
 .mc-sidebar-catalog-status { padding: 8px; color: var(--text-secondary); font-size: calc(13px * var(--app-text-scale)); line-height: 1.625; }
 .mc-sidebar-catalog-status button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.mc-sidebar-catalog-search { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 8px 12px; padding: 0 12px; height: 36px; border: 0; border-radius: var(--radius-full); color: var(--text-secondary); background: var(--codex-background-secondary-soft-alpha); }
+.mc-sidebar-catalog-search { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 8px 12px; padding: 0 12px; height: 36px; border: 1px solid transparent; border-radius: var(--radius-full); color: var(--text-secondary); background: var(--codex-background-secondary-soft-alpha); }
+.mc-sidebar-catalog-search:focus-within { border-color: var(--focus-ring); box-shadow: 0 0 0 2px color-mix(in oklab, var(--focus-ring) 24%, transparent); }
 .mc-sidebar-catalog-search > svg { flex-shrink: 0; }
 .mc-sidebar-catalog-search input { min-width: 0; width: 100%; flex: 1; padding: 0; border: 0; outline: none; background: transparent; color: var(--text-primary); font: inherit; font-size: calc(14px * var(--app-text-scale)); line-height: 18px; }
 .mc-sidebar-catalog-search input::placeholder { color: var(--text-muted); }
@@ -1065,6 +1066,8 @@ html[data-theme="light"] .workbench-home {
   html:not([data-reduced-motion="false"]) .mc-sidebar-section-disclosure { transition: none; }
 }
 
+html[data-reduced-motion="true"] .mc-sidebar-section-disclosure { transition: none; }
+
 .mc-sidebar-project-label {
   color: var(--text-muted);
   font-size: var(--text-sm);
@@ -1734,6 +1737,27 @@ html[data-theme="dark"] [aria-label="Agent is waiting for input"] section {
   html:not([data-reduced-motion="false"]) .session-status-spinner {
     animation: none;
   }
+}
+
+html[data-reduced-motion="true"] .mc-sidebar-left,
+html[data-reduced-motion="true"] .mc-sidebar-right,
+html[data-reduced-motion="true"] .mc-sidebar-right-tab-frame,
+html[data-reduced-motion="true"] .mc-sidebar-right [role="tab"].mc-sidebar-right-tab,
+html[data-reduced-motion="true"] .mc-sidebar-right-action,
+html[data-reduced-motion="true"] .mc-process-disclosure,
+html[data-reduced-motion="true"] .mc-workspace-actions,
+html[data-reduced-motion="true"] .mc-workspace-menu,
+html[data-reduced-motion="true"] .mc-workspace-new-session,
+html[data-reduced-motion="true"] .mc-sidebar-action {
+  transition: none;
+}
+
+html[data-reduced-motion="true"] .mc-workspace-folder-glyph,
+html[data-reduced-motion="true"] .mc-sidebar-panel-view,
+html[data-reduced-motion="true"] .mc-narrow-drawer-backdrop,
+html[data-reduced-motion="true"] .mc-narrow-drawer-surface,
+html[data-reduced-motion="true"] .session-status-spinner {
+  animation: none;
 }
 
 /* Codex `.sidebar-navigation` / `.Navigation` geometry: 30px rows separated by the

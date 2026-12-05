@@ -1,6 +1,11 @@
 import { useI18n } from "../i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Archive, LoaderCircle, Trash2 } from "../lib/icons";
+import { AlertTriangle, Archive, FolderOpen, LoaderCircle, RefreshCw, Settings, Sparkles, Trash2, X } from "../lib/icons";
+import { openSettings } from "../lib/settings-navigation";
+import { listWorkspaceTree } from "../protocol/workspace";
+import { useCachedOfficialAgentSelection } from "../hooks/useOfficialAgentSelection";
+import { useOfficialAccounts } from "../hooks/useOfficialAccounts";
+import { isOfficialAccountReady } from "../protocol/official-agents";
 import { MessageList, type MessageListHandle } from "./MessageList";
 import { OrdinaryVisualizationSurface } from "./visualizations/OrdinaryVisualizationSurface";
 import { Composer } from "../composer/Composer";
@@ -93,6 +98,17 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
   const [composerRegionEl, setComposerRegionEl] = useState<HTMLDivElement | null>(null);
   useComposerOverlayHeight(composerRegionEl, chatMainEl);
   const conversationId = useAppStore((state) => state.conversationId);
+  const workingDirectory = useAppStore((state) => state.workingDirectory);
+  const isConnected = useAppStore((state) => state.isConnected);
+  const currentModel = useAppStore((state) => state.currentModel);
+  const availableModels = useAppStore((state) => state.availableModels);
+  const draftOfficialAccount = useAppStore((state) => state.activeConversationDraftId ? state.conversationDrafts[state.activeConversationDraftId]?.officialAccount : undefined);
+  const cachedOfficialSelection = useCachedOfficialAgentSelection(conversationId);
+  const officialAccounts = useOfficialAccounts(Boolean(isConnected && !currentModel.trim() && availableModels.length === 0));
+  const hasReadyOfficialAccount = (officialAccounts.connections ?? []).some(isOfficialAccountReady);
+  const [missingDirError, setMissingDirError] = useState<string | null>(null);
+  const [dirCheckTick, setDirCheckTick] = useState(0);
+  const [noModelBannerDismissed, setNoModelBannerDismissed] = useState(false);
   const pendingConversationSwitchId = useAppStore((state) => state.pendingConversationSwitchId);
   const floating = useAppStore((state) => state.rightPanelExpanded && state.rightPanelOpen);
   useEffect(() => { if (messageContainerRef.current) messageContainerRef.current.inert = floating; }, [floating]);
@@ -114,6 +130,28 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
     window.addEventListener("conversation:deep-link-access", onAccess);
     return () => window.removeEventListener("conversation:deep-link-access", onAccess);
   }, [conversationId]);
+
+  useEffect(() => {
+    const trimmedRoot = (workingDirectory || "").trim();
+    if (!trimmedRoot || !isConnected) {
+      setMissingDirError(null);
+      return;
+    }
+    let cancelled = false;
+    void listWorkspaceTree(trimmedRoot, ".").then(() => {
+      if (cancelled) return;
+      setMissingDirError(null);
+      window.dispatchEvent(new CustomEvent("workspace:directory-missing", { detail: { workspaceRoot: trimmedRoot, missing: false } }));
+    }).catch((error: unknown) => {
+      if (cancelled) return;
+      const msg = error instanceof Error ? error.message : String(error ?? "");
+      if (/\b(?:404|enoent)\b|not\s+found|does\s+not\s+exist|不存在|找不到/i.test(msg)) {
+        setMissingDirError(msg || trimmedRoot);
+        window.dispatchEvent(new CustomEvent("workspace:directory-missing", { detail: { workspaceRoot: trimmedRoot, missing: true } }));
+      }
+    });
+    return () => { cancelled = true; };
+  }, [workingDirectory, isConnected, dirCheckTick]);
   const isHydrating = useAppStore((state) => Boolean(
     conversationId && state.conversationHydration[conversationId]?.isHydrating,
   ));
@@ -129,6 +167,19 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
     && state.conversationMessages[state.pendingConversationSwitchId]?.length));
   const switchPreviewId = !archivedPreview && !pendingDraftMessage && hasCachedTarget ? pendingConversationSwitchId ?? undefined : undefined;
   const previewConversationId = archivedPreview ? archivedPreview.id : switchPreviewId;
+  const shouldShowNoModelBanner = Boolean(
+    !previewConversationId
+    && !archivedPreview
+    && isConnected
+    && !isHydrating
+    && !noModelBannerDismissed
+    && !currentModel.trim()
+    && availableModels.length === 0
+    && !hasReadyOfficialAccount
+    && !draftOfficialAccount
+    && !cachedOfficialSelection?.binding
+    && !officialAccounts.loading,
+  );
   useLayoutEffect(() => {
     const host = composerRegionEl?.closest<HTMLElement>(".workbench-stage")
       ?? (typeof document !== "undefined" ? document.documentElement : null);
@@ -353,6 +404,94 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
               {tr("正在恢复会话上下文、运行状态和工具记录…")}</div>
           )}
           {!previewConversationId && <WorktreeRestoreBanner />}
+          {!previewConversationId && missingDirError && workingDirectory && (
+            <div
+              role="alert"
+              data-testid="missing-working-directory-banner"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                padding: "8px 12px",
+                borderBottom: "1px solid color-mix(in oklch, var(--state-danger) 35%, var(--border-subtle))",
+                background: "color-mix(in oklch, var(--state-danger) 8%, var(--surface-elevated))",
+                fontSize: 12,
+                color: "var(--text-primary)",
+              }}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                <AlertTriangle size={14} style={{ color: "var(--state-danger)", flexShrink: 0 }} aria-hidden="true" />
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {isEn
+                    ? `Working directory not found: ${workingDirectory}`
+                    : `当前工作目录不存在：${workingDirectory}`}
+                </span>
+              </span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="chat-archived-banner-btn"
+                  onClick={() => setDirCheckTick((n) => n + 1)}
+                >
+                  <RefreshCw size={12} aria-hidden="true" />
+                  <span>{tr("重试")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-archived-banner-btn chat-archived-banner-btn-primary"
+                  onClick={() => window.dispatchEvent(new CustomEvent("composer:open-project-picker"))}
+                >
+                  <FolderOpen size={12} aria-hidden="true" />
+                  <span>{isEn ? "Switch folder" : "切换目录"}</span>
+                </button>
+              </span>
+            </div>
+          )}
+          {shouldShowNoModelBanner && (
+            <div
+              role="status"
+              data-testid="no-model-onboarding-banner"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                padding: "8px 12px",
+                borderBottom: "1px solid var(--border-subtle)",
+                background: "var(--surface-elevated)",
+                fontSize: 12,
+                color: "var(--text-primary)",
+              }}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <Sparkles size={14} style={{ color: "var(--accent-primary)", flexShrink: 0 }} aria-hidden="true" />
+                <span>
+                  {isEn
+                    ? "No API model or subscription account is configured yet. Configure a model to start chatting."
+                    : "尚未配置可用模型或官方订阅账号，配置完成后即可开始对话。"}
+                </span>
+              </span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="chat-archived-banner-btn chat-archived-banner-btn-primary"
+                  onClick={() => openSettings("provider")}
+                >
+                  <Settings size={12} aria-hidden="true" />
+                  <span>{isEn ? "Configure models" : "配置模型与账号"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-archived-banner-btn"
+                  aria-label={isEn ? "Dismiss onboarding notice" : "关闭模型引导提示"}
+                  onClick={() => setNoModelBannerDismissed(true)}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </span>
+            </div>
+          )}
           {!previewConversationId && threadAccessBanner && (
             <div
               role="status"

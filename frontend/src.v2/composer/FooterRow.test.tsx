@@ -1,10 +1,14 @@
 /* @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
-import { FooterRow } from "./FooterRow";
+import { FooterRow, loadComposerAddMenu, loadModelPickerMenu } from "./FooterRow";
+
+beforeAll(async () => {
+  await Promise.all([loadModelPickerMenu(), loadComposerAddMenu()]);
+});
 import { ComposerTextarea } from "./ComposerTextarea";
 import { uploadComposerFiles } from "./uploads";
 import { showChoice, showConfirm } from "../overlays/DialogService";
