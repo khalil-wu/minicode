@@ -5,8 +5,10 @@ import { ProposedPlanAnswer } from "./ProposedPlanAnswer";
 import { proposedPlanParts } from "../../lib/proposed-plan";
 import {
   clearPlanSidePanelsForConversation,
+  getPlanSidePanelContent,
   getPlanSidePanelEntry,
   openPlanSidePanel,
+  planSidePanelTabId,
   resetPlanSidePanels,
   resolvePlanSidePanelKey,
 } from "../../lib/plan-side-panel";
@@ -66,7 +68,14 @@ describe("source proposed-plan answer projection", () => {
     expect(previewOverlay).not.toBeNull();
     fireEvent.click(previewOverlay!);
     expect(useAppStore.getState().rightPanelOpen).toBe(true);
-    expect(useAppStore.getState().rightStackTab).toBe("plan:turn-1");
+    const expectedTab = planSidePanelTabId(
+      resolvePlanSidePanelKey({
+        conversationId: "plan-owner",
+        turnId: "turn-1",
+        content: planBody,
+      }),
+    );
+    expect(useAppStore.getState().rightStackTab).toBe(expectedTab);
   });
 
   it("downloads PLAN.md and copies only the plan markdown between tags", async () => {
@@ -202,6 +211,93 @@ describe("source proposed-plan answer projection", () => {
     expect(screen.getByText("方案未完整生成")).toBeTruthy();
     expect(screen.queryAllByRole("button")).toEqual([]);
     expect(view.container.querySelector("pre")?.textContent).toBe(partial);
+  });
+
+  it("W6FE1-12: edits plan markdown in the side panel and syncs inline card, preview, copy, and download", async () => {
+    const namespacedKey = resolvePlanSidePanelKey({
+      conversationId: "conv-edit",
+      turnId: "turn-edit",
+      content: planBody,
+    });
+    const editedPlan = "## 修改计划（已编辑）\n\n1. 侧栏编辑同步回内联卡片。\n2. 验证复制与 PLAN.md 下载。";
+
+    let capturedBlob: Blob | null = null;
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+      capturedBlob = blob as Blob;
+      return "blob:plan-edited";
+    });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    const view = render(
+      <>
+        <ProposedPlanAnswer
+          content={content}
+          conversationId="conv-edit"
+          turnId="turn-edit"
+          workspaceRoot="/tmp/orchard"
+        />
+        <ProposedPlanSidePanel
+          planKey={namespacedKey}
+          onClose={() => {
+            useAppStore.setState({ rightPanelOpen: false, rightStackTab: "tasks" });
+          }}
+        />
+      </>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "在侧栏中打开方案" }));
+    expect(useAppStore.getState().rightStackTab).toBe(planSidePanelTabId(namespacedKey));
+
+    const editToggle = screen.getByRole("button", { name: "编辑方案" });
+    expect(editToggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(editToggle);
+
+    const previewToggle = screen.getByRole("button", { name: "预览方案" });
+    expect(previewToggle.getAttribute("aria-pressed")).toBe("true");
+    const editor = screen.getByRole("textbox", { name: "编辑方案内容" }) as HTMLTextAreaElement;
+    expect(editor.value).toBe(planBody);
+
+    fireEvent.change(editor, { target: { value: editedPlan } });
+    expect(getPlanSidePanelEntry(namespacedKey)?.content).toBe(editedPlan);
+
+    // Inline card immediately mirrors edited content
+    const inlineCard = view.container.querySelector(".assistant-proposed-plan");
+    expect(inlineCard?.textContent).toContain("侧栏编辑同步回内联卡片");
+
+    // Copy & download from side panel emit the edited content
+    const sidePanel = view.container.querySelector(".proposed-plan-side-panel")!;
+    fireEvent.click(sidePanel.querySelector('button[aria-label="复制方案"]')!);
+    await waitFor(() => {
+      expect(copyTextMock).toHaveBeenCalledWith(editedPlan, "方案");
+    });
+
+    fireEvent.click(sidePanel.querySelector('button[aria-label="下载方案"]')!);
+    expect(capturedBlob).not.toBeNull();
+    expect(await capturedBlob!.text()).toBe(editedPlan);
+
+    // Escape exits edit mode back to rendered preview with updated content
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "编辑方案内容" })).toBeNull();
+    expect(sidePanel.getAttribute("data-editing")).toBe("false");
+    expect(sidePanel.textContent).toContain("侧栏编辑同步回内联卡片");
+
+    // Closing the side panel releases the open panel entry while preserving edited content on the inline card
+    const cardCloseBtn = inlineCard?.querySelector('button[aria-label="关闭方案侧栏"]') as HTMLButtonElement | null;
+    expect(cardCloseBtn).not.toBeNull();
+    fireEvent.click(cardCloseBtn!);
+    expect(getPlanSidePanelEntry(namespacedKey)).toBeUndefined();
+    expect(getPlanSidePanelContent(namespacedKey)).toBe(editedPlan);
+    expect(inlineCard?.textContent).toContain("侧栏编辑同步回内联卡片");
+
+    // Reopening from the inline card restores the edited plan content in the side panel
+    fireEvent.click(screen.getByRole("button", { name: "在侧栏中打开方案" }));
+    expect(getPlanSidePanelEntry(namespacedKey)?.content).toBe(editedPlan);
+
+    // Conversation cleanup releases both open entry and edited override
+    clearPlanSidePanelsForConversation("conv-edit");
+    expect(getPlanSidePanelEntry(namespacedKey)).toBeUndefined();
+    expect(getPlanSidePanelContent(namespacedKey)).toBeUndefined();
   });
 
   it("does not treat fenced examples or unrelated XML as a proposed plan", () => {

@@ -6,6 +6,7 @@ import { proposedPlanParts } from "../../lib/proposed-plan";
 import {
   closePlanSidePanel,
   downloadPlanMarkdown,
+  getPlanSidePanelContent,
   openPlanSidePanel,
   planSidePanelTabId,
   resolvePlanSidePanelKey,
@@ -41,7 +42,7 @@ export function ProposedPlanAnswer({ failed = false, ...markdown }: ComponentPro
   const tabId = planKey ? planSidePanelTabId(planKey) : null;
   const matchedEntry = planKey ? planEntries.find((entry) => entry.key === planKey) : undefined;
   const activeEntry = matchedEntry?.open ? matchedEntry : undefined;
-  const planText = matchedEntry?.content ?? rawPlanText;
+  const planText = matchedEntry?.content ?? (planKey ? getPlanSidePanelContent(planKey) : undefined) ?? rawPlanText;
   const isOpenedInSidePanel = Boolean(hasActions && tabId && activeEntry && rightPanelOpen && rightStackTab === tabId);
   const canOpenPreview = hasActions && !isOpenedInSidePanel;
 

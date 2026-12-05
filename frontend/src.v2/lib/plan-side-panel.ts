@@ -21,8 +21,15 @@ export interface OpenPlanSidePanelInput {
   cwd?: string;
 }
 
+interface PlanContentOverride {
+  conversationId: string;
+  content: string;
+}
+
 let entries: PlanSidePanelEntry[] = [];
+const contentOverrides = new Map<string, PlanContentOverride>();
 const MAX_PLAN_SIDE_PANELS = 32;
+const MAX_PLAN_CONTENT_OVERRIDES = 64;
 const DOWNLOAD_REVOKE_DELAY_MS = 1000;
 const listeners = new Set<() => void>();
 const closeHandlers = new Set<(tabId: `plan:${string}`) => void>();
@@ -30,6 +37,18 @@ const closeHandlers = new Set<(tabId: `plan:${string}`) => void>();
 const publish = (next: PlanSidePanelEntry[]) => {
   entries = next;
   listeners.forEach((listener) => listener());
+};
+
+const rememberContentOverride = (key: string, conversationId: string, content: string) => {
+  if (contentOverrides.has(key)) {
+    contentOverrides.delete(key);
+  }
+  contentOverrides.set(key, { conversationId, content });
+  while (contentOverrides.size > MAX_PLAN_CONTENT_OVERRIDES) {
+    const oldestKey = contentOverrides.keys().next().value;
+    if (oldestKey === undefined) break;
+    contentOverrides.delete(oldestKey);
+  }
 };
 
 const subscribe = (listener: () => void) => {
@@ -45,6 +64,39 @@ export const usePlanSidePanels = () => useSyncExternalStore(subscribe, snapshot)
 
 export function getPlanSidePanelEntry(key: string): PlanSidePanelEntry | undefined {
   return entries.find((entry) => entry.key === key);
+}
+
+export function getPlanSidePanelContent(key: string): string | undefined {
+  const entry = entries.find((item) => item.key === key);
+  if (entry) return entry.content;
+  return contentOverrides.get(key)?.content;
+}
+
+export function updatePlanSidePanelContent(
+  key: string,
+  content: string,
+): PlanSidePanelEntry | undefined {
+  const normalizedKey = key.trim();
+  if (!normalizedKey) return undefined;
+  const existing = entries.find((entry) => entry.key === normalizedKey);
+  const existingOverride = contentOverrides.get(normalizedKey);
+  const owner = existing?.conversationId ?? existingOverride?.conversationId ?? "";
+  rememberContentOverride(normalizedKey, owner, content);
+  if (!existing) {
+    if (!existingOverride || existingOverride.content !== content) {
+      publish([...entries]);
+    }
+    return undefined;
+  }
+  if (existing.content === content) {
+    return existing;
+  }
+  const updatedEntry: PlanSidePanelEntry = {
+    ...existing,
+    content,
+  };
+  publish(entries.map((entry) => (entry.key === normalizedKey ? updatedEntry : entry)));
+  return updatedEntry;
 }
 
 export function planSidePanelTabId(key: string): `plan:${string}` {
@@ -132,8 +184,18 @@ export function closePlanSidePanel(key: string): void {
 export function clearPlanSidePanelsForConversation(conversationId: string): void {
   const normalized = conversationId.trim();
   if (!normalized) return;
+  let removedOverrides = false;
+  for (const [overrideKey, override] of contentOverrides.entries()) {
+    if (override.conversationId === normalized) {
+      contentOverrides.delete(overrideKey);
+      removedOverrides = true;
+    }
+  }
   const removed = entries.filter((entry) => entry.conversationId === normalized);
-  if (removed.length === 0) return;
+  if (removed.length === 0) {
+    if (removedOverrides) publish([...entries]);
+    return;
+  }
   const removedTabs = new Set<string>(removed.map((entry) => entry.tabId));
   publish(entries.filter((entry) => entry.conversationId !== normalized));
   const state = useAppStore.getState();
@@ -161,6 +223,8 @@ export function downloadPlanMarkdown(content: string, filename = "PLAN.md"): voi
 }
 
 export function resetPlanSidePanels(): void {
+  const hadOverrides = contentOverrides.size > 0;
+  contentOverrides.clear();
   if (entries.length > 0) {
     const removedTabs = new Set<string>(entries.map((entry) => entry.tabId));
     publish([]);
@@ -168,5 +232,7 @@ export function resetPlanSidePanels(): void {
     if (removedTabs.has(state.rightStackTab)) {
       useAppStore.setState({ rightStackTab: "tasks" });
     }
+  } else if (hadOverrides) {
+    publish([]);
   }
 }
