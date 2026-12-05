@@ -236,6 +236,17 @@ class GenerateImageTool(BaseTool):
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
         prompt = str(args.get("prompt") or "").strip()
+        if not prompt:
+            return ToolResult(
+                content="Image generation failed: prompt must be a non-empty string.",
+                is_error=True,
+                result_kind=self.result_kind,
+                error_kind="validation_error",
+                user_summary="图像生成提示词不能为空。",
+                developer_detail="prompt must be a non-empty string",
+                recoverable=False,
+                projection="error",
+            )
         explicit_base_url = str(args.get("api_base_url") or "").strip()
         if explicit_base_url:
             parsed_url = urlsplit(explicit_base_url)
@@ -352,6 +363,44 @@ class GenerateImageTool(BaseTool):
                 input_images = await read_recent_images(context, recent_count)
             else:
                 input_images = None
+        except (ValueError, PermissionError, FileExistsError, FileNotFoundError, OSError) as input_exc:
+            await adapter.aclose()
+            detail = redact_secrets(_clean_error_message(input_exc) or str(input_exc)).strip()[:400]
+            detail = detail or "Invalid image generation input."
+            is_perm = isinstance(input_exc, PermissionError)
+            await self._emit_progress(
+                context,
+                progress_id=progress_id,
+                status="failed",
+                message="图像生成参数无效",
+                detail=detail,
+            )
+            return ToolResult(
+                content=f"Image generation failed: {detail}",
+                is_error=True,
+                result_kind=self.result_kind,
+                provider=str(settings.get("provider") or "image"),
+                provider_error_type="permission" if is_perm else "invalid_request",
+                error_kind="permission_error" if is_perm else "validation_error",
+                user_summary="图像生成输入校验失败。",
+                developer_detail=detail,
+                recoverable=False,
+                projection="error",
+                runtime_metadata={
+                    "image_generation": {
+                        "status": "failed",
+                        "revisedPrompt": prompt or None,
+                        "result": "",
+                        "transparentBackground": None,
+                        "failure": None,
+                        "savedPath": None,
+                        "inputImages": [],
+                        "generationId": None,
+                    }
+                },
+            )
+
+        try:
             await self._emit_progress(context, progress_id=progress_id, status="running",
                 message="正在生成图像", detail="正在发送图像请求")
             generate_kwargs: dict[str, Any] = {
@@ -367,7 +416,7 @@ class GenerateImageTool(BaseTool):
             if isinstance(adapter, OpenAIAdapter):
                 generate_kwargs["response_meta_sink"] = response_meta
             images = await adapter.generate_images(prompt, **generate_kwargs)
-            if not images:
+            if not images or not isinstance(images[0], (tuple, list)) or len(images[0]) < 2 or not images[0][0]:
                 raise ValueError("image generation returned no image data")
             primary_b64, primary_media_type = images[0]
             _fmt_ext, detected_mime = detect_generated_image_format(primary_b64)

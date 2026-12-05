@@ -52,6 +52,60 @@ class ExecutorLanguageConfiguration(BaseModel):
         return normalized
 
 
+def _custom_servers_from_application_config(service) -> dict[str, ExecutorLanguageServer]:
+    """Extract custom ``lsp.servers`` entries from the captured application config."""
+    app_cfg = getattr(service, "application_config", None)
+    lsp_cfg = getattr(app_cfg, "lsp", None)
+    raw_servers = getattr(lsp_cfg, "servers", None)
+    if not isinstance(raw_servers, dict):
+        return {}
+    result: dict[str, ExecutorLanguageServer] = {}
+    for raw_key, raw_spec in raw_servers.items():
+        key = str(raw_key or "").strip().lower()
+        if not key or not _LANGUAGE_KEY_RE.match(key):
+            continue
+        if isinstance(raw_spec, dict):
+            command = str(raw_spec.get("command") or "").strip()
+            raw_args = raw_spec.get("args") or []
+            raw_env = raw_spec.get("env") or {}
+            init_opts = raw_spec.get("initialization_options")
+            settings = raw_spec.get("settings")
+        else:
+            command = str(getattr(raw_spec, "command", "") or "").strip()
+            raw_args = getattr(raw_spec, "args", ()) or ()
+            raw_env = getattr(raw_spec, "env", None) or {}
+            init_opts = getattr(raw_spec, "initialization_options", None)
+            settings = getattr(raw_spec, "settings", None)
+        if not command:
+            continue
+        argv = [command, *[str(arg) for arg in raw_args]]
+        env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
+        result[key] = ExecutorLanguageServer(
+            argv=argv,
+            env=env,
+            initialization_options=init_opts if isinstance(init_opts, dict) else None,
+            settings=settings if isinstance(settings, dict) else None,
+        )
+    return result
+
+
+async def configured_executor_language_servers(service) -> dict[str, ExecutorLanguageServer]:
+    """Load merged custom LSP server definitions from application ``lsp.servers`` and ``.minicode/language-servers.json``."""
+    merged = _custom_servers_from_application_config(service)
+    try:
+        path = await service.allowed(".minicode/language-servers.json", inventory=True)
+        if await service.metadata(path) is not None:
+            config = ExecutorLanguageConfiguration.model_validate_json(await service.read_text(path))
+            merged.update(config.language_servers)
+    except HTTPException:
+        pass
+    except ValidationError:
+        pass
+    except Exception:
+        pass
+    return merged
+
+
 async def target_language_server(service, language: str) -> ExecutorLanguageServer:
     lang = str(language or "").strip().lower()
     # This is an explicit editor configuration read, never an editor/agent
@@ -65,6 +119,9 @@ async def target_language_server(service, language: str) -> ExecutorLanguageServ
                 "path_uri": path.uri, "errors": error.errors(include_input=False, include_context=False)}) from error
         if lang in config.language_servers:
             return config.language_servers[lang]
+    configured_app = _custom_servers_from_application_config(service)
+    if lang in configured_app:
+        return configured_app[lang]
     extension = _BUILTIN_LANGUAGE_EXTENSIONS.get(lang)
     if extension is None or extension not in _LANGUAGE_SERVERS:
         raise HTTPException(422, {

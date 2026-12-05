@@ -5,9 +5,13 @@ from dataclasses import asdict
 import re
 from typing import Any, Literal
 
+import anyio
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+
+from backend.async_cleanup import to_thread_cancel_safe
+from backend.secret_redaction import redact_secrets
 
 from .service import WorkspaceService
 
@@ -64,7 +68,7 @@ def _completion_response(request, config, file, *, identity=None):
             config, request.model or None, provider_override=request.provider or None
         )
     except (ValueError, RuntimeError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from exc
     instruction = (
         "You complete code at the cursor. Return only the missing code, without Markdown fences, explanations, or repeating the prefix or suffix. Keep the surrounding style and indentation."
         if request.mode == "complete"
@@ -114,13 +118,15 @@ def _completion_response(request, config, file, *, identity=None):
                 ensure_ascii=False,
             )
         except Exception as exc:
+            raw_msg = redact_secrets(str(exc)).strip()
             if isinstance(exc, TimeoutError):
-                message = str(exc).strip() or "代码预测请求超时（30 秒未收到模型响应），请重试。"
+                message = raw_msg or "代码预测请求超时（30 秒未收到模型响应），请重试。"
             else:
-                message = str(exc).strip() or f"{type(exc).__name__}: 代码预测失败，请重试。"
+                message = raw_msg or f"{type(exc).__name__}: 代码预测失败，请重试。"
             yield json.dumps({"error": message}, ensure_ascii=False)
         finally:
-            await adapter.aclose()
+            with anyio.CancelScope(shield=True):
+                await adapter.aclose()
 
     # StreamingResponse cancels its generator (and the provider request) when
     # the editor aborts a stale completion. No agent turn or tools are started.
@@ -130,6 +136,16 @@ def _completion_response(request, config, file, *, identity=None):
 
 
 _FENCE_JSON_RE = re.compile(r"^```(?:json)?\s*\n(.*?)\n```\s*$", re.DOTALL)
+
+
+def _split_editor_lines(content: str) -> list[str]:
+    """Split editor text into 1-indexed lines, preserving a trailing empty line after final newline."""
+    if not content:
+        return [""]
+    lines = content.splitlines()
+    if content.endswith(("\n", "\r")):
+        lines.append("")
+    return lines
 
 
 def parse_next_edit_response(raw_text: str, original_content: str) -> dict[str, Any] | None:
@@ -158,7 +174,7 @@ def parse_next_edit_response(raw_text: str, original_content: str) -> dict[str, 
     if not isinstance(replacement, str):
         return None
 
-    lines = original_content.splitlines()
+    lines = _split_editor_lines(original_content)
     max_line = max(1, len(lines))
     if start_line < 1 or end_line < start_line or end_line > max_line:
         return None
@@ -187,7 +203,7 @@ async def editor_next_edit_response(
         operation="read",
         resolved_path=path,
     )
-    config = load_config(cwd=root)
+    config = await to_thread_cancel_safe(load_config, cwd=root)
     return await _next_edit_response(request, config, str(path.relative_to(root)))
 
 
@@ -210,11 +226,20 @@ async def _next_edit_response(request: EditorNextEditRequest, config, file: str,
             config, request.model or None, provider_override=request.provider or None
         )
     except (ValueError, RuntimeError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=redact_secrets(str(exc))) from exc
 
+    all_lines = _split_editor_lines(request.content)
+    window_size = 600
+    if len(all_lines) <= window_size:
+        win_start, win_end = 0, len(all_lines)
+    else:
+        cursor_idx = max(0, min(len(all_lines) - 1, request.cursor_line - 1))
+        half = window_size // 2
+        win_start = max(0, min(cursor_idx - half, len(all_lines) - window_size))
+        win_end = min(len(all_lines), win_start + window_size)
     numbered_lines = "\n".join(
         f"{idx + 1}: {line}"
-        for idx, line in enumerate(request.content.splitlines()[:600])
+        for idx, line in enumerate(all_lines[win_start:win_end], start=win_start)
     )
     system_prompt = (
         "You predict the next code edit (edit, refactor, or line deletion) in the file, "
@@ -262,14 +287,16 @@ async def _next_edit_response(request: EditorNextEditRequest, config, file: str,
             headers={"Cache-Control": "no-store"},
         )
     except Exception as exc:
+        raw_msg = redact_secrets(str(exc)).strip()
         if isinstance(exc, TimeoutError):
-            message = str(exc).strip() or "Next-Edit 预测请求超时（30 秒），请重试。"
+            message = raw_msg or "Next-Edit 预测请求超时（30 秒），请重试。"
         else:
-            message = str(exc).strip() or f"{type(exc).__name__}: Next-Edit 预测失败，请重试。"
+            message = raw_msg or f"{type(exc).__name__}: Next-Edit 预测失败，请重试。"
         return JSONResponse(
             {"error": message},
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
     finally:
-        await adapter.aclose()
+        with anyio.CancelScope(shield=True):
+            await adapter.aclose()

@@ -11,14 +11,19 @@ from copy import deepcopy
 import errno
 import hashlib
 from itertools import count
+import logging
 import subprocess
 from weakref import WeakKeyDictionary, WeakValueDictionary
 from uuid import uuid4
+
+import anyio
 
 from backend.atomic_io import normalize_text_newlines
 from backend.environments.errors import ExecutorProtocolError, ExecutorRpcError
 from backend.permissions.context import ToolExecutionContext
 from backend.workspace.executor_paths import ExecutorPath
+
+logger = logging.getLogger(__name__)
 
 
 _registration_numbers = WeakKeyDictionary()
@@ -123,13 +128,15 @@ class ExecutorWorkspaceService:
         attachment, self.scope = _attachment(context)
         self.context = context
         self.config = attachment.config
-        self.lease = attachment.lease.clone()
-        self.environment = self.lease.environment
-        self.filesystem = self.environment.filesystem
         self.sandbox = deepcopy(self.scope.sandbox_context())
         self.cwd = ExecutorPath.parse(self.scope.cwd_uri, platform_os=self.scope.platform_os)
         self.workspace_roots = tuple(ExecutorPath.parse(uri, platform_os=self.scope.platform_os)
                                      for uri in self.scope.workspace_root_uris)
+        # Clone the lease LAST after all path/sandbox validation succeeds so an
+        # early __init__ exception cannot leak an unclosed cloned lease.
+        self.lease = attachment.lease.clone()
+        self.environment = self.lease.environment
+        self.filesystem = self.environment.filesystem
 
     def resolve(self, value: str | ExecutorPath) -> ExecutorPath:
         if isinstance(value, ExecutorPath):
@@ -225,7 +232,14 @@ class ExecutorWorkspaceService:
                     if result.closed:
                         return subprocess.CompletedProcess(argv, result.exit_code, bytes(stdout), bytes(stderr))
         finally:
-            await process.aclose()
+            with anyio.CancelScope(shield=True):
+                receipt = await process.aclose()
+            if isinstance(receipt, dict) and (not receipt.get("closed", True) or receipt.get("failure")):
+                logger.warning(
+                    "ExecutorWorkspaceService.run process close unconfirmed (argv=%r receipt=%r)",
+                    argv[:3],
+                    receipt,
+                )
 
     async def aclose(self) -> None:
         await self.lease.aclose()

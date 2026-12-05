@@ -94,6 +94,18 @@ EditorLanguageLifecycleOperation = Annotated[
 ]
 
 
+_WINDOW_BINDING_CLIENTS: dict[int, httpx.AsyncClient] = {}
+
+
+def _window_binding_http_client() -> httpx.AsyncClient:
+    loop_id = id(asyncio.get_running_loop())
+    client = _WINDOW_BINDING_CLIENTS.get(loop_id)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=5, follow_redirects=False, trust_env=False)
+        _WINDOW_BINDING_CLIENTS[loop_id] = client
+    return client
+
+
 async def authenticate_editor_window(
     request: EditorLanguageRequest | EditorLanguageLifecycleOperation | EditorLanguageApplyEditResultRequest,
     *,
@@ -111,15 +123,21 @@ async def authenticate_editor_window(
         raise HTTPException(status_code=403, detail="Editor window binding is required")
     endpoint = os.environ.get("MINICODE_EMBEDDED_BROWSER_ENDPOINT", "")
     if endpoint:
+        client = _window_binding_http_client()
         try:
-            async with httpx.AsyncClient(timeout=5, follow_redirects=False, trust_env=False) as client:
-                response = await client.post(endpoint.rstrip("/") + "/v1/window-binding",
-                    headers={"Authorization": "Bearer " + os.environ.get("MINICODE_EMBEDDED_BROWSER_TOKEN", "")},
-                    json={"window_instance_id": request.window_instance_id, "window_owner_id": request.window_owner_id,
-                          "window_binding_token": binding_token})
+            response = await client.post(
+                endpoint.rstrip("/") + "/v1/window-binding",
+                headers={"Authorization": "Bearer " + os.environ.get("MINICODE_EMBEDDED_BROWSER_TOKEN", "")},
+                json={"window_instance_id": request.window_instance_id, "window_owner_id": request.window_owner_id,
+                      "window_binding_token": binding_token},
+            )
         except httpx.RequestError as exc:
             raise HTTPException(status_code=503, detail=f"Native editor window verification failed: {exc}") from exc
-        if response.status_code != 200 or response.json().get("ok") is not True:
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if response.status_code != 200 or not isinstance(body, dict) or body.get("ok") is not True:
             raise HTTPException(status_code=403, detail="Invalid editor window binding")
     elif not editor_language_servers.bind_browser_window(request.window_instance_id, request.window_owner_id, binding_token):
         raise HTTPException(status_code=403, detail="Invalid editor window binding")
@@ -201,6 +219,7 @@ async def editor_language_request(
     *,
     binding_token: str,
     apply_edit_handler: Callable[[dict[str, Any]], Any] | None = None,
+    _authenticated: bool = False,
 ):
     from backend.lsp.editor import (
         CUSTOM_LSP_LANGUAGE_RE,
@@ -209,13 +228,23 @@ async def editor_language_request(
         editor_language_servers,
         load_custom_editor_lsp_servers,
     )
+    from backend.lsp.executor_editor import configured_executor_language_servers
     from backend.services.code_navigation_settings import check_code_navigation_enabled
     from backend.workspace.executor_editor import ExecutorEditorService
 
-    await authenticate_editor_window(request, binding_token=binding_token)
+    if not _authenticated:
+        await authenticate_editor_window(request, binding_token=binding_token)
     executor = isinstance(service, ExecutorEditorService)
     root = service.cwd.uri if executor else service.workspace_root_path()
-    custom_servers = {} if executor else load_custom_editor_lsp_servers(root)
+    host_id = (
+        str(getattr(getattr(service, "scope", None), "environment_id", "") or "").strip() or "local"
+        if executor
+        else "local"
+    )
+    if executor:
+        custom_servers = await configured_executor_language_servers(service)
+    else:
+        custom_servers = load_custom_editor_lsp_servers(root)
     allowed_languages = {"python", "yaml", "c", "cpp", "go", "rust"} | set(custom_servers.keys())
     suffix_languages = {
         ".py": "python", ".pyi": "python", ".yaml": "yaml", ".yml": "yaml",
@@ -245,7 +274,7 @@ async def editor_language_request(
                           "document_id": document.document_id, "model_version": document.model_version})
     path = service.resolve_workspace_path(request.documents[0].path)
     language = documents[0]["language"]
-    enabled, disabled_reason = check_code_navigation_enabled(root, language)
+    enabled, disabled_reason = check_code_navigation_enabled(root, language, host_id=host_id)
     if not enabled:
         payload = {
             "result": _empty_language_result(request.method),
@@ -320,7 +349,7 @@ async def editor_language_request(
         result = await editor_language_servers.request(
             root, language, request.method, documents, params,
             window_instance_id=request.window_instance_id, client_id=request.client_id, snapshot_revision=request.snapshot_revision,
-            check_enabled=lambda: check_code_navigation_enabled(root, language),
+            check_enabled=lambda: check_code_navigation_enabled(root, language, host_id=host_id),
             apply_edit_handler=apply_edit_handler,
             **options,
         )
@@ -395,6 +424,7 @@ async def editor_language_http_request(http_request, service, request, *, bindin
                         request,
                         binding_token=binding_token,
                         apply_edit_handler=_interactive_apply_edit,
+                        _authenticated=True,
                     )
                     await events.put({"type": "result", "payload": payload})
                 except HTTPException as exc:

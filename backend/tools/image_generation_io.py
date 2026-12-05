@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import hashlib
 import logging
 import os
@@ -114,11 +115,16 @@ async def read_reference_images_with_identities(
             name = path.name
             display_path = str(path)
         sha256 = hashlib.sha256(raw).hexdigest()
-        with Image.open(BytesIO(raw)) as image:
-            media_type = _SUPPORTED_REFERENCE_MEDIA_TYPES.get(str(image.format or "").upper())
-            if media_type is None:
-                raise ValueError(f"Unsupported reference image format: {image.format!r}")
-            image.verify()
+        try:
+            with Image.open(BytesIO(raw)) as image:
+                media_type = _SUPPORTED_REFERENCE_MEDIA_TYPES.get(str(image.format or "").upper())
+                if media_type is None:
+                    raise ValueError(f"Unsupported reference image format: {image.format!r}")
+                image.verify()
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"Invalid reference image '{value}': {exc}") from exc
         images.append((name, raw, media_type))
         identities.append({"path": display_path, "sha256": sha256})
     return images, identities
@@ -173,12 +179,17 @@ async def read_recent_images(context: ToolExecutionContext, count: int) -> list[
                 elif (message.name == "generate_image" or image.get("generated_result")) and generated_aliases[encoded]:
                     generated_aliases[encoded] -= 1
                     continue
-                raw = base64.b64decode(encoded, validate=True)
-                with Image.open(BytesIO(raw)) as decoded:
-                    media_type = _SUPPORTED_REFERENCE_MEDIA_TYPES.get(str(decoded.format or "").upper())
-                    if media_type is None:
-                        raise ValueError(f"Unsupported conversation image format: {decoded.format!r}")
-                    decoded.verify()
+                try:
+                    raw = base64.b64decode(encoded, validate=True)
+                    with Image.open(BytesIO(raw)) as decoded:
+                        media_type = _SUPPORTED_REFERENCE_MEDIA_TYPES.get(str(decoded.format or "").upper())
+                        if media_type is None:
+                            raise ValueError(f"Unsupported conversation image format: {decoded.format!r}")
+                        decoded.verify()
+                except ValueError:
+                    raise
+                except (binascii.Error, Exception) as exc:
+                    raise ValueError(f"Invalid conversation image data: {exc}") from exc
                 found.append((f"image-{len(found) + 1}.{media_type.split('/')[1]}", raw, media_type))
                 if len(found) == count:
                     return list(reversed(found))

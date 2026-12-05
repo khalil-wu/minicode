@@ -217,6 +217,8 @@ def split_file_search_masks(value: str) -> list[str] | None:
                 braces += 1
             elif character == "}":
                 braces -= 1
+                if braces < 0:
+                    return None
             elif character == "," and braces == 0:
                 masks.append(value[start:index].strip())
                 start = index + 1
@@ -258,13 +260,13 @@ def file_search_line(data: _RgData, root: ExecutorPath, display_root: str) -> di
     length = len(units) // 2
     start = 0 if length <= 512 else max(0, ranges[0]["start"] - 24)
     unit = lambda index: int.from_bytes(units[index * 2:index * 2 + 2], "little")
-    if 0xDC00 <= unit(start) <= 0xDFFF:
+    if start > 0 and 0xDC00 <= unit(start) <= 0xDFFF:
         start -= 1
     prefix = "…" if start else ""
     end = min(length, start + 512 - len(prefix))
     if end < length:
         end -= 1
-    if 0xD800 <= unit(end - 1) <= 0xDBFF:
+    if end > start and 0xD800 <= unit(end - 1) <= 0xDBFF:
         end -= 1
     preview = prefix + units[start * 2:end * 2].decode("utf-16-le", errors="surrogatepass") + ("…" if end < length else "")
     path = ExecutorPath.resolve(data.path.text, cwd_uri=root.uri, platform_os=root.platform_os)

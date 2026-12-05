@@ -477,7 +477,10 @@ class ReadArtifactTool(BaseTool):
                     artifact_id=artifact_id, artifact_kind="file", artifact_media_type=meta.media_type,
                     audios=[{"media_type": meta.media_type, "data": content}] if context is not None and context.result_sink is not None else [])
 
-        sliced, window = self._slice_lines(content, args)
+        try:
+            sliced, window = self._slice_lines(content, args)
+        except ValueError as exc:
+            return self._error_result(str(exc))
         result_kind, evidence_type, source_url = (
             self._web_artifact_provenance(meta) if payload is None else (None, None, None)
         )
@@ -515,14 +518,21 @@ class ReadArtifactTool(BaseTool):
         if offset is None and limit is None:
             return content, ""
 
+        if offset is not None:
+            if isinstance(offset, bool) or not isinstance(offset, int) or offset < 1:
+                raise ValueError("offset must be an integer >= 1")
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                raise ValueError("limit must be an integer >= 1")
+
         lines = content.splitlines()
-        start = (offset - 1) if offset else 0
+        start = (offset - 1) if offset is not None else 0
         if start >= len(lines):
             return (
                 f"[artifact has {len(lines)} lines; offset {offset} is past the end]",
                 f" (offset {offset} past end)",
             )
-        end = min(len(lines), start + limit) if limit else len(lines)
+        end = min(len(lines), start + limit) if limit is not None else len(lines)
         body = "\n".join(lines[start:end])
         header = f"[artifact lines {start + 1}-{end} of {len(lines)}]"
         return f"{header}\n{body}", f" lines {start + 1}-{end}"

@@ -8,18 +8,21 @@ import sys
 import subprocess
 import codecs
 import shlex
+import time
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 import anyio
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 from backend.runtime_env import sanitized_subprocess_env
 from backend.subprocesses import signal_process_group, spawn_exec, terminate_process_tree
 
 logger = logging.getLogger(__name__)
+_UNSTARTED_SETUP_GRACE_SECONDS = 5.0
 
 
 @dataclass
@@ -31,6 +34,8 @@ class _WorkspaceSetupOperation:
     cleanup_task: asyncio.Task[None] | None = None
     cleanup_reason: str = ""
     cleanup_receipt: dict[str, Any] | None = None
+    created_at: float = field(default_factory=time.monotonic)
+    stream_started: bool = False
 
     def to_status_dict(self) -> dict[str, Any]:
         return {
@@ -47,9 +52,64 @@ _WORKSPACE_SETUP_OPERATIONS: dict[str, _WorkspaceSetupOperation] = {}
 _ACTIVE_CLEANUP_TASKS: set[asyncio.Task[None]] = set()
 
 
+def _pid_or_group_is_alive(pid: int | None) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+    try:
+        if signal_process_group(pid, 0):
+            return True
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        pass
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _reconcile_setup_operation(root_key: str, *, force_clear: bool = False) -> _WorkspaceSetupOperation | None:
+    """Re-probe stale unstarted or unconfirmed setup operations so workspaces never wedge permanently."""
+    op = _WORKSPACE_SETUP_OPERATIONS.get(root_key)
+    if op is None:
+        return None
+    if op.state == "running" and not op.stream_started:
+        if (time.monotonic() - op.created_at) >= _UNSTARTED_SETUP_GRACE_SECONDS:
+            _WORKSPACE_SETUP_OPERATIONS.pop(root_key, None)
+            return None
+    if op.state == "cleanup_unconfirmed":
+        if force_clear or not _pid_or_group_is_alive(op.pid):
+            _WORKSPACE_SETUP_OPERATIONS.pop(root_key, None)
+            return None
+    return op
+
+
+def clear_unconfirmed_setup_operation(root: Path, *, force: bool = False) -> bool:
+    """Clear an unconfirmed setup operation if its process has exited (or ``force=True``)."""
+    root_key = str(Path(root).resolve())
+    op = _WORKSPACE_SETUP_OPERATIONS.get(root_key)
+    if op is None or op.state != "cleanup_unconfirmed":
+        return False
+    if force or not _pid_or_group_is_alive(op.pid):
+        _WORKSPACE_SETUP_OPERATIONS.pop(root_key, None)
+        return True
+    return False
+
+
 def environment_setup_operation_state(root: Path) -> dict[str, Any] | None:
     """Return the active or unconfirmed setup teardown status for ``root``."""
-    op = _WORKSPACE_SETUP_OPERATIONS.get(str(Path(root).resolve()))
+    op = _reconcile_setup_operation(str(Path(root).resolve()))
     return op.to_status_dict() if op is not None else None
 
 
@@ -133,6 +193,7 @@ async def _cleanup_setup_process(op: _WorkspaceSetupOperation, process: Any) -> 
 class EnvironmentSetupRequest(BaseModel):
     action: Literal["python_venv", "python_dependencies", "node_dependencies"]
     expected_registration_id: str = ""
+    force: bool = False
 
 
 def environment_commands(root: Path) -> dict[str, list[str]]:
@@ -200,14 +261,25 @@ def environment_setup_status(root: Path):
     }
 
 
-def environment_setup_response(root: Path, request: EnvironmentSetupRequest):
+def environment_setup_response(root: Path, request: EnvironmentSetupRequest, *, service: Any | None = None):
+    if request.expected_registration_id:
+        from .executor_commands import require_workspace_registration
+        from .executor_editor import ExecutorEditorService
+
+        if isinstance(service, ExecutorEditorService):
+            require_workspace_registration(service, request.expected_registration_id)
+        else:
+            raise HTTPException(
+                409,
+                "The selected execution environment changed. Refresh the workspace before running this action.",
+            )
     commands = environment_commands(root)
     if request.action not in commands:
         raise HTTPException(
             status_code=409, detail="当前项目尚不具备此初始化条件，请刷新环境信息。"
         )
     root_key = str(Path(root).resolve())
-    existing = _WORKSPACE_SETUP_OPERATIONS.get(root_key)
+    existing = _reconcile_setup_operation(root_key, force_clear=bool(request.force))
     if existing is not None:
         if existing.state == "running":
             raise HTTPException(
@@ -227,7 +299,7 @@ def environment_setup_response(root: Path, request: EnvironmentSetupRequest):
     command = commands[request.action]
     if os.name == "nt" and Path(command[0]).suffix.lower() in {".cmd", ".bat"}:
         command = [
-            os.environ["COMSPEC"],
+            os.environ.get("COMSPEC") or "cmd.exe",
             "/d",
             "/s",
             "/c",
@@ -236,7 +308,12 @@ def environment_setup_response(root: Path, request: EnvironmentSetupRequest):
     op = _WorkspaceSetupOperation(root_key=root_key, action=request.action)
     _WORKSPACE_SETUP_OPERATIONS[root_key] = op
 
+    def _release_if_never_started() -> None:
+        if not op.stream_started and _WORKSPACE_SETUP_OPERATIONS.get(root_key) is op:
+            _WORKSPACE_SETUP_OPERATIONS.pop(root_key, None)
+
     async def run():
+        op.stream_started = True
         process = None
         spawn_task: asyncio.Task[Any] | None = None
         clean_exit = False
@@ -288,4 +365,8 @@ def environment_setup_response(root: Path, request: EnvironmentSetupRequest):
                 with anyio.CancelScope(shield=True):
                     await asyncio.shield(op.cleanup_task)
 
-    return StreamingResponse(run(), media_type="application/x-ndjson")
+    return StreamingResponse(
+        run(),
+        media_type="application/x-ndjson",
+        background=BackgroundTask(_release_if_never_started),
+    )

@@ -798,7 +798,7 @@ def create_workspace_router() -> APIRouter:
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             from .executor_environment import executor_environment_setup
             return await executor_environment_setup(service, request)
-        return environment_setup_response(_local_service(service).workspace_root_path(), request)
+        return environment_setup_response(_local_service(service).workspace_root_path(), request, service=service)
 
     @router.post("/git/delivery")
     async def workspace_git_delivery_action(request: GitDeliveryRequest, http_request: Request, workspace_root: str = Query(..., min_length=1), service=Depends(_request_service)):
