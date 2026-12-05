@@ -276,4 +276,45 @@ describe('background command details', () => {
     expect(screen.getByLabelText('后台进程日志').textContent?.length).toBe(20_000)
     expect(read.mock.calls.length).toBe(readsBeforeStop)
   })
+
+  it('W10FW13B-03: uses a single serialized poller across post-stop tail polling and command switches without doubling logs', async () => {
+    read.mockImplementation(async (_convId, cmdId, cursor) => {
+      if (cmdId === 'cmd-1') {
+        if (cursor === 0) {
+          return { ...detail, command_id: 'cmd-1', status: 'running', exit_code: null, completed_at: null, output: 'LOG1-', next_cursor: 5, has_more: false }
+        }
+        return { ...detail, command_id: 'cmd-1', status: 'cancelled', exit_code: -1, cleanup_pending: false, output: 'TAIL1', next_cursor: 10, has_more: false }
+      }
+      return { ...detail, command_id: 'cmd-2', status: 'completed', exit_code: 0, output: 'ONCE-B', next_cursor: 6, has_more: false }
+    })
+    stop.mockResolvedValueOnce({
+      ...detail,
+      command_id: 'cmd-1',
+      status: 'running',
+      exit_code: null,
+      completed_at: null,
+      cleanup_pending: true,
+      output: '',
+      next_cursor: 5,
+      has_more: true,
+    })
+
+    const view = render(<BackgroundCommandDetails conversationId="owner" commandId="cmd-1" onBack={() => {}} />)
+    await waitFor(() => expect(screen.getByLabelText('后台进程日志').textContent).toBe('LOG1-'))
+
+    // Stop triggers serialized incremental tail poll (preserves LOG1-, appends TAIL1 once).
+    fireEvent.click(screen.getByRole('button', { name: '停止进程' }))
+    await waitFor(() => expect(screen.getByLabelText('后台进程日志').textContent).toBe('LOG1-TAIL1'))
+    expect(read.mock.calls.filter(([, id]) => id === 'cmd-1').map(([, , cursor]) => cursor)).toEqual([0, 5])
+
+    // Switch command on the same component instance: must issue exactly ONE cursor=0 read for cmd-2 (no doubled ONCE-BONCE-B).
+    read.mockClear()
+    view.rerender(<BackgroundCommandDetails conversationId="owner" commandId="cmd-2" onBack={() => {}} />)
+    await waitFor(() => expect(screen.getByLabelText('后台进程日志').textContent).toBe('ONCE-B'))
+    await act(async () => { await Promise.resolve() })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledWith('owner', 'cmd-2', 0, expect.any(AbortSignal))
+    expect(screen.getByLabelText('后台进程日志').textContent).toBe('ONCE-B')
+    view.unmount()
+  })
 })

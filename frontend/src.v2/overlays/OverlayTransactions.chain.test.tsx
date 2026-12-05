@@ -244,6 +244,21 @@ describe("overlay transaction chains", () => {
         "env.set",
       ),
     );
+
+    // W10FW13B-04: switching a scoped variable explicitly back to global must persist scope="global"
+    act(() => useAppStore.setState({ envVars: [{ name: "SEARCH_KEY", description: "Search service", scope: "mcp:search" }] }));
+    fireEvent.click(screen.getByRole("button", { name: "重新保存环境变量 SEARCH_KEY" }));
+    expect(scopeSelect.value).toBe("custom");
+    fireEvent.change(scopeSelect, { target: { value: "global" } });
+    fireEvent.change(valueInput, { target: { value: "global-secret" } });
+    expect(screen.getByRole("button", { name: "重新保存" }).getAttribute("data-scope")).toBe("global");
+    fireEvent.submit(nameInput.closest("form")!);
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith(
+        { type: "env.set", name: "SEARCH_KEY", value: "global-secret", description: "Search service", scope: "global" },
+        "env.set",
+      ),
+    );
   });
   it.each([false, true])("blocks restore through archive delete confirmation (%s)", async (approved) => {
     const confirmed = deferred<boolean>();

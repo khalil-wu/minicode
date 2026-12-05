@@ -50,15 +50,84 @@ export const BackgroundCommandDetails = ({ conversationId, commandId, onBack }: 
   const [error, setError] = useState('')
   const [stopping, setStopping] = useState(() => inFlightStops.has(commandKey))
   const [refreshVersion, setRefreshVersion] = useState(0)
-  const [tailPollVersion, setTailPollVersion] = useState(0)
   const cursorRef = useRef(0)
   const outputTruncatedRef = useRef(false)
   const isConnectedRef = useRef(isConnected)
   isConnectedRef.current = isConnected
   const commandKeyRef = useRef(commandKey)
   commandKeyRef.current = commandKey
+  const pollStateRef = useRef<{ controller: AbortController | null; timer: number | undefined; generation: number }>({
+    controller: null,
+    timer: undefined,
+    generation: 0,
+  })
+
+  const stopPolling = () => {
+    pollStateRef.current.generation += 1
+    pollStateRef.current.controller?.abort()
+    pollStateRef.current.controller = null
+    if (pollStateRef.current.timer !== undefined) {
+      window.clearTimeout(pollStateRef.current.timer)
+      pollStateRef.current.timer = undefined
+    }
+  }
+
+  // Single serialized poller: cancels any in-flight request or timer before starting,
+  // preventing duplicate reads, doubled output, or timer leaks across stop/command switches.
+  const startPolling = (reset: boolean) => {
+    stopPolling()
+    if (!isConnectedRef.current) return
+    const generation = pollStateRef.current.generation
+    const targetConversationId = conversationId
+    const targetCommandId = commandId
+    const targetKey = commandKey
+    if (reset) {
+      cursorRef.current = 0
+      outputTruncatedRef.current = false
+      setDetail(null)
+      setOutputTruncated(false)
+      setError('')
+    }
+    const readNext = async () => {
+      if (pollStateRef.current.generation !== generation || commandKeyRef.current !== targetKey || !isConnectedRef.current) {
+        return
+      }
+      const controller = new AbortController()
+      pollStateRef.current.controller = controller
+      pollStateRef.current.timer = undefined
+      try {
+        const next = await fetchBackgroundCommand(targetConversationId, targetCommandId, cursorRef.current, controller.signal)
+        if (controller.signal.aborted || pollStateRef.current.generation !== generation || commandKeyRef.current !== targetKey) {
+          return
+        }
+        cursorRef.current = next.next_cursor
+        let nextTruncated = outputTruncatedRef.current
+        setDetail((current) => {
+          const merged = appendCappedOutput(current?.output ?? '', next.output, outputTruncatedRef.current)
+          nextTruncated = merged.truncated
+          outputTruncatedRef.current = merged.truncated
+          return { ...next, output: merged.output }
+        })
+        setOutputTruncated(nextTruncated)
+        setError('')
+        if (next.has_more || (next.managed && (next.status === 'running' || next.status === 'stalled' || next.cleanup_pending))) {
+          pollStateRef.current.timer = window.setTimeout(() => void readNext(), next.has_more ? 0 : 1500)
+        }
+      } catch (failure) {
+        if (!controller.signal.aborted && pollStateRef.current.generation === generation && commandKeyRef.current === targetKey) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        }
+      } finally {
+        if (pollStateRef.current.controller === controller) {
+          pollStateRef.current.controller = null
+        }
+      }
+    }
+    void readNext()
+  }
 
   useEffect(() => {
+    stopPolling()
     cursorRef.current = 0
     outputTruncatedRef.current = false
     setDetail(null)
@@ -76,6 +145,8 @@ export const BackgroundCommandDetails = ({ conversationId, commandId, onBack }: 
         setError('')
       } else if (event.type === 'succeeded') {
         setStopping(false)
+        // Cancel any active pre-stop poll timer/request so stop receipt never races with it.
+        stopPolling()
         if (typeof event.detail.next_cursor === 'number' && event.detail.next_cursor > cursorRef.current) {
           cursorRef.current = event.detail.next_cursor
         }
@@ -90,7 +161,7 @@ export const BackgroundCommandDetails = ({ conversationId, commandId, onBack }: 
         })
         setOutputTruncated(outputTruncatedRef.current)
         if (event.detail.has_more || event.detail.cleanup_pending) {
-          setTailPollVersion((value) => value + 1)
+          startPolling(false)
         }
       } else {
         setStopping(false)
@@ -113,71 +184,14 @@ export const BackgroundCommandDetails = ({ conversationId, commandId, onBack }: 
 
   useEffect(() => {
     if (!isConnected) {
+      stopPolling()
       setStopping(false)
       return
     }
     setStopping(inFlightStops.has(commandKey))
-    const controller = new AbortController()
-    let timer: number | undefined
-    cursorRef.current = 0
-    outputTruncatedRef.current = false
-    setDetail(null)
-    setOutputTruncated(false)
-    setError('')
-    const read = async () => {
-      try {
-        const next = await fetchBackgroundCommand(conversationId, commandId, cursorRef.current, controller.signal)
-        if (controller.signal.aborted) return
-        cursorRef.current = next.next_cursor
-        let nextTruncated = outputTruncatedRef.current
-        setDetail((current) => {
-          const merged = appendCappedOutput(current?.output ?? '', next.output, outputTruncatedRef.current)
-          nextTruncated = merged.truncated
-          outputTruncatedRef.current = merged.truncated
-          return { ...next, output: merged.output }
-        })
-        setOutputTruncated(nextTruncated)
-        setError('')
-        if (next.has_more || next.managed && (next.status === 'running' || next.status === 'stalled' || next.cleanup_pending)) {
-          timer = window.setTimeout(() => void read(), next.has_more ? 0 : 1500)
-        }
-      } catch (failure) {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure))
-      }
-    }
-    void read()
-    return () => { controller.abort(); window.clearTimeout(timer) }
+    startPolling(true)
+    return () => { stopPolling() }
   }, [conversationId, commandId, commandKey, isConnected, refreshVersion])
-
-  // Incremental tail refresh after stop (only when trailing bytes or cleanup remain) without wiping logs.
-  useEffect(() => {
-    if (tailPollVersion === 0 || !isConnected) return
-    const controller = new AbortController()
-    let timer: number | undefined
-    const readTail = async () => {
-      try {
-        const next = await fetchBackgroundCommand(conversationId, commandId, cursorRef.current, controller.signal)
-        if (controller.signal.aborted) return
-        cursorRef.current = next.next_cursor
-        let nextTruncated = outputTruncatedRef.current
-        setDetail((current) => {
-          const merged = appendCappedOutput(current?.output ?? '', next.output, outputTruncatedRef.current)
-          nextTruncated = merged.truncated
-          outputTruncatedRef.current = merged.truncated
-          return { ...next, output: merged.output }
-        })
-        setOutputTruncated(nextTruncated)
-        setError('')
-        if (next.has_more || (next.managed && (next.status === 'running' || next.status === 'stalled' || next.cleanup_pending))) {
-          timer = window.setTimeout(() => void readTail(), next.has_more ? 0 : 1500)
-        }
-      } catch (failure) {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure))
-      }
-    }
-    void readTail()
-    return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [tailPollVersion, conversationId, commandId, isConnected])
   const stop = () => {
     if (!isConnectedRef.current || inFlightStops.has(commandKey)) return
     const targetKey = commandKey

@@ -121,10 +121,7 @@ export const AdvancedTab = ({ active = true }: { active?: boolean }) => {
     const name = newEnvName.trim();
     const value = newEnvValue;
     const description = newEnvDescription.trim();
-    const existingScope = envVars.find((variable) => variable.name === name)?.scope;
-    const scope = newEnvScopeMode === "custom"
-      ? newEnvCustomScope.trim()
-      : (existingScope && existingScope !== "global" ? existingScope : "global");
+    const scope = resolvedEnvScope;
     if (!POSIX_ENV_NAME_RE.test(name) || !value || !scope || savingEnvName || deletingEnvNames[name]) return;
     const submittedDraft = envDraftRef.current;
     setSavingEnvName(name);

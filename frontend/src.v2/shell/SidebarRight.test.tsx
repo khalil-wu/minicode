@@ -3188,12 +3188,13 @@ describe("SidebarRight diagnostics", () => {
       expect(screen.getByRole("tab", { name: "打开详情" }).getAttribute("aria-selected")).toBe("true");
       expect(screen.getByText(/UNIQUE_PAGE_NOTE_BODY_DETAILS/)).toBeTruthy();
 
-      // 50th distinct tool_call (eviction boundary) + 51..60 + 50 same-id updates on tool-evict-60
+      // Push past the per-conversation retention cap (500) + repeated same-id updates on the tail entry
+      const { MAX_INSPECTOR_ENTRIES_PER_OWNER } = await import("../stores/inspector-slice");
       act(() => {
-        for (let i = 50; i <= 60; i += 1) dispatchTool(`tool-evict-${i}`);
-        for (let j = 1; j <= 50; j += 1) dispatchTool("tool-evict-60");
+        for (let i = 50; i <= MAX_INSPECTOR_ENTRIES_PER_OWNER + 10; i += 1) dispatchTool(`tool-evict-${i}`);
+        for (let j = 1; j <= 50; j += 1) dispatchTool(`tool-evict-${MAX_INSPECTOR_ENTRIES_PER_OWNER + 10}`);
       });
-      expect(useAppStore.getState().inspectorEntries).toHaveLength(50);
+      expect(useAppStore.getState().inspectorEntries).toHaveLength(MAX_INSPECTOR_ENTRIES_PER_OWNER);
       expect(screen.getByRole("tab", { name: "打开详情" }).getAttribute("aria-selected")).toBe("true");
       expect(screen.getByText(/UNIQUE_PAGE_NOTE_BODY_DETAILS/)).toBeTruthy();
       expect(useAppStore.getState().draft).toBe("keep annotation draft A");

@@ -14,7 +14,6 @@ type Scope = {
   request: number;
   busy: boolean;
   data: ComputerUseSettingsSnapshot | null;
-  pendingRefresh: boolean;
 };
 type State = { scope: Scope | null; data: ComputerUseSettingsSnapshot | null; loading: boolean; error: string;
   removing: string | null; pluginPending: string | null };
@@ -42,7 +41,6 @@ export function useComputerUseSettings(active: boolean) {
     if (scope.busy) {
       return;
     }
-    scope.pendingRefresh = false;
     const request = ++scope.request;
     if (!options.silent || !scope.data) {
       setState({ scope, data: scope.data, loading: true, error: "", removing: null, pluginPending: null });
@@ -59,7 +57,7 @@ export function useComputerUseSettings(active: boolean) {
 
   useEffect(() => {
     if (!owner) { current.current = null; setState({ scope: null, data: null, loading: false, error: "", removing: null, pluginPending: null }); return; }
-    const scope: Scope = { owner, lifetime: new AbortController(), request: 0, busy: false, data: null, pendingRefresh: false };
+    const scope: Scope = { owner, lifetime: new AbortController(), request: 0, busy: false, data: null };
     current.current = scope;
     lastRegistryVersionRef.current = useAppStore.getState().runtimeCapabilities?.mcp_registry_version;
     const read = () => readScope(scope, { silent: Boolean(scope.data) });

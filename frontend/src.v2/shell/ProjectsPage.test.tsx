@@ -74,7 +74,7 @@ it("persists project pin and marker changes and the sidebar consumes the named m
   page.unmount();
   const sidebar = render(<ConversationsTab conversationId="" onSetConfirmDialog={vi.fn()} />);
   expect(screen.getByRole("button", { name: "My named project", exact: true })).toBeTruthy();
-  expect(sidebar.container.querySelector(".lucide-book")).toBeTruthy();
+  expect(sidebar.container.querySelector('svg[data-source-icon="book-light-16"], .lucide-book')).toBeTruthy();
   sidebar.unmount(); render(<><ProjectsPage /><ProjectDialogHost /></>);
   fireEvent.click(screen.getByRole("button", { name: "取消置顶项目" }));
   await waitFor(() => expect(useAppStore.getState().recentWorkspaces[0].pinned).toBe(false));
