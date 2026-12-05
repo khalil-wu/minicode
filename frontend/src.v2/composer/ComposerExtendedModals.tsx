@@ -1,0 +1,1623 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "../i18n";
+import {
+  AlertTriangle,
+  Bot,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Gauge,
+  GitBranch,
+  Globe,
+  Info,
+  Laptop,
+  LoaderCircle,
+  Mic,
+  Paperclip,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+  ShieldAlert,
+  Square,
+  Trash2,
+  Wrench,
+  X,
+} from "../lib/icons";
+import type { SubagentState } from "../stores/types";
+import { sendChatMessage } from "../chat/sendChatMessage";
+import { useAppStore } from "../stores";
+import { getWebSocket } from "../hooks/useWebSocket";
+import { openSettings } from "../lib/settings-navigation";
+import { pushToast } from "../overlays/ToastContainer";
+import { useServiceTier } from "./serviceTierState";
+import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { toBackendPermissionMode } from "../protocol/permissions";
+import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
+import { listWorkspaceTree } from "../protocol/workspace";
+import { useEscapeKey } from "../hooks/useFocusTrap";
+
+const MEMORY_SETTINGS_STORAGE_KEY = "minicode:composer-memory-settings:v1";
+const LOCAL_ENV_STORAGE_KEY = "minicode:composer-selected-env:v1";
+
+type MemorySettings = { useMemories: boolean; generateMemories: boolean };
+
+function readMemorySettings(): MemorySettings {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(MEMORY_SETTINGS_STORAGE_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<MemorySettings>;
+      return {
+        useMemories: parsed.useMemories !== false,
+        generateMemories: parsed.generateMemories !== false,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { useMemories: true, generateMemories: true };
+}
+
+function writeMemorySettings(next: MemorySettings): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(MEMORY_SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readSelectedLocalEnvironment(workspaceRoot: string): string {
+  try {
+    if (!workspaceRoot || typeof localStorage === "undefined") return "";
+    const raw = localStorage.getItem(LOCAL_ENV_STORAGE_KEY);
+    if (!raw) return "";
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    return typeof parsed[workspaceRoot] === "string" ? parsed[workspaceRoot] : "";
+  } catch {
+    return "";
+  }
+}
+
+function writeSelectedLocalEnvironment(workspaceRoot: string, envName: string): void {
+  try {
+    if (!workspaceRoot || typeof localStorage === "undefined") return;
+    const raw = localStorage.getItem(LOCAL_ENV_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    if (envName) parsed[workspaceRoot] = envName;
+    else delete parsed[workspaceRoot];
+    localStorage.setItem(LOCAL_ENV_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/* ── 1. Inline Composer Slash Cards (/memories, /status, /mcp) — W11UI-14 ── */
+
+export type ComposerSlashCardKind = "memories" | "status" | "mcp";
+
+export function ComposerSlashInlineCard({
+  kind,
+  onClose,
+}: {
+  kind: ComposerSlashCardKind;
+  onClose: () => void;
+}) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const conversationId = useAppStore((s) => s.conversationId);
+  const messageCount = useAppStore((s) => s.messages.length);
+  const currentModel = useAppStore((s) => s.currentModel);
+  const effortLevel = useAppStore((s) => s.effortLevel);
+  const contextUsage = useAppStore((s) => s.contextUsage);
+  const mcpServers = useAppStore((s) => s.mcpServers);
+  const serviceTier = useServiceTier(conversationId);
+  const [memorySettings, setMemorySettings] = useState<MemorySettings>(readMemorySettings);
+  const [copiedId, setCopiedId] = useState(false);
+
+  useEscapeKey(onClose, true);
+
+  const sessionId = getWebSocket()?.sessionId ?? "";
+  const threadStarted = messageCount > 0;
+
+  const updateMemory = (patch: Partial<MemorySettings>) => {
+    setMemorySettings((prev) => {
+      const next = { ...prev, ...patch };
+      writeMemorySettings(next);
+      sendClientCommand({
+        type: "conversation.memory_mode.set",
+        ...(conversationId ? { conversation_id: conversationId } : {}),
+        memory_mode: next.generateMemories ? "enabled" : "disabled",
+      });
+      return next;
+    });
+  };
+
+  const copyId = async (value: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard?.writeText(value);
+      setCopiedId(true);
+      window.setTimeout(() => setCopiedId(false), 1500);
+    } catch {
+      pushToast(isEn ? "Failed to copy ID." : "复制 ID 失败。", "error");
+    }
+  };
+
+  const usedTokens = contextUsage?.used ?? 0;
+  const limitTokens = contextUsage?.limit ?? 0;
+  const remainingTokens = Math.max(0, limitTokens - usedTokens);
+  const usagePercent = limitTokens > 0 ? Math.min(100, Math.round((usedTokens / limitTokens) * 100)) : 0;
+
+  return (
+    <div
+      role="region"
+      data-testid={`composer-slash-card-${kind}`}
+      aria-label={
+        kind === "memories"
+          ? (isEn ? "Session memories settings" : "会话记忆设置")
+          : kind === "status"
+            ? (isEn ? "Session runtime status" : "会话运行状态")
+            : (isEn ? "MCP servers status" : "MCP 服务器状态")
+      }
+      style={inlineCardStyle}
+    >
+      <div style={inlineCardHeaderStyle}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+          {kind === "memories" && <Brain size={14} aria-hidden="true" />}
+          {kind === "status" && <Gauge size={14} aria-hidden="true" />}
+          {kind === "mcp" && <Paperclip size={14} aria-hidden="true" />}
+          <span>
+            {kind === "memories"
+              ? (isEn ? "Memories (/memories)" : "会话记忆 (/memories)")
+              : kind === "status"
+                ? (isEn ? "Session Status (/status)" : "会话状态 (/status)")
+                : (isEn ? "MCP Servers (/mcp)" : "MCP 服务器 (/mcp)")}
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={isEn ? "Close panel" : "关闭面板"}
+          className="mc-icon-btn"
+          style={{ width: 22, height: 22 }}
+        >
+          <X size={13} aria-hidden="true" />
+        </button>
+      </div>
+
+      {kind === "memories" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "8px 10px" }}>
+          <label
+            style={{
+              display: "flex",
+              alignItems: "flex-start",
+              justifyContent: "space-between",
+              gap: 10,
+              opacity: threadStarted ? 0.65 : 1,
+              cursor: threadStarted ? "not-allowed" : "pointer",
+            }}
+            title={
+              threadStarted
+                ? (isEn
+                  ? "Use memories is locked after a conversation has started."
+                  : "对话已开始，无法在当前会话中更改是否使用记忆；请新建对话后再调整。")
+                : undefined
+            }
+          >
+            <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <span style={{ fontWeight: 500, color: "var(--text-primary)" }}>
+                {isEn ? "Use memories" : "使用记忆"}
+                {threadStarted && (
+                  <span style={{ marginLeft: 6, fontSize: 11, color: "var(--text-muted)" }}>
+                    ({isEn ? "Locked after start" : "开始后锁定"})
+                  </span>
+                )}
+              </span>
+              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                {threadStarted
+                  ? (isEn
+                    ? "Start a new chat to change whether prior memories are injected."
+                    : "当前会话已开始，如需切换是否注入历史记忆请新建对话。")
+                  : (isEn
+                    ? "Include saved preferences and project memories in this conversation."
+                    : "在本次对话上下文中自动注入已保存的偏好与项目记忆。")}
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={memorySettings.useMemories}
+              disabled={threadStarted}
+              onChange={(e) => updateMemory({ useMemories: e.target.checked })}
+              aria-label={isEn ? "Use memories" : "使用记忆"}
+            />
+          </label>
+          <label style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10, cursor: "pointer" }}>
+            <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <span style={{ fontWeight: 500, color: "var(--text-primary)" }}>
+                {isEn ? "Generate memories" : "生成记忆"}
+              </span>
+              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                {isEn
+                  ? "Allow MiniCode to summarize durable facts from this session."
+                  : "允许 MiniCode 从当前会话提炼长期有效的项目与偏好记忆。"}
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={memorySettings.generateMemories}
+              onChange={(e) => updateMemory({ generateMemories: e.target.checked })}
+              aria-label={isEn ? "Generate memories" : "生成记忆"}
+            />
+          </label>
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              className="mc-btn-secondary"
+              style={miniActionBtnStyle}
+              onClick={() => { onClose(); openSettings("personalization"); }}
+            >
+              <Settings size={12} aria-hidden="true" />
+              <span>{isEn ? "Manage memories" : "管理记忆设置"}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {kind === "status" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 7, padding: "8px 10px", fontSize: 12 }}>
+          <div style={statusRowStyle}>
+            <span style={{ color: "var(--text-muted)" }}>{isEn ? "Thread ID" : "会话 ID"}</span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: "var(--font-mono)", fontSize: 11 }}>
+              <span>{conversationId || (isEn ? "(new draft)" : "（新草稿）")}</span>
+              {conversationId && (
+                <button
+                  type="button"
+                  onClick={() => void copyId(conversationId)}
+                  className="mc-icon-btn"
+                  style={{ width: 20, height: 20 }}
+                  title={isEn ? "Copy thread ID" : "复制会话 ID"}
+                  aria-label={isEn ? "Copy thread ID" : "复制会话 ID"}
+                >
+                  {copiedId ? <Check size={12} /> : <Copy size={12} />}
+                </button>
+              )}
+            </span>
+          </div>
+          {sessionId && (
+            <div style={statusRowStyle}>
+              <span style={{ color: "var(--text-muted)" }}>{isEn ? "Session ID" : "连接 Session ID"}</span>
+              <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>{sessionId}</span>
+            </div>
+          )}
+          <div style={statusRowStyle}>
+            <span style={{ color: "var(--text-muted)" }}>{isEn ? "Model & Tier" : "模型与速度档位"}</span>
+            <span>
+              {currentModel || (isEn ? "Official account default" : "官方账号默认")}
+              {effortLevel ? ` · ${effortLevel}` : ""}
+              {serviceTier ? ` · ${serviceTier}` : ""}
+            </span>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <div style={statusRowStyle}>
+              <span style={{ color: "var(--text-muted)" }}>{isEn ? "Context Window" : "上下文令牌"}</span>
+              <span>
+                {limitTokens > 0
+                  ? (isEn
+                    ? `${usedTokens.toLocaleString()} / ${limitTokens.toLocaleString()} (${remainingTokens.toLocaleString()} left · ${usagePercent}%)`
+                    : `已用 ${usedTokens.toLocaleString()} / ${limitTokens.toLocaleString()}（剩余 ${remainingTokens.toLocaleString()} · ${usagePercent}%）`)
+                  : (isEn ? "No token usage reported yet" : "尚无上下文令牌统计")}
+              </span>
+            </div>
+            {limitTokens > 0 && (
+              <div style={{ height: 5, borderRadius: 99, background: "var(--surface-hover)", overflow: "hidden" }}>
+                <div
+                  style={{
+                    height: "100%",
+                    width: `${usagePercent}%`,
+                    background: usagePercent >= 85 ? "var(--state-danger)" : "var(--accent-primary)",
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {kind === "mcp" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px", fontSize: 12 }}>
+          {mcpServers.length === 0 ? (
+            <div style={{ color: "var(--text-muted)", padding: "4px 0" }}>
+              {isEn ? "No MCP servers configured in this workspace." : "当前工作区尚未配置任何 MCP 服务器。"}
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 170, overflowY: "auto" }}>
+              {mcpServers.map((server) => {
+                const statusColor = server.status === "connected"
+                  ? "var(--state-success, #22c55e)"
+                  : server.status === "error"
+                    ? "var(--state-danger)"
+                    : "var(--text-muted)";
+                const statusLabel = server.status === "connected"
+                  ? (isEn ? "Connected" : "已连接")
+                  : server.status === "starting" || server.status === "reconnecting"
+                    ? (isEn ? "Connecting" : "连接中")
+                    : server.status === "error"
+                      ? (isEn ? "Error" : "异常")
+                      : (isEn ? "Offline" : "未连接");
+                return (
+                  <div
+                    key={server.name}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      padding: "4px 6px",
+                      borderRadius: "var(--radius-sm, 6px)",
+                      background: "var(--surface-page)",
+                    }}
+                  >
+                    <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {server.title || server.name}
+                    </span>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, fontSize: 11 }}>
+                      {typeof server.tools === "number" && (
+                        <span style={{ color: "var(--text-muted)" }}>
+                          {isEn ? `${server.tools} tools` : `${server.tools} 个工具`}
+                        </span>
+                      )}
+                      <span style={{ color: statusColor, fontWeight: 500 }}>{statusLabel}</span>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 2 }}>
+            <button
+              type="button"
+              className="mc-btn-secondary"
+              style={miniActionBtnStyle}
+              onClick={() => { onClose(); openSettings("connectors"); }}
+            >
+              <Settings size={12} aria-hidden="true" />
+              <span>{isEn ? "Configure MCP servers" : "管理 MCP 服务器"}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── 2. Sketch Canvas Modal (exports 草图.png) — W11UI-13 ── */
+
+const SKETCH_COLORS = ["#111827", "#ef4444", "#2563eb", "#16a34a", "#f59e0b", "#7c3aed"];
+
+export function ComposerSketchModal({
+  onClose,
+  onAttach,
+}: {
+  onClose: () => void;
+  onAttach: (file: File) => void;
+}) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawingRef = useRef(false);
+  const [strokeColor, setStrokeColor] = useState(SKETCH_COLORS[0]);
+  const [strokeWidth, setStrokeWidth] = useState(3);
+  const [hasStrokes, setHasStrokes] = useState(false);
+
+  useEscapeKey(onClose, true);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }, []);
+
+  const pointOf = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current!;
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((event.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width,
+      y: ((event.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height,
+    };
+  };
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    canvas.setPointerCapture?.(event.pointerId);
+    drawingRef.current = true;
+    const pt = pointOf(event);
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = strokeWidth;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(pt.x, pt.y);
+    ctx.lineTo(pt.x + 0.1, pt.y + 0.1);
+    ctx.stroke();
+    setHasStrokes(true);
+  };
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!drawingRef.current) return;
+    const ctx = canvasRef.current?.getContext("2d");
+    if (!ctx) return;
+    const pt = pointOf(event);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.stroke();
+  };
+
+  const handlePointerUp = () => {
+    drawingRef.current = false;
+  };
+
+  const clearCanvas = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    setHasStrokes(false);
+  };
+
+  const exportSketch = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (typeof canvas.toBlob === "function") {
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          pushToast(isEn ? "Failed to export sketch." : "导出草图失败。", "error");
+          return;
+        }
+        onAttach(new File([blob], "草图.png", { type: "image/png" }));
+        onClose();
+      }, "image/png");
+      return;
+    }
+    const dataUrl = canvas.toDataURL("image/png");
+    const raw = atob(dataUrl.split(",")[1] || "");
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+    onAttach(new File([bytes], "草图.png", { type: "image/png" }));
+    onClose();
+  };
+
+  return (
+    <div style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={isEn ? "Draw sketch" : "绘制草图"} data-testid="composer-sketch-modal">
+      <div style={{ ...modalCardStyle, width: "min(640px, calc(100vw - 32px))" }}>
+        <div style={modalHeaderStyle}>
+          <strong>{isEn ? "Draw Sketch" : "绘制草图"}</strong>
+          <button type="button" className="mc-icon-btn" onClick={onClose} aria-label={isEn ? "Close" : "关闭"}>
+            <X size={14} />
+          </button>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "6px 12px", borderBottom: "1px solid var(--border-subtle)" }}>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            {SKETCH_COLORS.map((color) => (
+              <button
+                key={color}
+                type="button"
+                aria-label={color}
+                aria-pressed={strokeColor === color}
+                onClick={() => setStrokeColor(color)}
+                style={{
+                  width: 18,
+                  height: 18,
+                  borderRadius: "50%",
+                  background: color,
+                  border: strokeColor === color ? "2px solid var(--accent-primary)" : "1px solid var(--border-subtle)",
+                  cursor: "pointer",
+                  padding: 0,
+                }}
+              />
+            ))}
+          </div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+            {[2, 4, 7].map((width) => (
+              <button
+                key={width}
+                type="button"
+                aria-pressed={strokeWidth === width}
+                onClick={() => setStrokeWidth(width)}
+                style={{
+                  ...miniActionBtnStyle,
+                  background: strokeWidth === width ? "var(--surface-active)" : "transparent",
+                }}
+              >
+                {width}px
+              </button>
+            ))}
+            <button type="button" style={miniActionBtnStyle} onClick={clearCanvas}>
+              <Trash2 size={12} aria-hidden="true" />
+              <span>{isEn ? "Clear" : "清空"}</span>
+            </button>
+          </div>
+        </div>
+        <div style={{ padding: 12, background: "var(--surface-page)" }}>
+          <canvas
+            ref={canvasRef}
+            width={600}
+            height={340}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            style={{
+              width: "100%",
+              height: 300,
+              borderRadius: "var(--radius-md, 8px)",
+              border: "1px solid var(--border-subtle)",
+              background: "#ffffff",
+              touchAction: "none",
+              cursor: "crosshair",
+              display: "block",
+            }}
+          />
+        </div>
+        <div style={modalFooterStyle}>
+          <button type="button" style={miniActionBtnStyle} onClick={onClose}>
+            {isEn ? "Cancel" : "取消"}
+          </button>
+          <button
+            type="button"
+            style={{
+              ...miniActionBtnStyle,
+              background: "var(--accent-primary)",
+              color: "#ffffff",
+              borderColor: "transparent",
+              opacity: hasStrokes ? 1 : 0.65,
+            }}
+            onClick={exportSketch}
+          >
+            {isEn ? "Attach 草图.png" : "附加 草图.png"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── 3. Managed Worktree Onboarding Education Modal — W11UI-21 ── */
+
+export function ManagedWorktreeGuideModal({
+  onClose,
+  onCreateWorktree,
+}: {
+  onClose: () => void;
+  onCreateWorktree: () => void;
+}) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  useEscapeKey(onClose, true);
+
+  const steps = isEn
+    ? [
+        { title: "Isolated parallel workspaces", desc: "Each managed worktree gets its own Git branch and directory so parallel chats never collide with uncommitted edits on main." },
+        { title: "Carry or start clean", desc: "Start from any local or remote branch, optionally carrying current uncommitted changes into the isolated worktree." },
+        { title: "Automatic cleanup & restore", desc: "Finished worktrees can be merged, pruned automatically, or restored from snapshots if needed." },
+      ]
+    : [
+        { title: "隔离并行工作空间", desc: "每个托管 Worktree 拥有独立 Git 分支与目录，多个任务并行开发时互不干扰主分支未提交修改。" },
+        { title: "灵活指定起始分支与变更", desc: "可从任意本地或远程分支启动，并可按需携带当前未提交的本地更改。" },
+        { title: "自动清理与快照恢复", desc: "任务完成后可一键合并或自动清理旧 Worktree；误清理的工作树可随时从快照恢复。" },
+      ];
+
+  return (
+    <div style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={isEn ? "Managed Worktrees" : "了解托管 Worktree"} data-testid="managed-worktree-guide-modal">
+      <div style={{ ...modalCardStyle, width: "min(480px, calc(100vw - 32px))" }}>
+        <div style={modalHeaderStyle}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+            <GitBranch size={15} aria-hidden="true" />
+            <span>{isEn ? "Managed Worktrees" : "托管 Worktree 工作流"}</span>
+          </span>
+          <button type="button" className="mc-icon-btn" onClick={onClose} aria-label={isEn ? "Close" : "关闭"}>
+            <X size={14} />
+          </button>
+        </div>
+        <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 }}>
+          {steps.map((step, index) => (
+            <div key={step.title} style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+              <span
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: "50%",
+                  background: "var(--surface-active)",
+                  color: "var(--text-primary)",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                  marginTop: 1,
+                }}
+              >
+                {index + 1}
+              </span>
+              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                <strong style={{ fontSize: 13 }}>{step.title}</strong>
+                <span style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.45 }}>{step.desc}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div style={modalFooterStyle}>
+          <button type="button" style={miniActionBtnStyle} onClick={() => { onClose(); openSettings("worktrees"); }}>
+            <Settings size={12} aria-hidden="true" />
+            <span>{isEn ? "Worktree settings" : "Worktree 设置"}</span>
+          </button>
+          <button
+            type="button"
+            style={{ ...miniActionBtnStyle, background: "var(--accent-primary)", color: "#ffffff", borderColor: "transparent" }}
+            onClick={() => { onClose(); onCreateWorktree(); }}
+          >
+            <GitBranch size={12} aria-hidden="true" />
+            <span>{isEn ? "Switch to Worktree" : "切换至隔离 Worktree"}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── 4. Remote SSH Error Details Modal — W11UI-22 ── */
+
+export function RemoteHostErrorModal({
+  hostLabel,
+  detail,
+  onClose,
+  onReconnect,
+}: {
+  hostLabel: string;
+  detail: string;
+  onClose: () => void;
+  onReconnect: () => void;
+}) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  useEscapeKey(onClose, true);
+
+  return (
+    <div style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={isEn ? "Remote connection error details" : "远程连接错误详情"} data-testid="remote-host-error-modal">
+      <div style={{ ...modalCardStyle, width: "min(500px, calc(100vw - 32px))" }}>
+        <div style={modalHeaderStyle}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>{isEn ? `Connection Error · ${hostLabel}` : `连接错误详情 · ${hostLabel}`}</span>
+          </span>
+          <button type="button" className="mc-icon-btn" onClick={onClose} aria-label={isEn ? "Close" : "关闭"}>
+            <X size={14} />
+          </button>
+        </div>
+        <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8 }}>
+          <pre
+            style={{
+              margin: 0,
+              padding: "10px 12px",
+              borderRadius: "var(--radius-sm, 6px)",
+              background: "var(--surface-page)",
+              border: "1px solid var(--border-subtle)",
+              fontFamily: "var(--font-mono)",
+              fontSize: 11,
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+              maxHeight: 200,
+              overflowY: "auto",
+            }}
+          >
+            {detail}
+          </pre>
+        </div>
+        <div style={modalFooterStyle}>
+          <button
+            type="button"
+            style={miniActionBtnStyle}
+            onClick={() => {
+              void navigator.clipboard?.writeText(detail);
+              pushToast(isEn ? "Copied diagnostics" : "已复制错误诊断", "info", 1800);
+            }}
+          >
+            <Copy size={12} aria-hidden="true" />
+            <span>{isEn ? "Copy details" : "复制诊断"}</span>
+          </button>
+          <button
+            type="button"
+            style={{ ...miniActionBtnStyle, background: "var(--accent-primary)", color: "#ffffff", borderColor: "transparent" }}
+            onClick={() => { onClose(); onReconnect(); }}
+          >
+            <RefreshCw size={12} aria-hidden="true" />
+            <span>{isEn ? "Reconnect now" : "立即重连"}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── 5. Worktree Start-Branch + Local .codex/environments Popover — W8FE1-20 & W11UI-21 ── */
+
+export function WorktreeEnvPopover({
+  workspaceRoot,
+  currentBranch,
+  isMultiRoot,
+  onClose,
+}: {
+  workspaceRoot: string;
+  currentBranch: string;
+  isMultiRoot: boolean;
+  onClose: () => void;
+}) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const [branchQuery, setBranchQuery] = useState("");
+  const [branches, setBranches] = useState<string[]>([]);
+  const [selectedBranch, setSelectedBranch] = useState(currentBranch || "");
+  const [carryUncommitted, setCarryUncommitted] = useState(false);
+  const [hasSubmodules, setHasSubmodules] = useState(false);
+  const [loadingBranches, setLoadingBranches] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [envQuery, setEnvQuery] = useState("");
+  const [environments, setEnvironments] = useState<string[]>([]);
+  const [selectedEnv, setSelectedEnv] = useState(() => readSelectedLocalEnvironment(workspaceRoot));
+
+  useEscapeKey(onClose, true);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingBranches(true);
+    const branchUrl = new URL("/api/workspace/git/branches", apiBase());
+    branchUrl.searchParams.set("workspace_root", workspaceRoot);
+    void Promise.all([
+      fetchWithTimeout(branchUrl, { headers: authHeaders() })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      listWorkspaceTree(workspaceRoot, ".").catch(() => null),
+      listWorkspaceTree(workspaceRoot, ".codex/environments").catch(() => null),
+    ]).then(([branchData, rootTree, envTree]) => {
+      if (!active) return;
+      const list = Array.isArray((branchData as { branches?: unknown } | null)?.branches)
+        ? (branchData as { branches: string[] }).branches.filter((b): b is string => typeof b === "string" && b.trim().length > 0)
+        : [];
+      setBranches(list);
+      if (!selectedBranch && list.length > 0) setSelectedBranch(currentBranch || list[0]);
+      const rootChildren = rootTree?.children ?? [];
+      setHasSubmodules(rootChildren.some((node) => node.name === ".gitmodules"));
+      const envChildren = (envTree?.children ?? [])
+        .filter((node) => !node.is_dir && /\.(toml|json|ya?ml)$/i.test(node.name))
+        .map((node) => node.name.replace(/\.(toml|json|ya?ml)$/i, ""));
+      setEnvironments(envChildren);
+      setLoadingBranches(false);
+    });
+    return () => { active = false; };
+  }, [workspaceRoot, currentBranch]);
+
+  const { localBranches, remoteBranches } = useMemo(() => {
+    const q = branchQuery.trim().toLowerCase();
+    const filtered = q ? branches.filter((b) => b.toLowerCase().includes(q)) : branches;
+    const local: string[] = [];
+    const remote: string[] = [];
+    for (const branch of filtered) {
+      if (branch.startsWith("remotes/") || branch.startsWith("origin/")) remote.push(branch);
+      else local.push(branch);
+    }
+    return { localBranches: local, remoteBranches: remote };
+  }, [branches, branchQuery]);
+
+  const filteredEnvs = useMemo(() => {
+    const q = envQuery.trim().toLowerCase();
+    return q ? environments.filter((e) => e.toLowerCase().includes(q)) : environments;
+  }, [environments, envQuery]);
+
+  const applyEnv = (envName: string) => {
+    setSelectedEnv(envName);
+    writeSelectedLocalEnvironment(workspaceRoot, envName);
+    pushToast(
+      envName
+        ? (isEn ? `Local environment: ${envName}` : `已选择本地环境：${envName}`)
+        : (isEn ? "Reset to no local environment" : "已重置为无本地环境"),
+      "info",
+      2200,
+    );
+  };
+
+  const createWorktreeFromSelection = async () => {
+    if (creating) return;
+    setCreating(true);
+    try {
+      const state = useAppStore.getState();
+      const created = await sendClientCommandAwaitResult(
+        {
+          type: "conversation.create",
+          conversation_type: "main",
+          git_isolated: true,
+          workspace_root: workspaceRoot,
+          permission_mode: toBackendPermissionMode(state.permissionMode),
+          ...(selectedBranch ? { base_branch: selectedBranch.replace(/^remotes\//, "") } : {}),
+          ...(carryUncommitted ? { include_uncommitted: true } : {}),
+          ...(selectedEnv ? { environment_name: selectedEnv } : {}),
+        },
+        "conversation.create",
+        { timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS, silent: true },
+      );
+      if (!commandResultSucceeded(created)) {
+        pushToast(created.message || (isEn ? "Failed to create worktree" : "创建 Worktree 失败"), "error");
+        return;
+      }
+      pushToast(isEn ? "Isolated worktree created" : "已基于所选分支创建隔离 Worktree", "success");
+      onClose();
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-label={isEn ? "Worktree and local environment" : "Worktree 与本地环境"}
+      data-testid="composer-worktree-env-popover"
+      className="mc-dropdown-menu"
+      style={{
+        position: "absolute",
+        bottom: "calc(100% + 6px)",
+        left: 0,
+        width: "min(340px, calc(100vw - 32px))",
+        padding: 10,
+        zIndex: "var(--z-dropdown)",
+        display: "flex",
+        flexDirection: "column",
+        gap: 10,
+        fontSize: 12,
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+          <GitBranch size={13} aria-hidden="true" />
+          <span>{isEn ? "Worktree & Environment" : "Worktree 起始分支与环境"}</span>
+        </span>
+        <button type="button" className="mc-icon-btn" onClick={onClose} aria-label={isEn ? "Close" : "关闭"} style={{ width: 22, height: 22 }}>
+          <X size={13} />
+        </button>
+      </div>
+
+      {hasSubmodules && (
+        <div
+          role="status"
+          data-testid="worktree-submodule-warning"
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 6,
+            padding: "6px 8px",
+            borderRadius: "var(--radius-sm, 6px)",
+            background: "color-mix(in oklch, var(--state-warning, #f59e0b) 12%, var(--surface-page))",
+            color: "var(--text-primary)",
+            fontSize: 11,
+            lineHeight: 1.4,
+          }}
+        >
+          <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+          <span>
+            {isEn
+              ? "Git submodules (.gitmodules) detected. Submodules may require manual sync inside new worktrees."
+              : "检测到 Git 子模块 (.gitmodules)：新建 Worktree 后可能需要手动更新子模块。"}
+          </span>
+        </div>
+      )}
+
+      {isMultiRoot && (
+        <div
+          role="note"
+          title={isEn ? "Multi-root workspace: worktree isolation applies to the active Git root." : "多根目录项目：Worktree 隔离仅针对当前活动主 Git 仓库创建。"}
+          style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--text-muted)" }}
+        >
+          <Info size={12} aria-hidden="true" />
+          <span>{isEn ? "Multi-root project: applies to active Git root." : "多根目录项目：仅针对当前主仓库生效。"}</span>
+        </div>
+      )}
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+        <div style={{ fontWeight: 500, color: "var(--text-secondary)" }}>
+          {isEn ? "Start branch (Local / Remote)" : "起始分支（本地 / 远程）"}
+        </div>
+        <input
+          type="text"
+          value={branchQuery}
+          onChange={(e) => setBranchQuery(e.target.value)}
+          placeholder={isEn ? "Search local or remote branches…" : "搜索本地或远程分支…"}
+          aria-label={isEn ? "Search worktree start branches" : "搜索 Worktree 起始分支"}
+          style={popoverInputStyle}
+        />
+        <div style={{ maxHeight: 110, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2 }}>
+          {loadingBranches ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 6px", color: "var(--text-muted)" }}>
+              <LoaderCircle size={12} className="animate-spin" />
+              <span>{isEn ? "Loading branches…" : "正在加载分支…"}</span>
+            </div>
+          ) : (
+            <>
+              {localBranches.length > 0 && (
+                <>
+                  <div style={popoverGroupHeadingStyle}>{isEn ? "Local" : "本地分支"}</div>
+                  {localBranches.map((branch) => (
+                    <button
+                      key={`local:${branch}`}
+                      type="button"
+                      onClick={() => setSelectedBranch(branch)}
+                      style={{
+                        ...popoverOptionBtnStyle,
+                        background: selectedBranch === branch ? "var(--surface-active)" : "transparent",
+                      }}
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{branch}</span>
+                      {selectedBranch === branch && <Check size={12} />}
+                    </button>
+                  ))}
+                </>
+              )}
+              {remoteBranches.length > 0 && (
+                <>
+                  <div style={popoverGroupHeadingStyle}>{isEn ? "Remote" : "远程分支"}</div>
+                  {remoteBranches.map((branch) => (
+                    <button
+                      key={`remote:${branch}`}
+                      type="button"
+                      onClick={() => setSelectedBranch(branch)}
+                      style={{
+                        ...popoverOptionBtnStyle,
+                        background: selectedBranch === branch ? "var(--surface-active)" : "transparent",
+                      }}
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{branch}</span>
+                      {selectedBranch === branch && <Check size={12} />}
+                    </button>
+                  ))}
+                </>
+              )}
+              {localBranches.length === 0 && remoteBranches.length === 0 && (
+                <div style={{ padding: "4px 6px", color: "var(--text-muted)" }}>
+                  {isEn ? "No matching branches" : "未找到匹配分支"}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", paddingTop: 2 }}>
+          <input
+            type="checkbox"
+            checked={carryUncommitted}
+            onChange={(e) => setCarryUncommitted(e.target.checked)}
+          />
+          <span>{isEn ? "Carry uncommitted local changes" : "携带本地未提交更改"}</span>
+        </label>
+        <button
+          type="button"
+          disabled={creating}
+          onClick={() => void createWorktreeFromSelection()}
+          style={{
+            ...miniActionBtnStyle,
+            justifyContent: "center",
+            background: "var(--accent-primary)",
+            color: "#ffffff",
+            borderColor: "transparent",
+          }}
+        >
+          <GitBranch size={12} aria-hidden="true" />
+          <span>{creating ? (isEn ? "Creating…" : "创建中…") : (isEn ? "Create Worktree" : "从此分支创建 Worktree")}</span>
+        </button>
+      </div>
+
+      <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 8, display: "flex", flexDirection: "column", gap: 5 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 500, color: "var(--text-secondary)" }}>
+            <Laptop size={12} aria-hidden="true" />
+            <span>{isEn ? "Local environment (.codex/environments)" : "本地环境 (.codex/environments)"}</span>
+          </span>
+          {selectedEnv && (
+            <button type="button" onClick={() => applyEnv("")} style={{ ...popoverLinkStyle }} title={isEn ? "Reset default" : "恢复默认"}>
+              <RotateCcw size={11} aria-hidden="true" />
+              <span>{isEn ? "Reset" : "重置"}</span>
+            </button>
+          )}
+        </div>
+        <input
+          type="text"
+          value={envQuery}
+          onChange={(e) => setEnvQuery(e.target.value)}
+          placeholder={isEn ? "Filter local environments…" : "搜索本地环境配置…"}
+          aria-label={isEn ? "Filter local environments" : "搜索本地环境"}
+          style={popoverInputStyle}
+        />
+        <div style={{ maxHeight: 84, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2 }}>
+          <button
+            type="button"
+            onClick={() => applyEnv("")}
+            style={{
+              ...popoverOptionBtnStyle,
+              background: !selectedEnv ? "var(--surface-active)" : "transparent",
+            }}
+          >
+            <span>{isEn ? "No environment" : "无环境（默认）"}</span>
+            {!selectedEnv && <Check size={12} />}
+          </button>
+          {filteredEnvs.map((envName) => (
+            <button
+              key={envName}
+              type="button"
+              onClick={() => applyEnv(envName)}
+              style={{
+                ...popoverOptionBtnStyle,
+                background: selectedEnv === envName ? "var(--surface-active)" : "transparent",
+              }}
+            >
+              <span>{envName}</span>
+              {selectedEnv === envName && <Check size={12} />}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingTop: 2 }}>
+          <button
+            type="button"
+            onClick={() => { onClose(); openSettings("worktrees"); }}
+            style={popoverLinkStyle}
+          >
+            <Settings size={11} aria-hidden="true" />
+            <span>{isEn ? "Additional settings" : "更多环境设置"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { onClose(); openSettings("workspaceGit"); }}
+            style={popoverLinkStyle}
+          >
+            <span>{isEn ? "Git settings" : "Git 设置"}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export type ComposerBrowserAccessPrompt = {
+  requestId: string;
+  origin: string;
+  host: string;
+  reason?: string;
+};
+
+export type ComposerToolSuggestionCard = {
+  id: string;
+  kind: "plugin" | "mcp" | "connector";
+  name: string;
+  description?: string;
+  settingsTab?: "plugins" | "connectors" | "general";
+  ready?: boolean;
+  resumePrompt?: string;
+};
+
+export type ComposerRemoteReconnectNotice = {
+  status: "reconnecting" | "error";
+  retryInSec?: number;
+  errorDetail?: string;
+  localHistoryMissing?: boolean;
+};
+
+export type ComposerWindowsSandboxNotice = {
+  status: "initializing" | "error" | "unavailable";
+  code?: string;
+  message?: string;
+};
+
+export function ComposerStatusBanners({
+  wideMode,
+  conversationId,
+  workingDirectory,
+  subagents,
+  subagentsExpanded,
+  onToggleSubagentsExpanded,
+  showWorktreeSuggestion,
+  worktreeBranch,
+  onOpenWorktreeGuide,
+  onDismissWorktreeSuggestion,
+  remoteReconnectNotice,
+  remoteCountdown,
+  onOpenRemoteErrorModal,
+  onReconnectRemote,
+  windowsSandboxNotice,
+  onRetryWindowsSandbox,
+  onDismissWindowsSandbox,
+  showLegacyWslBanner,
+  onDismissWslBanner,
+  browserAccessPrompt,
+  onResolveBrowserAccess,
+  toolSuggestion,
+  toolSuggestionReady,
+  onDismissToolSuggestion,
+  audioRecordingState,
+  onStopAudioRecording,
+  slowStartNotice,
+}: {
+  wideMode: boolean;
+  conversationId: string | null;
+  workingDirectory: string;
+  subagents: SubagentState[];
+  subagentsExpanded: boolean;
+  onToggleSubagentsExpanded: () => void;
+  showWorktreeSuggestion: boolean;
+  worktreeBranch?: string;
+  onOpenWorktreeGuide: () => void;
+  onDismissWorktreeSuggestion: () => void;
+  remoteReconnectNotice: ComposerRemoteReconnectNotice | null;
+  remoteCountdown: number;
+  onOpenRemoteErrorModal: () => void;
+  onReconnectRemote: () => void;
+  windowsSandboxNotice: ComposerWindowsSandboxNotice | null;
+  onRetryWindowsSandbox: () => void;
+  onDismissWindowsSandbox: () => void;
+  showLegacyWslBanner: boolean;
+  onDismissWslBanner: () => void;
+  browserAccessPrompt: ComposerBrowserAccessPrompt | null;
+  onResolveBrowserAccess: (decision: "allow_site" | "deny" | "allow_any") => void;
+  toolSuggestion: ComposerToolSuggestionCard | null;
+  toolSuggestionReady: boolean;
+  onDismissToolSuggestion: () => void;
+  audioRecordingState: { active: boolean; elapsedSec: number };
+  onStopAudioRecording: (attach: boolean) => void;
+  slowStartNotice: boolean;
+}) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const width = wideMode ? "var(--chat-wide-axis-width)" : "var(--chat-composer-axis-width)";
+  const activeSubagents = useMemo(
+    () => subagents.filter((agent) => !["done", "cancelled", "error"].includes(agent.status)),
+    [subagents],
+  );
+  const bannerBox: React.CSSProperties = {
+    width,
+    margin: "0 auto 6px",
+    padding: "6px 10px",
+    borderRadius: "var(--radius-md, 10px)",
+    border: "1px solid var(--border-subtle)",
+    background: "var(--surface-elevated)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    fontSize: 12,
+  };
+
+  return (
+    <>
+      {subagents.length > 0 && (
+        <div
+          data-testid="composer-subagents-bar"
+          role="region"
+          aria-label={isEn ? "Background agents" : "后台子代理"}
+          style={{ ...bannerBox, padding: 0, flexDirection: "column", alignItems: "stretch", gap: 0, overflow: "hidden" }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "5px 10px" }}>
+            <button
+              type="button"
+              onClick={onToggleSubagentsExpanded}
+              aria-expanded={subagentsExpanded}
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, border: 0, background: "transparent", color: "var(--text-primary)", cursor: "pointer", padding: 0, fontSize: 12, fontWeight: 500 }}
+            >
+              {subagentsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              <Bot size={13} aria-hidden="true" />
+              <span>
+                {isEn
+                  ? `${subagents.length} background agent${subagents.length > 1 ? "s" : ""}${activeSubagents.length > 0 ? ` (${activeSubagents.length} running)` : ""}`
+                  : `${subagents.length} 个后台智能体${activeSubagents.length > 0 ? `（${activeSubagents.length} 个运行中）` : ""}`}
+              </span>
+            </button>
+            {activeSubagents.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (conversationId) {
+                    for (const agent of activeSubagents) {
+                      sendClientCommand({ type: "subagent.cancel", subagent_id: agent.id, conversation_id: conversationId });
+                    }
+                  }
+                  pushToast(isEn ? "Stop signal sent to all running subagents." : "已向所有运行中的子代理发送停止指令。", "info", 2200);
+                }}
+                style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11, color: "var(--state-danger)" }}
+              >
+                <Square size={10} aria-hidden="true" />
+                <span>{isEn ? "Stop all" : "全部停止"}</span>
+              </button>
+            )}
+          </div>
+          {subagentsExpanded && (
+            <div style={{ borderTop: "1px solid var(--border-subtle)", padding: "6px 10px", display: "flex", flexDirection: "column", gap: 5 }}>
+              {subagents.map((agent) => {
+                const isClosed = ["done", "cancelled", "error"].includes(agent.status);
+                const statusText = agent.status === "running"
+                  ? (isEn ? "Running" : "运行中")
+                  : agent.status === "pending" || agent.status === "blocked"
+                    ? (isEn ? "Waiting" : "等待中")
+                    : agent.status === "done"
+                      ? (isEn ? "Completed" : "已完成")
+                      : agent.status === "cancelled"
+                        ? (isEn ? "Stopped" : "已停止")
+                        : (isEn ? "Failed" : "失败");
+                return (
+                  <div
+                    key={agent.id}
+                    title={[agent.model ? `Model: ${agent.model}` : "", agent.summary || ""].filter(Boolean).join(" · ") || agent.role}
+                    style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+                  >
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                      <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{agent.role || agent.id}</span>
+                      <span style={{ fontSize: 11, color: isClosed ? "var(--text-muted)" : "var(--accent-primary)" }}>{statusText}</span>
+                    </span>
+                    {!isClosed && (
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          onClick={() => window.dispatchEvent(new CustomEvent("composer:insert-text", { cancelable: true, detail: { text: `@agent:${agent.role || agent.id} ` } }))}
+                          style={{ ...miniActionBtnStyle, padding: "1px 6px", fontSize: 11 }}
+                        >
+                          @
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { if (conversationId) sendClientCommand({ type: "subagent.cancel", subagent_id: agent.id, conversation_id: conversationId }); }}
+                          style={{ ...miniActionBtnStyle, padding: "1px 6px", fontSize: 11, color: "var(--state-danger)" }}
+                        >
+                          {isEn ? "Stop" : "停止"}
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {showWorktreeSuggestion && (
+        <div data-testid="composer-worktree-suggestion-banner" role="status" style={bannerBox}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <GitBranch size={13} aria-hidden="true" />
+            <span>
+              {isEn
+                ? `Uncommitted changes on ${worktreeBranch}. Use an isolated worktree to keep main clean.`
+                : `当前在 ${worktreeBranch} 分支上有未提交更改，建议使用隔离 Worktree 以避免污染主分支。`}
+            </span>
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("composer:switch-execution-target", { detail: { target: "worktree" } }))} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11 }}>
+              {isEn ? "Use Worktree" : "切换 Worktree"}
+            </button>
+            <button type="button" onClick={onOpenWorktreeGuide} style={popoverLinkStyle}>
+              {isEn ? "Learn more" : "了解更多"}
+            </button>
+            <button type="button" aria-label={isEn ? "Dismiss worktree suggestion" : "关闭 Worktree 建议"} onClick={onDismissWorktreeSuggestion} className="mc-icon-btn" style={{ width: 20, height: 20 }}>
+              <X size={12} />
+            </button>
+          </span>
+        </div>
+      )}
+
+      {remoteReconnectNotice && (
+        <div
+          data-testid="composer-ssh-reconnect-banner"
+          role="alert"
+          style={{ ...bannerBox, borderColor: "color-mix(in oklch, var(--state-warning, #f59e0b) 40%, var(--border-subtle))" }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span>
+              {isEn
+                ? `Remote host disconnected.${remoteCountdown > 0 ? ` Reconnecting in ${remoteCountdown}s…` : ""}${remoteReconnectNotice.localHistoryMissing ? " Remote history will resume once reconnected." : ""}`
+                : `远程主机连接已断开。${remoteCountdown > 0 ? ` 将在 ${remoteCountdown} 秒后重连…` : ""}${remoteReconnectNotice.localHistoryMissing ? " 远程历史记录未同步至本地，重连后自动恢复。" : ""}`}
+            </span>
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            {remoteReconnectNotice.errorDetail && (
+              <button type="button" onClick={onOpenRemoteErrorModal} style={popoverLinkStyle}>
+                {isEn ? "Error details" : "错误详情"}
+              </button>
+            )}
+            <button type="button" onClick={onReconnectRemote} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11 }}>
+              <RefreshCw size={11} aria-hidden="true" />
+              <span>{isEn ? "Reconnect" : "立即重连"}</span>
+            </button>
+          </span>
+        </div>
+      )}
+
+      {windowsSandboxNotice && (
+        <div data-testid="composer-windows-sandbox-banner" role="status" style={bannerBox}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            {windowsSandboxNotice.status === "initializing" ? <LoaderCircle size={13} className="animate-spin" /> : <ShieldAlert size={13} />}
+            <span>
+              {windowsSandboxNotice.status === "initializing"
+                ? (isEn ? "Initializing Windows sandbox in background…" : "正在后台初始化 Windows 沙箱环境…")
+                : (windowsSandboxNotice.message || (isEn
+                  ? `Windows sandbox unavailable${windowsSandboxNotice.code ? ` (${windowsSandboxNotice.code})` : ""}. You can retry or continue in restricted non-admin mode.`
+                  : `Windows 沙箱异常${windowsSandboxNotice.code ? `（错误码 ${windowsSandboxNotice.code}）` : ""}，可重试初始化或以非管理员受限模式继续。`))}
+            </span>
+          </span>
+          {windowsSandboxNotice.status !== "initializing" && (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              <button type="button" onClick={onRetryWindowsSandbox} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11 }}>
+                {isEn ? "Retry" : "重试"}
+              </button>
+              <button type="button" onClick={() => { onDismissWindowsSandbox(); openSettings("advanced"); }} style={popoverLinkStyle}>
+                {isEn ? "Settings" : "安全设置"}
+              </button>
+            </span>
+          )}
+        </div>
+      )}
+
+      {showLegacyWslBanner && (
+        <div data-testid="composer-wsl-migration-banner" role="status" style={bannerBox}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <Laptop size={13} aria-hidden="true" />
+            <span>
+              {isEn
+                ? `Legacy WSL UNC path detected (${workingDirectory}). Migrate to a remote WSL project for native tooling.`
+                : `检测到旧版 WSL 路径（${workingDirectory}），建议迁移至远程 WSL 项目以获得原生性能。`}
+            </span>
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <button type="button" onClick={() => openSettings("connections")} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11 }}>
+              {isEn ? "Migrate to WSL" : "迁移至 WSL 项目"}
+            </button>
+            <button type="button" aria-label={isEn ? "Dismiss WSL migration notice" : "关闭 WSL 迁移提示"} onClick={onDismissWslBanner} className="mc-icon-btn" style={{ width: 20, height: 20 }}>
+              <X size={12} />
+            </button>
+          </span>
+        </div>
+      )}
+
+      {browserAccessPrompt && (
+        <div
+          data-testid="composer-browser-access-prompt"
+          role="alertdialog"
+          aria-label={isEn ? "Embedded browser website access" : "内置浏览器网站访问授权"}
+          style={{ ...bannerBox, flexDirection: "column", alignItems: "stretch", gap: 6 }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 500 }}>
+            <Globe size={14} aria-hidden="true" />
+            <span>
+              {isEn
+                ? `Allow embedded browser to access ${browserAccessPrompt.host}?`
+                : `是否允许内置浏览器访问网站 ${browserAccessPrompt.host}？`}
+            </span>
+          </div>
+          {browserAccessPrompt.reason && (
+            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{browserAccessPrompt.reason}</div>
+          )}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
+            <button type="button" onClick={() => onResolveBrowserAccess("deny")} style={{ ...miniActionBtnStyle, padding: "3px 8px", fontSize: 11 }}>
+              {isEn ? "Deny" : "拒绝"}
+            </button>
+            <button type="button" onClick={() => onResolveBrowserAccess("allow_any")} style={{ ...miniActionBtnStyle, padding: "3px 8px", fontSize: 11, color: "var(--state-danger)" }}>
+              {isEn ? "Allow any website" : "允许任意网站"}
+            </button>
+            <button type="button" onClick={() => onResolveBrowserAccess("allow_site")} style={{ ...miniActionBtnStyle, padding: "3px 9px", fontSize: 11, background: "var(--accent-primary)", color: "#ffffff", borderColor: "transparent" }}>
+              {isEn ? `Allow ${browserAccessPrompt.host}` : "仅允许此网站"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {toolSuggestion && (
+        <div
+          data-testid="composer-tool-suggestion-card"
+          role="region"
+          aria-label={isEn ? "Recommended tool or connector" : "推荐工具/连接器续跑卡片"}
+          style={bannerBox}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+            <Wrench size={13} aria-hidden="true" />
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              <strong>{toolSuggestion.name}</strong>
+              {toolSuggestion.description ? ` — ${toolSuggestion.description}` : ""}
+              {toolSuggestionReady ? (isEn ? " (Ready)" : "（已就绪）") : ""}
+            </span>
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            {!toolSuggestionReady && (
+              <button type="button" onClick={() => openSettings(toolSuggestion.settingsTab || (toolSuggestion.kind === "plugin" ? "plugins" : "connectors"))} style={{ ...miniActionBtnStyle, padding: "2px 8px", fontSize: 11 }}>
+                <Settings size={11} aria-hidden="true" />
+                <span>{isEn ? "Configure" : "安装/配置"}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const resume = toolSuggestion.resumePrompt || (isEn ? `Continue using ${toolSuggestion.name}.` : `工具 ${toolSuggestion.name} 已就绪，请继续刚才的任务。`);
+                onDismissToolSuggestion();
+                void sendChatMessage({ displayContent: resume, backendContent: resume, conversationId: conversationId || undefined });
+              }}
+              style={{ ...miniActionBtnStyle, padding: "2px 8px", fontSize: 11, background: "var(--accent-primary)", color: "#ffffff", borderColor: "transparent" }}
+            >
+              {isEn ? "Continue" : "继续"}
+            </button>
+            <button type="button" onClick={onDismissToolSuggestion} className="mc-icon-btn" style={{ width: 20, height: 20 }} aria-label={isEn ? "Dismiss" : "关闭"}>
+              <X size={12} />
+            </button>
+          </span>
+        </div>
+      )}
+
+      {audioRecordingState.active && (
+        <div
+          data-testid="composer-audio-recording-bar"
+          role="status"
+          style={{ ...bannerBox, borderColor: "color-mix(in oklch, var(--state-danger) 40%, var(--border-subtle))" }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--state-danger)" }}>
+            <Mic size={13} aria-hidden="true" />
+            <span>
+              {isEn
+                ? `Recording audio… ${audioRecordingState.elapsedSec}s (max 37.5 MB)`
+                : `正在录制音频… ${audioRecordingState.elapsedSec} 秒（上限 37.5 MB）`}
+            </span>
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <button type="button" onClick={() => onStopAudioRecording(false)} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11 }}>
+              {isEn ? "Cancel" : "取消"}
+            </button>
+            <button type="button" onClick={() => onStopAudioRecording(true)} style={{ ...miniActionBtnStyle, padding: "2px 8px", fontSize: 11, background: "var(--state-danger)", color: "#ffffff", borderColor: "transparent" }}>
+              {isEn ? "Stop & attach" : "完成并附加"}
+            </button>
+          </span>
+        </div>
+      )}
+
+      {slowStartNotice && (
+        <div
+          data-testid="composer-slow-start-notice"
+          role="status"
+          style={{ width, margin: "0 auto 4px", padding: "4px 10px", fontSize: 11, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 6 }}
+        >
+          <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />
+          <span>{isEn ? "Starting thread is taking longer than usual…" : "正在启动对话，耗时比平时略长，请稍候…"}</span>
+        </div>
+      )}
+    </>
+  );
+}
+
+const inlineCardStyle: React.CSSProperties = {
+  marginBottom: 8,
+  borderRadius: "var(--radius-md, 10px)",
+  border: "1px solid var(--border-subtle)",
+  background: "var(--surface-elevated)",
+  overflow: "hidden",
+  fontSize: "var(--text-sm)",
+};
+
+const inlineCardHeaderStyle: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 8,
+  padding: "6px 10px",
+  borderBottom: "1px solid var(--border-subtle)",
+  background: "var(--surface-page)",
+  fontSize: 12,
+};
+
+const statusRowStyle: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 8,
+};
+
+const miniActionBtnStyle: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 5,
+  padding: "4px 9px",
+  borderRadius: "var(--radius-sm, 6px)",
+  border: "1px solid var(--border-subtle)",
+  background: "var(--surface-page)",
+  color: "var(--text-primary)",
+  fontSize: 12,
+  cursor: "pointer",
+};
+
+const modalBackdropStyle: React.CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  zIndex: "var(--z-modal, 1200)" as unknown as number,
+  background: "rgba(0, 0, 0, 0.42)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: 16,
+};
+
+const modalCardStyle: React.CSSProperties = {
+  borderRadius: "var(--radius-lg, 12px)",
+  border: "1px solid var(--border-subtle)",
+  background: "var(--surface-elevated)",
+  boxShadow: "var(--shadow-lg, 0 18px 42px rgba(0,0,0,0.28))",
+  overflow: "hidden",
+  display: "flex",
+  flexDirection: "column",
+};
+
+const modalHeaderStyle: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 8,
+  padding: "10px 14px",
+  borderBottom: "1px solid var(--border-subtle)",
+  fontSize: 13,
+};
+
+const modalFooterStyle: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  gap: 8,
+  padding: "10px 14px",
+  borderTop: "1px solid var(--border-subtle)",
+};
+
+const popoverInputStyle: React.CSSProperties = {
+  width: "100%",
+  padding: "5px 8px",
+  borderRadius: "var(--radius-sm, 6px)",
+  border: "1px solid var(--border-subtle)",
+  background: "var(--surface-page)",
+  color: "var(--text-primary)",
+  fontSize: 12,
+  outline: "none",
+};
+
+const popoverGroupHeadingStyle: React.CSSProperties = {
+  fontSize: 10,
+  fontWeight: 600,
+  color: "var(--text-muted)",
+  padding: "3px 6px 1px",
+  textTransform: "uppercase",
+};
+
+const popoverOptionBtnStyle: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 6,
+  width: "100%",
+  padding: "4px 6px",
+  border: 0,
+  borderRadius: "var(--radius-sm, 5px)",
+  color: "var(--text-primary)",
+  fontSize: 12,
+  cursor: "pointer",
+  textAlign: "left",
+};
+
+const popoverLinkStyle: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 4,
+  border: 0,
+  background: "transparent",
+  color: "var(--accent-primary)",
+  fontSize: 11,
+  cursor: "pointer",
+  padding: 0,
+};

@@ -12,7 +12,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { LoadingIndicator } from "../lib/codex-source-icons";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import type { ProjectAppearance } from "../lib/project-appearance";
-import { ThreadPullRequestBadge, type LinkedPullRequest } from "./ThreadPullRequestBadge";
+import { ThreadPullRequestBadge, type LinkedPullRequest, type PullRequestProjection } from "./ThreadPullRequestBadge";
 import { IconAction, ConversationMenu, threadMenuIcon } from "./sidebarComponents";
 import { canOpenThreadWindow, openThreadWindow, threadWindowModifier } from "./threadWindowActions";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
@@ -49,10 +49,13 @@ export type SessionRowProps = {
   onCancelRename: () => void;
   onSetRenameValue: (value: string) => void;
   onArchive: (id: string, archived: boolean) => void;
+  onFork?: (id: string) => void;
+  onDelete?: (id: string) => void;
   onCopyLink: (id: string) => void;
   onCopyMarkdown: (id: string) => void;
   onHandoff: (id: string, target: "local" | "worktree") => void;
   onCopy: (path?: string) => void;
+  onCopyPath?: (id: string) => void;
   onPin: (id: string, pinned: boolean) => void;
   onReadState: (id: string, hasUnreadTurn: boolean, expectedRevision: string) => void;
   onProjectChange: (id: string, projectId: string) => void;
@@ -65,6 +68,7 @@ export type SessionRowProps = {
   onSectionChange?: (id: string, sectionId: string | null) => void;
   onNewSection?: (id: string) => void;
   pullRequest?: LinkedPullRequest | null;
+  pullRequestStatus?: PullRequestProjection | null;
   treeDepth?: number;
   dragActivatorRef?: Ref<HTMLButtonElement>;
   dragAttributes?: DraggableAttributes;
@@ -147,12 +151,15 @@ const SessionRowComponent = ({
   onCancelRename,
   onSetRenameValue,
   onArchive,
+  onFork,
+  onDelete,
   onCopyLink,
   onCopyMarkdown,
   onHandoff,
   onCopy,
+  onCopyPath,
   onPin, onReadState, onProjectChange, currentProject, projectName, projectAppearance, projectOptions,
-  sectionOptions, currentSection, onSectionChange, onNewSection, pullRequest,
+  sectionOptions, currentSection, onSectionChange, onNewSection, pullRequest, pullRequestStatus,
   treeDepth = 0,
   dragActivatorRef, dragAttributes,
 }: SessionRowProps) => {
@@ -592,7 +599,14 @@ const SessionRowComponent = ({
         </button>
       )}
 
-      {!deleting && pullRequest && <ThreadPullRequestBadge pr={pullRequest} />}
+      {!deleting && (pullRequest || pullRequestStatus?.pr || pullRequestStatus?.fallbackUrl) && (
+        <ThreadPullRequestBadge
+          pr={pullRequest ?? pullRequestStatus?.pr}
+          fallbackUrl={pullRequestStatus?.fallbackUrl}
+          loading={pullRequestStatus?.loading}
+          error={pullRequestStatus?.error}
+        />
+      )}
       {!deleting && sessionStatus === "running" && (
         <LoadingIndicator
           size={16}
@@ -703,6 +717,9 @@ const SessionRowComponent = ({
           onCopyLink={() => onCopyLink(c.id)}
           onCopyMarkdown={() => onCopyMarkdown(c.id)}
           onCopy={() => onCopy(c.executionCwd || c.worktreePath || c.workspaceRoot)}
+          onCopyPath={onCopyPath ? () => onCopyPath(c.id) : undefined}
+          onFork={onFork ? () => onFork(c.id) : undefined}
+          onDelete={onDelete ? () => onDelete(c.id) : undefined}
           onHandoff={() => onHandoff(c.id, c.gitIsolated ? "local" : "worktree")}
           onArchive={() => onArchive(c.id, !c.archived)}
           onClose={() => onSetMenuFor(null)}

@@ -1,13 +1,29 @@
 import { useI18n } from "../i18n";
-import { cloneElement, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { cloneElement, lazy, memo, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
+  Archive,
   Folder,
   FolderOpen,
+  Globe,
+  Laptop,
   MoreHorizontal,
   Plus,
+  Settings,
   SquarePen,
+  Volume2,
+  VolumeX,
+  X,
 } from "../lib/icons";
+import { projectSourceFolders } from "../lib/project-registry";
+import { getGlobalBrowserMediaActivities, subscribeGlobalBrowserMediaActivities, type BrowserMediaActivityEntry } from "../stores/browser-workbench";
+
+const SidebarProjectHoverCard = lazy(() =>
+  import("./SidebarSecondaryOverlays").then((m) => ({ default: m.SidebarProjectHoverCard })),
+);
+const SidebarRemoteHostEditorModal = lazy(() =>
+  import("./SidebarSecondaryOverlays").then((m) => ({ default: m.SidebarRemoteHostEditorModal })),
+);
 import { useAppStore } from "../stores";
 import type { AgentProgressEntry, AppStore, ChatMessage, ConversationMeta } from "../stores/types";
 import type { ClientCommand, CommandResultEvent } from "../protocol/events";
@@ -65,6 +81,45 @@ const runMenuCommand = async (command: ClientCommand): Promise<CommandResultEven
     pushToast(error instanceof Error ? error.message : String(error), "error", 6000);
   }
 };
+
+const REMOTE_HOST_APPEARANCE_KEY = "minicode:remote-host-appearance:v1";
+const REMOTE_HOST_COLOR_SWATCHES = ["#339cff", "#40c977", "#f59e0b", "#ef4444", "#a855f7", "#ec4899", "#14b8a6", "#64748b"] as const;
+const ARCHIVE_SUGGESTION_WINDOW_MS = 120_000;
+const ARCHIVE_SUGGESTION_THRESHOLD = 3;
+
+interface RemoteHostAppearance {
+  label?: string;
+  color?: string;
+}
+
+function readRemoteHostAppearances(): Record<string, RemoteHostAppearance> {
+  try {
+    const raw = localStorage.getItem(REMOTE_HOST_APPEARANCE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === "object" ? parsed as Record<string, RemoteHostAppearance> : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRemoteHostAppearances(next: Record<string, RemoteHostAppearance>) {
+  try {
+    localStorage.setItem(REMOTE_HOST_APPEARANCE_KEY, JSON.stringify(next));
+  } catch { /* ignore */ }
+}
+
+function resolveConversationHostKey(conversation: ConversationMeta): { hostKey: string; defaultLabel: string; isRemote: boolean } {
+  const env = String(conversation.environment || "").trim();
+  const root = String(conversation.executionCwd || conversation.workspaceRoot || "").trim();
+  if (env && env !== "local" && env !== "worktree") {
+    return { hostKey: `remote:${env}`, defaultLabel: env, isRemote: true };
+  }
+  const sshMatch = root.match(/^(?:ssh:\/\/|remote:\/\/)([^/]+)/i);
+  if (sshMatch?.[1]) {
+    return { hostKey: `remote:${sshMatch[1]}`, defaultLabel: sshMatch[1], isRemote: true };
+  }
+  return { hostKey: "local", defaultLabel: "Local", isRemote: false };
+}
 
 const CONVERSATION_UI_STATE_KEY = "minicode.sidebar.conversations.state";
 const CONVERSATION_UI_PERSIST_DELAY_MS = 140;
@@ -288,11 +343,27 @@ export const ConversationsTab = memo(function ConversationsTab({
   const sidebarSortMode: SidebarSortMode = pendingSortMode?.mode ?? sidebarOrder?.sort_mode ?? "updated_at";
   const [organizeMode, setOrganizeMode] = useState<SidebarOrganizeMode>(() => {
     try {
-      return localStorage.getItem("minicode.sidebar.organizeMode") === "list" ? "list" : "project";
+      const saved = localStorage.getItem("minicode.sidebar.organizeMode");
+      if (saved === "list" || saved === "connection" || saved === "project") return saved;
+      return "project";
     } catch {
       return "project";
     }
   });
+  const [remoteHostAppearances, setRemoteHostAppearances] = useState<Record<string, RemoteHostAppearance>>(readRemoteHostAppearances);
+  const [editingRemoteHost, setEditingRemoteHost] = useState<{ hostKey: string; label: string; color: string } | null>(null);
+  const [browserMediaEntries, setBrowserMediaEntries] = useState<BrowserMediaActivityEntry[]>(getGlobalBrowserMediaActivities);
+  const [browserMediaOpen, setBrowserMediaOpen] = useState(false);
+  useEffect(() => subscribeGlobalBrowserMediaActivities(() => {
+    setBrowserMediaEntries(getGlobalBrowserMediaActivities());
+  }), []);
+  const [projectHoverCard, setProjectHoverCard] = useState<{ projectKey: string; path: string; left: number; top: number } | null>(null);
+  const [projectHoverRenaming, setProjectHoverRenaming] = useState(false);
+  const [projectHoverRenameValue, setProjectHoverRenameValue] = useState("");
+  const projectHoverTimerRef = useRef<number | null>(null);
+  const projectHoverCloseTimerRef = useRef<number | null>(null);
+  const archiveStreakRef = useRef<{ groupKey: string; groupLabel: string; timestamps: number[] }>({ groupKey: "", groupLabel: "", timestamps: [] });
+  const [archiveSuggestion, setArchiveSuggestion] = useState<{ groupKey: string; groupLabel: string; remainingIds: string[] } | null>(null);
   const selectOrganizeMode = useCallback((mode: SidebarOrganizeMode) => {
     setOrganizeMode(mode);
     try {
@@ -943,6 +1014,27 @@ export const ConversationsTab = memo(function ConversationsTab({
           isSucceeded: wsOutbox.commandResultSucceeded,
           onError: (message) => pushToast(message, "error", 6000),
         });
+        // W11UI-18: Track consecutive archives in the same project/group (>= 3 within 2 min)
+        const groupPath = conversationWorkspacePath(owner);
+        const groupKey = groupPath ? workspaceGroupIdentity(groupPath) : "recent";
+        const groupLabel = groupPath
+          ? (state.recentWorkspaces.find(w => workspaceGroupIdentity(w.path) === groupKey)?.name || workspaceDisplayName(groupPath))
+          : (locale === "en-US" ? "Recents" : "最近");
+        const now = Date.now();
+        const prevStreak = archiveStreakRef.current;
+        const freshTimes = prevStreak.groupKey === groupKey
+          ? prevStreak.timestamps.filter(ts => now - ts <= ARCHIVE_SUGGESTION_WINDOW_MS)
+          : [];
+        freshTimes.push(now);
+        archiveStreakRef.current = { groupKey, groupLabel, timestamps: freshTimes };
+        if (freshTimes.length >= ARCHIVE_SUGGESTION_THRESHOLD) {
+          const remaining = state.conversations
+            .filter(conv => !conv.archived && !conv.pinned && conv.id !== id && (groupKey === "recent" ? !conversationWorkspacePath(conv) : workspaceGroupIdentity(conversationWorkspacePath(conv)) === groupKey))
+            .map(conv => conv.id);
+          if (remaining.length > 0) {
+            setArchiveSuggestion({ groupKey, groupLabel, remainingIds: remaining });
+          }
+        }
       } else {
         const result = await setConversationArchived(id, archived);
         if (!wsOutbox.commandResultSucceeded(result)) {
@@ -956,7 +1048,105 @@ export const ConversationsTab = memo(function ConversationsTab({
         6000,
       );
     }
-  }, [tr]);
+  }, [locale, tr]);
+
+  const forkConversation = useCallback(async (id: string) => {
+    const isEn = locale === "en-US";
+    try {
+      const result = await wsOutbox.sendClientCommandAwaitResult(
+        { type: "context.fork", conversation_id: id, create_branch: true, activate: true },
+        "context.fork",
+      );
+      if (!wsOutbox.commandResultSucceeded(result)) {
+        pushToast(result.message || (isEn ? "Failed to branch chat." : "分支聊天失败。"), "error", 6000);
+        return;
+      }
+      const forkedId = typeof result.data?.branch_conversation_id === "string"
+        ? result.data.branch_conversation_id
+        : typeof result.data?.conversation_id === "string"
+          ? result.data.conversation_id
+          : typeof result.data?.forked_conversation_id === "string"
+            ? result.data.forked_conversation_id
+            : "";
+      if (forkedId && forkedId !== id) {
+        requestConversationSwitch(forkedId);
+      }
+      pushToast(isEn ? "Branched chat" : "已创建分支聊天", "success");
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : (isEn ? "Failed to branch chat." : "分支聊天失败。"), "error", 6000);
+    }
+  }, [locale, requestConversationSwitch]);
+
+  const deleteConversation = useCallback(async (id: string) => {
+    const isEn = locale === "en-US";
+    const state = useAppStore.getState();
+    const target = state.conversations.find((c) => c.id === id);
+    if (!target) return;
+    const attachedSideChats = Object.values(state.sideChats ?? {}).filter(
+      (sc) => sc && sc.parentConversationId === id,
+    );
+    const attachedChildren = state.conversations.filter(
+      (c) => c.id !== id && c.parentConversationId === id,
+    );
+    const attachedSubagents = state.conversationId === id
+      ? state.subagents
+      : (state.conversationAgentStates[id]?.subagents ?? []);
+    const sideCount = attachedSideChats.length + attachedChildren.filter(c => c.conversationType === "side_chat").length;
+    const subagentCount = attachedSubagents.length + attachedChildren.filter(c => c.conversationType !== "side_chat").length;
+    const cascadeNote = (sideCount > 0 || subagentCount > 0)
+      ? (isEn
+          ? `\n\nThis will also permanently delete ${subagentCount} attached subagent(s) and ${sideCount} side chat(s).`
+          : `\n\n此操作还会一并永久删除关联的 ${subagentCount} 个子代理记录与 ${sideCount} 个侧边聊天。`)
+      : "";
+    const confirmed = await showConfirm({
+      title: isEn ? `Delete "${target.title}"?` : `永久删除「${target.title}」？`,
+      message: (isEn
+        ? "This permanently deletes this chat and cannot be undone."
+        : "这会永久删除此聊天且无法恢复。") + cascadeNote,
+      confirmLabel: tr("删除"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      const result = await wsOutbox.sendClientCommandAwaitResult(
+        {
+          type: "conversation.delete",
+          conversation_id: id,
+          cleanup_worktree: Boolean(target.gitIsolated),
+        },
+        "conversation.delete",
+      );
+      if (!wsOutbox.commandResultSucceeded(result)) {
+        pushToast(result.message || (isEn ? "Failed to delete chat." : "删除聊天失败。"), "error", 6000);
+        return;
+      }
+      const partialFailed = Boolean(
+        result.data?.attached_deletion_incomplete
+        || (Array.isArray(result.data?.failed_attached_ids) && result.data.failed_attached_ids.length > 0),
+      );
+      if (partialFailed) {
+        pushToast(
+          isEn
+            ? "Main chat deleted, but some attached subagent or side chat records could not be deleted. Refresh or clean them up manually."
+            : "主聊天已删除，但部分关联子代理或侧边聊天未能完全删除（attachedThreadDeletionIncomplete），请刷新后检查清理。",
+          "warning",
+          7000,
+        );
+      } else {
+        pushToast(isEn ? "Chat deleted" : "已永久删除聊天", "success");
+      }
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : (isEn ? "Failed to delete chat." : "删除聊天失败。"), "error", 6000);
+    }
+  }, [locale, tr]);
+
+  const copyConversationFullPath = useCallback((id: string) => {
+    const target = conversationsRef.current.find((c) => c.id === id);
+    const root = target?.executionCwd || target?.worktreePath || target?.workspaceRoot || "";
+    const fullPath = root ? `${root.replace(/[\\/]+$/, "")}/${id}` : id;
+    setMenuFor(null);
+    void copyText(fullPath, locale === "en-US" ? "Conversation path" : "对话路径", locale === "en-US" ? "Copied conversation path" : "已复制对话路径");
+  }, [locale]);
 
   const handleSwitch = useCallback((id: string, rowId: string) => {
     setMenuFor(null);
@@ -1214,15 +1404,19 @@ export const ConversationsTab = memo(function ConversationsTab({
       onCancelRename={cancelRename}
       onSetRenameValue={handleRenameValueChange}
       onArchive={archiveConversation}
+      onFork={forkConversation}
+      onDelete={deleteConversation}
       onCopyLink={copyConversationLink}
       onCopyMarkdown={copyConversationMarkdown}
       onHandoff={handoffWorktree}
       onCopy={copyConversationPath}
+      onCopyPath={copyConversationFullPath}
       onPin={setPinned} onReadState={setReadState} onProjectChange={setProject}
       projectOptions={projectOptions}
       sectionOptions={sections} currentSection={sectionByThread.get(conversation.id)} onSectionChange={moveToSection}
       onNewSection={createSectionForThread}
       pullRequest={pullRequestStatuses[conversation.id]?.pr}
+      pullRequestStatus={pullRequestStatuses[conversation.id] ?? null}
       currentProject={projectMemberships.get(conversation.id) ?? ""}
       projectName={projectNameById.get(projectMemberships.get(conversation.id) ?? "")}
       projectAppearance={projectAppearanceById.get(projectMemberships.get(conversation.id) ?? "") ?? null}
@@ -1230,6 +1424,9 @@ export const ConversationsTab = memo(function ConversationsTab({
     />
   ), [
     archiveConversation,
+    forkConversation,
+    deleteConversation,
+    copyConversationFullPath,
     cancelRename,
     copyConversationLink,
     copyConversationMarkdown,
@@ -1283,9 +1480,46 @@ export const ConversationsTab = memo(function ConversationsTab({
       }))} />;
   };
   const projectExpanded = (projectKey: string, _group: WorkspaceConversationGroup) => !collapsedGroups.has(projectKey);
+  const scheduleProjectHoverOpen = (projectKey: string, path: string, el: HTMLElement) => {
+    if (projectHoverCloseTimerRef.current !== null) {
+      window.clearTimeout(projectHoverCloseTimerRef.current);
+      projectHoverCloseTimerRef.current = null;
+    }
+    if (projectHoverTimerRef.current !== null) window.clearTimeout(projectHoverTimerRef.current);
+    projectHoverTimerRef.current = window.setTimeout(() => {
+      projectHoverTimerRef.current = null;
+      const rect = el.getBoundingClientRect();
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const left = Math.max(8, Math.min(rect.right + 8, vw - 296));
+      const top = Math.max(8, Math.min(rect.top, vh - 210));
+      setProjectHoverRenaming(false);
+      setProjectHoverCard({ projectKey, path, left, top });
+    }, 350);
+  };
+  const scheduleProjectHoverClose = () => {
+    if (projectHoverTimerRef.current !== null) {
+      window.clearTimeout(projectHoverTimerRef.current);
+      projectHoverTimerRef.current = null;
+    }
+    if (projectHoverCloseTimerRef.current !== null) window.clearTimeout(projectHoverCloseTimerRef.current);
+    projectHoverCloseTimerRef.current = window.setTimeout(() => {
+      projectHoverCloseTimerRef.current = null;
+      setProjectHoverCard(null);
+      setProjectHoverRenaming(false);
+    }, 150);
+  };
+  const keepProjectHoverOpen = () => {
+    if (projectHoverCloseTimerRef.current !== null) {
+      window.clearTimeout(projectHoverCloseTimerRef.current);
+      projectHoverCloseTimerRef.current = null;
+    }
+  };
   const renderWorkspaceHeader = (projectKey: string, group: WorkspaceConversationGroup, binding?: SidebarDragBinding, overlay = false) => (
     <div className="mc-workspace-group-header" data-active={!(pendingConversationSwitchId || conversationId) && workspaceGroupIdentity(group.path) === workspaceGroupIdentity(workingDirectory) ? "true" : undefined}
-      onContextMenu={overlay ? undefined : event => { event.preventDefault(); setWorkspaceMenu({ path: group.path, x: event.clientX, y: event.clientY }); }}>
+      onMouseEnter={overlay ? undefined : event => scheduleProjectHoverOpen(projectKey, group.path, event.currentTarget)}
+      onMouseLeave={overlay ? undefined : scheduleProjectHoverClose}
+      onContextMenu={overlay ? undefined : event => { event.preventDefault(); setProjectHoverCard(null); setWorkspaceMenu({ path: group.path, x: event.clientX, y: event.clientY }); }}>
       <button type="button" ref={binding?.dragActivatorRef} {...binding?.dragAttributes} aria-label={group.label}
         aria-expanded={projectExpanded(projectKey, group)} onClick={() => toggleGroup(projectKey)}
         className="mc-workspace-group-toggle" style={taskSectionHeaderStyle}>
@@ -1364,9 +1598,161 @@ export const ConversationsTab = memo(function ConversationsTab({
   }, [allProjectGroups, directory, tr]);
   const projectGroupsById = new Map(orderedProjectGroups.map(group => [group.projectKey, group]));
   const workspaceMenuGroup = workspaceMenu && allProjectGroups.get(workspaceGroupIdentity(workspaceMenu.path));
+  const connectionGroups = useMemo(() => {
+    if (organizeMode !== "connection") return [];
+    const grouped = new Map<string, { hostKey: string; label: string; isRemote: boolean; color: string; status: "connected" | "disconnected"; items: TreeConversation[] }>();
+    for (const item of filtered) {
+      const { hostKey, defaultLabel, isRemote } = resolveConversationHostKey(item);
+      const custom = remoteHostAppearances[hostKey];
+      const existing = grouped.get(hostKey);
+      if (existing) {
+        existing.items.push({ ...item, treeDepth: 0 });
+      } else {
+        grouped.set(hostKey, {
+          hostKey,
+          label: custom?.label?.trim() || (isRemote ? defaultLabel : (locale === "en-US" ? "Local" : "本机")),
+          isRemote,
+          color: custom?.color || (isRemote ? "#339cff" : "#40c977"),
+          status: isConnected ? "connected" : "disconnected",
+          items: [{ ...item, treeDepth: 0 }],
+        });
+      }
+    }
+    return [...grouped.values()].sort((a, b) => Number(a.isRemote) - Number(b.isRemote) || a.label.localeCompare(b.label));
+  }, [organizeMode, filtered, remoteHostAppearances, locale, isConnected]);
+  const isEn = locale === "en-US";
 
   return (
     <>
+      {browserMediaEntries.length > 0 && (
+        <div style={{ position: "relative", padding: "4px 8px 2px" }}>
+          <button
+            type="button"
+            className="btn-ghost"
+            data-testid="sidebar-browser-media-badge"
+            aria-expanded={browserMediaOpen}
+            onClick={() => setBrowserMediaOpen(open => !open)}
+            style={{
+              width: "100%",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 6,
+              padding: "4px 8px",
+              borderRadius: "var(--radius-md)",
+              background: "var(--surface-soft)",
+              fontSize: "var(--text-xs)",
+              color: "var(--text-primary)",
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <Volume2 size={13} aria-hidden="true" style={{ color: "var(--accent-primary)", flexShrink: 0 }} />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {isEn
+                  ? `${browserMediaEntries.length} active browser media tab(s)`
+                  : `${browserMediaEntries.length} 个后台浏览器媒体活动`}
+              </span>
+            </span>
+          </button>
+          {browserMediaOpen && (
+            <div
+              role="region"
+              aria-label={isEn ? "Active browser media tabs" : "活跃浏览器媒体标签页"}
+              style={{
+                marginTop: 4,
+                padding: 4,
+                borderRadius: "var(--radius-md)",
+                border: "1px solid var(--border-subtle)",
+                background: "var(--surface-raised)",
+                display: "grid",
+                gap: 2,
+              }}
+            >
+              {browserMediaEntries.map((entry) => (
+                <div key={`${entry.conversationId}:${entry.tabId}`} style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    style={{ flex: 1, minWidth: 0, justifyContent: "flex-start", fontSize: "var(--text-xs)", padding: "4px 6px" }}
+                    onClick={() => {
+                      setBrowserMediaOpen(false);
+                      if (entry.conversationId && entry.conversationId !== "__global__") {
+                        requestConversationSwitch(entry.conversationId);
+                      }
+                      useAppStore.getState().setRightStackTab("browser");
+                    }}
+                  >
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-icon-button mc-icon-button-compact"
+                    aria-label={entry.muted ? (isEn ? "Unmute tab" : "取消静音") : (isEn ? "Mute tab" : "静音")}
+                    title={entry.muted ? (isEn ? "Unmute tab" : "取消静音") : (isEn ? "Mute tab" : "静音")}
+                    onClick={() => window.dispatchEvent(new CustomEvent("browser:mute-media-tab", { detail: { tabId: entry.tabId } }))}
+                  >
+                    {entry.muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {archiveSuggestion && archiveSuggestion.remainingIds.length > 0 && (
+        <div
+          role="status"
+          data-testid="sidebar-archive-suggestion"
+          style={{
+            margin: "4px 8px",
+            padding: "8px 10px",
+            borderRadius: "var(--radius-md)",
+            border: "1px solid var(--border-subtle)",
+            background: "var(--surface-soft)",
+            display: "grid",
+            gap: 6,
+            fontSize: "var(--text-xs)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+            <span>
+              {isEn
+                ? `Archive the remaining ${archiveSuggestion.remainingIds.length} chats in "${archiveSuggestion.groupLabel}"?`
+                : `是否归档「${archiveSuggestion.groupLabel}」中其余 ${archiveSuggestion.remainingIds.length} 个聊天？`}
+            </span>
+            <button type="button" className="mc-icon-button mc-icon-button-compact" aria-label={tr("关闭")} onClick={() => setArchiveSuggestion(null)}>
+              <X size={12} />
+            </button>
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ fontSize: "var(--text-xs)", padding: "3px 8px" }}
+              onClick={() => {
+                const suggestion = archiveSuggestion;
+                setArchiveSuggestion(null);
+                void (async () => {
+                  let archivedCount = 0;
+                  for (const id of suggestion.remainingIds) {
+                    const res = await setConversationArchived(id, true);
+                    if (wsOutbox.commandResultSucceeded(res)) archivedCount += 1;
+                  }
+                  if (archivedCount > 0) {
+                    pushToast(
+                      isEn ? `Archived ${archivedCount} remaining chats` : `已批量归档其余 ${archivedCount} 个聊天`,
+                      "success",
+                    );
+                  }
+                })();
+              }}
+            >
+              <Archive size={12} aria-hidden="true" />
+              <span>{isEn ? "Archive all remaining" : "全部归档"}</span>
+            </button>
+          </div>
+        </div>
+      )}
       {activityView && <div className="mc-sidebar-project-heading mc-sidebar-activity-heading">
         <span className="mc-sidebar-project-label">{tr("活动")}</span>
         <ActivityViewOptions options={activityOptions} onChange={changeActivityOptions}
@@ -1431,12 +1817,13 @@ export const ConversationsTab = memo(function ConversationsTab({
           }}
           visibleItemKeys={section => section.item_keys.filter(key => key.startsWith("thread:")
             ? filtered.some(item => item.id === key.slice(7))
-            : [...allProjectGroups.values()].some(group => workspaceGroupIdentity(group.path) === workspaceGroupIdentity(key.slice(8))))}
+            : organizeMode !== "list" && [...allProjectGroups.values()].some(group => workspaceGroupIdentity(group.path) === workspaceGroupIdentity(key.slice(8))))}
           renderItem={(section, key, binding) => {
             if (key.startsWith("thread:")) {
               const item = filtered.find(conversation => conversation.id === key.slice(7));
               return item ? cloneElement(renderSessionRow({ ...item, treeDepth: 0 }, `section-${section.id}`), binding) : null;
             }
+            if (organizeMode === "list") return null;
             const match = allOrderedProjectGroups.find(item => item.projectKey === workspaceGroupIdentity(key.slice(8)));
             return match ? renderWorkspaceGroup(match.projectKey, match.group, match.conversations, binding) : null;
           }} onReorder={async (section, moved, before, visible) => (await sectionAction("/sections/reorder", {
@@ -1477,6 +1864,57 @@ export const ConversationsTab = memo(function ConversationsTab({
         </SidebarSectionFrame>}
 
 
+        {!activityView && organizeMode === "connection" && <SidebarSectionFrame label={isEn ? "Remote hosts" : "远程主机"} collapsed={projectsCollapsed}
+          onToggle={() => toggleGroup("builtin:projects")} actions={<>
+            <SidebarSortMenu section="projects" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
+            <button type="button" className="btn-ghost mc-icon-button mc-sidebar-project-add"
+              aria-label={tr("添加项目")} title={tr("添加项目")} onClick={() => void addProject()}><Plus size={16} aria-hidden="true" /></button>
+          </>}>
+          {connectionGroups.map((hostGroup) => {
+            const hostCollapsed = collapsedGroups.has(`host:${hostGroup.hostKey}`);
+            return (
+              <section key={hostGroup.hostKey} aria-label={hostGroup.label} style={taskSectionStyle} data-testid={`connection-group-${hostGroup.hostKey}`}>
+                <div className="mc-workspace-group-header">
+                  <button type="button" className="mc-workspace-group-toggle" style={taskSectionHeaderStyle} aria-expanded={!hostCollapsed} onClick={() => toggleGroup(`host:${hostGroup.hostKey}`)}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                      <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", background: hostGroup.color, flexShrink: 0 }} />
+                      {hostGroup.isRemote ? <Globe size={14} aria-hidden="true" /> : <Laptop size={14} aria-hidden="true" />}
+                      <span className="mc-workspace-label">{hostGroup.label}</span>
+                    </span>
+                    <span style={{ marginLeft: "auto", fontSize: "10px", color: hostGroup.status === "connected" ? "var(--state-success)" : "var(--state-warning)", paddingRight: 4 }}>
+                      {hostGroup.status === "connected" ? (isEn ? "Connected" : "已连接") : (isEn ? "Disconnected" : "已断开")}
+                    </span>
+                  </button>
+                  <div className="mc-workspace-actions">
+                    <button
+                      type="button"
+                      className="mc-workspace-menu"
+                      aria-label={isEn ? `Edit host ${hostGroup.label}` : `编辑主机 ${hostGroup.label}`}
+                      title={isEn ? "Edit host name & color" : "编辑主机名称与配色"}
+                      onClick={() => setEditingRemoteHost({ hostKey: hostGroup.hostKey, label: hostGroup.label, color: hostGroup.color })}
+                    >
+                      <Settings size={13} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="mc-workspace-new-session"
+                      aria-label={isEn ? `New chat on ${hostGroup.label}` : `在 ${hostGroup.label} 新建聊天`}
+                      onClick={() => { startConversationDraft({ bindWorkspace: false, appMode: "cowork" }); onNavigate?.(); }}
+                    >
+                      <SquarePen size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+                <WorkspaceGroupBody expanded={!hostCollapsed}>
+                  <div className="mc-sidebar-recent-list">
+                    {hostGroup.items.map(item => renderSessionRow(item, `host-${hostGroup.hostKey}`))}
+                  </div>
+                </WorkspaceGroupBody>
+              </section>
+            );
+          })}
+        </SidebarSectionFrame>}
+
         {activityView && activityGroups.map((group) => <section key={group.key} aria-label={group.label} className="mc-sidebar-activity-group">
           <div className="mc-sidebar-project-heading"><span className="mc-sidebar-project-label">{group.label}</span></div>
           {group.items.map((conversation) => {
@@ -1489,12 +1927,77 @@ export const ConversationsTab = memo(function ConversationsTab({
         {activityView && (filtered.length > recentLimit || directory?.nextCursor) && <button type="button" className="mc-sidebar-more-recents" disabled={loadingDirectory === "recent"} onClick={showMoreRecent}>{tr("显示更多")}</button>}
         {!activityView && (showRecent || organizeMode === "list") && <SidebarSectionFrame label={tr("最近")} className="mc-sidebar-recents"
           collapsed={recentsCollapsed} onToggle={() => toggleGroup("builtin:recents")}
-          actions={<SidebarSortMenu section="chats" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />}>
+          actions={<>
+            <SidebarSortMenu section="chats" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
+            {organizeMode === "list" && (
+              <button type="button" className="btn-ghost mc-icon-button mc-sidebar-project-add"
+                aria-label={tr("添加项目")} title={tr("添加项目")} onClick={() => void addProject()}><Plus size={16} aria-hidden="true" /></button>
+            )}
+          </>}>
           <div className="mc-sidebar-recent-list">{renderSortableThreads(recentConversations, "recent")}</div>
           {(filtered.filter(conversation => !conversation.pinned).length > recentLimit || directory?.nextCursor) && <button type="button" className="mc-sidebar-more-recents" disabled={loadingDirectory === "recent"} onClick={showMoreRecent}>{tr("显示更多")}</button>}
         </SidebarSectionFrame>}
       </div>
       {workspaceMenu && workspaceMenuGroup && <ProjectContextMenu path={workspaceMenu.path} chats={workspaceMenuGroup.items} loadAllChats={() => loadProjectThreads(workspaceMenu.path)} position={workspaceMenu} anchor={workspaceMenu.anchor} onClose={() => setWorkspaceMenu(null)} />}
+      {projectHoverCard && !workspaceMenu && (() => {
+        const group = allProjectGroups.get(projectHoverCard.projectKey);
+        const project = recentWorkspaces.find(w => w.path === projectHoverCard.path);
+        if (!group) return null;
+        const activeCount = group.items.filter(item => item.rowSessionStatus === "running").length;
+        const waitingCount = group.items.filter(item => item.rowSessionStatus === "waiting").length;
+        const unreadCount = group.items.filter(item => item.hasUnreadTurn || dotUnreadConversationIds.has(item.id)).length;
+        const folders = project ? projectSourceFolders(project) : [group.path];
+        return (
+          <Suspense fallback={null}>
+            <SidebarProjectHoverCard
+              left={projectHoverCard.left}
+              top={projectHoverCard.top}
+              label={group.label}
+              path={group.path}
+              totalCount={group.items.length}
+              activeCount={activeCount}
+              unreadCount={unreadCount}
+              waitingCount={waitingCount}
+              primaryFolder={folders[0]}
+              pinned={project?.pinned !== false}
+              renaming={projectHoverRenaming}
+              renameValue={projectHoverRenameValue}
+              onRenameValueChange={setProjectHoverRenameValue}
+              onStartRename={() => { setProjectHoverRenameValue(group.label); setProjectHoverRenaming(true); }}
+              onCancelRename={() => setProjectHoverRenaming(false)}
+              onKeepOpen={keepProjectHoverOpen}
+              onScheduleClose={scheduleProjectHoverClose}
+              onClose={() => setProjectHoverCard(null)}
+            />
+          </Suspense>
+        );
+      })()}
+      {editingRemoteHost && (
+        <Suspense fallback={null}>
+          <SidebarRemoteHostEditorModal
+            hostKey={editingRemoteHost.hostKey}
+            label={editingRemoteHost.label}
+            color={editingRemoteHost.color}
+            swatches={REMOTE_HOST_COLOR_SWATCHES}
+            onLabelChange={(label) => setEditingRemoteHost({ ...editingRemoteHost, label })}
+            onColorChange={(color) => setEditingRemoteHost({ ...editingRemoteHost, color })}
+            onClose={() => setEditingRemoteHost(null)}
+            onSave={() => {
+              const next = {
+                ...remoteHostAppearances,
+                [editingRemoteHost.hostKey]: {
+                  label: editingRemoteHost.label.trim() || editingRemoteHost.hostKey,
+                  color: editingRemoteHost.color,
+                },
+              };
+              setRemoteHostAppearances(next);
+              writeRemoteHostAppearances(next);
+              setEditingRemoteHost(null);
+              pushToast(isEn ? "Updated remote host appearance" : "已更新远程主机名称与识别色", "success");
+            }}
+          />
+        </Suspense>
+      )}
     </>
   );
 });

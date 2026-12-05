@@ -23,6 +23,7 @@ import { latestProjectionCommandIds } from "../protocol/command-projection";
 import { discardConversationDraftsForOwner } from "../stores/conversation-drafts";
 import { releaseRetainedInputPreviews } from "../composer/retainedComposerInputs";
 import { clearProjectedServiceTier, setProjectedServiceTier } from "../composer/serviceTierState";
+import { clearGuardianApprovalState } from "./guardianApprovalState";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { saveBlobFile } from "../lib/save-blob";
@@ -394,6 +395,7 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
   }
   if (ev.command === "clear" && wsOutbox.commandResultSucceeded(ev) && typeof ev.data?.conversation_id === "string") {
     clearDiffCommentScope(ev.data.conversation_id);
+    clearGuardianApprovalState(ev.data.conversation_id);
     if (!isReplayedEvent(ev)) {
       applyAuthoritativeEmptyConversationReset(ev.data.conversation_id, { resetMessages: true });
     }
@@ -401,6 +403,7 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
   if (ev.command === "conversation.delete" && ev.data?.deleted === true && typeof ev.data.conversation_id === "string") {
     const id = ev.data.conversation_id;
     clearProjectedServiceTier(id);
+    clearGuardianApprovalState(id);
     discardPendingUserMessagesForConversation(id);
     clearGitReviewSelection(id);
     clearReviewExpansion(id);

@@ -8,6 +8,7 @@ import {
   HeartPulse,
   Layers,
   MonitorPlay,
+  Pin,
   Plus,
   PanelRightOpen,
   PanelRightClose,
@@ -66,7 +67,9 @@ import {
   sideChatNeedsCloseConfirmation,
   sideChatTabKey,
 } from "../chat/openSideChat";
-import { showConfirm } from "../overlays/DialogService";
+import { showConfirm, showPrompt } from "../overlays/DialogService";
+import { openExternal } from "../desktop/runtime";
+import { copyText } from "../lib/clipboard";
 import type { SideChatThread } from "../stores/types";
 import { projectAgentViews } from "../lib/agent-view-model";
 import { mcpServerNeedsAttention } from "../lib/mcp-status";
@@ -310,6 +313,46 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   }, []);
   const [openedPanelAnchor, setOpenedPanelAnchor] = useState<HTMLButtonElement | null>(null);
   const [tabMenu, setTabMenu] = useState<{ key: string; x: number; y: number } | null>(null);
+  const [pinnedTabKeysByScope, setPinnedTabKeysByScope] = useState<Record<string, string[]>>(() => {
+    try {
+      const raw = localStorage.getItem("minicode:right-pinned-tabs:v1");
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && typeof parsed === "object" ? parsed as Record<string, string[]> : {};
+    } catch {
+      return {};
+    }
+  });
+  const [customTabTitlesByScope, setCustomTabTitlesByScope] = useState<Record<string, Record<string, string>>>(() => {
+    try {
+      const raw = localStorage.getItem("minicode:right-tab-titles:v1");
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && typeof parsed === "object" ? parsed as Record<string, Record<string, string>> : {};
+    } catch {
+      return {};
+    }
+  });
+  const togglePinTabKey = useCallback((scope: string, key: string) => {
+    setPinnedTabKeysByScope((current) => {
+      const existing = current[scope] ?? [];
+      const nextList = existing.includes(key)
+        ? existing.filter((item) => item !== key)
+        : [...existing, key];
+      const next = { ...current, [scope]: nextList };
+      try { localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+  const setCustomTabTitle = useCallback((scope: string, key: string, title: string) => {
+    setCustomTabTitlesByScope((current) => {
+      const scopeMap = { ...(current[scope] ?? {}) };
+      const trimmed = title.trim();
+      if (trimmed) scopeMap[key] = trimmed;
+      else delete scopeMap[key];
+      const next = { ...current, [scope]: scopeMap };
+      try { localStorage.setItem("minicode:right-tab-titles:v1", JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
   const [draggingTab, setDraggingTab] = useState(false);
   const reducedMotion = useAppStore(s => s.reducedMotion);
   const [viewport, setViewport] = useState({ width: window.innerWidth, height: window.innerHeight });
@@ -743,9 +786,32 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     if (adjacent) scheduleTabActivation(adjacent.key);
   }, [activeTab, closeSideChatTab, setActiveTab, setOpenTabIds, openTabIds, orderedTabs, tabById, closeSideChat, rightPanelOpen, toggleRightPanel, initialTab]);
   closeOpenTabRef.current = closeOpenTab;
-  const closeSharedTabs = async (keys: string[]) => {
+  const closeSharedTabs = async (keys: string[], options?: { skipPinnedConfirm?: boolean; closeAll?: boolean }) => {
     setTabMenu(null);
     const scope = tabScopeKey;
+    const pinnedInScope = new Set(pinnedTabKeysByScope[scope] ?? []);
+    const closingPinned = keys.filter((key) => pinnedInScope.has(key));
+    if (!options?.skipPinnedConfirm && closingPinned.length > 0) {
+      const confirmTitle = options?.closeAll
+        ? (isEn ? `Close all tabs (${closingPinned.length} pinned)?` : `关闭全部标签页（含 ${closingPinned.length} 个已固定标签页）？`)
+        : (isEn ? "Close pinned tab?" : "关闭已固定的标签页？");
+      const confirmMessage = options?.closeAll
+        ? (isEn ? "This will close every open tab in the panel, including pinned tabs." : "这会关闭右侧栏中的所有标签页，包括已固定的标签页。")
+        : (isEn ? "This tab is pinned to the sidebar. Close and unpin it?" : "此标签页已固定到侧栏。确定要关闭并取消固定吗？");
+      const ok = await showConfirm({
+        title: confirmTitle,
+        message: confirmMessage,
+        confirmLabel: tr("关闭"),
+        danger: true,
+      });
+      if (!ok) return;
+      setPinnedTabKeysByScope((current) => {
+        const nextList = (current[scope] ?? []).filter((item) => !closingPinned.includes(item));
+        const next = { ...current, [scope]: nextList };
+        try { localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify(next)); } catch { /* ignore */ }
+        return next;
+      });
+    }
     const closing = orderedTabs.filter(tab => keys.includes(tab.key));
     const closedKeys = new Set<string>();
     let closedAllSideChats = false;
@@ -795,6 +861,27 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       else { setActiveTab("tasks"); if (useAppStore.getState().rightPanelOpen) toggleRightPanel(); }
     }
   };
+  const closeSharedTabsRef = useRef(closeSharedTabs);
+  closeSharedTabsRef.current = closeSharedTabs;
+  const orderedTabsRef = useRef(orderedTabs);
+  orderedTabsRef.current = orderedTabs;
+  useEffect(() => {
+    const onCloseOtherTabs = () => {
+      if (!ownerVisible) return;
+      const currentTabs = orderedTabsRef.current;
+      if (currentTabs.length <= 1) return;
+      const activeEntry = currentTabs.find(tab => tab.panel.id === activeTab && (!tab.nativeId || nativeTabActive(tab))) ?? currentTabs[0];
+      if (!activeEntry) return;
+      void closeSharedTabsRef.current(currentTabs.filter(tab => tab.key !== activeEntry.key).map(tab => tab.key));
+    };
+    window.addEventListener("workspace:close-other-tabs", onCloseOtherTabs);
+    return () => window.removeEventListener("workspace:close-other-tabs", onCloseOtherTabs);
+  }, [ownerVisible, activeTab]);
+  const unavailablePinnedKeys = useMemo(() => {
+    const pinnedKeys = pinnedTabKeysByScope[tabScopeKey] ?? [];
+    const activeKeys = new Set(orderedTabs.map(tab => tab.key));
+    return pinnedKeys.filter(key => !activeKeys.has(key));
+  }, [pinnedTabKeysByScope, tabScopeKey, orderedTabs]);
   useEffect(() => {
     if (!pendingFileTabId) return;
     const tab = workspaceFileTabs.find(value => value.id === pendingFileTabId)!;
@@ -1248,21 +1335,24 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
             const isTabActive = t.id === activeTab && (!nativeId || Boolean(nativeTabActive({ key, panel: t, nativeId, label })));
             const unreadCount = isSideChatNative ? sideChatUnreadCounts[nativeId!] ?? 0 : 0;
             const tabBadge = unreadCount > 0 ? String(unreadCount) : t.badge;
+            const isPinnedTab = (pinnedTabKeysByScope[tabScopeKey] ?? []).includes(key);
+            const displayLabel = customTabTitlesByScope[tabScopeKey]?.[key] || label;
             return {
             key, active: isTabActive,
             className: isExternalNative ? t.id === "browser" ? "mc-sidebar-browser-tab-host" : "mc-terminal-tab-host" : undefined,
             render: disabled => isExternalNative ? t.id === "browser"
               ? <BrowserTab tab={browserTabs.find(tab => tab.id === nativeId)!} selected={activeTab === "browser" && Boolean(browserTabs.find(tab => tab.id === nativeId)?.active)}
-                  shared disabled={disabled} interactions={tabInteractions(key)} onActivate={() => browserPanelRef.current!.activate(nativeId!)} onClose={() => void browserPanelRef.current!.close(nativeId!)}
+                  shared disabled={disabled} interactions={tabInteractions(key)} onActivate={() => browserPanelRef.current!.activate(nativeId!)} onClose={() => void closeSharedTabs([key])}
                   onToggleAudioMute={() => void browserPanelRef.current?.toggleMute?.(nativeId!)} />
               : <TerminalTab tab={terminalTabs.find(tab => tab.id === nativeId)!} selected={activeTab === "terminal" && Boolean(terminalTabs.find(tab => tab.id === nativeId)?.active)}
                   disabled={disabled} tabIdPrefix="right-terminal-tab" panelId="right-panel-terminal" interactions={tabInteractions(key)}
-                  onActivate={() => { activateTab("terminal"); useAppStore.getState().setActiveTerminalSession(nativeId!); }} onClose={() => void terminalPanelRef.current!.close(nativeId!)} />
+                  onActivate={() => { activateTab("terminal"); useAppStore.getState().setActiveTerminalSession(nativeId!); }} onClose={() => void closeSharedTabs([key])} />
               : (
               <div
                 {...tabInteractions(key)}
                 className="mc-sidebar-right-tab-frame"
                 data-active={isTabActive ? "true" : "false"}
+                data-pinned={isPinnedTab ? "true" : undefined}
                 data-sidebar-tab-frame={t.id}
                 data-sidechat-id={isSideChatNative ? nativeId : undefined}
                 data-sidechat-unread={unreadCount > 0 ? "true" : undefined}
@@ -1281,12 +1371,13 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
                     if (isSideChatNative) useAppStore.setState({ activeSideChatId: nativeId! });
                     activateTab(t.id);
                   }}
-                  title={label}
-                  aria-label={t.id === "files" ? tr("打开文件") : tr("打开{label}", { label })}
+                  title={displayLabel}
+                  aria-label={t.id === "files" ? tr("打开文件") : tr("打开{label}", { label: displayLabel })}
                   className="mc-sidebar-right-tab"
                 >
+                  {isPinnedTab && <Pin size={11} aria-hidden="true" style={{ flexShrink: 0, opacity: 0.8 }} />}
                   <span className="mc-sidebar-tab-icon">{t.icon}</span>
-                  <span className="mc-sidebar-tab-label">{label}</span>
+                  <span className="mc-sidebar-tab-label">{displayLabel}</span>
                   {tabBadge && (
                     <span
                       className="mc-sidebar-tab-badge"
@@ -1304,6 +1395,11 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
                     aria-label={tr("关闭{label}标签页", { label })}
                     onClick={(event) => {
                       event.stopPropagation();
+                      const isPinned = (pinnedTabKeysByScope[tabScopeKey] ?? []).includes(key);
+                      if (isPinned) {
+                        void closeSharedTabs([key]);
+                        return;
+                      }
                       if (isSideChatNative) void closeSideChatTab(nativeId!);
                       else closeOpenTab(t.id);
                     }}
@@ -1431,6 +1527,44 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       <div className="mc-sidebar-right-content">
       <div className="mc-sidebar-right-inner" style={{ width: expanded || embedded ? "100%" : `${sidebarWidth}px` }}>
       {titlebar ? createPortal(panelHeader, titlebar) : panelHeader}
+      {ownerVisible && unavailablePinnedKeys.length > 0 && (
+        <div
+          role="status"
+          data-testid="pinned-tab-unavailable-banner"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "6px 12px",
+            borderBottom: "1px solid var(--border-subtle)",
+            background: "var(--surface-soft)",
+            color: "var(--text-secondary)",
+            fontSize: "var(--text-xs)",
+          }}
+        >
+          <span>
+            {isEn
+              ? `${unavailablePinnedKeys.length} pinned tab(s) are currently unavailable.`
+              : `有 ${unavailablePinnedKeys.length} 个已固定标签页当前不可用。`}
+          </span>
+          <button
+            type="button"
+            className="btn-ghost"
+            style={{ fontSize: "var(--text-xs)", padding: "2px 6px" }}
+            onClick={() => {
+              setPinnedTabKeysByScope((current) => {
+                const nextList = (current[tabScopeKey] ?? []).filter(key => !unavailablePinnedKeys.includes(key));
+                const next = { ...current, [tabScopeKey]: nextList };
+                try { localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify(next)); } catch { /* ignore */ }
+                return next;
+              });
+            }}
+          >
+            {isEn ? "Unpin unavailable" : "取消固定不可用项"}
+          </button>
+        </div>
+      )}
       {ownerVisible && openedPanelAnchor && <ContextMenu
         position={{ x: 0, y: 0 }} anchor={openedPanelAnchor} returnFocusTo={openedPanelAnchor} side="bottom" align="end"
         onClose={() => setOpenedPanelAnchor(null)}
@@ -1443,17 +1577,87 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       {ownerVisible && tabMenu && tabMenuFrame && (() => {
         const frame = tabMenuFrame;
         const file = frame.panel.id.startsWith("file:") ? workspaceFileTabs.find(tab => `file:${tab.id}` === frame.panel.id) : undefined;
+        const isBrowserTab = frame.panel.id === "browser" && Boolean(frame.nativeId);
+        const browserTabInfo = isBrowserTab ? browserPanelRef.current?.getTab?.(frame.nativeId!) : null;
+        const isPinned = (pinnedTabKeysByScope[tabScopeKey] ?? []).includes(frame.key);
+        const currentTitle = customTabTitlesByScope[tabScopeKey]?.[frame.key] || browserTabInfo?.title || frame.label;
         const right = orderedTabs.slice(orderedTabs.indexOf(frame) + 1).map(tab => tab.key);
-        const close = () => closeSharedTabs([frame.key]);
-        const closeOthers = () => closeSharedTabs(orderedTabs.filter(tab => tab.key !== frame.key).map(tab => tab.key));
-        const closeRight = () => closeSharedTabs(right);
-        return <ContextMenu position={tabMenu} ariaLabel={tr("标签页操作")} onClose={() => setTabMenu(null)} items={file ? workspaceFileTabMenuItems(file, tr, {
-          close, closeOthers, closeRight, otherCount: orderedTabs.length - 1, rightCount: right.length,
-          move: pane => { useAppStore.getState().moveWorkspaceFileTab(file.id, pane); if (pane === "left") closeOpenTab(frame.panel.id, false); },
-        }) : [
+        const close = () => { void closeSharedTabs([frame.key]); };
+        const closeOthers = () => { void closeSharedTabs(orderedTabs.filter(tab => tab.key !== frame.key).map(tab => tab.key)); };
+        const closeRight = () => { void closeSharedTabs(right); };
+        const closeAll = () => { void closeSharedTabs(orderedTabs.map(tab => tab.key), { closeAll: true }); };
+        const renameTab = () => {
+          void showPrompt({
+            title: isEn ? "Rename tab" : "重命名标签页",
+            message: isEn ? "Tab name" : "标签页名称",
+            defaultValue: currentTitle,
+            confirmLabel: tr("保存"),
+            allowEmpty: true,
+          }).then((nextName) => {
+            if (nextName === null) return;
+            setCustomTabTitle(tabScopeKey, frame.key, nextName);
+            if (isBrowserTab && frame.nativeId && nextName.trim()) {
+              browserPanelRef.current?.rename?.(frame.nativeId, nextName.trim());
+            }
+          });
+        };
+        const pinItem = {
+          label: isPinned
+            ? (isEn ? "Unpin from sidebar" : "从侧栏取消固定")
+            : (isEn ? "Pin to sidebar" : "固定到侧栏"),
+          icon: <Pin size={14} aria-hidden="true" />,
+          onClick: () => togglePinTabKey(tabScopeKey, frame.key),
+        };
+        const renameItem = {
+          label: isEn ? "Rename…" : "重命名…",
+          onClick: renameTab,
+        };
+        const browserMenuItems = isBrowserTab && frame.nativeId ? [
+          ...(browserTabInfo?.url ? [{
+            label: isEn ? "Copy URL" : "复制网址",
+            onClick: () => { void copyText(browserTabInfo.url, isEn ? "URL" : "网址"); },
+          }] : []),
+          {
+            label: isEn ? "Duplicate tab" : "复制标签页",
+            onClick: () => { browserPanelRef.current?.duplicate?.(frame.nativeId!); },
+          },
+          {
+            label: isEn ? "New tab to the right" : "在右侧新建标签页",
+            onClick: () => { browserPanelRef.current?.newTabRight?.(frame.nativeId!); },
+          },
+          ...(browserTabInfo?.url ? [{
+            label: isEn ? "Open in external browser" : "在外部浏览器打开",
+            onClick: () => { void openExternal(browserTabInfo.url); },
+          }] : []),
+          {
+            label: isEn ? "Reload" : "重新加载",
+            onClick: () => { void browserPanelRef.current?.reload?.(frame.nativeId!); },
+          },
+          renameItem,
+          pinItem,
+          { label: "", separator: true },
           { label: tr("关闭"), onClick: close },
           { label: tr("关闭其他标签页"), disabled: orderedTabs.length === 1, onClick: closeOthers },
           { label: tr("关闭右侧标签页"), disabled: right.length === 0, onClick: closeRight },
+          { label: isEn ? "Close all tabs" : "关闭全部标签页", onClick: closeAll },
+        ] : null;
+        return <ContextMenu position={tabMenu} ariaLabel={tr("标签页操作")} onClose={() => setTabMenu(null)} items={file ? [
+          ...workspaceFileTabMenuItems(file, tr, {
+            close, closeOthers, closeRight, otherCount: orderedTabs.length - 1, rightCount: right.length,
+            move: pane => { useAppStore.getState().moveWorkspaceFileTab(file.id, pane); if (pane === "left") closeOpenTab(frame.panel.id, false); },
+          }),
+          { label: "", separator: true },
+          pinItem,
+          renameItem,
+          { label: isEn ? "Close all tabs" : "关闭全部标签页", onClick: closeAll },
+        ] : browserMenuItems ?? [
+          pinItem,
+          renameItem,
+          { label: "", separator: true },
+          { label: tr("关闭"), onClick: close },
+          { label: tr("关闭其他标签页"), disabled: orderedTabs.length === 1, onClick: closeOthers },
+          { label: tr("关闭右侧标签页"), disabled: right.length === 0, onClick: closeRight },
+          { label: isEn ? "Close all tabs" : "关闭全部标签页", onClick: closeAll },
         ]} />;
       })()}
       {openedTabs.filter(({ id }) => !id.startsWith("automation:")).map(({ id: panelTab }) => <div

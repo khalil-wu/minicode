@@ -21,6 +21,25 @@ import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { useSpotlightStore } from "../overlays/spotlight-store";
 
+const EXTENDED_SHORTCUT_ACTION_IDS = new Set<ShortcutActionId>([
+  "temporaryChat", "forkThread", "nextThreadNeedingAttention", "clearAllUnreads",
+  "togglePriorityFilter", "searchChatsPrevious", "previousRecentThread", "nextRecentThread",
+  "recentThread1", "recentThread2", "recentThread3", "recentThread4", "recentThread5", "recentThread6",
+  "copyConversationPath", "stepWorkspaceLayout", "showWorkspaceTabView", "closeOtherTabs",
+  "reopenClosedTab", "editorNavigateBack", "editorNavigateForward", "focusMainChat", "focusSideChat",
+  "switchToMode1", "switchToMode2", "switchToMode3",
+  "environmentAction1", "environmentAction2", "environmentAction3", "environmentAction4",
+  "environmentAction5", "environmentAction6", "environmentAction7", "environmentAction8", "environmentAction9",
+  "gitCommit", "gitCreatePullRequest", "gitCreateDraftPullRequest", "gitCreateBranch",
+  "gitMergePullRequest", "gitOpenPullRequest", "gitToggleBlame",
+  "screenshotToCurrentChat", "screenshotToNewChat",
+  "browserToggleAnnotationMode", "browserBookmarkPage",
+  "composerSubmitInBackground", "composerCaptureAppshot", "composerAddPhotos", "composerAddFiles",
+  "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording",
+  "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
+  "importExternalAgent", "openAvatarOverlay",
+]);
+
 const announceViewMode = (mode: string) => {
   pushToast(`View mode: ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, "info", 1200);
 };
@@ -28,7 +47,45 @@ const MODAL_SHORTCUT_ACTIONS = new Set<ShortcutActionId>([
   "commandPalette", "spotlightSearch", "settings", "shortcutHelp", "globalSearch", "openGeneralSettings",
 ]);
 
+const recentThreadMru: string[] = [];
+
+function recordRecentThread(conversationId: string | null | undefined) {
+  const id = String(conversationId || "").trim();
+  if (!id) return;
+  const idx = recentThreadMru.indexOf(id);
+  if (idx >= 0) recentThreadMru.splice(idx, 1);
+  recentThreadMru.unshift(id);
+  if (recentThreadMru.length > 32) recentThreadMru.length = 32;
+}
+
+export function getRecentThreadIds(): string[] {
+  const s = useAppStore.getState();
+  const valid = new Set(s.conversations.filter(c => !c.archived).map(c => c.id));
+  const merged = [...recentThreadMru.filter(id => valid.has(id))];
+  for (const conv of s.conversations) {
+    if (!conv.archived && !merged.includes(conv.id)) merged.push(conv.id);
+  }
+  return merged;
+}
+
+export function executeExtendedShortcutAction(action: ShortcutActionId): boolean {
+  if (!EXTENDED_SHORTCUT_ACTION_IDS.has(action)) return false;
+  void import("./extendedShortcutActions").then(({ runExtendedShortcutAction }) => {
+    runExtendedShortcutAction(action, getRecentThreadIds);
+  });
+  return true;
+}
+
 export const useKeyboardShortcuts = () => {
+  useEffect(() => {
+    recordRecentThread(useAppStore.getState().conversationId);
+    const unsubMru = useAppStore.subscribe((state, prev) => {
+      if (state.conversationId && state.conversationId !== prev.conversationId) {
+        recordRecentThread(state.conversationId);
+      }
+    });
+    return unsubMru;
+  }, []);
   useEffect(() => {
     let pendingSequences: { action: ShortcutActionId; chords: string[] }[] = [];
     let sequenceIndex = 0;
@@ -307,9 +364,35 @@ export const useKeyboardShortcuts = () => {
         window.dispatchEvent(new CustomEvent("close-tab", { detail: { source: "keyboard" } }));
         return;
       }
-      if (!completedAction && s.appMode === "code" && !isVisibleTerminalFocused(e.target)
-        && matchesShortcut(e, "Mod+Shift+T") && !SHORTCUT_DEFINITIONS.some(shortcut => match(shortcut.id))) {
-        if (s.reopenClosedEditorTab()) { e.preventDefault(); e.stopPropagation(); return; }
+      if (match("reopenClosedTab")) {
+        if (!isVisibleTerminalFocused(e.target) && s.reopenClosedEditorTab()) {
+          e.preventDefault(); e.stopPropagation(); return;
+        }
+      }
+      for (const extendedId of [
+        "temporaryChat", "forkThread", "nextThreadNeedingAttention", "clearAllUnreads", "togglePriorityFilter",
+        "searchChatsPrevious", "previousRecentThread", "nextRecentThread",
+        "recentThread1", "recentThread2", "recentThread3", "recentThread4", "recentThread5", "recentThread6",
+        "copyConversationPath", "stepWorkspaceLayout", "showWorkspaceTabView", "closeOtherTabs",
+        "editorNavigateBack", "editorNavigateForward", "focusMainChat", "focusSideChat",
+        "switchToMode1", "switchToMode2", "switchToMode3",
+        "environmentAction1", "environmentAction2", "environmentAction3", "environmentAction4", "environmentAction5",
+        "environmentAction6", "environmentAction7", "environmentAction8", "environmentAction9",
+        "gitCommit", "gitCreatePullRequest", "gitCreateDraftPullRequest", "gitCreateBranch",
+        "gitMergePullRequest", "gitOpenPullRequest", "gitToggleBlame",
+        "screenshotToCurrentChat", "screenshotToNewChat",
+        "browserToggleAnnotationMode", "browserBookmarkPage",
+        "composerSubmitInBackground", "composerCaptureAppshot", "composerAddPhotos", "composerAddFiles",
+        "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording",
+        "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
+        "importExternalAgent", "openAvatarOverlay",
+      ] as const) {
+        if (match(extendedId)) {
+          e.preventDefault();
+          e.stopPropagation();
+          executeExtendedShortcutAction(extendedId);
+          return;
+        }
       }
       if (match("newProject")) { e.preventDefault(); window.dispatchEvent(new Event("new-project")); return; }
       if (match("openFolder")) { e.preventDefault(); window.dispatchEvent(new Event("open-import-modal")); return; }

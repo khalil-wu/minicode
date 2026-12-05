@@ -24,7 +24,8 @@ import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { hasActiveFocusTrap, useFocusTrap } from "../hooks/useFocusTrap";
 import { openPreviewServiceManager } from "../lib/preview-server-actions";
 import { openNewBrowserTab, resumeBrowserTab } from "../chat/openWebInBrowser";
-import { formatShortcut, matchesShortcut } from "../lib/keyboard-shortcuts";
+import { formatShortcut, matchesShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { executeExtendedShortcutAction } from "../hooks/useKeyboardShortcuts";
 import { formatNumberedShortcut, numberedShortcut } from "../lib/shortcut-navigation";
 import { dispatchQueuedMessageHistory, queuedMessageHistorySnapshot, subscribeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { useConversationSearch } from "../hooks/useConversationSearch";
@@ -883,6 +884,38 @@ const CommandPaletteActions = ({
       group: "命令",
       run: () => queueMicrotask(() => openFeedbackDiagnosticsModal()),
     },
+    ...([
+      "temporaryChat", "forkThread", "nextThreadNeedingAttention", "clearAllUnreads", "togglePriorityFilter",
+      "searchChatsPrevious", "previousRecentThread", "nextRecentThread",
+      "recentThread1", "recentThread2", "recentThread3", "recentThread4", "recentThread5", "recentThread6",
+      "copyConversationPath", "stepWorkspaceLayout", "showWorkspaceTabView", "closeOtherTabs", "reopenClosedTab",
+      "editorNavigateBack", "editorNavigateForward", "focusMainChat", "focusSideChat",
+      "switchToMode1", "switchToMode2", "switchToMode3",
+      "environmentAction1", "environmentAction2", "environmentAction3", "environmentAction4", "environmentAction5",
+      "environmentAction6", "environmentAction7", "environmentAction8", "environmentAction9",
+      "gitCommit", "gitCreatePullRequest", "gitCreateDraftPullRequest", "gitCreateBranch",
+      "gitMergePullRequest", "gitOpenPullRequest", "gitToggleBlame",
+      "screenshotToCurrentChat", "screenshotToNewChat",
+      "browserToggleAnnotationMode", "browserBookmarkPage",
+      "composerSubmitInBackground", "composerAddPhotos", "composerAddFiles",
+      "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording",
+      "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
+      "importExternalAgent", "openAvatarOverlay",
+    ] as const satisfies readonly ShortcutActionId[]).map((actionId) => {
+      const def = SHORTCUT_DEFINITIONS.find((item) => item.id === actionId)!;
+      const defGroup = "group" in def ? def.group : undefined;
+      const group: PaletteAction["group"] = defGroup === "navigation" ? "导航"
+        : defGroup === "workspace" || defGroup === "panels" ? "工作区"
+        : "命令";
+      return {
+        id: `shortcut.${actionId}`,
+        label: translateShortcutLabel(def, tr, locale),
+        hint: formatShortcut(shortcuts[actionId]) || def.action,
+        keywords: `${def.action} ${def.label} ${def.description} ${"nativeId" in def ? def.nativeId : ""}`,
+        group,
+        run: () => { executeExtendedShortcutAction(actionId); },
+      };
+    }),
     {
       id: "workspace.dap-debugger",
       codeOnly: true,

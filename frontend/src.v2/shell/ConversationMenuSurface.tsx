@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { RotateCcw } from "../lib/icons";
+import { GitBranch, RotateCcw, Trash2 } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { ContextMenu } from "../components/ContextMenu";
 import { canOpenThreadWindow, openThreadWindow } from "./threadWindowActions";
@@ -56,7 +56,7 @@ export const ConversationMenuSurface = ({
   anchor, position, menuId, conversationId, workspaceRoot, conversationType, environment, archived, isIsolated, canCopy, canHandoff,
   pinned = false, hasUnreadTurn = false, currentProject = "", projectOptions = [], onPin, onReadState, onProjectChange,
   sectionOptions = [], currentSection, onSectionChange, onNewSection,
-  onRename, onCopy, onCopyLink, onCopyMarkdown, onHandoff, onArchive, onClose,
+  onRename, onCopy, onCopyPath, onCopyLink, onCopyMarkdown, onFork, onDelete, onHandoff, onArchive, onClose,
 }: ConversationMenuProps) => {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
@@ -130,20 +130,47 @@ export const ConversationMenuSurface = ({
 
   const workspaceItems = useWorkspaceOpenMenu(!environment || environment === "local" ? workspaceRoot : undefined, true);
   const windowItems = [
-    ...(canOpenThreadWindow({ archived, conversationType, environment }) ? [{ label: tr("在新窗口中打开"), icon: threadMenuIcon("new-window"), onClick: () => void openThreadWindow(conversationId) }] : []),
+    ...(canOpenThreadWindow({ archived, conversationType, environment }) ? [{
+      label: tr("在新窗口中打开"),
+      icon: threadMenuIcon("new-window"),
+      shortcut: formatShortcutForDisplay(shortcutBindings.openThreadInNewWindow),
+      onClick: () => void openThreadWindow(conversationId),
+    }] : []),
     ...workspaceItems,
   ];
   useEffect(() => {
-    document.getElementById(menuId)!.querySelector<HTMLButtonElement>('button[role="menuitem"]')!.focus();
+    document.getElementById(menuId)?.querySelector<HTMLButtonElement>('button[role="menuitem"]')?.focus();
   }, [menuId]);
-  const bounds = anchor!.getBoundingClientRect();
+  const bounds = anchor?.getBoundingClientRect() ?? { right: 260, bottom: 80 };
+  const resolvedPosition = position ?? { x: bounds.right - 236, y: bounds.bottom + 6 };
+  const handleCopyConversationPath = () => {
+    if (onCopyPath) {
+      onCopyPath();
+      return;
+    }
+    const targetPath = workspaceRoot ? `${workspaceRoot.replace(/[\\/]+$/, "")}/${conversationId}` : conversationId;
+    void navigator.clipboard?.writeText(targetPath)
+      .then(() => pushToast(isEn ? "Copied conversation path" : "已复制对话路径", "success"))
+      .catch(() => pushToast(isEn ? "Failed to copy conversation path" : "复制对话路径失败", "error"));
+  };
   return <ContextMenu id={menuId} ariaLabel={tr("会话操作")} className="mc-conversation-menu" itemFontSize="var(--text-xs)"
-    anchor={position ? undefined : anchor!} returnFocusTo={anchor!}
-    position={position ?? { x: bounds.right - 236, y: bounds.bottom + 6 }} onClose={onClose} items={[
+    anchor={position ? undefined : anchor ?? undefined} returnFocusTo={anchor ?? undefined}
+    position={resolvedPosition} onClose={onClose} items={[
       ...(!archived ? [
         { label: tr("重命名"), icon: threadMenuIcon("rename"), shortcut: formatShortcutForDisplay(shortcutBindings.renameThread), onClick: onRename },
         { label: tr(pinned ? "取消固定" : "固定"), icon: threadMenuIcon(pinned ? "unpin" : "pin"), shortcut: formatShortcutForDisplay(shortcutBindings.toggleThreadPin), onClick: onPin },
-        ...(onReadState ? [{ label: tr(hasUnreadTurn ? "标记为已读" : "标记为未读"), icon: threadMenuIcon("read"), onClick: onReadState }] : []),
+        ...(onReadState ? [{
+          label: tr(hasUnreadTurn ? "标记为已读" : "标记为未读"),
+          icon: threadMenuIcon("read"),
+          shortcut: formatShortcutForDisplay(shortcutBindings.markThreadUnread),
+          onClick: onReadState,
+        }] : []),
+        ...(onFork ? [{
+          label: isEn ? "Branch chat" : "分支聊天",
+          icon: <GitBranch size={14} aria-hidden="true" />,
+          shortcut: formatShortcutForDisplay(shortcutBindings.forkThread),
+          onClick: onFork,
+        }] : []),
         ...(onNewSection ? [{ label: tr("分组"), icon: threadMenuIcon("section"), submenu: [
           ...sectionOptions.map(section => ({ label: section.name, checked: section.id === currentSection, checkType: "checkbox" as const,
             onClick: () => onSectionChange!(section.id === currentSection ? null : section.id) })),
@@ -159,6 +186,7 @@ export const ConversationMenuSurface = ({
       { label: tr("复制"), icon: threadMenuIcon("copy"), submenu: [
         { label: tr("复制深度链接"), icon: threadMenuIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: onCopyLink },
         { label: isEn ? "Copy session ID" : "复制会话 ID", icon: threadMenuIcon("copy"), onClick: () => { void copyConversationSessionId(conversationId); } },
+        { label: isEn ? "Copy conversation path" : "复制对话路径", icon: threadMenuIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyConversationPath), onClick: handleCopyConversationPath },
         { label: tr("复制为 Markdown"), icon: threadMenuIcon("copy"), onClick: onCopyMarkdown },
         { label: tr("复制工作目录"), icon: threadMenuIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyWorkingDirectory), disabled: !canCopy, onClick: onCopy },
       ] },
@@ -171,5 +199,12 @@ export const ConversationMenuSurface = ({
       ] : []),
       { label: "", separator: true },
       { label: archived ? tr("取消归档") : tr("归档"), icon: archived ? <RotateCcw size={14} /> : threadMenuIcon("archive"), shortcut: archived ? undefined : formatShortcutForDisplay(shortcutBindings.archiveThread), onClick: onArchive },
+      ...(onDelete ? [{
+        label: isEn ? "Delete chat" : "删除聊天",
+        icon: <Trash2 size={14} aria-hidden="true" />,
+        shortcut: formatShortcutForDisplay(shortcutBindings.deleteChat),
+        danger: true,
+        onClick: onDelete,
+      }] : []),
     ]} />;
 };

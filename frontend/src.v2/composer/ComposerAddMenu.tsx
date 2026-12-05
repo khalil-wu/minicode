@@ -1,5 +1,6 @@
 import { useI18n } from "../i18n";
 import { useEffect, useRef } from "react";
+import { Image, Mic, Pencil } from "../lib/icons";
 import { PromptSourceIcon } from "../lib/prompt-source-icons";
 import { useAppStore } from "../stores";
 import { MenuOverlay, type ComposerMenuLeadingItem } from "./MenuOverlay";
@@ -7,7 +8,7 @@ import type { InlineComposerReference } from "./composer-references";
 import type { ComposerSuggestionSource } from "./RichComposerEditor";
 import type { PluginContextRef } from "../stores/types";
 
-export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGoal, goalAvailable, onFiles, onRemoteFiles, onCaptureAppshot, onReferenceThread, onGoal, onPlan, onPlugin, onClose,
+export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGoal, goalAvailable, onFiles, onPhotos, onSketch, onRecordAudio, onRemoteFiles, onCaptureAppshot, onReferenceThread, onGoal, onPlan, onPlugin, onClose,
   query = "", source, composing = false, ownerKey, placement = "above", onSelectContext, onClearSuggestion, onSourceChange }: {
   workspaceRoot: string;
   planMode: boolean;
@@ -15,6 +16,9 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
   showGoal: boolean;
   goalAvailable: boolean;
   onFiles: () => void;
+  onPhotos?: () => void;
+  onSketch?: () => void;
+  onRecordAudio?: () => void;
   onRemoteFiles?: () => void;
   onCaptureAppshot?: () => void;
   onReferenceThread?: () => void;
@@ -59,6 +63,20 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
   const leadingItems: ComposerMenuLeadingItem[] = source ? [] : [
     { type: "action", key: "context-action:pick-local-files", id: "files", label: tr("文件和文件夹"),
       searchTerms: ["files", "folders"], icon: <PromptSourceIcon icon="paperclip" />, action: onFiles },
+    ...onPhotos ? [{ type: "action" as const, key: "context-action:add-photos", id: "photos",
+      label: isEn ? "Add photos" : "添加照片",
+      searchTerms: ["photos", "images", "pictures", "照片", "图片"],
+      icon: <Image size={15} />, action: onPhotos }] : [],
+    ...onSketch ? [{ type: "action" as const, key: "context-action:draw-sketch", id: "sketch",
+      label: isEn ? "Draw sketch" : "绘制草图",
+      detail: isEn ? "Attach a freehand PNG sketch" : "手绘并附加草图图片",
+      searchTerms: ["sketch", "draw", "canvas", "草图", "手绘"],
+      icon: <Pencil size={15} />, action: onSketch }] : [],
+    ...onRecordAudio ? [{ type: "action" as const, key: "composer.recordAudio", id: "record-audio",
+      label: isEn ? "Record audio" : "录制音频",
+      detail: isEn ? "Record & attach voice clip (<= 37.5 MB)" : "录制音频附件（上限 37.5 MB）",
+      searchTerms: ["audio", "record", "voice", "mic", "录制", "音频", "语音"],
+      icon: <Mic size={15} />, action: onRecordAudio }] : [],
     ...onRemoteFiles ? [{ type: "action" as const, key: "context-action:pick-remote-files", id: "remote-files", label: tr("添加远程文件"),
       searchTerms: ["remote files"], icon: <PromptSourceIcon icon="paperclip" />, action: onRemoteFiles }] : [],
     ...onCaptureAppshot ? [{ type: "action" as const, key: "composer.captureAppshot", id: "appshot",

@@ -1,11 +1,46 @@
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
-import { ArrowUp, Check, Folder, GitBranch, Globe, ListChecks, ShieldAlert, SlidersHorizontal, StopFill, TerminalSquare, X, Zap } from "../lib/icons";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Folder, GitBranch, Globe, Laptop, ListChecks, RefreshCw, ShieldAlert, SlidersHorizontal, StopFill, TerminalSquare, X, Zap } from "../lib/icons";
 import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { GitBranchSwitcherMode } from "../overlays/GitBranchSwitcherModal";
 
 const GitBranchSwitcherModal = lazy(() =>
   import("../overlays/GitBranchSwitcherModal").then((m) => ({ default: m.GitBranchSwitcherModal })),
 );
+const WorktreeEnvPopover = lazy(() =>
+  import("./ComposerExtendedModals").then((m) => ({ default: m.WorktreeEnvPopover })),
+);
+
+const APPSHOT_CONSENT_KEY = "minicode:appshot-consent:v1";
+const RECENT_MODEL_CONFIGS_KEY = "minicode:recent-model-configs:v1";
+const LEGACY_MODEL_RE = /^(?:gpt-3\.5|gpt-4-0|gpt-4-32k|gpt-4-turbo-preview|claude-2|claude-3-opus|claude-3-sonnet|o1-preview|o1-mini)/i;
+const NON_VISION_MODEL_RE = /^(?:deepseek-reasoner|o1-mini|o3-mini|codex-mini|gpt-3\.5)/i;
+
+type RecentModelConfig = { model: string; effort?: EffortLevel };
+
+function readRecentModelConfigs(): RecentModelConfig[] {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(RECENT_MODEL_CONFIGS_KEY) : null;
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is RecentModelConfig => typeof item?.model === "string" && item.model.trim().length > 0).slice(0, 4);
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentModelConfig(model: string, effort?: EffortLevel): void {
+  const normalized = model.trim();
+  if (!normalized) return;
+  try {
+    if (typeof localStorage === "undefined") return;
+    const prev = readRecentModelConfigs().filter((item) => item.model !== normalized);
+    const next = [{ model: normalized, ...(effort ? { effort } : {}) }, ...prev].slice(0, 4);
+    localStorage.setItem(RECENT_MODEL_CONFIGS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
 import { applyServiceTierSetting, useServiceTier, type ServiceTierValue } from "./serviceTierState";
 import { animate, AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
 import type { SendButtonState } from "../lib/send-state";
@@ -151,7 +186,17 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [localAddOpen, setLocalAddOpen] = useState(false);
   const [branchSwitcherMode, setBranchSwitcherMode] = useState<GitBranchSwitcherMode | null>(null);
+  const [worktreeEnvOpen, setWorktreeEnvOpen] = useState(false);
   const workspaceGit = useAppStore((s) => s.workspaceGit);
+  const isMultiRootWorkspace = useAppStore((s) => {
+    const roots = new Set<string>();
+    if (s.workingDirectory) roots.add(s.workingDirectory);
+    for (const c of s.conversations) {
+      if (c.workspaceRoot) roots.add(c.workspaceRoot);
+      if (roots.size > 1) return true;
+    }
+    return false;
+  });
   const contextSuggestionsRef = useRef(contextSuggestions);
   contextSuggestionsRef.current = contextSuggestions;
   const addOpen = contextSuggestions ? Boolean(contextSuggestions.state) : localAddOpen;
@@ -164,7 +209,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     else bridge.close(false);
   };
   const footerRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { setAddOpen(false); setModelOpen(false); setModelView("simple"); setPermissionOpen(false); }, [conversationId, activeDraftId, workingDirectory, pendingConversationSwitchId]);
+  useEffect(() => { setAddOpen(false); setModelOpen(false); setModelView("simple"); setPermissionOpen(false); setWorktreeEnvOpen(false); }, [conversationId, activeDraftId, workingDirectory, pendingConversationSwitchId]);
   useEffect(() => {
     if (modelOpen) return;
     const timer = window.setTimeout(() => setModelView("simple"), 350);
@@ -172,8 +217,13 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   }, [modelOpen]);
   useEffect(() => {
     const openAddMenu = () => { window.dispatchEvent(new Event("composer:focus")); setAddOpen(true); setModelOpen(false); setPermissionOpen(false); };
+    const onAddFiles = () => { void openFilePicker(); };
     window.addEventListener("composer:open-add-menu", openAddMenu);
-    return () => window.removeEventListener("composer:open-add-menu", openAddMenu);
+    window.addEventListener("composer:add-files", onAddFiles);
+    return () => {
+      window.removeEventListener("composer:open-add-menu", openAddMenu);
+      window.removeEventListener("composer:add-files", onAddFiles);
+    };
   }, []);
   const activeOfficialBinding = !conversationId && draftContext?.officialAccount
     ? {
@@ -450,6 +500,21 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     const isCurrentSelection = !activeOfficialBinding && selection.mode === owner.modelSelectionMode
       && (selection.mode === "default" || selection.model === owner.currentModel);
     if (!isCurrentSelection) {
+      const targetModelId = selection.mode === "model" ? selection.model : (defaultModelSelection?.model ?? "");
+      const hasImageAttachment = owner.attachments.some((item) => item.type.startsWith("image/"));
+      if (hasImageAttachment && targetModelId && NON_VISION_MODEL_RE.test(targetModelId)) {
+        const { showConfirm } = await import("../overlays/DialogService");
+        const ok = await showConfirm({
+          title: pick("所选模型不支持图片输入", "Selected model does not support image inputs"),
+          message: pick(
+            `当前消息已附加图片，但模型「${targetModelId}」不支持视觉输入。继续切换后图片附件可能无法被模型解析，是否仍要切换？`,
+            `This draft includes image attachments, but "${targetModelId}" does not support vision inputs. Switch anyway?`,
+          ),
+          confirmLabel: pick("仍要切换", "Switch anyway"),
+          cancelLabel: pick("取消", "Cancel"),
+        });
+        if (!ok) return;
+      }
       const option = selection.mode === "model" ? availableModelOptions.find(option => option.model === selection.model) : null;
       const nextEffort = selection.mode === "default" ? defaultModelSelection?.reasoningEffort
         : option?.reasoningEffortLevels.includes(owner.effortLevel) ? owner.effortLevel : option?.defaultReasoningEffort;
@@ -464,6 +529,17 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
         }
       }
       if (!await setModelSelection(selection)) return;
+      if (selection.mode === "model") recordRecentModelConfig(selection.model, nextEffort);
+      if (owner.conversationId && owner.messages.length > 0) {
+        pushToast(
+          pick(
+            "已在对话中途切换模型，后续回复将使用新模型并继承当前上下文。",
+            "Model switched mid-conversation. Future turns will use the new model with existing context.",
+          ),
+          "info",
+          3500,
+        );
+      }
     }
     const current = useAppStore.getState();
     if (current.conversationId !== owner.conversationId || current.activeConversationDraftId !== owner.activeConversationDraftId || !workspaceRootsEqual(current.workingDirectory, owner.workingDirectory)) return;
@@ -545,6 +621,16 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
           pushToast(tr("正在生成回复，完成后再切换订阅账号"), "warning");
         }
         return;
+      }
+      if (owner.messages.length > 0) {
+        pushToast(
+          pick(
+            "已在对话中途切换订阅账号/模型，后续回复将使用新配置。",
+            "Switched subscription account/model mid-conversation. Subsequent turns will use the new configuration.",
+          ),
+          "info",
+          3500,
+        );
       }
     }
     const current = useAppStore.getState();
@@ -712,22 +798,48 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       pushToast(pick("应用快照仅可在桌面端使用。", "Appshot capture is available in MiniCode Desktop."), "info");
       return;
     }
-    void import("../desktop/AppshotsBridge")
-      .then(({ attachFrontmostAppshotWithOutcome }) => attachFrontmostAppshotWithOutcome(api, tr))
-      .then((outcome) => {
-        if (outcome === "cancelled") {
-          pushToast(pick("未检测到可截取的前台应用窗口，或已被取消。", "No frontmost application window available or capture was cancelled."), "info");
+    void (async () => {
+      let consented = false;
+      try {
+        consented = typeof localStorage !== "undefined" && localStorage.getItem(APPSHOT_CONSENT_KEY) === "accepted";
+      } catch {
+        consented = false;
+      }
+      if (!consented) {
+        const { showConfirm } = await import("../overlays/DialogService");
+        const ok = await showConfirm({
+          title: pick("首次使用应用窗口快照 (Appshot)", "Allow App Snapshot (Appshot) capture?"),
+          message: pick(
+            "Appshot 会截取当前前台应用窗口的画面与可访问上下文，并将其附加到本次消息中。仅在您主动触发时截取，是否继续？",
+            "Appshot captures the frontmost application window screenshot and accessibility context to attach to this message. Capture only runs when you trigger it. Continue?",
+          ),
+          confirmLabel: pick("同意并截取", "Allow & capture"),
+          cancelLabel: pick("取消", "Cancel"),
+        });
+        if (!ok) return;
+        try {
+          localStorage.setItem(APPSHOT_CONSENT_KEY, "accepted");
+        } catch {
+          // ignore storage errors
         }
-      })
-      .catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+      }
+      const { attachFrontmostAppshotWithOutcome } = await import("../desktop/AppshotsBridge");
+      const outcome = await attachFrontmostAppshotWithOutcome(api, tr);
+      if (outcome === "cancelled") {
+        pushToast(pick("未检测到可截取的前台应用窗口，或已被取消。", "No frontmost application window available or capture was cancelled."), "info");
+      }
+    })().catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
   };
   const appshotMenuAvailable = isDesktop() && typeof desktop()?.appshots?.capture === "function";
 
   return (
-    <div ref={footerRef} className="flex flex-col gap-0">
+    <div ref={footerRef} className="flex flex-col gap-0" style={{ position: "relative" }}>
       {addOpen && <ComposerAddMenu key={contextSuggestions?.ownerKey} workspaceRoot={workingDirectory} planMode={agentMode === "plan"} planAvailable={!modeControlsBusy}
         showGoal={capabilityFeatureEnabled(runtimeCapabilities, "goals")} goalAvailable={!modeControlsBusy}
         onFiles={openFilePicker}
+        onPhotos={() => window.dispatchEvent(new Event("composer:add-photos"))}
+        onSketch={() => window.dispatchEvent(new Event("composer:open-sketch"))}
+        onRecordAudio={() => window.dispatchEvent(new Event("composer:toggle-audio-record"))}
         onRemoteFiles={remoteHost ? () => void openRemoteFilePicker() : undefined}
         onCaptureAppshot={appshotMenuAvailable ? captureAppshotFromMenu : undefined}
         onReferenceThread={() => window.dispatchEvent(new Event("composer:open-thread-reference-picker"))}
@@ -849,22 +961,39 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             </button>
           )}
           {!minimal && Boolean(workingDirectory) && Boolean(workspaceGit?.branch || workspaceGit?.isWorktree) && (
-            <button
-              type="button"
-              className="composer-plan-chip"
-              data-testid="composer-branch-switcher"
-              disabled={Boolean(pendingConversationSwitchId)}
-              aria-label={workspaceGit?.branch
-                ? pick(`切换 Git 分支（当前 ${workspaceGit.branch}）`, `Switch Git branch (current ${workspaceGit.branch})`)
-                : pick("游离 HEAD：在此创建分支", "Detached HEAD: Work here")}
-              title={workspaceGit?.branch
-                ? pick(`当前分支：${workspaceGit.branch}（点击切换或新建）`, `Current branch: ${workspaceGit.branch} (click to switch or create)`)
-                : pick("当前 Worktree 处于游离 HEAD，点击在此创建分支", "Detached HEAD worktree — click to create a branch here")}
-              onClick={() => setBranchSwitcherMode(workspaceGit?.branch ? "switch" : "work-here")}
-            >
-              <GitBranch size={13} />
-              <span>{workspaceGit?.branch || pick("在此创建分支", "Work here")}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                className="composer-plan-chip"
+                data-testid="composer-branch-switcher"
+                disabled={Boolean(pendingConversationSwitchId)}
+                aria-label={workspaceGit?.branch
+                  ? pick(`切换 Git 分支（当前 ${workspaceGit.branch}）`, `Switch Git branch (current ${workspaceGit.branch})`)
+                  : pick("游离 HEAD：在此创建分支", "Detached HEAD: Work here")}
+                title={workspaceGit?.branch
+                  ? pick(`当前分支：${workspaceGit.branch}（点击切换或新建）`, `Current branch: ${workspaceGit.branch} (click to switch or create)`)
+                  : pick("当前 Worktree 处于游离 HEAD，点击在此创建分支", "Detached HEAD worktree — click to create a branch here")}
+                onClick={() => setBranchSwitcherMode(workspaceGit?.branch ? "switch" : "work-here")}
+              >
+                <GitBranch size={13} />
+                <span>{workspaceGit?.branch || pick("在此创建分支", "Work here")}</span>
+              </button>
+              <button
+                type="button"
+                className="composer-plan-chip"
+                data-testid="composer-worktree-env-trigger"
+                disabled={Boolean(pendingConversationSwitchId)}
+                aria-expanded={worktreeEnvOpen}
+                aria-label={pick("Worktree 起始分支与本地环境", "Worktree start branch and local environment")}
+                title={isMultiRootWorkspace
+                  ? pick("Worktree 起始分支与本地环境（多根目录项目将针对主 Git 仓库创建）", "Worktree start branch & local environment (multi-root applies to primary Git root)")
+                  : pick("配置 Worktree 起始分支与本地环境 (.codex/environments)", "Configure worktree start branch & local environment")}
+                onClick={() => { setWorktreeEnvOpen((prev) => !prev); setModelOpen(false); setPermissionOpen(false); setAddOpen(false); }}
+              >
+                <Laptop size={13} />
+                <span>{workspaceGit?.isWorktree ? "Worktree" : pick("环境", "Env")}</span>
+              </button>
+            </>
           )}
 
         </div>
@@ -936,6 +1065,11 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             onEffortSelect={switchEffort}
             serviceTier={serviceTier}
             onServiceTierSelect={(tier) => void selectServiceTier(tier)}
+            modelLoadError={officialAccounts.error}
+            onRetryModels={() => {
+              void officialAccounts.refresh();
+              sendClientCommand({ type: "runtime.capabilities.inspect" });
+            }}
             onClose={closeModelMenu}
             onConfigure={() => { setModelOpen(false); openSettings("provider"); }}
           />}
@@ -957,6 +1091,16 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
         ) : null}
          <RealtimeComposerActions sendButton={<SendIconBtn sendState={sendState} isStopping={isStopping} onSend={onSend} disabledReason={disabledReason} />} />
       </div>
+      {worktreeEnvOpen && workingDirectory && (
+        <Suspense fallback={null}>
+          <WorktreeEnvPopover
+            workspaceRoot={workingDirectory}
+            currentBranch={workspaceGit?.branch || ""}
+            isMultiRoot={isMultiRootWorkspace}
+            onClose={() => setWorktreeEnvOpen(false)}
+          />
+        </Suspense>
+      )}
       {branchSwitcherMode && workingDirectory && (
         <Suspense fallback={null}>
           <GitBranchSwitcherModal
@@ -1026,7 +1170,7 @@ const Picker = ({
 );
 
 function ModelPickerMenu({ view, onViewChange, modelLabel, currentModel, selectionMode, activeOfficialBinding = null, defaultAvailable,
-  models, labels, effortOptions, selectedEffort, canSlide, effortOwner, officialAccounts = [], onOfficialModelSelect, onModelSelect, onEffortSelect, serviceTier = "", onServiceTierSelect, onClose, onConfigure }: {
+  models, labels, effortOptions, selectedEffort, canSlide, effortOwner, officialAccounts = [], onOfficialModelSelect, onModelSelect, onEffortSelect, serviceTier = "", onServiceTierSelect, modelLoadError, onRetryModels, onClose, onConfigure }: {
   view: ModelPickerView;
   onViewChange: (view: ModelPickerView) => void;
   modelLabel: string;
@@ -1046,12 +1190,22 @@ function ModelPickerMenu({ view, onViewChange, modelLabel, currentModel, selecti
   onEffortSelect: (level: EffortLevel) => void;
   serviceTier?: ServiceTierValue;
   onServiceTierSelect?: (tier: ServiceTierValue) => void;
+  modelLoadError?: string;
+  onRetryModels?: () => void;
   onClose: () => void;
   onConfigure: () => void;
 }) {
   const { t: tr, locale } = useI18n();
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const [quotaMode] = useQuotaDisplayMode();
+  const [showLegacyModels, setShowLegacyModels] = useState(false);
+  const primaryModels = useMemo(() => models.filter((m) => !LEGACY_MODEL_RE.test(m)), [models]);
+  const legacyModels = useMemo(() => models.filter((m) => LEGACY_MODEL_RE.test(m)), [models]);
+  const recentConfigs = useMemo(() => {
+    if (models.length <= 1) return [];
+    const available = new Set(models);
+    return readRecentModelConfigs().filter((item) => available.has(item.model) && item.model !== currentModel).slice(0, 3);
+  }, [models, currentModel]);
   const reducedMotion = useAppStore(state => state.reducedMotion);
   const menuRef = useRef<HTMLDivElement>(null);
   const simpleRef = useRef<HTMLDivElement>(null);
@@ -1268,6 +1422,74 @@ function ModelPickerMenu({ view, onViewChange, modelLabel, currentModel, selecti
           <div className="composer-model-list-motion" data-active={advanced}>
             <div className="composer-model-options" role="group" aria-label={tr("选择模型")}>
               <div className="composer-model-menu-heading">{tr("选择模型")}</div>
+              {modelLoadError && onRetryModels && (
+                <div
+                  role="alert"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 6,
+                    padding: "4px 8px",
+                    marginBottom: 4,
+                    borderRadius: "var(--radius-sm, 5px)",
+                    background: "var(--surface-page)",
+                    fontSize: 11,
+                    color: "var(--state-danger)",
+                  }}
+                >
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{modelLoadError}</span>
+                  <button
+                    type="button"
+                    onClick={onRetryModels}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 3,
+                      border: "1px solid var(--border-subtle)",
+                      borderRadius: "var(--radius-sm, 4px)",
+                      background: "transparent",
+                      color: "var(--text-primary)",
+                      fontSize: 11,
+                      padding: "1px 6px",
+                      cursor: "pointer",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <RefreshCw size={11} aria-hidden="true" />
+                    <span>{tr("重试")}</span>
+                  </button>
+                </div>
+              )}
+              {recentConfigs.length > 0 && (
+                <div className="composer-model-group" data-testid="composer-recent-model-configs" style={{ paddingBottom: 4 }}>
+                  <div className="composer-model-group-header">
+                    <span className="composer-model-group-label">{pick("最近使用配置", "Recent configurations")}</span>
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 4, padding: "2px 8px" }}>
+                    {recentConfigs.map((cfg) => (
+                      <button
+                        key={`recent:${cfg.model}`}
+                        type="button"
+                        onClick={() => onModelSelect({ mode: "model", model: cfg.model })}
+                        style={{
+                          border: "1px solid var(--border-subtle)",
+                          borderRadius: "var(--radius-sm, 6px)",
+                          background: "var(--surface-page)",
+                          color: "var(--text-secondary)",
+                          fontSize: 11,
+                          padding: "2px 7px",
+                          cursor: "pointer",
+                        }}
+                        title={cfg.model}
+                      >
+                        {formatModelLabel(labels[cfg.model] || cfg.model)}
+                        {cfg.effort ? ` · ${cfg.effort}` : ""}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {officialAccounts.map(conn => {
                 const connModels = conn.models.length > 0 ? conn.models : [{ id: "", name: tr("默认模型"), reasoning_efforts: [] }];
                 const isConnActive = Boolean(activeOfficialBinding && activeOfficialBinding.connection_id === conn.id);
@@ -1335,7 +1557,7 @@ function ModelPickerMenu({ view, onViewChange, modelLabel, currentModel, selecti
                       <span className="composer-model-default-description">{tr("推荐模型集")}</span></span>
                     <CheckmarkLarge size={16} style={{ visibility: !activeOfficialBinding && selectionMode === "default" ? "visible" : "hidden" }} aria-hidden="true" />
                   </button>}
-                  {models.map(model => {
+                  {primaryModels.map(model => {
                     const isApiSelected = !activeOfficialBinding && model === currentModel && selectionMode !== "default";
                     return (
                       <button key={model} type="button" role="menuitemradio"
@@ -1346,6 +1568,34 @@ function ModelPickerMenu({ view, onViewChange, modelLabel, currentModel, selecti
                       </button>
                     );
                   })}
+                  {legacyModels.length > 0 && (
+                    <div data-testid="composer-legacy-models-group">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-expanded={showLegacyModels}
+                        className="composer-model-option"
+                        onClick={() => setShowLegacyModels((prev) => !prev)}
+                        style={{ color: "var(--text-muted)", fontSize: "var(--text-xs)" }}
+                      >
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                          {showLegacyModels ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+                          <span>{pick(`旧版模型 (${legacyModels.length})`, `Legacy models (${legacyModels.length})`)}</span>
+                        </span>
+                      </button>
+                      {showLegacyModels && legacyModels.map(model => {
+                        const isApiSelected = !activeOfficialBinding && model === currentModel && selectionMode !== "default";
+                        return (
+                          <button key={model} type="button" role="menuitemradio"
+                            aria-checked={isApiSelected} className="composer-model-option"
+                            onClick={() => onModelSelect({ mode: "model", model })}>
+                            <span className="composer-model-option-label" title={model}>{formatModelLabel(labels[model] || model)}</span>
+                            <CheckmarkLarge size={16} aria-hidden="true" style={{ visibility: isApiSelected ? "visible" : "hidden" }} />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
               {models.length === 0 && officialAccounts.length === 0 && <div className="composer-menu-empty">{tr("尚未配置模型")}</div>}

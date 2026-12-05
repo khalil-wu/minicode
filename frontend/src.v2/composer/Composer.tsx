@@ -2,6 +2,15 @@ import { useI18n, type Translate } from "../i18n";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ShieldAlert, X } from "../lib/icons";
 import { isFullAccessWarningSnoozed, snoozeFullAccessWarningFor30Days } from "./fullAccessSafety";
+import { useCachedOfficialAgentSelection } from "../hooks/useOfficialAgentSelection";
+import { desktop } from "../desktop/runtime";
+import type {
+  ComposerBrowserAccessPrompt,
+  ComposerRemoteReconnectNotice,
+  ComposerSlashCardKind,
+  ComposerToolSuggestionCard,
+  ComposerWindowsSandboxNotice,
+} from "./ComposerExtendedModals";
 import { useAppStore } from "../stores";
 import { pendingPlanImplementation, PlanImplementationPrompt } from "../chat/PlanImplementationPrompt";
 import { promptDraftKey } from "../stores/prompt-drafts";
@@ -111,6 +120,15 @@ import { getLostWorktreeState, restoreTrackedWorktree } from "../chat/WorktreeRe
 let initialCatalogRequested = false;
 const CodeReviewMenu = lazy(() => import("./CodeReviewMenu").then(module => ({ default: module.CodeReviewMenu })));
 const InlineAgentPrompt = lazy(() => import("../chat/InlineAgentPrompt").then(module => ({ default: module.InlineAgentPrompt })));
+const ComposerSlashInlineCard = lazy(() => import("./ComposerExtendedModals").then(module => ({ default: module.ComposerSlashInlineCard })));
+const ComposerSketchModal = lazy(() => import("./ComposerExtendedModals").then(module => ({ default: module.ComposerSketchModal })));
+const ManagedWorktreeGuideModal = lazy(() => import("./ComposerExtendedModals").then(module => ({ default: module.ManagedWorktreeGuideModal })));
+const RemoteHostErrorModal = lazy(() => import("./ComposerExtendedModals").then(module => ({ default: module.RemoteHostErrorModal })));
+const ComposerStatusBanners = lazy(() => import("./ComposerExtendedModals").then(module => ({ default: module.ComposerStatusBanners })));
+
+const AUDIO_RECORDING_MAX_BYTES = Math.floor(37.5 * 1024 * 1024);
+const WORKTREE_TIP_DISMISSED_KEY = "minicode:worktree-tip-dismissed:v1";
+const LEGACY_WSL_PATH_RE = /^(?:\\\\|\/\/)wsl(?:\$|\.localhost)[\\/]/i;
 const selectedContextReferences = (state: Pick<AppStore, "richDraft" | "selectedMentions" | "selectedSkills" | "attachments">) => [
   ...(state.richDraft
     ? [...inlineComposerReferences(state.richDraft), ...state.selectedMentions.filter(reference => reference.kind === "browser_annotation")]
@@ -250,6 +268,13 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const currentModel = useAppStore((s) => s.currentModel);
   const conversationId = useAppStore(state => state.conversationId);
   const activeDraftId = useAppStore(state => state.activeConversationDraftId);
+  const draftOfficialAccount = useAppStore(state => state.activeConversationDraftId ? state.conversationDrafts[state.activeConversationDraftId]?.officialAccount : undefined);
+  const cachedOfficialSelection = useCachedOfficialAgentSelection(conversationId);
+  const subagents = useAppStore((s) => s.subagents);
+  const mcpServers = useAppStore((s) => s.mcpServers);
+  const workspaceGit = useAppStore((s) => s.workspaceGit);
+  const gitChanges = useAppStore((s) => s.gitChanges);
+  const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
   const selectionQuoteOwner = selectionQuoteOwnerKey(conversationId, activeDraftId);
   const selectionQuotes = useSelectionQuoteStore(selectSelectionQuotes(selectionQuoteOwner));
   const threadRefOwnerKey = conversationId || activeDraftId || "draft:default";
@@ -259,6 +284,28 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return Boolean((conv as { ephemeral?: boolean } | undefined)?.ephemeral);
   });
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
+  const [activeSlashCard, setActiveSlashCard] = useState<ComposerSlashCardKind | null>(null);
+  const [sketchOpen, setSketchOpen] = useState(false);
+  const [worktreeGuideOpen, setWorktreeGuideOpen] = useState(false);
+  const [worktreeTipDismissed, setWorktreeTipDismissed] = useState(() => {
+    try { return typeof localStorage !== "undefined" && localStorage.getItem(WORKTREE_TIP_DISMISSED_KEY) === "1"; } catch { return false; }
+  });
+  const [subagentsExpanded, setSubagentsExpanded] = useState(false);
+  const [missingWorkingDirRoot, setMissingWorkingDirRoot] = useState<string | null>(null);
+  const [ghostPrediction, setGhostPrediction] = useState("");
+  const [slowStartNotice, setSlowStartNotice] = useState(false);
+  const [browserAccessPrompt, setBrowserAccessPrompt] = useState<ComposerBrowserAccessPrompt | null>(null);
+  const [toolSuggestion, setToolSuggestion] = useState<ComposerToolSuggestionCard | null>(null);
+  const [remoteReconnectNotice, setRemoteReconnectNotice] = useState<ComposerRemoteReconnectNotice | null>(null);
+  const [remoteCountdown, setRemoteCountdown] = useState(0);
+  const [remoteErrorModalOpen, setRemoteErrorModalOpen] = useState(false);
+  const [windowsSandboxNotice, setWindowsSandboxNotice] = useState<ComposerWindowsSandboxNotice | null>(null);
+  const [dismissedWslPath, setDismissedWslPath] = useState<string | null>(null);
+  const [audioRecordingState, setAudioRecordingState] = useState<{ active: boolean; elapsedSec: number }>({ active: false, elapsedSec: 0 });
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const executionTargetBusyRef = useRef(false);
   useEffect(() => {
     const onOpenPicker = () => setThreadPickerOpen(true);
@@ -656,6 +703,13 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   }, [dragOver]);
 
   const activeSlashCommand = selectedSlashCommand ?? getActiveRuntimeSlashCommand(draft);
+  const hasOfficialModelBinding = Boolean(
+    (!conversationId && draftOfficialAccount)
+    || (conversationId && cachedOfficialSelection?.binding && !cachedOfficialSelection?.unavailable_reason),
+  );
+  const isWorkingDirectoryMissing = Boolean(
+    missingWorkingDirRoot && workingDirectory && workspaceRootsEqual(missingWorkingDirRoot, workingDirectory),
+  );
   const sendState = submitting ? "sending" : deriveSendState({
     hasContent: goalMode
       ? hasRichComposerContent(richDraft, draft) || hasReadyGoalAttachment || hasGoalSelectionRef
@@ -663,7 +717,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         || selectedSkills.length > 0 || selectedMentions.length > 0 || hasReadyAttachment || Boolean(selectedSlashCommand) || commentState.comments.length > 0 || selectionQuotes.length > 0,
     isStreaming,
     isConnected,
-    hasModel: activeSlashCommand === "/compact" || currentModel.trim().length > 0,
+    hasModel: activeSlashCommand === "/compact" || currentModel.trim().length > 0 || hasOfficialModelBinding,
   });
   // Both work modes use the code-mode chat presentation. Mode-specific tools
   // remain separate; transcript and composer geometry do not change.
@@ -1066,11 +1120,18 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const submission = {};
     submittingRef.current.set(editorKey, submission);
     setSubmittingOwners(new Set(submittingRef.current.keys()));
+    const slowTimer = window.setTimeout(() => {
+      if (submittingRef.current.get(editorKey) === submission) {
+        setSlowStartNotice(true);
+      }
+    }, 4500);
     try {
       await action();
     } catch (error) {
       pushToast(error instanceof Error ? error.message : tr("消息发送失败，请重试。"), "error", 4500);
     } finally {
+      window.clearTimeout(slowTimer);
+      setSlowStartNotice(false);
       completeSubmission(editorKey, submission);
     }
   };
@@ -1119,6 +1180,41 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       );
       return;
     }
+    if (isWorkingDirectoryMissing) {
+      pushToast(
+        locale === "en-US"
+          ? "Current working directory is missing. Restore or switch project folder before sending."
+          : "当前工作目录不存在，请先恢复目录或切换项目后再发送。",
+        "warning",
+        5000,
+      );
+      return;
+    }
+    const pausedQueueItems = liveAtSubmit.messages.filter(
+      (message) => message.role === "user" && message.queueState === "queued" && Boolean(message.queuePaused),
+    );
+    if (pausedQueueItems.length > 0 && busyBehavior !== "queue") {
+      const { showConfirm } = await import("../overlays/DialogService");
+      const ok = await showConfirm({
+        title: locale === "en-US" ? "Clear paused queue and send?" : "清空已暂停队列并发送？",
+        message: locale === "en-US"
+          ? `There ${pausedQueueItems.length === 1 ? "is 1 paused queued message" : `are ${pausedQueueItems.length} paused queued messages`}. Sending now will discard paused queued messages.`
+          : `当前有 ${pausedQueueItems.length} 条已暂停的排队消息。立即发送将清空这些暂停中的消息，是否继续？`,
+        confirmLabel: locale === "en-US" ? "Clear & send" : "清空并发送",
+        cancelLabel: locale === "en-US" ? "Cancel" : "取消",
+      });
+      if (!ok) return;
+      for (const item of pausedQueueItems) {
+        if (item.queueMessageId && activeConvId) {
+          sendClientCommand({
+            type: "user_message.queue.cancel",
+            conversation_id: activeConvId,
+            message_id: item.queueMessageId,
+            user_message_id: item.id,
+          });
+        }
+      }
+    }
     if (useAppStore.getState().goalMode && capabilityFeatureEnabled(useAppStore.getState().runtimeCapabilities, "goals")) {
       await submitComposerGoal(tr);
       return;
@@ -1127,6 +1223,43 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const content = selectedSlashCommand
       ? [selectedSlashCommand, text].filter(Boolean).join(" ")
       : text;
+    if (liveAtSubmit.subagents.length > 0) {
+      const targetedAgentNames = new Set<string>();
+      for (const match of content.matchAll(/@agent:([^\s]+)/gi)) {
+        if (match[1]) targetedAgentNames.add(match[1].toLowerCase());
+      }
+      for (const mention of liveAtSubmit.selectedMentions) {
+        if (mention.kind === "url" && mention.path.startsWith("minicode://subagent/")) {
+          const targetId = decodeURIComponent(mention.path.slice("minicode://subagent/".length));
+          const matched = liveAtSubmit.subagents.find((agent) => agent.id === targetId);
+          if (matched && ["done", "cancelled", "error"].includes(matched.status)) {
+            pushToast(
+              locale === "en-US"
+                ? `Subagent "${matched.role || matched.id}" is already closed and cannot receive messages.`
+                : `目标子代理「${matched.role || matched.id}」已结束，无法继续接收消息；请移除该提及或启动新子代理。`,
+              "warning",
+              4500,
+            );
+            return;
+          }
+        }
+      }
+      for (const targetName of targetedAgentNames) {
+        const matched = liveAtSubmit.subagents.find(
+          (agent) => agent.role.toLowerCase() === targetName || agent.id.toLowerCase() === targetName,
+        );
+        if (matched && ["done", "cancelled", "error"].includes(matched.status)) {
+          pushToast(
+            locale === "en-US"
+              ? `Subagent "${matched.role || matched.id}" is already closed and cannot receive messages.`
+              : `目标子代理「${matched.role || matched.id}」已结束，无法继续接收消息；请移除该提及或启动新子代理。`,
+            "warning",
+            4500,
+          );
+          return;
+        }
+      }
+    }
 
     const slashInput = parseRuntimeSlashInput(content);
     if (slashInput?.commandLine.trim() === "/goal" && useAppStore.getState().slashCommands.some(command => command.name === "goal" && command.source === "builtin")) {
@@ -1850,6 +1983,267 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return () => window.removeEventListener("composer:insert-text", onInsertText);
   }, []);
 
+  const stopAudioRecording = useCallback((attach: boolean) => {
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (recorder && recorder.state !== "inactive") {
+      if (!attach) {
+        recorder.ondataavailable = null;
+        recorder.onstop = null;
+      }
+      try { recorder.stop(); } catch { /* ignore */ }
+    }
+    if (!attach) {
+      audioStreamRef.current?.getTracks().forEach((track) => track.stop());
+      audioStreamRef.current = null;
+      audioChunksRef.current = [];
+      setAudioRecordingState({ active: false, elapsedSec: 0 });
+    }
+  }, []);
+
+  const startOrStopAudioRecording = useCallback(() => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      stopAudioRecording(true);
+      return;
+    }
+    const isEn = locale === "en-US";
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      pushToast(isEn ? "Audio recording is not supported in this environment." : "当前环境不支持音频录制。", "warning");
+      return;
+    }
+    void navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+      audioStreamRef.current = stream;
+      audioChunksRef.current = [];
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        audioStreamRef.current = null;
+        setAudioRecordingState({ active: false, elapsedSec: 0 });
+        const blob = new Blob(audioChunksRef.current, { type: mimeType || "audio/webm" });
+        audioChunksRef.current = [];
+        if (blob.size === 0) return;
+        if (blob.size > AUDIO_RECORDING_MAX_BYTES) {
+          pushToast(
+            isEn
+              ? "Recorded audio exceeds the 37.5 MB attachment limit."
+              : "录制的音频超过 37.5 MB 上限，无法附加。",
+            "error",
+            5000,
+          );
+          return;
+        }
+        const ext = (mimeType || "audio/webm").includes("mp4") ? "m4a" : "webm";
+        const file = new File([blob], `录音.${ext}`, { type: mimeType || "audio/webm" });
+        uploadComposerFiles([file]);
+      };
+      recorder.start();
+      setAudioRecordingState({ active: true, elapsedSec: 0 });
+    }).catch((error: unknown) => {
+      pushToast(
+        error instanceof Error ? error.message : (isEn ? "Microphone permission denied." : "无法访问麦克风，请检查系统权限。"),
+        "error",
+      );
+    });
+  }, [locale, stopAudioRecording]);
+
+  useEffect(() => {
+    if (!audioRecordingState.active) return;
+    const timer = window.setInterval(() => {
+      setAudioRecordingState((prev) => prev.active ? { active: true, elapsedSec: prev.elapsedSec + 1 } : prev);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [audioRecordingState.active]);
+
+  useEffect(() => () => { stopAudioRecording(false); }, [stopAudioRecording]);
+
+  useEffect(() => {
+    setActiveSlashCard(null);
+    setGhostPrediction("");
+    setBrowserAccessPrompt(null);
+    setToolSuggestion(null);
+  }, [conversationId, activeDraftId]);
+
+  useEffect(() => {
+    if (draft.length > 0 && ghostPrediction && !ghostPrediction.toLowerCase().startsWith(draft.toLowerCase())) {
+      setGhostPrediction("");
+    }
+  }, [draft, ghostPrediction]);
+
+  useEffect(() => {
+    const isEn = locale === "en-US";
+    const onOpenSlashCard = (event: Event) => {
+      if (minimal) return;
+      const kind = (event as CustomEvent<{ kind?: ComposerSlashCardKind }>).detail?.kind;
+      if (kind !== "memories" && kind !== "status" && kind !== "mcp") return;
+      event.preventDefault();
+      setActiveSlashCard(kind);
+    };
+    const onAddPhotos = () => { if (!minimal) photoInputRef.current?.click(); };
+    const onOpenSketch = () => { if (!minimal) setSketchOpen(true); };
+    const onToggleAudioRecord = () => { if (!minimal) startOrStopAudioRecording(); };
+    const onDirMissing = (event: Event) => {
+      const detail = (event as CustomEvent<{ workspaceRoot?: string; missing?: boolean }>).detail;
+      if (!detail) return;
+      if (detail.missing && detail.workspaceRoot) setMissingWorkingDirRoot(detail.workspaceRoot);
+      else if (!detail.missing) setMissingWorkingDirRoot(null);
+    };
+    const onGhostPrediction = (event: Event) => {
+      const text = (event as CustomEvent<{ text?: string }>).detail?.text;
+      setGhostPrediction(typeof text === "string" ? text : "");
+    };
+    const onBrowserAccess = (event: Event) => {
+      if (minimal) return;
+      const detail = (event as CustomEvent<ComposerBrowserAccessPrompt>).detail;
+      if (detail?.requestId && detail?.origin) setBrowserAccessPrompt(detail);
+    };
+    const onToolSuggestion = (event: Event) => {
+      if (minimal) return;
+      const detail = (event as CustomEvent<ComposerToolSuggestionCard>).detail;
+      if (detail?.id && detail?.name) setToolSuggestion(detail);
+    };
+    const onRemoteState = (event: Event) => {
+      const detail = (event as CustomEvent<ComposerRemoteReconnectNotice | null>).detail;
+      setRemoteReconnectNotice(detail ?? null);
+      setRemoteCountdown(detail?.retryInSec ?? 0);
+    };
+    const onWindowsSandbox = (event: Event) => {
+      const detail = (event as CustomEvent<ComposerWindowsSandboxNotice | null>).detail;
+      setWindowsSandboxNotice(detail ?? null);
+    };
+    const onSubmitBackground = () => {
+      if (minimal || hasPendingApproval) return;
+      void runSubmission(() => submitCurrentDraft("queue"));
+    };
+    const onToggleDictation = () => {
+      if (minimal) return;
+      if (dictationController.getSnapshot().phase !== "idle") dictationController.stop();
+      else void dictationController.start();
+    };
+    const onStartVoiceMode = () => {
+      if (minimal) return;
+      void dictationController.start();
+    };
+    const onCaptureRegion = () => {
+      if (minimal) return;
+      const api = desktop()?.appshots;
+      if (!api) {
+        pushToast(isEn ? "Screen capture is available in MiniCode Desktop." : "区域截屏功能仅可在 MiniCode 桌面端使用。", "info");
+        return;
+      }
+      void import("../desktop/AppshotsBridge")
+        .then(({ attachFrontmostAppshotWithOutcome }) => attachFrontmostAppshotWithOutcome(api, tr))
+        .catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+    };
+    window.addEventListener("composer:open-slash-card", onOpenSlashCard);
+    window.addEventListener("composer:add-photos", onAddPhotos);
+    window.addEventListener("composer:open-sketch", onOpenSketch);
+    window.addEventListener("composer:toggle-audio-record", onToggleAudioRecord);
+    window.addEventListener("workspace:directory-missing", onDirMissing);
+    window.addEventListener("composer:ghost-prediction", onGhostPrediction);
+    window.addEventListener("composer:browser-website-access", onBrowserAccess);
+    window.addEventListener("composer:tool-suggestion", onToolSuggestion);
+    window.addEventListener("remote-host:connection-state", onRemoteState);
+    window.addEventListener("runtime:windows-sandbox-status", onWindowsSandbox);
+    window.addEventListener("composer:submit-in-background", onSubmitBackground);
+    window.addEventListener("composer:toggle-dictation", onToggleDictation);
+    window.addEventListener("composer:start-voice-mode", onStartVoiceMode);
+    window.addEventListener("composer:capture-region-screenshot", onCaptureRegion);
+    return () => {
+      window.removeEventListener("composer:open-slash-card", onOpenSlashCard);
+      window.removeEventListener("composer:add-photos", onAddPhotos);
+      window.removeEventListener("composer:open-sketch", onOpenSketch);
+      window.removeEventListener("composer:toggle-audio-record", onToggleAudioRecord);
+      window.removeEventListener("workspace:directory-missing", onDirMissing);
+      window.removeEventListener("composer:ghost-prediction", onGhostPrediction);
+      window.removeEventListener("composer:browser-website-access", onBrowserAccess);
+      window.removeEventListener("composer:tool-suggestion", onToolSuggestion);
+      window.removeEventListener("remote-host:connection-state", onRemoteState);
+      window.removeEventListener("runtime:windows-sandbox-status", onWindowsSandbox);
+      window.removeEventListener("composer:submit-in-background", onSubmitBackground);
+      window.removeEventListener("composer:toggle-dictation", onToggleDictation);
+      window.removeEventListener("composer:start-voice-mode", onStartVoiceMode);
+      window.removeEventListener("composer:capture-region-screenshot", onCaptureRegion);
+    };
+  }, [hasPendingApproval, locale, minimal, startOrStopAudioRecording, tr]);
+
+  useEffect(() => {
+    const remoteHost = window.__MINICODE_RUNTIME__?.remoteHost;
+    if (!remoteHost) return;
+    if (isConnected) {
+      setRemoteReconnectNotice(null);
+      setRemoteCountdown(0);
+    } else if (!remoteReconnectNotice) {
+      setRemoteReconnectNotice({ status: "reconnecting", retryInSec: 5, localHistoryMissing: true });
+      setRemoteCountdown(5);
+    }
+  }, [isConnected]);
+
+  useEffect(() => {
+    if (!remoteReconnectNotice || remoteCountdown <= 0) return;
+    const timer = window.setInterval(() => {
+      setRemoteCountdown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [remoteReconnectNotice, remoteCountdown]);
+
+  const effectiveWindowsSandbox = useMemo<ComposerWindowsSandboxNotice | null>(() => {
+    if (windowsSandboxNotice) return windowsSandboxNotice;
+    const raw = (runtimeCapabilities as { sandbox?: { windows_status?: string; windows_error_code?: string; windows_message?: string } } | null)?.sandbox;
+    if (raw?.windows_status === "initializing" || raw?.windows_status === "error" || raw?.windows_status === "unavailable") {
+      return { status: raw.windows_status, code: raw.windows_error_code, message: raw.windows_message };
+    }
+    return null;
+  }, [windowsSandboxNotice, runtimeCapabilities]);
+
+  const showLegacyWslBanner = Boolean(
+    !minimal && workingDirectory && LEGACY_WSL_PATH_RE.test(workingDirectory) && dismissedWslPath !== workingDirectory,
+  );
+  const showWorktreeSuggestionBanner = Boolean(
+    !minimal
+    && !worktreeTipDismissed
+    && workspaceGit
+    && !workspaceGit.isWorktree
+    && (workspaceGit.branch === "main" || workspaceGit.branch === "master")
+    && ((gitChanges?.workingTree?.length ?? 0) + (gitChanges?.staged?.length ?? 0) + (gitChanges?.untracked?.length ?? 0)) > 0,
+  );
+  const toolSuggestionReady = useMemo(() => {
+    if (!toolSuggestion) return false;
+    if (toolSuggestion.ready) return true;
+    if (toolSuggestion.kind === "mcp") {
+      return mcpServers.some((srv) => srv.name.toLowerCase() === toolSuggestion.name.toLowerCase() && srv.status === "connected");
+    }
+    return false;
+  }, [toolSuggestion, mcpServers]);
+
+  const resolveBrowserWebsiteAccess = async (decision: "allow_site" | "deny" | "allow_any") => {
+    if (!browserAccessPrompt) return;
+    const isEn = locale === "en-US";
+    if (decision === "allow_any") {
+      const { showConfirm } = await import("../overlays/DialogService");
+      const ok = await showConfirm({
+        title: isEn ? "Allow embedded browser access to ANY website?" : "确认允许内置浏览器访问任意网站？",
+        message: isEn
+          ? "Granting wildcard website access lets the agent navigate arbitrary third-party domains without asking again, which increases prompt-injection and data-exfiltration risk. Are you sure?"
+          : "允许访问任意网站将使代理在未经再次确认的情况下访问任意第三方域名，存在提示注入与敏感信息泄露的高风险。确定要开启吗？",
+        confirmLabel: isEn ? "Allow any website" : "确认允许任意网站",
+        cancelLabel: isEn ? "Cancel" : "取消",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    const detail = { requestId: browserAccessPrompt.requestId, origin: browserAccessPrompt.origin, decision };
+    window.dispatchEvent(new CustomEvent("composer:browser-website-access-response", { detail }));
+    if (decision === "allow_site") {
+      void desktop()?.embeddedBrowser?.setSitePolicy?.({ origin: browserAccessPrompt.origin, category: "javascript", setting: "allow" })?.catch?.(() => {});
+    }
+    setBrowserAccessPrompt(null);
+  };
+
   const handleDrop = (e: React.DragEvent) => {
     if (hasPendingApproval || pendingConversationSwitchId) return;
     const kind = detectComposerDragKind(e.dataTransfer);
@@ -1911,6 +2305,65 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       {!minimal && <TurnPlanProgress wide={wideMode} />}
       {!minimal && <ComposerHooksReviewBanner wide={wideMode} />}
       {!minimal && !isStreaming && emptyConversation && <ComposerTipsBanner wide={wideMode} />}
+      {!minimal && Boolean(
+        subagents.length > 0
+        || showWorktreeSuggestionBanner
+        || remoteReconnectNotice
+        || effectiveWindowsSandbox
+        || showLegacyWslBanner
+        || browserAccessPrompt
+        || toolSuggestion
+        || audioRecordingState.active
+        || slowStartNotice,
+      ) && (
+        <Suspense fallback={null}>
+          <ComposerStatusBanners
+            wideMode={wideMode}
+            conversationId={conversationId}
+            workingDirectory={workingDirectory}
+            subagents={subagents}
+            subagentsExpanded={subagentsExpanded}
+            onToggleSubagentsExpanded={() => setSubagentsExpanded((prev) => !prev)}
+            showWorktreeSuggestion={showWorktreeSuggestionBanner}
+            worktreeBranch={workspaceGit?.branch}
+            onOpenWorktreeGuide={() => setWorktreeGuideOpen(true)}
+            onDismissWorktreeSuggestion={() => {
+              setWorktreeTipDismissed(true);
+              try { localStorage.setItem(WORKTREE_TIP_DISMISSED_KEY, "1"); } catch { /* ignore */ }
+            }}
+            remoteReconnectNotice={remoteReconnectNotice}
+            remoteCountdown={remoteCountdown}
+            onOpenRemoteErrorModal={() => setRemoteErrorModalOpen(true)}
+            onReconnectRemote={() => {
+              (getWebSocket() as { reconnect?: () => void } | null)?.reconnect?.();
+              setRemoteCountdown(5);
+            }}
+            windowsSandboxNotice={effectiveWindowsSandbox}
+            onRetryWindowsSandbox={() => {
+              sendClientCommand({ type: "runtime.capabilities.inspect" });
+              setWindowsSandboxNotice({ status: "initializing" });
+            }}
+            onDismissWindowsSandbox={() => setWindowsSandboxNotice(null)}
+            showLegacyWslBanner={showLegacyWslBanner}
+            onDismissWslBanner={() => setDismissedWslPath(workingDirectory)}
+            browserAccessPrompt={browserAccessPrompt}
+            onResolveBrowserAccess={(decision) => void resolveBrowserWebsiteAccess(decision)}
+            toolSuggestion={toolSuggestion}
+            toolSuggestionReady={toolSuggestionReady}
+            onDismissToolSuggestion={() => setToolSuggestion(null)}
+            audioRecordingState={audioRecordingState}
+            onStopAudioRecording={stopAudioRecording}
+            slowStartNotice={slowStartNotice}
+          />
+        </Suspense>
+      )}
+      {!minimal && activeSlashCard && (
+        <div style={{ width: wideMode ? "var(--chat-wide-axis-width)" : "var(--chat-composer-axis-width)", margin: "0 auto" }}>
+          <Suspense fallback={null}>
+            <ComposerSlashInlineCard kind={activeSlashCard} onClose={() => setActiveSlashCard(null)} />
+          </Suspense>
+        </div>
+      )}
       <QueuedMessageList wide={wideMode} minimal={minimal} />
       <GoalBar hidden={hasPendingApproval || Boolean(planImplementation)} />
       {showFullAccessWarning && (
@@ -2054,6 +2507,15 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           if (last) removeSelectedSkill(last.name);
         }}
         placeholder={selectedSlashCommand ? tr("补充指令…") : conversationId !== null ? tr("和 MiniCode 一起工作") : tr("随心输入")}
+        ghostPrediction={ghostPrediction}
+        onAcceptGhostPrediction={() => {
+          if (!ghostPrediction) return;
+          const next = draft ? `${draft}${ghostPrediction.startsWith(draft) ? ghostPrediction.slice(draft.length) : ` ${ghostPrediction}`}` : ghostPrediction;
+          setDraft(next);
+          setGhostPrediction("");
+          queueMicrotask(() => inputHandleRef.current?.focus({ preventScroll: true }));
+        }}
+        onDismissGhostPrediction={() => setGhostPrediction("")}
       />
       <MenuOverlay
         open={!hasPendingApproval && !guardianApprovalOwner && !(reviewOwner && !reviewOwner.dismissed) && (slashPanelOpen || mentionPanelOpen || skillPanelOpen)}
@@ -2101,6 +2563,50 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       />
       </div>
       </div>
+      {!minimal && (
+        <input
+          ref={photoInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          data-composer-photo-input="true"
+          className="absolute w-px h-px p-0 -m-px overflow-hidden whitespace-nowrap border-0"
+          style={{ clip: "rect(0 0 0 0)" }}
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = "";
+            if (files.length > 0) uploadComposerFiles(files);
+          }}
+        />
+      )}
+      {sketchOpen && (
+        <Suspense fallback={null}>
+          <ComposerSketchModal
+            onClose={() => setSketchOpen(false)}
+            onAttach={(file) => uploadComposerFiles([file])}
+          />
+        </Suspense>
+      )}
+      {worktreeGuideOpen && (
+        <Suspense fallback={null}>
+          <ManagedWorktreeGuideModal
+            onClose={() => setWorktreeGuideOpen(false)}
+            onCreateWorktree={() => window.dispatchEvent(new CustomEvent("composer:switch-execution-target", { detail: { target: "worktree" } }))}
+          />
+        </Suspense>
+      )}
+      {remoteErrorModalOpen && remoteReconnectNotice?.errorDetail && (
+        <Suspense fallback={null}>
+          <RemoteHostErrorModal
+            hostLabel={window.__MINICODE_RUNTIME__?.remoteHost?.displayName || "SSH"}
+            detail={remoteReconnectNotice.errorDetail}
+            onClose={() => setRemoteErrorModalOpen(false)}
+            onReconnect={() => { (getWebSocket() as { reconnect?: () => void } | null)?.reconnect?.(); }}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

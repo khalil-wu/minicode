@@ -920,7 +920,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 .mc-dropdown-menu.composer-project-menu {
   border: 0;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
   color: var(--text-primary);
   box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
@@ -934,12 +934,12 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .mc-dropdown-menu.composer-add-menu,
 .mc-dropdown-menu.composer-menu-list {
   padding: 4px;
-  border: 0;
-  border-radius: var(--radius-lg);
-  background: var(--menu-background-color, color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent));
+  border: 1px solid var(--codex-border-default);
+  border-radius: var(--radius-2xl);
+  background: var(--codex-surface-elevated-secondary);
   color: var(--text-primary);
-  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
-  backdrop-filter: var(--menu-backdrop-filter, blur(8px));
+  box-shadow: none;
+  backdrop-filter: none;
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   font-weight: var(--font-ui-weight);
@@ -966,9 +966,9 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   .context-menu-surface:not(.mc-editor-menu-surface), .mc-dropdown-menu.composer-add-menu { border-radius: 20px; corner-shape: superellipse(1.5); }
   .context-menu-surface:not(.mc-editor-menu-surface) .mc-menu-item, .composer-add-menu > button { border-radius: 15px; corner-shape: superellipse(1.5); }
   .mc-dropdown-menu.composer-menu-list,
-  .mc-dropdown-menu.composer-project-menu { border-radius: calc(var(--radius-lg) * var(--corner-radius-scale)); corner-shape: var(--codex-corner-shape); }
+  .mc-dropdown-menu.composer-project-menu { border-radius: calc(var(--radius-2xl) * var(--corner-radius-scale)); corner-shape: var(--codex-corner-shape); }
   .composer-menu-list .composer-menu-item,
-  .composer-project-menu button { border-radius: calc(var(--radius-md) * var(--corner-radius-scale)); corner-shape: var(--codex-corner-shape); }
+  .composer-project-menu button { border-radius: calc(var(--radius-xl) * var(--corner-radius-scale)); corner-shape: var(--codex-corner-shape); }
 }
 @media (forced-colors: active) {
   .context-menu-surface .mc-menu-item, .composer-add-menu > button { outline-offset: 2px; outline: 2px solid transparent; }
