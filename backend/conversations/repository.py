@@ -27,7 +27,14 @@ from backend.conversations.read_state import (
     bind_read_receipt, mark_read_state, publish_turn_attention,
     retire_removed_unread_turn, stored_read_receipt,
 )
-from backend.conversations.transcript_index import TranscriptIndexError, encode_transcript, read_page as read_transcript_page, read_message as read_indexed_message, find_match as find_indexed_match
+from backend.conversations.transcript_index import (
+    TranscriptIndexError,
+    encode_transcript,
+    extract_search_fields as extract_indexed_search_fields,
+    find_match as find_indexed_match,
+    read_message as read_indexed_message,
+    read_page as read_transcript_page,
+)
 from backend.conversations.compression import (
     HistoryCompressionError, compressed_history_path, compress_history_file,
     history_exists, history_stat, is_history_path, is_history_temporary, physical_history_path, read_history_bytes,
@@ -509,6 +516,45 @@ class ConversationRepository:
                 if not page["transcript_page"]["has_more"]:
                     return first_match
                 before_message_id = page["transcript_page"]["before_message_id"]
+
+    def _read_public_search_fields_uncached(self, conversation_id: str) -> tuple[str, str]:
+        """Extract `(first_user_text, public_body)` without loading `context_snapshot` or mutating `_record_cache`."""
+        from .search import extract_public_search_fields
+
+        with self._store_lock(conversation_id):
+            cached = self._record_cache.get(conversation_id)
+            if cached is not None and self._record_cache_stamps.get(conversation_id) == self._record_disk_stamp(conversation_id):
+                return extract_public_search_fields(cached.transcript)
+            manifest = self._read_manifest(conversation_id, log_errors=False)
+            if manifest is not None and self._manifest_is_deleted(manifest):
+                return "", ""
+            try:
+                metadata = self._read_generation_metadata(conversation_id, manifest["current_generation"]) if manifest else {}
+                if metadata.get("transcript_index_version") == 1:
+                    path = self._generation_paths(conversation_id, manifest["current_generation"])[1]
+                    projection = self._load_partial_projection(conversation_id, manifest)
+                    return extract_indexed_search_fields(path, metadata["transcript_index"], projection=projection)
+            except (ConversationStorageCorruptError, OSError, UnicodeDecodeError, json.JSONDecodeError, TranscriptIndexError, TranscriptProjectionError):
+                logger.warning("Indexed FTS extraction failed for %s; using paged public reader", conversation_id, exc_info=True)
+            collected: list[dict[str, Any]] = []
+            before_message_id = ""
+            while True:
+                page = self.get_transcript_page(conversation_id, limit=200, before_message_id=before_message_id)
+                if page is None:
+                    break
+                collected = list(page["transcript"]) + collected
+                if not page["transcript_page"]["has_more"]:
+                    break
+                before_message_id = page["transcript_page"]["before_message_id"]
+            return extract_public_search_fields(collected)
+
+    def search_threads_fts(self, query: str, *, archived: bool | None = None) -> list[dict[str, Any]]:
+        """Query the SQLite FTS5 index across titles, summaries, and public message bodies."""
+        return self.directory.search_threads_fts(query, archived=archived)
+
+    def search_body_candidate_ids_fts(self, query: str) -> set[str]:
+        """Query the SQLite FTS5 index for thread IDs matching `query` in public message bodies."""
+        return self.directory.search_body_candidate_ids_fts(query)
 
     def get_conversation_view(
         self, conversation_id: str, *, limit: int = 80, before_message_id: str = "",
@@ -2905,8 +2951,12 @@ class ConversationRepository:
                     self._manifest_path_for(record.id),
                     json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
                 )
-            self.directory.committed(ConversationSummary.from_dict({**metadata, "read_state": record.read_state}), conversation_id=record.id,
-                revision=store_revision)
+            self.directory.committed(
+                ConversationSummary.from_dict({**metadata, "read_state": record.read_state}),
+                conversation_id=record.id,
+                revision=store_revision,
+                transcript=record.transcript if content_changed else None,
+            )
         record.revision = revision
         record.content_revision = metadata["content_revision"]
         record.content_updated_at = metadata["content_updated_at"]
@@ -3269,8 +3319,12 @@ class ConversationRepository:
                     json.dumps(manifest_payload, ensure_ascii=False, indent=2),
                     encoding="utf-8",
                 )
-                self.directory.committed(record.to_summary(), conversation_id=record.id,
-                    revision=store_revision)
+                self.directory.committed(
+                    record.to_summary(),
+                    conversation_id=record.id,
+                    revision=store_revision,
+                    transcript=record.transcript,
+                )
         except Exception:
             # Keep detached callers retryable after a pre-commit failure. If
             # the atomic manifest replacement actually became authoritative

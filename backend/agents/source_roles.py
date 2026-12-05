@@ -7,6 +7,7 @@ Markdown Agent definitions remain addressable as legacy user configuration.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import tomllib
 from copy import deepcopy
@@ -14,7 +15,12 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack
+from backend.config_layers import (
+    _KNOWN_TOP_LEVEL_CONFIG_KEYS,
+    ConfigLayer,
+    ConfigLayerSource,
+    ConfigLayerStack,
+)
 from backend.feature_flags import FeatureFlags
 from backend.llm.model_request_policy import source_model_request_capabilities
 from backend.agent.agent_registry import DEFAULT_AGENT_NICKNAMES
@@ -24,6 +30,8 @@ SOURCE_ROLE_NAMES = frozenset({"default", "explorer", "worker"})
 BOUNDED_ROLE_FEATURES = frozenset({"shell_tool", "apps", "plugins", "memories", "request_permissions_tool"})
 _ROLE_FEATURE_ALIASES = {"memory_tool": "memories", "connectors": "apps"}
 _AGENTS_SETTINGS = frozenset({"enabled", "interrupt_message", "max_threads", "max_depth", "max_concurrent_threads_per_session", "job_max_runtime_seconds", "default_subagent_model", "default_subagent_reasoning_effort"})
+_ALLOWED_ROLE_DECLARATION_KEYS = frozenset({"description", "nickname_candidates", "config_file"})
+_ALLOWED_ROLE_FILE_KEYS = frozenset({"name", "description", "nickname_candidates"}) | _KNOWN_TOP_LEVEL_CONFIG_KEYS
 
 
 @dataclass(frozen=True)
@@ -131,8 +139,74 @@ def _bounded_overrides(raw: dict[str, Any], base: Path) -> dict[str, Any]:
     return result
 
 
-def read_role_file(path: Path, *, name_hint: str | None = None) -> SourceAgentRole:
-    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+def _assert_no_symlink_components(path: Path, *, root: Path | None = None) -> None:
+    """Reject symlinks on the target file and any intermediate path within `root`."""
+    if path.is_symlink():
+        raise ValueError(f"agent role file cannot be a symlink: {path}")
+    if root is not None:
+        resolved_root = root.resolve()
+        try:
+            rel = path.relative_to(root)
+        except ValueError:
+            rel = None
+        if rel is not None:
+            cursor = root
+            for part in rel.parts:
+                cursor = cursor / part
+                if cursor.is_symlink():
+                    raise ValueError(f"agent role path contains symlink component: {cursor}")
+        resolved_target = path.resolve()
+        try:
+            resolved_target.relative_to(resolved_root)
+        except ValueError as exc:
+            raise ValueError(
+                f"agent role file {path} escapes allowed directory {resolved_root}"
+            ) from exc
+
+
+def _read_role_file_text(
+    path: Path,
+    *,
+    allowed_root: Path | None = None,
+    filesystem: Any = None,
+) -> str:
+    """Read a role TOML file via ExecutorFileSystem when provided or O_NOFOLLOW locally."""
+    if filesystem is not None:
+        for attr in ("read_file_text", "read_text"):
+            reader = getattr(filesystem, attr, None)
+            if callable(reader):
+                return str(reader(str(path)))
+        read_bytes = getattr(filesystem, "read_file", None)
+        if callable(read_bytes):
+            raw_bytes = read_bytes(str(path))
+            return raw_bytes.decode("utf-8") if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes)
+    _assert_no_symlink_components(path, root=allowed_root)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            return fh.read().decode("utf-8")
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
+def read_role_file(
+    path: Path,
+    *,
+    name_hint: str | None = None,
+    allowed_root: Path | None = None,
+    filesystem: Any = None,
+) -> SourceAgentRole:
+    raw = tomllib.loads(_read_role_file_text(path, allowed_root=allowed_root, filesystem=filesystem))
+    unknown_keys = sorted(str(key) for key in raw.keys() if str(key) not in _ALLOWED_ROLE_FILE_KEYS)
+    if unknown_keys:
+        raise ValueError(
+            f"agent role file at {path} contains unknown field(s): {', '.join(unknown_keys)}"
+        )
     name = raw.get("name", "")
     if not isinstance(name, str):
         raise ValueError(f"{path}.name must be a string")
@@ -141,8 +215,9 @@ def read_role_file(path: Path, *, name_hint: str | None = None) -> SourceAgentRo
         raise ValueError(f"agent role file at {path} must define a non-empty name")
     if name_hint is None and "developer_instructions" not in raw:
         raise ValueError(f"agent role file at {path} must define developer_instructions")
-    return SourceAgentRole(name, _description(raw.get("description"), f"{path}.description") or "", path,
-        _nicknames(raw.get("nickname_candidates"), f"{path}.nickname_candidates"), _bounded_overrides(raw, path.parent))
+    resolved_path = path if filesystem is not None else path.resolve()
+    return SourceAgentRole(name, _description(raw.get("description"), f"{path}.description") or "", resolved_path,
+        _nicknames(raw.get("nickname_candidates"), f"{path}.nickname_candidates"), _bounded_overrides(raw, resolved_path.parent))
 
 
 def _layer_folder(layer: ConfigLayer) -> Path | None:
@@ -152,7 +227,35 @@ def _layer_folder(layer: ConfigLayer) -> Path | None:
     return Path(source.file).parent if source.file else None
 
 
-def load_source_agent_roles(stack: ConfigLayerStack | None) -> dict[str, SourceAgentRole]:
+def _discover_role_toml_paths(agents_dir: Path, *, filesystem: Any = None) -> list[Path]:
+    if filesystem is not None:
+        list_fn = getattr(filesystem, "list_files", None) or getattr(filesystem, "glob", None)
+        if callable(list_fn):
+            try:
+                entries = list_fn(str(agents_dir), "*.toml")
+                return sorted(Path(str(entry)) for entry in entries if str(entry).endswith(".toml"))
+            except Exception as exc:
+                logger.warning("Failed to list remote agent roles in %s: %s", agents_dir, exc)
+                return []
+    if not agents_dir.is_dir() or agents_dir.is_symlink():
+        return []
+    discovered: list[Path] = []
+    for root_str, dirnames, filenames in os.walk(agents_dir, followlinks=False):
+        root_path = Path(root_str)
+        # Prune symlinked directories so traversal cannot escape agents_dir.
+        dirnames[:] = sorted(d for d in dirnames if not (root_path / d).is_symlink())
+        for filename in sorted(filenames):
+            if not filename.endswith(".toml"):
+                continue
+            discovered.append(root_path / filename)
+    return discovered
+
+
+def load_source_agent_roles(
+    stack: ConfigLayerStack | None,
+    *,
+    filesystem: Any = None,
+) -> dict[str, SourceAgentRole]:
     if stack is None:
         return {}
     roles: dict[str, SourceAgentRole] = {}
@@ -160,43 +263,64 @@ def load_source_agent_roles(stack: ConfigLayerStack | None) -> dict[str, SourceA
         folder = _layer_folder(layer)
         layer_roles: dict[str, SourceAgentRole] = {}
         declared_files: set[Path] = set()
-        for declared_name, declaration in layer.config.get("agents", {}).items():
+        raw_agents = layer.config.get("agents")
+        if raw_agents is None:
+            agents_table: dict[str, Any] = {}
+        elif not isinstance(raw_agents, dict):
+            logger.warning(
+                "Ignoring malformed agent role definition: agents table in %s must be a TOML table, got %s",
+                layer.source.display(),
+                type(raw_agents).__name__,
+            )
+            agents_table = {}
+        else:
+            agents_table = raw_agents
+        for declared_name, declaration in agents_table.items():
             if declared_name in _AGENTS_SETTINGS:
                 continue
             try:
                 if not isinstance(declaration, dict):
                     raise ValueError(f"agents.{declared_name} must be a TOML table")
+                unknown_decl = sorted(
+                    str(key) for key in declaration.keys() if str(key) not in _ALLOWED_ROLE_DECLARATION_KEYS
+                )
+                if unknown_decl:
+                    raise ValueError(
+                        f"agents.{declared_name} contains unknown field(s): {', '.join(unknown_decl)}"
+                    )
                 description = _description(declaration.get("description"), f"agents.{declared_name}.description")
                 nicknames = _nicknames(declaration.get("nickname_candidates"), f"agents.{declared_name}.nickname_candidates")
                 config_file = declaration.get("config_file")
                 if config_file is not None:
+                    if not isinstance(config_file, str) or not config_file.strip():
+                        raise ValueError(f"agents.{declared_name}.config_file must be a non-empty string")
                     path = Path(config_file)
                     if not path.is_absolute():
                         if folder is None:
                             raise ValueError("relative agent config_file requires a config folder")
                         path = folder / path
-                    path = path.resolve()
-                    role = read_role_file(path, name_hint=declared_name)
+                    role = read_role_file(path, name_hint=declared_name, filesystem=filesystem)
                     role = replace(role, description=role.description or description or "", nickname_candidates=role.nickname_candidates or nicknames)
-                    declared_files.add(path)
+                    declared_files.add(role.config_file or path)
                 else:
                     role = SourceAgentRole(declared_name, description or "", nickname_candidates=nicknames)
                 if role.name in layer_roles:
                     raise ValueError(f"duplicate agent role name {role.name!r} declared in the same config layer")
                 layer_roles[role.name] = role
-            except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
+            except (OSError, TypeError, ValueError, tomllib.TOMLDecodeError) as error:
                 logger.warning("Ignoring malformed agent role definition: %s", error)
         agents_dir = folder / "agents" if folder is not None else None
-        if agents_dir is not None and agents_dir.is_dir():
-            for path in sorted(agents_dir.rglob("*.toml")):
-                if path.resolve() in declared_files:
+        if agents_dir is not None:
+            for path in _discover_role_toml_paths(agents_dir, filesystem=filesystem):
+                resolved_candidate = path if filesystem is not None else path.resolve()
+                if resolved_candidate in declared_files:
                     continue
                 try:
-                    role = read_role_file(path.resolve())
+                    role = read_role_file(path, allowed_root=agents_dir, filesystem=filesystem)
                     if role.name in layer_roles:
                         raise ValueError(f"duplicate agent role name {role.name!r} discovered in {agents_dir}")
                     layer_roles[role.name] = role
-                except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
+                except (OSError, TypeError, ValueError, tomllib.TOMLDecodeError) as error:
                     logger.warning("Ignoring malformed agent role definition: %s", error)
         for name, role in layer_roles.items():
             previous = roles.get(name)

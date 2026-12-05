@@ -45,6 +45,19 @@ CREATE INDEX IF NOT EXISTS directory_sidebar_project ON threads(project_key,arch
 CREATE INDEX IF NOT EXISTS directory_parent ON threads(parent_id);
 CREATE INDEX IF NOT EXISTS directory_attached ON threads(
     coalesce(json_extract(payload, '$.attached_to_thread_id'),''),archived,created_at,id);
+CREATE TABLE IF NOT EXISTS thread_search_meta (
+    thread_id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    first_user_text TEXT NOT NULL,
+    fts_rowid INTEGER NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS thread_search_fts USING fts5(
+    thread_id UNINDEXED,
+    title,
+    summary,
+    body,
+    tokenize='trigram'
+);
 """
 
 
@@ -176,7 +189,45 @@ class ConversationDirectory:
             summary.project_id, project_keys[membership], summary.execution_cwd or summary.worktree_path or summary.workspace_root,
             summary.parent_conversation_id, summary.pinned, payload, revision)
 
-    def committed(self, summary: ConversationSummary | None, *, conversation_id: str, revision: int):
+    @staticmethod
+    def _delete_fts_row(connection: sqlite3.Connection, conversation_id: str) -> None:
+        row = connection.execute(
+            "SELECT fts_rowid FROM thread_search_meta WHERE thread_id=?",
+            (conversation_id,),
+        ).fetchone()
+        if row is not None:
+            connection.execute("DELETE FROM thread_search_fts WHERE rowid=?", (row[0],))
+            connection.execute("DELETE FROM thread_search_meta WHERE thread_id=?", (conversation_id,))
+
+    @classmethod
+    def _upsert_fts_row(
+        cls,
+        connection: sqlite3.Connection,
+        summary: ConversationSummary,
+        *,
+        first_user_text: str,
+        body: str,
+    ) -> None:
+        title = str(getattr(summary, "title", "") or "")
+        summary_text = str(getattr(summary, "summary", "") or "")
+        cls._delete_fts_row(connection, summary.id)
+        cursor = connection.execute(
+            "INSERT INTO thread_search_fts(thread_id, title, summary, body) VALUES (?,?,?,?)",
+            (summary.id, title, summary_text, body),
+        )
+        connection.execute(
+            "INSERT OR REPLACE INTO thread_search_meta(thread_id, revision, first_user_text, fts_rowid) VALUES (?,?,?,?)",
+            (summary.id, int(getattr(summary, "revision", 0) or 0), first_user_text, int(cursor.lastrowid)),
+        )
+
+    def committed(
+        self,
+        summary: ConversationSummary | None,
+        *,
+        conversation_id: str,
+        revision: int,
+        transcript: list[dict] | None = None,
+    ):
         # Until the first directory query, the existing manifests remain the
         # only index. Once built, every writer publishes its committed row.
         if not self.path.exists():
@@ -184,8 +235,36 @@ class ConversationDirectory:
         with self.connect() as connection:
             if summary is None:
                 connection.execute("DELETE FROM threads WHERE id=?", (conversation_id,))
+                self._delete_fts_row(connection, conversation_id)
             else:
                 connection.execute(self._UPSERT, self._values(summary, revision, {}))
+                if transcript is not None:
+                    from backend.conversations.search import extract_public_search_fields
+
+                    first_user_text, body = extract_public_search_fields(transcript)
+                    self._upsert_fts_row(
+                        connection,
+                        summary,
+                        first_user_text=first_user_text,
+                        body=body,
+                    )
+                else:
+                    existing = connection.execute(
+                        "SELECT fts_rowid, first_user_text FROM thread_search_meta WHERE thread_id=?",
+                        (conversation_id,),
+                    ).fetchone()
+                    if existing is not None:
+                        fts_row = connection.execute(
+                            "SELECT body FROM thread_search_fts WHERE rowid=?",
+                            (existing["fts_rowid"],),
+                        ).fetchone()
+                        if fts_row is not None:
+                            self._upsert_fts_row(
+                                connection,
+                                summary,
+                                first_user_text=str(existing["first_user_text"] or ""),
+                                body=str(fts_row["body"] or ""),
+                            )
             # A missing revision may be an interrupted publication. Leave the
             # repair boundary behind it so a normal read rebuilds that gap.
             connection.execute("UPDATE directory_state SET revision=? WHERE singleton=1 AND revision=?",
@@ -228,13 +307,136 @@ class ConversationDirectory:
                 previous = {row[0] for row in connection.execute("SELECT id FROM threads")}
                 if state is not None and state[0] != instance:
                     connection.execute("DELETE FROM threads")
+                    connection.execute("DELETE FROM thread_search_fts")
+                    connection.execute("DELETE FROM thread_search_meta")
                     previous = set()
                 connection.executemany(self._UPSERT, prepared)
                 for identifier in previous - summaries.keys():
                     connection.execute("DELETE FROM threads WHERE id=?", (identifier,))
+                    self._delete_fts_row(connection, identifier)
                 connection.execute("INSERT OR REPLACE INTO directory_state VALUES (1,?,?)", (instance, revision))
             self._indexed_source = source
             return
+
+    def _sync_fts_index(self) -> dict[str, ConversationSummary]:
+        """Ensure every live thread has an up-to-date FTS5 document without mutating `_record_cache`."""
+        self._repair()
+        with self.repository._process_lock:
+            summaries = dict(self.repository._summary_index)
+        with self.connect() as connection:
+            indexed_rows = {
+                str(row["thread_id"]): int(row["revision"])
+                for row in connection.execute("SELECT thread_id, revision FROM thread_search_meta")
+            }
+            stale_ids = [
+                tid
+                for tid, summary in summaries.items()
+                if indexed_rows.get(tid) != int(getattr(summary, "revision", 0) or 0)
+            ]
+            removed_ids = set(indexed_rows) - set(summaries)
+            for removed_id in removed_ids:
+                self._delete_fts_row(connection, removed_id)
+        if not stale_ids:
+            return summaries
+        extracted: list[tuple[ConversationSummary, str, str]] = []
+        for tid in stale_ids:
+            summary = summaries.get(tid)
+            if summary is None:
+                continue
+            first_user_text, body = self.repository._read_public_search_fields_uncached(tid)
+            extracted.append((summary, first_user_text, body))
+        if extracted:
+            with self.connect() as connection:
+                for summary, first_user_text, body in extracted:
+                    self._upsert_fts_row(
+                        connection,
+                        summary,
+                        first_user_text=first_user_text,
+                        body=body,
+                    )
+        return summaries
+
+    def search_threads_fts(
+        self,
+        query: str,
+        *,
+        archived: bool | None = None,
+    ) -> list[dict[str, object]]:
+        """Full-text search across title, summary, and public transcript via SQLite FTS5."""
+        from backend.conversations.search import extract_search_snippet
+
+        trimmed = str(query or "").strip()
+        if not trimmed:
+            return []
+        collapsed = " ".join(trimmed.split())
+        summaries = self._sync_fts_index()
+        matches: list[dict[str, object]] = []
+        with self.connect() as connection:
+            if len(collapsed) >= 3:
+                fts_expr = '"' + collapsed.replace('"', '""') + '"'
+                rows = connection.execute(
+                    "SELECT m.thread_id, m.first_user_text, f.title, f.summary, f.body "
+                    "FROM thread_search_fts f "
+                    "JOIN thread_search_meta m ON m.fts_rowid = f.rowid "
+                    "WHERE thread_search_fts MATCH ?",
+                    (fts_expr,),
+                ).fetchall()
+            else:
+                needle_lower = collapsed.lower()
+                rows = connection.execute(
+                    "SELECT m.thread_id, m.first_user_text, f.title, f.summary, f.body "
+                    "FROM thread_search_fts f "
+                    "JOIN thread_search_meta m ON m.fts_rowid = f.rowid "
+                    "WHERE instr(lower(f.title), ?) > 0 "
+                    "   OR instr(lower(f.summary), ?) > 0 "
+                    "   OR instr(lower(f.body), ?) > 0",
+                    (needle_lower, needle_lower, needle_lower),
+                ).fetchall()
+        needle_lower = collapsed.lower()
+        for row in rows:
+            tid = str(row["thread_id"])
+            summary = summaries.get(tid)
+            if summary is None:
+                continue
+            if archived is not None and bool(getattr(summary, "archived", False)) is not archived:
+                continue
+            title = str(row["title"] or "")
+            summary_text = str(row["summary"] or "")
+            body = str(row["body"] or "")
+            first_user_text = str(row["first_user_text"] or "")
+            snippet = ""
+            if needle_lower not in title.lower() and needle_lower not in summary_text.lower():
+                snippet = extract_search_snippet(body, collapsed)
+            matches.append(
+                {
+                    "summary": summary,
+                    "preview": summary_text or first_user_text or title,
+                    "snippet": snippet or summary_text or first_user_text or title,
+                }
+            )
+        return matches
+
+    def search_body_candidate_ids_fts(self, query: str) -> set[str]:
+        """Return candidate thread IDs whose public transcript body matches `query` via FTS5."""
+        trimmed = str(query or "").strip()
+        if not trimmed:
+            return set()
+        collapsed = " ".join(trimmed.split())
+        self._sync_fts_index()
+        with self.connect() as connection:
+            if len(collapsed) >= 3:
+                fts_expr = 'body : "' + collapsed.replace('"', '""') + '"'
+                rows = connection.execute(
+                    "SELECT thread_id FROM thread_search_fts WHERE thread_search_fts MATCH ?",
+                    (fts_expr,),
+                ).fetchall()
+            else:
+                needle_lower = collapsed.lower()
+                rows = connection.execute(
+                    "SELECT thread_id FROM thread_search_fts WHERE instr(lower(body), ?) > 0",
+                    (needle_lower,),
+                ).fetchall()
+        return {str(row[0]) for row in rows}
 
     @staticmethod
     def _cursor(instance, sort_key, direction, value, identifier, *, backwards=False):

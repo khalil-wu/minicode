@@ -1,11 +1,14 @@
 """UI preferences storage and retrieval."""
 import json
+import logging
 import re
 from pathlib import Path
-from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Any, Literal
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.atomic_io import atomic_write_text, file_mutation_locks
+
+logger = logging.getLogger(__name__)
 
 # Session ids are embedded directly into filenames, so reject anything that is
 # not a safe path segment to prevent traversal outside data_dir.
@@ -18,7 +21,7 @@ FontSize = Literal["xs", "sm", "base", "md", "lg"]
 class UIPreferences(BaseModel):
     """User UI preferences."""
     model_config = ConfigDict(strict=True, extra="forbid")
-    sidebar_width: int = Field(default=280, gt=0)
+    sidebar_width: int = Field(default=280, gt=0, le=640)
     runtime_rail_visible: bool = True
     message_font_size: FontSize = "base"
     code_font_size: FontSize = "sm"
@@ -32,6 +35,26 @@ class UIPreferences(BaseModel):
     def from_dict(cls, data: dict) -> "UIPreferences":
         """Create from dictionary."""
         return cls.model_validate(data)
+
+    @classmethod
+    def salvage_from_dict(cls, data: Any) -> "UIPreferences":
+        """Recover valid fields key-by-key from drifted/partially invalid payloads."""
+        if not isinstance(data, dict):
+            return cls()
+        try:
+            return cls.model_validate(data)
+        except ValidationError:
+            pass
+        salvaged: dict[str, Any] = {}
+        for field_name in cls.model_fields:
+            if field_name not in data:
+                continue
+            try:
+                candidate = cls.model_validate({field_name: data[field_name]})
+            except ValidationError:
+                continue
+            salvaged[field_name] = getattr(candidate, field_name)
+        return cls.model_validate(salvaged) if salvaged else cls()
 
 
 class UIPreferencesStore:
@@ -73,12 +96,43 @@ class UIPreferencesStore:
             self._write_unlocked(session_id, path, updated)
             return updated
 
-    def _read_unlocked(self, session_id: str, path: Path) -> UIPreferences:
+    @staticmethod
+    def _backup_path(path: Path) -> Path:
+        return path.with_name(f"{path.name}.bak")
+
+    def _read_candidate(self, candidate: Path) -> tuple[bool, UIPreferences | None]:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            raw = candidate.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return UIPreferences()
-        return UIPreferences.from_dict(data)
+            return False, None
+        except OSError as exc:
+            logger.warning("Failed to read UI preferences at %s: %s", candidate, exc)
+            return True, None
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, ValueError) as exc:
+            logger.warning("Corrupt UI preferences JSON at %s: %s", candidate, exc)
+            return True, None
+        if not isinstance(parsed, dict):
+            logger.warning("UI preferences payload at %s is not a JSON object", candidate)
+            return True, None
+        try:
+            return True, UIPreferences.from_dict(parsed)
+        except ValidationError as exc:
+            logger.warning("Salvaging drifted UI preferences at %s: %s", candidate, exc)
+            return True, UIPreferences.salvage_from_dict(parsed)
+
+    def _read_unlocked(self, session_id: str, path: Path) -> UIPreferences:
+        existed, prefs = self._read_candidate(path)
+        if prefs is not None:
+            return prefs
+        backup = self._backup_path(path)
+        _bak_existed, bak_prefs = self._read_candidate(backup)
+        if bak_prefs is not None:
+            if existed:
+                logger.warning("Recovered UI preferences for %s from backup %s", session_id, backup)
+            return bak_prefs
+        return UIPreferences()
 
     def _write_unlocked(
         self,
@@ -86,7 +140,9 @@ class UIPreferencesStore:
         path: Path,
         preferences: UIPreferences,
     ) -> None:
-        atomic_write_text(
-            path,
-            json.dumps(preferences.to_dict(), ensure_ascii=False, indent=2) + "\n",
-        )
+        encoded = json.dumps(preferences.to_dict(), ensure_ascii=False, indent=2) + "\n"
+        atomic_write_text(path, encoded)
+        try:
+            atomic_write_text(self._backup_path(path), encoded)
+        except OSError as exc:
+            logger.debug("Failed to write UI preferences backup for %s: %s", session_id, exc)

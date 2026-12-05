@@ -5,6 +5,7 @@ import codecs
 import logging
 import os
 from pathlib import Path
+import shutil
 import time
 import uuid
 from collections import deque
@@ -30,6 +31,77 @@ def _require_conversation_owner(conversation_id: str) -> str:
     if not owner:
         raise RuntimeError("Terminal conversation owner is required")
     return owner
+
+
+def _resolve_git_bash_executable() -> str:
+    """Locate Git Bash (`bash.exe`) on Windows with standard fallback paths."""
+    env_candidates = [
+        os.environ.get("GIT_BASH_PATH", ""),
+        os.environ.get("MINICODE_GIT_BASH_PATH", ""),
+    ]
+    for raw in env_candidates:
+        candidate = str(raw or "").strip()
+        if candidate and Path(candidate).is_file():
+            return candidate
+    program_files = [
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        os.environ.get("LocalAppData", ""),
+    ]
+    for base in program_files:
+        if not base:
+            continue
+        for rel in (
+            Path("Git") / "bin" / "bash.exe",
+            Path("Git") / "usr" / "bin" / "bash.exe",
+            Path("Programs") / "Git" / "bin" / "bash.exe",
+            Path("Programs") / "Git" / "usr" / "bin" / "bash.exe",
+        ):
+            candidate = Path(base) / rel
+            if candidate.is_file():
+                return str(candidate)
+    git_exe = shutil.which("git")
+    if git_exe:
+        git_root = Path(git_exe).resolve().parent.parent
+        for rel in (Path("bin") / "bash.exe", Path("usr") / "bin" / "bash.exe"):
+            candidate = git_root / rel
+            if candidate.is_file():
+                return str(candidate)
+    return shutil.which("bash.exe") or shutil.which("bash") or "bash.exe"
+
+
+def _resolve_shell_command(requested: str, *, is_windows: bool) -> tuple[str, list[str]]:
+    normalized = str(requested or "").strip()
+    lowered = normalized.casefold()
+    if lowered in {"gitbash", "git-bash", "git_bash"}:
+        if is_windows:
+            exe = _resolve_git_bash_executable()
+            return "bash", [exe, "--login", "-i"]
+        exe = shutil.which("bash") or "/bin/bash"
+        return "bash", [exe, "--norc", "--noprofile", "-i"]
+    if lowered == "wsl":
+        exe = (shutil.which("wsl.exe") or "wsl.exe") if is_windows else (shutil.which("wsl") or "wsl")
+        return "wsl", [exe]
+
+    shell = (
+        normalized
+        if normalized and lowered != "system"
+        else ("powershell.exe" if is_windows else os.environ.get("SHELL", "/bin/bash"))
+    )
+    if is_windows and lowered in {"powershell", "pwsh", "cmd"}:
+        shell = f"{normalized}.exe"
+    shell_name = Path(shell).name.casefold().removesuffix(".exe")
+    if shell_name in {"powershell", "pwsh"}:
+        return shell_name, [shell, "-NoProfile", "-NoLogo", "-NoExit"]
+    if shell_name == "cmd":
+        return shell_name, [shell, "/Q", "/K"]
+    if shell_name == "bash":
+        return shell_name, [shell, "--norc", "--noprofile", "-i"]
+    if shell_name == "zsh":
+        return shell_name, [shell, "-f", "-i"]
+    if shell_name == "fish":
+        return shell_name, [shell, "-i"]
+    return shell_name, [shell]
 
 
 def _windows_powershell_init_command() -> str:
@@ -224,28 +296,10 @@ class TerminalSession:
         if self.is_alive:
             return
 
-        requested = self._requested_shell
-        shell = requested if requested and requested != "system" else ("powershell.exe" if self._is_windows else os.environ.get("SHELL", "/bin/bash"))
-        if self._is_windows and shell in {"powershell", "pwsh", "cmd"}:
-            shell += ".exe"
-        shell_name = Path(shell).name.casefold().removesuffix(".exe")
-        if shell_name in {"powershell", "pwsh"}:
-            self._shell_cmd = [
-                shell,
-                "-NoProfile",
-                "-NoLogo",
-                "-NoExit",
-            ]
-        elif shell_name == "cmd":
-            self._shell_cmd = [shell, "/Q", "/K"]
-        elif shell_name == "bash":
-            self._shell_cmd = [shell, "--norc", "--noprofile", "-i"]
-        elif shell_name == "zsh":
-            self._shell_cmd = [shell, "-f", "-i"]
-        elif shell_name == "fish":
-            self._shell_cmd = [shell, "-i"]
-        else:
-            self._shell_cmd = [shell]
+        shell_name, self._shell_cmd = _resolve_shell_command(
+            self._requested_shell,
+            is_windows=self._is_windows,
+        )
 
         self._process = await spawn_exec(
             *self._shell_cmd,

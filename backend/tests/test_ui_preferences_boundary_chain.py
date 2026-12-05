@@ -24,13 +24,26 @@ def test_partial_preference_updates_preserve_the_existing_fields_and_cross_store
     assert first.get("owner").compact_mode is True
 
 
-def test_invalid_preferences_file_is_reported_without_overwriting_it(tmp_path):
+def test_corrupt_or_drifted_preferences_file_self_heals_with_backup_and_per_key_salvage(tmp_path):
+    store = UIPreferencesStore(tmp_path)
+    store.update("owner", {"sidebar_width": 320, "compact_mode": True})
     path = tmp_path / "ui_prefs_owner.json"
-    path.write_text('{"compact_mode": "false"}', encoding="utf-8")
-    original = path.read_bytes()
+    # Truncated JSON falls back cleanly to the atomic .bak snapshot.
+    path.write_text("{corrupt", encoding="utf-8")
+    recovered = store.get("owner")
+    assert recovered.sidebar_width == 320
+    assert recovered.compact_mode is True
+
+    # Drifted/unknown/invalid keys are stripped key-by-key without bricking GET or PUT.
+    path.write_text('{"sidebar_width": 360, "compact_mode": "false", "legacy_removed_key": 1}', encoding="utf-8")
+    salvaged = store.get("owner")
+    assert salvaged.sidebar_width == 360
+    assert salvaged.compact_mode is False
+    updated = store.update("owner", {"sidebar_width": 300})
+    assert updated.sidebar_width == 300
+    assert updated.compact_mode is False
     with pytest.raises(ValueError):
-        UIPreferencesStore(tmp_path).update("owner", {"sidebar_width": 300})
-    assert path.read_bytes() == original
+        store.update("owner", {"sidebar_width": 999999})
 
 
 def test_invalid_preference_owner_is_rejected_instead_of_reporting_a_successful_save(tmp_path):

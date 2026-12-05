@@ -755,7 +755,19 @@ def load_config_layers_state(
         enterprise_layers=enterprise_requirements_layers,
         mdm_layers=mdm_requirements_layers,
     )
-    config_warnings, deprecation_notices = _collect_config_diagnostics(layers)
+    config_warnings, deprecation_notices = _collect_config_diagnostics(
+        layers,
+        user_toml_path=str(user_toml_path) if user_toml_config else "",
+        user_toml_keys=frozenset(str(k) for k in user_toml_config.keys()) if user_toml_config else frozenset(),
+        user_toml_feature_keys=frozenset(
+            f"{sec}.{str(k).strip().lower()}"
+            for sec in ("features", "feature_flags")
+            if isinstance(user_toml_config.get(sec), Mapping)
+            for k in user_toml_config.get(sec, {}).keys()
+        )
+        if user_toml_config
+        else frozenset(),
+    )
     for item in config_warnings:
         summary = str(item.get("summary") or "").strip()
         if summary and summary not in warnings:
@@ -825,6 +837,10 @@ def _resolve_toml_profile_table(
 
 def _collect_config_diagnostics(
     layers: Iterable[ConfigLayer],
+    *,
+    user_toml_path: str = "",
+    user_toml_keys: frozenset[str] = frozenset(),
+    user_toml_feature_keys: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Produce Codex-style structured `configWarning` and `deprecationNotice` payloads."""
     config_warnings: list[dict[str, Any]] = []
@@ -834,6 +850,7 @@ def _collect_config_diagnostics(
 
     for layer in layers:
         layer_path = layer.source.file or layer.source.project_config_folder or layer.source.kind
+        is_base_user_layer = layer.source.kind == "user" and not layer.source.profile and bool(user_toml_path)
         if layer.is_disabled:
             dedup_key = (layer_path, "disabled_layer")
             if dedup_key not in seen_warnings:
@@ -851,33 +868,36 @@ def _collect_config_diagnostics(
             continue
         for key in sorted(layer.config.keys()):
             key_str = str(key)
+            effective_path = (
+                user_toml_path if is_base_user_layer and key_str in user_toml_keys else layer_path
+            )
             if key_str in _DEPRECATED_TOP_LEVEL_KEYS:
                 replacement, details = _DEPRECATED_TOP_LEVEL_KEYS[key_str]
-                dedup_key = (layer_path, key_str)
+                dedup_key = (effective_path, key_str)
                 if dedup_key not in seen_deprecations:
                     seen_deprecations.add(dedup_key)
                     deprecation_notices.append(
                         {
-                            "summary": f"Deprecated config key '{key_str}' in {layer_path}",
+                            "summary": f"Deprecated config key '{key_str}' in {effective_path}",
                             "details": details,
-                            "path": layer_path,
+                            "path": effective_path,
                             "key": key_str,
                             "replacement": replacement,
                         }
                     )
                 continue
             if key_str not in _KNOWN_TOP_LEVEL_CONFIG_KEYS:
-                dedup_key = (layer_path, key_str)
+                dedup_key = (effective_path, key_str)
                 if dedup_key not in seen_warnings:
                     seen_warnings.add(dedup_key)
                     config_warnings.append(
                         {
-                            "summary": f"Unknown config key '{key_str}' in {layer_path}",
+                            "summary": f"Unknown config key '{key_str}' in {effective_path}",
                             "details": (
                                 f"Key '{key_str}' is not recognized by MiniCode/Codex config schema "
                                 "and will be ignored."
                             ),
-                            "path": layer_path,
+                            "path": effective_path,
                             "key": key_str,
                             "kind": "unknown_key",
                         }
@@ -890,18 +910,24 @@ def _collect_config_diagnostics(
                 flag_key = str(raw_flag).strip().lower()
                 if flag_key in _FEATURE_KEY_ALIASES:
                     replacement = _FEATURE_KEY_ALIASES[flag_key]
-                    dedup_key = (layer_path, f"{section_name}.{flag_key}")
+                    feature_ref = f"{section_name}.{flag_key}"
+                    effective_path = (
+                        user_toml_path
+                        if is_base_user_layer and feature_ref in user_toml_feature_keys
+                        else layer_path
+                    )
+                    dedup_key = (effective_path, feature_ref)
                     if dedup_key not in seen_deprecations:
                         seen_deprecations.add(dedup_key)
                         deprecation_notices.append(
                             {
-                                "summary": f"Deprecated feature flag '{flag_key}' in {layer_path}",
+                                "summary": f"Deprecated feature flag '{flag_key}' in {effective_path}",
                                 "details": (
                                     f"Feature flag '{flag_key}' is deprecated; "
                                     f"use '{replacement}' instead."
                                 ),
-                                "path": layer_path,
-                                "key": f"{section_name}.{flag_key}",
+                                "path": effective_path,
+                                "key": feature_ref,
                                 "replacement": f"{section_name}.{replacement}",
                             }
                         )

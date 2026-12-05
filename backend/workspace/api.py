@@ -184,6 +184,9 @@ def create_workspace_router() -> APIRouter:
             yield
         finally:
             await remote_ripgrep.aclose()
+            from .dap_debugger import get_dap_session_manager
+
+            await get_dap_session_manager().aclose_all()
     router = APIRouter(prefix="/api/workspace", tags=["workspace"], lifespan=lifespan)
 
     def _service(workspace_root: str) -> WorkspaceService:
@@ -599,21 +602,27 @@ def create_workspace_router() -> APIRouter:
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
+    def _owned_dap_session(session_id: str, service: Any):
+        local_root = _local_service(service).workspace_root_path()
+        from .dap_debugger import get_dap_session_manager
+
+        try:
+            return get_dap_session_manager().get_for_workspace(session_id, local_root)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     @router.get("/debug/sessions/{session_id}")
     async def workspace_debug_session_api(
         session_id: str,
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
-        try:
-            return get_dap_session_manager().get(session_id).snapshot()
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return _owned_dap_session(session_id, service).snapshot()
 
     @router.post("/debug/sessions/{session_id}/breakpoints")
     async def workspace_debug_breakpoints_api(
@@ -622,21 +631,17 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
+        session = _owned_dap_session(session_id, service)
         try:
-            session = get_dap_session_manager().get(session_id)
             bps = await session.set_breakpoints(
                 request.path,
                 request.lines,
                 conditions=request.conditions,
             )
             return {"breakpoints": bps, "session": session.snapshot()}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -647,16 +652,12 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
+        session = _owned_dap_session(session_id, service)
         try:
-            session = get_dap_session_manager().get(session_id)
             return await session.control(request.action)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -667,16 +668,12 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
+        session = _owned_dap_session(session_id, service)
         try:
-            session = get_dap_session_manager().get(session_id)
             return await session.evaluate(request.expression, frame_id=request.frame_id)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -687,16 +684,12 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
+        session = _owned_dap_session(session_id, service)
         try:
-            session = get_dap_session_manager().get(session_id)
             return {"variables": await session.get_frame_variables(frame_id)}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -707,16 +700,12 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
+        session = _owned_dap_session(session_id, service)
         try:
-            session = get_dap_session_manager().get(session_id)
             return {"variables": await session.get_variables(variables_reference)}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
