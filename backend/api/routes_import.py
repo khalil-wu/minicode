@@ -170,15 +170,22 @@ async def _sync_loop():
             results = await import_service().sync_connected()
             for result in results:
                 await refresh_import_consumers(result, publish=True)
-        except (OSError, ValueError) as error:
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
             # A background import failure stays inspectable in Import settings.
-            service = import_service()
-            await service.record_sync_error(str(error), code=getattr(error, "code", "sync_failed") or "sync_failed")
+            try:
+                service = import_service()
+                await service.record_sync_error(str(error), code=getattr(error, "code", "sync_failed") or "sync_failed")
+            except Exception:
+                logger.exception("Failed to record external-agent import sync error")
             logger.error("External-agent automatic import failed: %s", error)
 
 
 async def start_import_sync() -> None:
     global _sync_task
+    if _sync_task is not None and not _sync_task.done():
+        return
     _sync_task = asyncio.create_task(_sync_loop(), name="external-agent-import-sync")
 
 

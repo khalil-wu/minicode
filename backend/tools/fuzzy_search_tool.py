@@ -103,16 +103,29 @@ class FuzzySearchTool(BaseTool):
     async def execute(
         self, args: dict[str, Any], context: ToolExecutionContext | None = None
     ) -> ToolResult:
+        raw_query = args.get("query")
+        if not isinstance(raw_query, str) or not raw_query.strip():
+            return self._error_result("缺少 query 参数")
+        query = raw_query.strip()
+
+        raw_max_results = args.get("max_results", 20)
+        if raw_max_results is None:
+            max_results = 20
+        elif isinstance(raw_max_results, bool) or not isinstance(raw_max_results, int) or raw_max_results < 1:
+            return self._error_result("max_results must be a positive integer")
+        else:
+            max_results = raw_max_results
+
+        include_tests = bool(args.get("include_tests", False))
+
         from backend.workspace.executor_service import uses_executor_io
         if uses_executor_io(context):
             from backend.workspace.executor_tool_io import executor_fuzzy_search
-            return await executor_fuzzy_search(self, args, context)
-        query = args.get("query", "")
-        max_results = args.get("max_results", 20)
-        include_tests = args.get("include_tests", False)
-
-        if not query:
-            return self._error_result("缺少 query 参数")
+            return await executor_fuzzy_search(
+                self,
+                {**args, "query": query, "max_results": max_results, "include_tests": include_tests},
+                context,
+            )
 
         workspace_root = self._resolve_workspace_root(context)
         if workspace_root is None:

@@ -71,11 +71,9 @@ def _iter_plugin_manifests(plugin_roots: Iterable[Path]) -> list[Path]:
                 if root_found is not None:
                     candidates.append(root_found)
                 candidates.extend(_active_versioned_manifests(root))
-                for child in root.glob("cache/*/*/*"):
-                    if child.is_dir():
-                        found = find_plugin_manifest_path(child)
-                        if found is not None:
-                            candidates.append(found)
+                cache_dir = root / "cache"
+                if cache_dir.is_dir() and not cache_dir.is_symlink():
+                    candidates.extend(_active_versioned_manifests(cache_dir))
         for candidate in candidates:
             resolved_manifest = find_plugin_manifest_path(plugin_directory_for_manifest(candidate))
             if resolved_manifest is None:
@@ -117,14 +115,17 @@ def _active_versioned_manifests(root: Path) -> list[Path]:
         for plugin in marketplace.iterdir():
             if not plugin.is_dir() or plugin.name.startswith("."):
                 continue
-            versions = [item for item in plugin.iterdir() if item.is_dir() and _is_version_segment(item.name)]
+            versions = [item for item in plugin.iterdir() if item.is_dir() and not item.is_symlink() and _is_version_segment(item.name)]
             if not versions:
                 continue
-            selected = _read_active_version(plugin)
-            if selected is None:
-                selected = max(versions, key=lambda path: _version_key(path.name))
+            active_file = plugin / "active.json"
+            if active_file.exists():
+                selected_name = _read_active_version(plugin)
+                if selected_name is None:
+                    continue
+                selected = plugin / selected_name
             else:
-                selected = plugin / selected
+                selected = max(versions, key=lambda path: _version_key(path.name))
             manifest = find_plugin_manifest_path(selected)
             if manifest is not None:
                 result.append(manifest)
@@ -142,7 +143,11 @@ def _read_active_version(plugin_dir: Path) -> str | None:
 
 
 def _is_version_segment(value: str) -> bool:
-    return value == "local" or bool(re.fullmatch(r"v?\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?", value))
+    return (
+        value == "local"
+        or bool(re.fullmatch(r"v?\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?", value))
+        or bool(re.fullmatch(r"[0-9a-fA-F]{7,64}", value))
+    )
 
 
 def _version_key(value: str) -> tuple[object, ...]:

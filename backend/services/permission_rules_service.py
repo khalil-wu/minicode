@@ -70,10 +70,12 @@ def prepare_permission_rule_add(
 
     level = None
     result_level = "success"
+    changed = False
     if rule_kind in {"deny", "block"}:
         already_present = pattern in deny_rules
         if not already_present:
             deny_rules.append(pattern)
+            changed = True
         result_message = f"Added deny rule: {pattern}"
         if already_present:
             result_level = "info"
@@ -91,8 +93,9 @@ def prepare_permission_rule_add(
             )
         previous_level = overrides.get(pattern)
         overrides[pattern] = level
+        changed = previous_level != level
         result_message = f"Added override rule: {pattern} -> {permission_level_to_token(level)}"
-        if previous_level == level:
+        if not changed:
             result_level = "info"
             result_message = f"Override rule already present: {pattern} -> {permission_level_to_token(level)}"
         if level == PermissionLevel.AUTO and (warning := legacy_mcp_allow_warning(pattern)):
@@ -114,7 +117,7 @@ def prepare_permission_rule_add(
         )
 
     return PermissionRuleMutation(
-        should_update=True,
+        should_update=changed,
         deny_rules=deny_rules,
         overrides=overrides,
         serialized_overrides=serialize_permission_overrides(overrides),
@@ -134,7 +137,9 @@ def prepare_permission_rule_remove(
     pattern = canonical_tool_policy_name(authored_pattern, tool_registry)
     deny_rules = normalize_tool_patterns(getattr(target, "permission_deny_rules", []))
     overrides = normalize_permission_overrides(getattr(target, "permission_overrides", {}))
-    if authored_pattern in deny_rules or authored_pattern in overrides:
+    if rule_kind in {"deny", "block"} and authored_pattern in deny_rules:
+        pattern = authored_pattern
+    elif rule_kind in {"override", "level"} and authored_pattern in overrides:
         pattern = authored_pattern
     if not pattern:
         return _mutation_no_update(
@@ -173,7 +178,7 @@ def prepare_permission_rule_remove(
         )
 
     return PermissionRuleMutation(
-        should_update=True,
+        should_update=removed,
         deny_rules=deny_rules,
         overrides=overrides,
         serialized_overrides=serialize_permission_overrides(overrides),

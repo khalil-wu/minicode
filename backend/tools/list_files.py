@@ -78,6 +78,10 @@ class ListFilesTool(BaseTool):
         preview: dict[str, Any] = {}
         if isinstance(args.get("path"), str):
             preview["path"] = args["path"]
+        if isinstance(args.get("directory"), str):
+            preview["directory"] = args["directory"]
+        if isinstance(args.get("recursive"), bool):
+            preview["recursive"] = args["recursive"]
         limit = args.get("limit")
         if isinstance(limit, int) and not isinstance(limit, bool):
             preview["limit"] = limit
@@ -116,6 +120,8 @@ class ListFilesTool(BaseTool):
         raw_limit = args.get("limit")
         if raw_limit is None:
             limit = LIST_FILES_MAX_ENTRIES
+        elif isinstance(raw_limit, bool):
+            return self._error_result("limit must be a positive integer")
         else:
             try:
                 limit = int(raw_limit)
@@ -167,13 +173,21 @@ class ListFilesTool(BaseTool):
                         continue
                     if is_allowed is not None and not is_allowed(item):
                         continue
-                    is_directory = entry.is_dir(follow_symlinks=False)
+                    try:
+                        is_directory = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        continue
                     entries.append(f"{rel.as_posix()}{'/' if is_directory else ''}")
                     if len(entries) == limit:
                         entry_limit_reached = True
                         break
-                    if recursive and is_directory and not (os.name == "nt" and entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                        directories.append(scans.enter_context(os.scandir(item)))
+                    if recursive and is_directory:
+                        try:
+                            if os.name == "nt" and entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                                continue
+                            directories.append(scans.enter_context(os.scandir(item)))
+                        except OSError:
+                            continue
         except OSError as exc:
             return self._error_result(f"Cannot list directory {directory}: {exc}")
         entries.sort(key=str.lower)

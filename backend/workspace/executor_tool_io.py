@@ -319,13 +319,28 @@ async def executor_list_files(tool, args, context):
     try:
         async with ExecutorWorkspaceService(context) as service:
             root = service.resolve(args.get("path") or args.get("directory") or ".")
-            limit = int(args.get("limit") or LIST_FILES_MAX_ENTRIES)
-            if limit < 1:
+            raw_limit = args.get("limit")
+            if raw_limit is None:
+                limit = LIST_FILES_MAX_ENTRIES
+            elif isinstance(raw_limit, bool):
                 return tool._error_result("limit must be a positive integer")
+            else:
+                try:
+                    limit = int(raw_limit)
+                except (TypeError, ValueError):
+                    return tool._error_result("limit must be a positive integer")
+                if limit < 1:
+                    return tool._error_result("limit must be a positive integer")
             pending, output = [root], []
             while pending and len(output) < limit:
                 directory = pending.pop()
-                for entry in await _directory_entries(service, directory):
+                try:
+                    dir_entries = await _directory_entries(service, directory)
+                except (OSError, ExecutorError):
+                    if directory == root:
+                        raise
+                    continue
+                for entry in dir_entries:
                     path = service.resolve(entry["path"])
                     if not service.scope.resolve_access(path).can_read:
                         continue
@@ -488,6 +503,17 @@ async def executor_fuzzy_search(tool, args, context):
     from backend.tools.search_support import SearchResourceLimitError
 
     try:
+        raw_query = args.get("query")
+        if not isinstance(raw_query, str) or not raw_query.strip():
+            return tool._error_result("缺少 query 参数")
+        query = raw_query.strip()
+        raw_max_results = args.get("max_results", 20)
+        if raw_max_results is None:
+            max_results = 20
+        elif isinstance(raw_max_results, bool) or not isinstance(raw_max_results, int) or raw_max_results < 1:
+            return tool._error_result("max_results must be a positive integer")
+        else:
+            max_results = raw_max_results
         async with ExecutorWorkspaceService(context) as service:
             # Scoring is pure. Only executor URIs enter the file enumeration.
             scorer = object.__new__(FuzzySearchEngine)
@@ -498,13 +524,13 @@ async def executor_fuzzy_search(tool, args, context):
                 pure = PurePosixPath("/") / name
                 if not args.get("include_tests", False) and scorer._is_test_file(pure):
                     continue
-                match = scorer._score_match(pure, args["query"].lower(), path_str=name)
+                match = scorer._score_match(pure, query.lower(), path_str=name)
                 if match is not None:
                     matches.append((match.score, name))
             matches.sort(key=lambda item: (-item[0], item[1]))
-            output = matches[:args.get("max_results", 20)]
+            output = matches[:max_results]
             return tool._success_result("\n".join(f"{index}. {name} (score: {score:.1f})" for index, (score, name) in enumerate(output, 1))
-                or f"未找到匹配 '{args['query']}' 的文件")
+                or f"未找到匹配 '{query}' 的文件")
     except (OSError, ValueError, ExecutorError, SearchResourceLimitError) as error:
         return tool._error_result(str(error))
 
