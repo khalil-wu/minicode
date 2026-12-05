@@ -20,10 +20,11 @@ export function createProjection(emit) {
   return {
     text(id, text, { delta = false, done = false, source = "model_final", status = "completed" } = {}) {
       if (ended.has(id)) return;
+      const chunk = text == null ? "" : String(text);
       const previous = texts.get(id) ?? "";
       if (!texts.has(id)) emit({ kind: "text_start", id });
-      const value = delta ? previous + text : text;
-      const addition = delta ? text : value.startsWith(previous) ? value.slice(previous.length) : "";
+      const value = delta ? previous + chunk : (text == null ? previous : chunk);
+      const addition = delta ? chunk : value.startsWith(previous) ? value.slice(previous.length) : "";
       if (addition) emit({ kind: "text_delta", id, text: addition });
       texts.set(id, value);
       if (done) {
@@ -32,8 +33,9 @@ export function createProjection(emit) {
       }
     },
     thinking(id, text = "", done = false) {
+      const chunk = text == null ? "" : String(text);
       if (!thoughts.has(id)) { emit({ kind: "thinking", id, text: "", lifecycle: "start" }); thoughts.add(id); }
-      if (text) emit({ kind: "thinking", id, text, lifecycle: "delta" });
+      if (chunk) emit({ kind: "thinking", id, text: chunk, lifecycle: "delta" });
       if (done) { emit({ kind: "thinking", id, text: "", lifecycle: "end" }); thoughts.delete(id); }
     },
     tool(id, name, args, result, status = "running") {
@@ -61,33 +63,86 @@ export async function main() {
   // Some SDK builds log through console; preserve protocol framing even then.
   console.log = console.info = (...args) => console.error(...args);
   const pending = new Map();
-  let started = false, cancel = async () => {}, counter = 0;
+  const cancels = [];
+  const pendingCleanup = new Set();
+  const cancelController = new AbortController();
+  let started = false, stopping = false, stopPromise = null, activeRun = null, counter = 0;
   const context = {
+    signal: cancelController.signal,
     emit: (row) => notify("bridge/event", row),
     session: (id) => notify("bridge/session", { id }),
     url: (url) => notify("bridge/url", { url }),
-    onCancel: (callback) => { cancel = callback; },
+    onCancel: (callback) => {
+      if (typeof callback !== "function") return;
+      if (stopping) {
+        const task = Promise.resolve().then(() => callback()).catch(() => {});
+        pendingCleanup.add(task);
+        task.finally(() => pendingCleanup.delete(task));
+        return;
+      }
+      cancels.push(callback);
+    },
     approve: (name, data) => new Promise((resolve, reject) => {
+      if (stopping) {
+        resolve({ action: "reject" });
+        return;
+      }
       const id = String(++counter);
       pending.set(id, { resolve, reject });
       write({ jsonrpc: "2.0", id, method: "bridge/approve", params: { ...data, name } });
     }),
   };
-  let stopping = false;
-  const stop = async () => {
-    if (stopping) return;
+  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const stop = () => stopPromise ??= (async () => {
     stopping = true;
+    cancelController.abort();
+    try { input.close(); } catch { /* Already closed. */ }
     for (const request of pending.values()) request.resolve({ action: "reject" });
     pending.clear();
-    try { await cancel(); } finally { process.exit(0); }
-  };
-  process.on("SIGTERM", stop);
-  process.on("SIGINT", stop);
-  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  input.on("close", stop);
+    let hadCleanupTimeout = false;
+    try {
+      // Run cancel callbacks in LIFO order so graceful interrupts precede process close.
+      for (const callback of [...cancels].reverse()) {
+        try { await callback(); } catch { /* Best-effort cleanup. */ }
+      }
+      // Wait for an in-flight startup/run (and any late-registered cancel hooks) to settle
+      // before exiting, so we do not exit early and orphan startup subprocesses on Windows.
+      const waitSettled = async (promise, timeoutMs) => {
+        let timer;
+        try {
+          return await Promise.race([
+            promise.then(() => true, () => true),
+            new Promise((resolve) => {
+              timer = setTimeout(() => resolve(false), timeoutMs);
+              timer.unref?.();
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      if (activeRun && !(await waitSettled(activeRun, 2500))) {
+        hadCleanupTimeout = true;
+      }
+      while (pendingCleanup.size > 0) {
+        const batch = [...pendingCleanup];
+        if (!(await waitSettled(Promise.allSettled(batch), 1000))) {
+          hadCleanupTimeout = true;
+          break;
+        }
+      }
+    } finally {
+      process.exit(hadCleanupTimeout ? 1 : 0);
+    }
+  })();
+  process.on("SIGTERM", () => { void stop(); });
+  process.on("SIGINT", () => { void stop(); });
+  input.on("close", () => { void stop(); });
   input.on("line", (line) => {
+    if (!line.trim()) return;
     let row;
     try { row = JSON.parse(line); } catch { notify("bridge/error", { message: "Invalid SDK host input" }); return; }
+    if (!row || typeof row !== "object") { notify("bridge/error", { message: "Invalid SDK host input" }); return; }
     if (row.id != null && !row.method) {
       const request = pending.get(String(row.id));
       pending.delete(String(row.id));
@@ -95,9 +150,9 @@ export async function main() {
       return;
     }
     if (row.method === "cancel") { void stop(); return; }
-    if (row.method !== "start" || started) return;
+    if (row.method !== "start" || started || stopping) return;
     started = true;
-    void (async () => {
+    activeRun = (async () => {
       const input = row.params;
       let result;
       if (input.provider === "cursor") {
@@ -109,8 +164,9 @@ export async function main() {
       } else if (input.provider === "opencode") {
         result = input.action === "run" ? await runOpenCode(input, context) : await probeOpenCode(input, context);
       } else throw new Error("Unsupported official SDK provider");
-      notify("bridge/done", result);
+      if (!stopping) notify("bridge/done", result);
     })().catch((error) => {
+      if (stopping) return;
       // Do not expose arbitrary SDK error text: HTTP errors can include credentials.
       const safe = error instanceof BridgeError;
       notify("bridge/error", { message: safe ? error.message : `Official ${row.params.provider} SDK failed (${error?.name || "Error"})`, safe });

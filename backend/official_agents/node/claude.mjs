@@ -5,6 +5,18 @@ import path from "node:path";
 import readline from "node:readline";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 
+// Some SDK internals log via console; keep stdout strictly NDJSON JSON-RPC.
+console.log = console.info = (...args) => console.error(...args);
+
+function redactErrorText(value) {
+  return String(value ?? "")
+    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+)/gi, "[REDACTED]")
+    .replace(/\b((?:anthropic_)?api[_-]?key|x-api-key|authorization|token)\s*([=:])\s*\S+/gi, "$1$2[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+}
+
 function parseRelayHost(rawUrl) {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
   try {
@@ -37,28 +49,52 @@ function detectCustomRelayHost(childEnv, cwd) {
   return "";
 }
 
-const input = readline.createInterface({ input: process.stdin });
+const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 const pending = new Map();
 const abort = new AbortController();
 let activeQuery;
 let active = false;
+let stopping = false;
 let nextId = 0;
-const write = value => process.stdout.write(`${JSON.stringify(value)}\n`);
+const write = value => {
+  if (process.stdout.destroyed || process.stdout.writableEnded) return;
+  try {
+    process.stdout.write(`${JSON.stringify(value)}\n`);
+  } catch {
+    void stop();
+  }
+};
 const notify = (method, params) => write({ jsonrpc: "2.0", method, params });
+process.stdout.on("error", () => { void stop(); });
 
 function approval(tool, args) {
   const id = `claude-approval-${++nextId}`;
   return new Promise((resolve, reject) => {
+    if (stopping) {
+      reject(new Error("Session stopped"));
+      return;
+    }
     pending.set(id, { resolve, reject });
     write({ jsonrpc: "2.0", id, method: "sdk/approval", params: { tool, args } });
   });
 }
 
 async function stop() {
+  if (stopping) return;
+  stopping = true;
   abort.abort();
   for (const request of pending.values()) request.reject(new Error("Session stopped"));
   pending.clear();
-  activeQuery?.close();
+  try {
+    activeQuery?.close();
+  } catch {
+    // Ignore close errors during shutdown.
+  }
+  try {
+    input.close();
+  } catch {
+    // Ignore already-closed readline interface.
+  }
 }
 process.on("SIGTERM", () => { void stop(); });
 process.on("SIGINT", () => { void stop(); });
@@ -73,9 +109,10 @@ async function handle(request) {
     return;
   }
   if (active || !["probe", "run"].includes(request.method)) {
-    write({ id: request.id, error: { code: -32600, message: "Invalid Claude operation" } });
+    write({ jsonrpc: "2.0", id: request.id, error: { code: -32600, message: "Invalid Claude operation" } });
     return;
   }
+  if (stopping) return;
   active = true;
   const params = request.params ?? {};
   const probe = request.method === "probe";
@@ -106,9 +143,11 @@ async function handle(request) {
       canUseTool: async (name, args) => {
         if (probe) return { behavior: "deny", message: "Provider checks do not execute tools" };
         const result = await approval(name, args);
-        return ["approve", "allow", "approve_once"].includes(result.action)
-          ? { behavior: "allow", updatedInput: args }
-          : { behavior: "deny", message: "Declined in MiniCode" };
+        if (["approve", "allow", "approve_once"].includes(result?.action)) {
+          return { behavior: "allow", updatedInput: args };
+        }
+        const guidance = typeof result?.guidance === "string" ? result.guidance.trim() : "";
+        return { behavior: "deny", message: guidance || "Declined in MiniCode" };
       },
     };
     activeQuery = query({ prompt: prompts(), options });
@@ -148,7 +187,7 @@ async function handle(request) {
       }
       const models = (initialized.models ?? []).map(model => ({ id: model.value, name: model.displayName ?? model.value,
         description: model.description ?? "", reasoning_efforts: model.supportedEffortLevels ?? [] }));
-      write({ id: request.id, result: { auth: authPayload,
+      write({ jsonrpc: "2.0", id: request.id, result: { auth: authPayload,
         models,
         ...(usageRaw ? { usage_raw: usageRaw } : {}),
         ...(account.subscriptionType && !isRelayOrApiKey ? { account_raw: { subscriptionType: account.subscriptionType } } : {}) } });
@@ -160,29 +199,50 @@ async function handle(request) {
       }
       if (!final) throw new Error("Claude closed without a result");
       const errorDetail = final.is_error && Array.isArray(final.errors) && final.errors.length
-        ? String(final.errors[0]).replace(/\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+)/gi, "[REDACTED]").slice(0, 300)
+        ? redactErrorText(final.errors[0])
         : "";
-      write({ id: request.id, result: { status: final.is_error ? "failed" : "completed", usage: final.usage ?? {},
+      write({ jsonrpc: "2.0", id: request.id, result: { status: final.is_error ? "failed" : "completed", usage: final.usage ?? {},
         reason: final.is_error ? (errorDetail || "Claude reported a failed turn") : "" } });
     }
   } catch (error) {
-    const code = error?.code || error?.cause?.code;
-    const msg = String(error?.message || "");
-    const safeMsg = code === "ENOENT"
-      ? "找不到 Claude CLI 可执行文件，请检查安装路径。"
-      : error?.name === "TimeoutError" || code === "ETIMEDOUT"
-        ? "Claude 连接超时，请检查网络或代理设置后重试。"
-        : ["ECONNRESET", "ENOTFOUND", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"].includes(code) || /fetch failed|network/i.test(msg)
-          ? "无法连接 Claude 服务，请检查网络或代理设置后重试。"
-          : "Claude native operation failed";
-    write({ id: request.id, error: { code: -32000, message: safeMsg } });
+    if (!stopping) {
+      const code = error?.code || error?.cause?.code;
+      const status = error?.status ?? error?.statusCode ?? error?.cause?.status ?? error?.cause?.statusCode;
+      const msg = String(error?.message || "");
+      const redacted = redactErrorText(msg);
+      const errName = typeof error?.name === "string" && error.name && error.name !== "Error" ? error.name : "";
+      const detail = redacted
+        ? (errName && !redacted.startsWith(errName) ? `${errName}: ${redacted}` : redacted)
+        : (errName ? `Claude native operation failed (${errName})` : "Claude native operation failed");
+      const safeMsg = code === "ENOENT"
+        ? "找不到 Claude CLI 可执行文件，请检查安装路径。"
+        : error?.name === "TimeoutError" || code === "ETIMEDOUT"
+          ? "Claude 连接超时，请检查网络或代理设置后重试。"
+          : ["ECONNRESET", "ENOTFOUND", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"].includes(code) || /fetch failed|network/i.test(msg)
+            ? "无法连接 Claude 服务，请检查网络或代理设置后重试。"
+            : status != null && !detail.includes(String(status))
+              ? `HTTP ${status}: ${detail}`
+              : detail;
+      write({ jsonrpc: "2.0", id: request.id, error: { code: -32000, message: safeMsg } });
+    }
   } finally {
     await stop();
-    input.close();
   }
 }
 input.on("line", line => {
-  try { void handle(JSON.parse(line)); }
-  catch { void stop(); }
+  if (!line.trim()) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    if (!active) void stop();
+    else console.error("Ignoring malformed JSON line on Claude bridge stdin");
+    return;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (!active) void stop();
+    return;
+  }
+  void handle(parsed);
 });
-input.on("close", () => { if (!active) void stop(); });
+input.on("close", () => { void stop(); });
