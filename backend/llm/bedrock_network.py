@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+import weakref
 from concurrent.futures import CancelledError
 
 import httpx
@@ -24,21 +25,25 @@ class _Body:
         self.content, self.permit = content, permit
 
     def stream(self, amt=None, decode_content=False):
-        self.permit.check()
+        if self.permit is not None:
+            self.permit.check()
         size = amt or max(1, len(self.content))
         for offset in range(0, len(self.content), size):
-            self.permit.check()
+            if self.permit is not None:
+                self.permit.check()
             yield self.content[offset:offset + size]
 
 
 class _AWSResponse(AWSResponse):
     def __init__(self, response, content):
-        super().__init__(str(response.url), response.status_code, dict(response.headers), _Body(content, response.permit))
-        self.permit = response.permit
+        permit = getattr(response, "permit", None)
+        super().__init__(str(response.url), response.status_code, dict(response.headers), _Body(content, permit))
+        self.permit = permit
 
     @property
     def content(self):
-        self.permit.check()
+        if self.permit is not None:
+            self.permit.check()
         return super().content
 
 
@@ -48,7 +53,9 @@ class AwsApplicationTransport:
         self.owner = owner if owner is not None else self
         self.loop = None
         self.client = None
-        self.children = []
+        self._client_lock: asyncio.Lock | None = None
+        self._client_lock_loop: asyncio.AbstractEventLoop | None = None
+        self.children: weakref.WeakSet[AwsApplicationTransport] = weakref.WeakSet()
         self.lock = threading.Lock()
         self.pending = set()
         self.processes = set()
@@ -56,8 +63,16 @@ class AwsApplicationTransport:
 
     def with_timeout(self, timeout):
         child = AwsApplicationTransport(self.policy, self.proxy_mode, timeout=timeout, owner=self.owner)
-        self.owner.children.append(child)
+        with self.owner.lock:
+            self.owner.children.add(child)
         return child
+
+    def _get_client_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._client_lock is None or self._client_lock_loop is not loop:
+            self._client_lock = asyncio.Lock()
+            self._client_lock_loop = loop
+        return self._client_lock
 
     def bind_loop(self):
         with self.owner.lock:
@@ -67,9 +82,9 @@ class AwsApplicationTransport:
     def cancel_pending(self):
         with self.owner.lock:
             self.owner.cancelled = True
-            for future in self.owner.pending:
+            for future in list(self.owner.pending):
                 future.cancel()
-            for process in self.owner.processes:
+            for process in list(self.owner.processes):
                 if process.poll() is None:
                     process.kill()
 
@@ -88,22 +103,51 @@ class AwsApplicationTransport:
             return future.result()
         finally:
             with self.owner.lock:
-                self.owner.pending.remove(future)
+                self.owner.pending.discard(future)
 
     async def _send(self, request):
-        if self.client is None:
-            self.client = application_http_client(request.url, policy=self.policy,
-                proxy_mode=self.proxy_mode, timeout=self.timeout, follow_redirects=False)
         headers = {key: value.decode("latin-1") if isinstance(value, bytes) else value for key, value in request.headers.items()}
-        async with self.client.stream(request.method, request.url, headers=headers, content=request.body) as response:
+        # Unmanaged policies return a per-URL httpx.AsyncClient whose proxy is
+        # bound to that single URL; use a scoped client so distinct endpoints
+        # never pin each other's proxy and no pool leaks.
+        if not getattr(self.policy, "managed", True):
+            client = application_http_client(
+                request.url,
+                policy=self.policy,
+                proxy_mode=self.proxy_mode,
+                timeout=self.timeout,
+                follow_redirects=False,
+            )
+            async with client:
+                async with client.stream(request.method, request.url, headers=headers, content=request.body) as response:
+                    content = await response.aread()
+                    return _AWSResponse(response, content)
+
+        async with self._get_client_lock():
+            if self.client is None:
+                self.client = application_http_client(
+                    request.url,
+                    policy=self.policy,
+                    proxy_mode=self.proxy_mode,
+                    timeout=self.timeout,
+                    follow_redirects=False,
+                )
+            client = self.client
+        async with client.stream(request.method, request.url, headers=headers, content=request.body) as response:
             content = await response.aread()
             return _AWSResponse(response, content)
 
     async def aclose(self):
         self.cancel_pending()
-        await asyncio.gather(*(child.aclose() for child in self.children))
-        if self.client is not None:
-            await self.client.aclose()
+        with self.owner.lock:
+            children = list(self.children)
+            self.children.clear()
+        if children:
+            await asyncio.gather(*(child.aclose() for child in children), return_exceptions=True)
+        client = self.client
+        self.client = None
+        if client is not None:
+            await client.aclose()
 
 
 class _InstanceMetadataFetcher(InstanceMetadataFetcher):
@@ -129,25 +173,36 @@ class _ProcessProvider(sdk.ProcessProvider):
     def _retrieve_credentials_using(self, command):
         permit = self.policy.acquire_for_unsupported_sdk()
         processes = []
+        completed = threading.Event()
+        process_refs: list[weakref.ref] = []
+
         def spawn(*args, **kwargs):
             permit.check()
             process = self._popen(*args, **kwargs)
             processes.append(process)
+            ref = weakref.ref(process)
+            process_refs.append(ref)
             with self.transport.owner.lock:
                 self.transport.owner.processes.add(process)
                 if self.transport.owner.cancelled and process.poll() is None:
                     process.kill()
-            def revoke(_future):
-                if process.poll() is None:
-                    process.kill()
+            def revoke(_future, _ref=ref, _done=completed):
+                if _done.is_set():
+                    return
+                proc = _ref()
+                if proc is not None and proc.poll() is None:
+                    proc.kill()
             permit.revocation.add_done_callback(revoke)
             return process
         provider = sdk.ProcessProvider(self._profile_name, self._load_config, spawn)
         try:
             return provider._retrieve_credentials_using(command)
         finally:
+            completed.set()
             with self.transport.owner.lock:
                 self.transport.owner.processes.difference_update(processes)
+            processes.clear()
+            process_refs.clear()
             permit.check()
 
 

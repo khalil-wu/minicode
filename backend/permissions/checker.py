@@ -379,11 +379,19 @@ def _destructive_compound_reason(command: str) -> str:
 # of a protected path are not pattern-matched — any program can read any file,
 # so a string matcher would give false assurance. Read confinement belongs to
 # the sandbox filesystem policy, which denies these paths by profile.
-_SHELL_WRITE_REDIRECT_RE = re.compile(r">>?\s*([^\s;&|]+)")
+_SHELL_WRITE_REDIRECT_RE = re.compile(
+    r">>?\s*(?!&)(?:'([^']+)'|\"([^\"]+)\"|([^\s;&|<>]+))"
+)
 _SHELL_WRITE_COMMAND_RE = re.compile(
     r"\b(?:mv|cp|tee|install|ln)\b\s+(.+)", re.IGNORECASE
 )
-_DD_OUTPUT_RE = re.compile(r"\bof\s*=\s*([^\s;&|]+)", re.IGNORECASE)
+_DD_OUTPUT_RE = re.compile(
+    r"\bof\s*=\s*(?:'([^']+)'|\"([^\"]+)\"|([^\s;&|<>]+))", re.IGNORECASE
+)
+
+
+def _first_match_group(match: re.Match[str]) -> str:
+    return next((group for group in match.groups() if group is not None), "")
 
 
 def _path_is_protected_write(raw_path: str) -> bool:
@@ -404,20 +412,29 @@ def _path_is_protected_write(raw_path: str) -> bool:
 
 
 def _protected_write_reason(command: str) -> str:
+    from backend.permissions.denial_memory import shell_write_targets
+
     for segment in _split_shell_compound(command):
         dd_match = _DD_OUTPUT_RE.search(segment)
-        if dd_match and _path_is_protected_write(dd_match.group(1)):
+        if dd_match and _path_is_protected_write(_first_match_group(dd_match)):
             return "shell write to a protected path (dd output)"
         for match in _SHELL_WRITE_REDIRECT_RE.finditer(segment):
-            if _path_is_protected_write(match.group(1)):
+            if _path_is_protected_write(_first_match_group(match)):
                 return "shell write to a protected path (redirection)"
         command_match = _SHELL_WRITE_COMMAND_RE.search(segment)
         if command_match:
-            for token in command_match.group(1).split():
+            try:
+                tokens = shlex.split(command_match.group(1), posix=True)
+            except ValueError:
+                tokens = command_match.group(1).split()
+            for token in tokens:
                 if token.startswith("-"):
                     continue
                 if _path_is_protected_write(token):
                     return "shell write to a protected path (file command)"
+    for target in shell_write_targets(command):
+        if _path_is_protected_write(target):
+            return "shell write to a protected path (file command)"
     return ""
 
 

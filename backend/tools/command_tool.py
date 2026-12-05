@@ -112,16 +112,58 @@ async def _resolve_shell_snapshot_for_command(
         return None
     session_id = str(getattr(context, "command_scope_id", "") or getattr(context, "conversation_id", "") or "default")
     safe_session = _SAFE_SESSION_ID_RE.sub("_", session_id).strip("._") or "session"
+    import hashlib
+    import json
+    from backend.runtime_env import ShellEnvironmentPolicy
+
+    raw_env_policy = getattr(getattr(turn_env, "config", None), "shell_environment_policy", None)
+    if raw_env_policy is None:
+        config_stack = getattr(cfg, "config_layer_stack", None)
+        effective_fn = getattr(config_stack, "effective_config", None)
+        if callable(effective_fn):
+            try:
+                effective = effective_fn()
+            except Exception:
+                effective = None
+            if isinstance(effective, dict):
+                raw_env_policy = effective.get("shell_environment_policy")
+    if raw_env_policy is None:
+        raw_env_policy = getattr(cfg, "shell_environment_policy", None)
+    env_policy = (
+        ShellEnvironmentPolicy.from_mapping(raw_env_policy)
+        if raw_env_policy is not None
+        else None
+    )
+    policy_fingerprint_payload = json.dumps(
+        {
+            "cwd": str(workspace or ""),
+            "policy": (
+                {
+                    "inherit": env_policy.inherit,
+                    "ignore_default_excludes": env_policy.ignore_default_excludes,
+                    "exclude": list(env_policy.exclude),
+                    "include_only": list(env_policy.include_only),
+                    "set_values": sorted(env_policy.set_values.items()),
+                    "use_profile": env_policy.use_profile,
+                }
+                if env_policy is not None
+                else None
+            ),
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    fp = hashlib.sha256(policy_fingerprint_payload.encode("utf-8")).hexdigest()[:12]
+    scoped_session_id = f"{safe_session}_{fp}"
     snapshot_dir = Path(tempfile.gettempdir()) / "minicode_shell_snapshots"
-    existing = snapshot_dir / f"{safe_session}_{shell_name}.sh"
+    existing = snapshot_dir / f"{scoped_session_id}_{shell_name}.sh"
     if existing.is_file():
         return existing
-    env_policy = getattr(cfg, "shell_environment_policy", None)
     return await capture_shell_snapshot(
         program,
         shell_name,
         snapshot_dir=snapshot_dir,
-        session_id=session_id,
+        session_id=scoped_session_id,
         cwd=workspace,
         env_policy=env_policy,
     )
