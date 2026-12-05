@@ -21,17 +21,30 @@ class MarkdownDirectory:
 
 
 def _absolute(path: str | Path) -> Path:
-    return Path(os.path.abspath(Path(path).expanduser()))
+    expanded = os.path.abspath(Path(path).expanduser())
+    try:
+        return Path(os.path.realpath(expanded))
+    except OSError:
+        return Path(expanded)
 
 
 def _path_key(path: str | Path) -> str:
-    normalized = unicodedata.normalize("NFC", os.path.normpath(str(path)))
+    resolved = _absolute(path)
+    normalized = unicodedata.normalize("NFC", os.path.normpath(str(resolved)))
     return os.path.normcase(normalized)
 
 
+def _is_descendant_path_key(child_key: str, parent_key: str) -> bool:
+    if child_key == parent_key:
+        return False
+    separator = os.sep
+    prefix = parent_key if parent_key.endswith(separator) else parent_key + separator
+    return child_key.startswith(prefix)
+
+
 def get_minicode_config_home_dir() -> Path:
-    configured = os.environ.get("MINICODE_CONFIG_DIR")
-    return _absolute(configured if configured is not None else Path.home() / ".minicode")
+    configured = (os.environ.get("MINICODE_CONFIG_DIR") or "").strip()
+    return _absolute(configured if configured else Path.home() / ".minicode")
 
 
 def find_git_root(start: str | Path) -> Path | None:
@@ -110,8 +123,7 @@ def resolve_stop_boundary(
 
     cwd_key = _path_key(cwd_git_root)
     session_key = _path_key(session_git_root)
-    separator = os.sep
-    if cwd_key != session_key and cwd_key.startswith(session_key + separator):
+    if _is_descendant_path_key(cwd_key, session_key):
         return session_git_root
     return cwd_git_root
 
@@ -130,6 +142,15 @@ def get_project_dirs_up_to_home(
         session_project_root=session_project_root,
     )
     current = _absolute(cwd)
+    if boundary is None and not _is_descendant_path_key(_path_key(current), _path_key(home)):
+        if session_project_root is not None:
+            session_abs = _absolute(session_project_root)
+            if _path_key(current) == _path_key(session_abs) or _is_descendant_path_key(
+                _path_key(current), _path_key(session_abs)
+            ):
+                boundary = session_abs
+        if boundary is None:
+            boundary = current
     directories: list[Path] = []
     while True:
         if _path_key(current) == _path_key(home):
@@ -175,7 +196,7 @@ def get_markdown_directories(
                 for path in project_dirs
             ):
                 main_subdir = canonical_root / ".minicode" / subdir
-                if not any(
+                if main_subdir.is_dir() and not any(
                     _path_key(path) == _path_key(main_subdir)
                     for path in project_dirs
                 ):

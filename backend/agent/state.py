@@ -110,6 +110,11 @@ TerminalReason = Literal[
     "code_cells_pending",
     "billing",
     "model",
+    "goal_budget_exhausted",
+    "terminal_commit_failed",
+    "checkpoint_save_failed",
+    "required_skill_unavailable",
+    "guardian_denials",
     "unknown",
 ]
 
@@ -308,7 +313,7 @@ class AgentState:
         if status is not None:
             resolved_status = status
         else:
-            resolved_status = "error" if is_error else "success"
+            resolved_status = "failed" if is_error else "success"
 
         record = ToolCallRecord(
                 tool_name=name,

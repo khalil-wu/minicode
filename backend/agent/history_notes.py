@@ -12,10 +12,14 @@ import logging
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from backend.llm.proxy_policy import provider_httpx_proxy_kwargs
+from backend.application_network import (
+    ApplicationNetworkDenied,
+    application_http_client,
+)
 
 if TYPE_CHECKING:
     from backend.agent.context_window import ContextWindowConfig
@@ -27,6 +31,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 HISTORY_NOTES_BACKEND_TIMEOUT = 35.0
+LEGACY_NOTES_HINT_TIMEOUT = 10.0
 MAX_THREAD_HINT_BYTES = 4_000
 ENCRYPTED_TOOL_ARGUMENTS_HEADER = "x-openai-encrypted-tool-arguments"
 TOOL_OUTPUT_TRUNCATION_POLICY_HEADER = "x-openai-tool-output-truncation-policy"
@@ -83,16 +88,51 @@ class HistoryNotesBackend:
         if path in ENCRYPTED_ARGUMENT_ENDPOINTS:
             headers[ENCRYPTED_TOOL_ARGUMENTS_HEADER] = "true"
         try:
-            async with httpx.AsyncClient(
+            async with application_http_client(
+                url,
+                proxy_mode=request.proxy_mode,
                 timeout=HISTORY_NOTES_BACKEND_TIMEOUT,
-                follow_redirects=True,
-                max_redirects=10,
-                **provider_httpx_proxy_kwargs(url, proxy_mode=request.proxy_mode),
+                follow_redirects=False,
             ) as client:
                 async with asyncio.timeout(HISTORY_NOTES_BACKEND_TIMEOUT):
-                    response = await client.post(url, headers=headers, json=body)
+                    current_url = url
+                    current_headers = dict(headers)
+                    origin = (urlsplit(url).scheme.lower(), urlsplit(url).netloc.lower())
+                    response = None
+                    for _hop in range(11):
+                        response = await client.post(
+                            current_url,
+                            headers=current_headers,
+                            json=body,
+                        )
+                        location = response.headers.get("location")
+                        if response.status_code in {301, 302, 303, 307, 308} and location:
+                            if _hop >= 10:
+                                raise httpx.TooManyRedirects(
+                                    "Exceeded maximum allowed redirects",
+                                    request=response.request,
+                                )
+                            next_url = urljoin(str(response.url), location)
+                            next_origin = (
+                                urlsplit(next_url).scheme.lower(),
+                                urlsplit(next_url).netloc.lower(),
+                            )
+                            if next_origin != origin:
+                                current_headers = {
+                                    k: v
+                                    for k, v in current_headers.items()
+                                    if k.lower()
+                                    not in {
+                                        "authorization",
+                                        ENCRYPTED_TOOL_ARGUMENTS_HEADER,
+                                    }
+                                }
+                            current_url = next_url
+                            continue
+                        break
+                    assert response is not None
                     response.raise_for_status()
-        except (httpx.HTTPError, TimeoutError) as error:
+        except (ApplicationNetworkDenied, httpx.HTTPError, TimeoutError) as error:
             raise HistoryNotesError(
                 f"{OPERATION_ERROR_PREFIX} The backend request failed."
             ) from error
@@ -183,21 +223,31 @@ async def contribute_legacy_notes_thread_context(
     """
     if manager is None:
         return None
-    await manager.wait_for_server_startup("notes")
-    if not any(tool.name == "thread_hint" for tool in manager.get_all_tools().get("notes", [])):
+    try:
+        async with asyncio.timeout(LEGACY_NOTES_HINT_TIMEOUT):
+            await manager.wait_for_server_startup("notes")
+            if not any(
+                tool.name == "thread_hint"
+                for tool in manager.get_all_tools().get("notes", [])
+            ):
+                return None
+            client = manager.get_client("notes")
+            if client is None:
+                return None
+            result = await client.call_tool(
+                "thread_hint", None,
+                request_owner={
+                    "session_id": owner_session_id,
+                    "conversation_id": conversation_id,
+                    "mcp_manager": manager,
+                },
+                request_meta={"threadId": thread_id},
+            )
+    except asyncio.CancelledError:
+        raise
+    except (TimeoutError, OSError, RuntimeError, ConnectionError, httpx.HTTPError):
+        logger.debug("Legacy MCP notes/thread_hint contribution failed", exc_info=True)
         return None
-    client = manager.get_client("notes")
-    if client is None:
-        return None
-    result = await client.call_tool(
-        "thread_hint", None,
-        request_owner={
-            "session_id": owner_session_id,
-            "conversation_id": conversation_id,
-            "mcp_manager": manager,
-        },
-        request_meta={"threadId": thread_id},
-    )
     if result.is_error and result.wire_result is None:
         # MCPClient already normalizes a transport/RPC exception into this result;
         # a server-returned isError still has wire_result and remains Source

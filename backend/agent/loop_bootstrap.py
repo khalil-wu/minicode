@@ -456,9 +456,6 @@ async def _bootstrap_agent_loop_impl(
     )
     if requirement_violation is not None:
         raise requirement_violation
-    requirement_source = ""
-    if requirement_violation is not None and requirement_violation.source is not None:
-        requirement_source = str(requirement_violation.source)
     approval_source = managed_requirements.source_for("allowed_approval_policies")
     sandbox_source = managed_requirements.source_for("allowed_sandbox_modes")
     effective_permission_context = replace(
@@ -469,10 +466,7 @@ async def _bootstrap_agent_loop_impl(
         sandbox_mode=managed_requirements.sandbox_mode_for_permission_mode(
             resolved_mode, sandbox_mode=effective_permission_context.sandbox_mode,
         ),
-        requirements_source=(
-            requirement_source
-            or str(approval_source or sandbox_source or "")
-        ),
+        requirements_source=str(approval_source or sandbox_source or ""),
         source=(
             effective_permission_context.source
             if requirement_violation is None
@@ -618,7 +612,9 @@ async def _bootstrap_agent_loop_impl(
         workspace_root=Path(workspace_root).expanduser().resolve() if workspace_root else None,
     )
 
-    def _normalize_live_permission(current: PermissionContext) -> PermissionContext:
+    def _normalize_live_permission_with_policy(
+        current: PermissionContext,
+    ) -> tuple[PermissionContext, Any]:
         live_mode, live_violation = managed_requirements.resolve_permission_mode(
             current.mode, sandbox_mode=current.sandbox_mode, approval_policy=current.approval_policy_value(),
         )
@@ -650,14 +646,10 @@ async def _bootstrap_agent_loop_impl(
                 live_mode, sandbox_mode=current.sandbox_mode,
             ),
             filesystem_constraints=_with_skill_read_roots(live_constraints),
-            requirements_source=(
-                str(live_violation.source)
-                if live_violation is not None and live_violation.source is not None
-                else effective_permission_context.requirements_source
-            ),
+            requirements_source=effective_permission_context.requirements_source,
         )
         live_policy = _sandbox_policy_for(normalized)
-        return replace(
+        resolved = replace(
             normalized,
             **({"allow_unsandboxed_commands": live_policy.allow_unsandboxed_commands,
                 "sandbox_fail_if_unavailable": live_policy.fail_if_unavailable,
@@ -667,6 +659,11 @@ async def _bootstrap_agent_loop_impl(
             conversation_id=conversation_id,
             workspace_root=Path(workspace_root).expanduser().resolve() if workspace_root else None,
         )
+        return resolved, live_policy
+
+    def _normalize_live_permission(current: PermissionContext) -> PermissionContext:
+        normalized, _policy = _normalize_live_permission_with_policy(current)
+        return normalized
 
     hook_scope_id = str(session_id or "").strip() if run_context.is_subagent else conversation_id or str(session_id or "").strip()
     context.bind_background_commands(background_manager)
@@ -750,8 +747,7 @@ async def _bootstrap_agent_loop_impl(
     def _commit_live_permission_context(
         current: PermissionContext,
     ) -> tuple[PermissionContext, Any]:
-        normalized = _normalize_live_permission(current)
-        policy = _sandbox_policy_for(normalized)
+        normalized, policy = _normalize_live_permission_with_policy(current)
         tool_context.permission = normalized
         tool_context.sandbox_policy = policy
         tool_context.allow_network = bool(policy.allow_network) if policy is not None else False
@@ -911,8 +907,11 @@ async def _bootstrap_agent_loop_impl(
     watch_paths = getattr(preflight, "watch_paths", ())
     if initial_user_message:
         resolved_metadata["hook_initial_user_message"] = initial_user_message
+        tool_context.metadata["hook_initial_user_message"] = initial_user_message
     if watch_paths:
-        resolved_metadata["hook_watch_paths"] = list(watch_paths)
+        watch_list = list(watch_paths)
+        resolved_metadata["hook_watch_paths"] = watch_list
+        tool_context.metadata["hook_watch_paths"] = list(watch_list)
     if not run_context.is_subagent and run_context.response_capture is None:
         register_hook_manager_for_session(
             hook_scope_id,

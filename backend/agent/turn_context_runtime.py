@@ -9,7 +9,7 @@ from typing import Any
 
 from backend.agent.loop_runtime_helpers import epoch_ms
 from backend.agent.prompt_cache import (
-    build_prompt_cache_fork_params,
+    build_prompt_cache_safe_params,
     prompt_cache_fork_diagnostic,
 )
 from backend.agent.provider_protocol import (
@@ -427,9 +427,9 @@ async def prepare_turn_context(
     )
 
     section_summary = state.prompt_context.get("prompt_section_summary")
-    # Admission/fork metadata consumes the instruction and schema fingerprints.
-    # Per-message wire diagnostics belong to the adapter's actual sent payload.
-    safe_params = build_prompt_cache_fork_params(
+    # Build full hash-only safe params (including message_shadows for cache-break
+    # prefix diagnostics), while publishing the compact fork view on metadata.
+    safe_params = build_prompt_cache_safe_params(
         messages=messages,
         tool_schemas=tool_schemas,
         request_metadata=request_metadata,
@@ -437,21 +437,27 @@ async def prepare_turn_context(
             dict(section_summary) if isinstance(section_summary, dict) else {}
         ),
     )
+    fork_params = {
+        key: value
+        for key, value in safe_params.items()
+        if key != "message_shadows"
+    }
     fork = prompt_cache_fork_diagnostic(
         metadata.get("parent_prompt_cache_safe_params"),
-        safe_params,
+        fork_params,
     )
     if fork:
         annotate_request_metadata_with_prompt_cache_fork(request_metadata, fork)
         safe_params = {**safe_params, "fork_context": fork}
+        fork_params = {**fork_params, "fork_context": fork}
         metadata["prompt_cache_fork"] = fork
 
-    metadata["prompt_cache_safe_params"] = safe_params
-    tool_context.metadata["prompt_cache_safe_params"] = safe_params
+    metadata["prompt_cache_safe_params"] = fork_params
+    tool_context.metadata["prompt_cache_safe_params"] = fork_params
     if fork:
         tool_context.metadata["prompt_cache_fork"] = fork
     if external_metadata is not None:
-        external_metadata["prompt_cache_safe_params"] = dict(safe_params)
+        external_metadata["prompt_cache_safe_params"] = dict(fork_params)
         if fork:
             external_metadata["prompt_cache_fork"] = dict(fork)
 

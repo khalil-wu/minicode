@@ -67,6 +67,7 @@ async def prepare_turn_input(
             not input_restored
             and run_context is not None and run_context.is_subagent
             and hook_manager and session_id
+            and hook_manager.has_hooks(HookEvent.SUBAGENT_START)
         ):
             session_hook_result = await await_preflight(
                 hook_manager.run_subagent_start_once(

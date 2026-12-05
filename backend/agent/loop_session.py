@@ -85,9 +85,18 @@ def prepare_turn_state(
     # provider and reports the previous turn's reply as completed.
     state.stopped_reason = None
     state.reply = ""
+    state.tool_runtime_guidance = ""
     state.clear_transition()
     if not isinstance(getattr(state, "prompt_context", None), dict):
         state.prompt_context = {}
+    else:
+        for ephemeral_key in (
+            "delivered_parent_notification_ids",
+            "delivered_swarm_message_claims",
+            "hook_initial_user_message",
+            "hook_watch_paths",
+        ):
+            state.prompt_context.pop(ephemeral_key, None)
 
 
 def collect_mcp_instructions(manager: Any | None = None) -> dict[str, str]:
@@ -191,46 +200,67 @@ def populate_prompt_context(
         }
     )
     environment["permission"] = permission
+    primary_env = None
+    is_remote_env = False
+    if run_context is not None and run_context.turn_environments is not None:
+        from backend.workspace.executor_paths import ExecutorPath
+
+        primary_env = run_context.turn_environments.primary()
+        is_remote_env = primary_env is None or bool(primary_env.is_remote)
+        environment["cwd"] = ExecutorPath.parse(primary_env.selection.cwd).native if primary_env is not None else ""
+        environment["workspace_roots"] = [ExecutorPath.parse(root).native for root in primary_env.config.workspace_roots] if primary_env is not None else []
+        shell = primary_env.shell if primary_env is not None else None
+        environment["shell"] = shell["name"] if shell is not None else ""
+        environment["platform"] = primary_env.peer_info.get("platformOs") if primary_env is not None else None
+        if is_remote_env:
+            environment["user_directories"] = {}
+            for key in ("primary_file", "active_tab_path"):
+                environment.pop(key, None)
+            prompt_context.pop("projectless_context", None)
+
     plan_paths = list((getattr(permission_context, "filesystem_constraints", {}) or {}).get("plan_files", []))
     if mode == "plan" and len(plan_paths) == 1:
         plan_file_path = str(plan_paths[0])
         prompt_context["plan_file_path"] = plan_file_path
-        plan_path_obj = Path(plan_file_path)
-        try:
-            prompt_context["plan_file_exists"] = plan_path_obj.exists()
-        except OSError:
-            prompt_context["plan_file_exists"] = False
         scope = getattr(permission_context, "environment_scope", None)
-        if scope is not None:
-            plan_writable = scope.resolve_access(plan_file_path).can_write
+        if is_remote_env:
+            # Never stat host filesystem for a remote executor path.
+            prompt_context.pop("plan_file_exists", None)
+            plan_writable = (
+                bool(scope.resolve_access(plan_file_path).can_write)
+                if scope is not None
+                else True
+            )
         else:
-            plan_writable = not plan_path_obj.is_symlink()
-            for raw_denied in (getattr(permission_context, "filesystem_constraints", {}) or {}).get("denylist", []):
-                try:
-                    if plan_path_obj.resolve().is_relative_to(Path(str(raw_denied)).expanduser().resolve()):
-                        plan_writable = False
+            plan_path_obj = Path(plan_file_path).expanduser()
+            try:
+                prompt_context["plan_file_exists"] = plan_path_obj.exists()
+            except OSError:
+                prompt_context["plan_file_exists"] = False
+            if scope is not None:
+                plan_writable = scope.resolve_access(plan_file_path).can_write
+            else:
+                has_symlink = False
+                for candidate in (plan_path_obj, *plan_path_obj.parents):
+                    try:
+                        if candidate.is_symlink():
+                            has_symlink = True
+                            break
+                    except OSError:
                         break
-                except (OSError, ValueError):
-                    continue
+                plan_writable = not has_symlink
+                for raw_denied in (getattr(permission_context, "filesystem_constraints", {}) or {}).get("denylist", []):
+                    try:
+                        if plan_path_obj.resolve().is_relative_to(Path(str(raw_denied)).expanduser().resolve()):
+                            plan_writable = False
+                            break
+                    except (OSError, ValueError):
+                        continue
         prompt_context["plan_file_writable"] = bool(plan_writable)
     else:
         prompt_context.pop("plan_file_path", None)
         prompt_context.pop("plan_file_exists", None)
         prompt_context.pop("plan_file_writable", None)
-    if run_context is not None and run_context.turn_environments is not None:
-        from backend.workspace.executor_paths import ExecutorPath
-
-        primary = run_context.turn_environments.primary()
-        environment["cwd"] = ExecutorPath.parse(primary.selection.cwd).native if primary is not None else ""
-        environment["workspace_roots"] = [ExecutorPath.parse(root).native for root in primary.config.workspace_roots] if primary is not None else []
-        shell = primary.shell if primary is not None else None
-        environment["shell"] = shell["name"] if shell is not None else ""
-        environment["platform"] = primary.peer_info.get("platformOs") if primary is not None else None
-        if primary is None or primary.is_remote:
-            environment["user_directories"] = {}
-            for key in ("primary_file", "active_tab_path"):
-                environment.pop(key, None)
-            prompt_context.pop("projectless_context", None)
     prompt_context["environment"] = environment
     agent_mode = str(
         metadata.get("agent_mode") or "build"

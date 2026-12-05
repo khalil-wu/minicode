@@ -94,7 +94,8 @@ class TurnDiffTracker:
             display = value.relative_to(root).as_posix() if root is not None and value.is_relative_to(root) else value.native
         else:
             display = value
-        return f"{path.environment_id}/{display}" if len(self._display_roots) > 1 and path.environment_id else display
+        normalized = str(display).replace("\\", "/")
+        return f"{path.environment_id}/{normalized}" if len(self._display_roots) > 1 and path.environment_id else normalized
 
     @property
     def revision(self) -> int:
@@ -148,7 +149,11 @@ class TurnDiffTracker:
                     else (base_root / path_obj)
                 )
             try:
-                if candidate.is_dir():
+                if candidate.is_symlink() or candidate.is_dir():
+                    self.invalidate()
+                    return True
+                stat_result = candidate.lstat()
+                if stat_result.st_size > 2 * 1024 * 1024:
                     self.invalidate()
                     return True
                 raw_bytes = candidate.read_bytes()
@@ -319,7 +324,7 @@ class TurnDiffTracker:
 
         paths = sorted(
             set(self._baseline_by_path) | set(self._current_by_path),
-            key=lambda path: (path.environment_id, str(path.path)),
+            key=lambda path: (self._display(path), path.environment_id, str(path.path)),
         )
         for path in paths:
             if path in handled:
@@ -371,17 +376,19 @@ class TurnDiffTracker:
             return None
 
         self._rendered_diff_count += 1
+        left_display = left_path.replace("\\", "/")
+        right_display = right_path.replace("\\", "/")
         left_oid = ZERO_OID if left_content is None else _git_blob_oid(left_content)
         right_oid = ZERO_OID if right_content is None else _git_blob_oid(right_content)
-        parts = [f"diff --git a/{left_path} b/{right_path}\n"]
+        parts = [f"diff --git a/{left_display} b/{right_display}\n"]
         if left_content is None:
             parts.append(f"new file mode {REGULAR_FILE_MODE}\n")
         elif right_content is None:
             parts.append(f"deleted file mode {REGULAR_FILE_MODE}\n")
         parts.append(f"index {left_oid}..{right_oid}\n")
 
-        old_label = DEV_NULL if left_content is None else f"a/{left_path}"
-        new_label = DEV_NULL if right_content is None else f"b/{right_path}"
+        old_label = DEV_NULL if left_content is None else f"a/{left_display}"
+        new_label = DEV_NULL if right_content is None else f"b/{right_display}"
         left = left_content or ""
         right = right_content or ""
         parts.extend(

@@ -180,7 +180,7 @@ def _locate_key_in_file(path_str: str | None, key_ref: str | None) -> tuple[int,
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
-    parts = [part for part in str(key_ref).split(".") if part]
+    parts = _split_toml_table_path(str(key_ref))
     if not parts:
         return None
     leaf = parts[-1]
@@ -206,7 +206,7 @@ def _locate_key_in_file(path_str: str | None, key_ref: str | None) -> tuple[int,
         if lhs_segments is None:
             continue
         full_path = current_table + lhs_segments
-        if full_path == parts or lhs_segments == parts:
+        if full_path == parts:
             return idx, col
     return table_header_match
 

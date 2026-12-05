@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ _MAX_TRACKED_PROMPT_CACHE_SOURCES = 32
 _DEFAULT_MIN_CACHE_DROP_TOKENS = 2_000
 _DEFAULT_RELATIVE_CACHE_DROP = 0.05
 _PROMPT_CACHE_STATE: "OrderedDict[str, _PromptCacheObservation]" = OrderedDict()
+_PROMPT_CACHE_LOCK = threading.Lock()
 _EMPTY_LIST_FINGERPRINT = _json_fingerprint([])
 
 
@@ -178,6 +180,10 @@ def _message_cache_shadow(message: Any) -> dict[str, Any]:
     role = str(getattr(message, "role", "") or "")
     content = str(getattr(message, "content", "") or "")
     tool_call_id = str(getattr(message, "tool_call_id", "") or "")
+    name = str(getattr(message, "name", "") or "")
+    phase = str(getattr(message, "phase", "") or "")
+    is_error = bool(getattr(message, "is_error", False))
+    content_kind = str(getattr(message, "content_kind", "") or "")
     raw_calls = getattr(message, "tool_calls", None) or []
     call_shapes = [
         {
@@ -188,8 +194,24 @@ def _message_cache_shadow(message: Any) -> dict[str, Any]:
         for call in raw_calls
     ]
     provider_items = getattr(message, "provider_items", None) or []
+    images = getattr(message, "images", None) or []
+    documents = getattr(message, "documents", None) or []
+    structured_outputs = {
+        field: value
+        for field in (
+            "mcp_output",
+            "code_mode_output",
+            "native_tool_output",
+            "history_notes_output",
+        )
+        if (value := getattr(message, field, None)) is not None
+    }
     return {
         "role": role,
+        "name": _safe_tool_name(name) if name else "",
+        "phase": phase,
+        "is_error": is_error,
+        "content_kind": content_kind,
         "content_hash": _short_sha256(content),
         "content_chars": len(content),
         "tool_call_id_hash": _short_sha256(tool_call_id),
@@ -197,6 +219,15 @@ def _message_cache_shadow(message: Any) -> dict[str, Any]:
         "tool_call_count": len(call_shapes),
         "provider_items_hash": _json_fingerprint(provider_items) if provider_items else _EMPTY_LIST_FINGERPRINT,
         "provider_item_count": len(provider_items) if isinstance(provider_items, list) else 0,
+        "images_hash": _json_fingerprint(images) if images else _EMPTY_LIST_FINGERPRINT,
+        "image_count": len(images) if isinstance(images, list) else 0,
+        "documents_hash": _json_fingerprint(documents) if documents else _EMPTY_LIST_FINGERPRINT,
+        "document_count": len(documents) if isinstance(documents, list) else 0,
+        "structured_outputs_hash": (
+            _json_fingerprint(structured_outputs)
+            if structured_outputs
+            else _EMPTY_LIST_FINGERPRINT
+        ),
     }
 
 
@@ -292,7 +323,7 @@ def prompt_cache_effective_prompt_tokens(
     provider: str = "",
     input_includes_cache_read: bool = True,
     input_includes_cache_write: bool = True,
-    ordinary_input_tokens: int = 0,
+    ordinary_input_tokens: int | None = None,
     prompt_cache_total_tokens: int = 0,
 ) -> int:
     """Return the prompt-token denominator used for cache hit-rate reporting.
@@ -308,8 +339,9 @@ def prompt_cache_effective_prompt_tokens(
     authoritative_total = max(0, int(prompt_cache_total_tokens or 0))
     if authoritative_total:
         return authoritative_total
-    ordinary = max(0, int(ordinary_input_tokens or 0))
-    if not ordinary:
+    if ordinary_input_tokens is not None:
+        ordinary = max(0, int(ordinary_input_tokens))
+    else:
         ordinary = input_count
         if input_includes_cache_read:
             ordinary -= min(read_count, ordinary)
@@ -327,7 +359,7 @@ def prompt_cache_hit_rate(
     provider: str = "",
     input_includes_cache_read: bool = True,
     input_includes_cache_write: bool = True,
-    ordinary_input_tokens: int = 0,
+    ordinary_input_tokens: int | None = None,
     prompt_cache_total_tokens: int = 0,
 ) -> float:
     denominator = prompt_cache_effective_prompt_tokens(
@@ -359,8 +391,22 @@ def prompt_cache_usage_stats(usage: Any, provider_raw: Any | None = None) -> dic
     cache_read = _int_attr(usage, "cache_read_input_tokens")
     cache_creation = _int_attr(usage, "cache_creation_input_tokens")
     cache_deleted = _int_attr(usage, "cache_deleted_input_tokens")
-    ordinary = _int_attr(usage, "ordinary_input_tokens")
     authoritative_total = _int_attr(usage, "prompt_cache_total_tokens")
+    if isinstance(usage, dict):
+        raw_ordinary = usage.get("ordinary_input_tokens")
+        ordinary: int | None = (
+            _int_attr(usage, "ordinary_input_tokens")
+            if raw_ordinary is not None
+            else None
+        )
+    else:
+        raw_ordinary = getattr(usage, "ordinary_input_tokens", None)
+        parsed_ordinary = _int_attr(usage, "ordinary_input_tokens")
+        ordinary = (
+            parsed_ordinary
+            if raw_ordinary is not None and (parsed_ordinary > 0 or authoritative_total > 0)
+            else None
+        )
     includes_read = bool(
         usage.get("input_includes_cache_read", True)
         if isinstance(usage, dict)
@@ -385,7 +431,7 @@ def prompt_cache_usage_stats(usage: Any, provider_raw: Any | None = None) -> dic
         "prompt_cache_total_tokens": total,
         "ordinary_input_tokens": (
             ordinary
-            if ordinary
+            if ordinary is not None
             else max(
                 0,
                 total - cache_read - cache_creation,
@@ -524,17 +570,18 @@ def observe_prompt_cache_break(
     cache_read = _int_attr(usage, "cache_read_input_tokens")
     cache_creation = _int_attr(usage, "cache_creation_input_tokens")
     key = _tracking_key(request_summary, source)
-    previous = _PROMPT_CACHE_STATE.get(key)
     current = _PromptCacheObservation(
         request_summary=dict(request_summary),
         cache_read_tokens=cache_read,
         cache_creation_tokens=cache_creation,
         observed_at=time.monotonic(),
     )
-    _PROMPT_CACHE_STATE[key] = current
-    _PROMPT_CACHE_STATE.move_to_end(key)
-    while len(_PROMPT_CACHE_STATE) > _MAX_TRACKED_PROMPT_CACHE_SOURCES:
-        _PROMPT_CACHE_STATE.popitem(last=False)
+    with _PROMPT_CACHE_LOCK:
+        previous = _PROMPT_CACHE_STATE.get(key)
+        _PROMPT_CACHE_STATE[key] = current
+        _PROMPT_CACHE_STATE.move_to_end(key)
+        while len(_PROMPT_CACHE_STATE) > _MAX_TRACKED_PROMPT_CACHE_SOURCES:
+            _PROMPT_CACHE_STATE.popitem(last=False)
 
     if previous is None or previous.cache_read_tokens <= 0:
         return None
@@ -568,4 +615,5 @@ def observe_prompt_cache_break(
 
 
 def reset_prompt_cache_diagnostics() -> None:
-    _PROMPT_CACHE_STATE.clear()
+    with _PROMPT_CACHE_LOCK:
+        _PROMPT_CACHE_STATE.clear()

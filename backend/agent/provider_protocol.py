@@ -1019,6 +1019,9 @@ def merge_prompt_cache_safe_request_summary(
     section_summary = safe.get("prompt_section_summary")
     if isinstance(section_summary, dict) and section_summary:
         summary.setdefault("prompt_section_summary", dict(section_summary))
+    message_shadows = safe.get("message_shadows")
+    if isinstance(message_shadows, list) and "message_shadows" not in summary:
+        summary["message_shadows"] = list(message_shadows)
     if "message_count" not in summary:
         try:
             summary["message_count"] = int(safe.get("message_count") or 0)
