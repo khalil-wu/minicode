@@ -75,7 +75,13 @@ from backend.agent.tool_result_persistence import (
 )
 from backend.tools.base import ToolResult
 from backend.tools.untrusted import wrap_untrusted_content
-from backend.agent.codex_prompts import codex_collaboration_mode, codex_multi_agent_mode, codex_multi_agent_role, codex_side_chat_instructions
+from backend.agent.codex_prompts import (
+    codex_collaboration_mode,
+    codex_multi_agent_mode,
+    codex_multi_agent_role,
+    codex_side_chat_instructions,
+    codex_thread_coordination_instructions,
+)
 from backend.llm.reasoning_effort import reasoning_effort_wire_map
 
 if TYPE_CHECKING:
@@ -2522,6 +2528,8 @@ class ContextBuilder:
                 model_messages=model_messages, options=coordination)
             if multi_agent_mode:
                 messages.append(LLMMessage(role="developer", content=multi_agent_mode))
+        if self._has_thread_coordination_tools(state):
+            messages.append(LLMMessage(role="developer", content=codex_thread_coordination_instructions()))
         if tool_runtime_instructions:
             # Current tool/deferred-tool availability is request-scoped control
             # data. Keep it in leading instructions so every provider request
@@ -4091,6 +4099,48 @@ class ContextBuilder:
             "partially executed; inspect current state before assuming prior work completed.\n"
             "</turn_aborted>"
         )
+
+    def _has_thread_coordination_tools(self, state: AgentState) -> bool:
+        context = self._tool_execution_context
+        registry = getattr(context, "tool_registry", None) if context is not None else None
+        if registry is not None:
+            list_tools = getattr(registry, "list_tools", None)
+            if callable(list_tools):
+                for name in list_tools():
+                    tool_name = str(name or "")
+                    if (
+                        tool_name.startswith(("mcp__codex_app__", "mcp__codex_tui__", "codex_app__", "codex_tui__"))
+                        or tool_name.endswith(("__read_thread", "__send_message_to_thread", "__create_thread"))
+                    ):
+                        return True
+            get_tools = getattr(registry, "get_tools", None)
+            if callable(get_tools):
+                for tool in get_tools():
+                    ns = str(
+                        getattr(tool, "model_namespace", "")
+                        or getattr(tool, "namespace", "")
+                        or getattr(tool, "server_name", "")
+                        or ""
+                    )
+                    if ns in ("codex_app", "codex_tui", "mcp__codex_app", "mcp__codex_tui"):
+                        return True
+        prompt_context = ContextBuilder._prompt_context(state)
+        prompt_tools = prompt_context.get("available_tools") or prompt_context.get("tools") or ()
+        for item in prompt_tools:
+            if isinstance(item, Mapping):
+                name = str(item.get("name") or "")
+                ns = str(item.get("namespace") or "")
+                if (
+                    ns in ("codex_app", "codex_tui", "mcp__codex_app", "mcp__codex_tui")
+                    or name.endswith(("__read_thread", "__send_message_to_thread", "__create_thread"))
+                ):
+                    return True
+            elif isinstance(item, str) and (
+                item.startswith(("mcp__codex_app__", "mcp__codex_tui__", "codex_app__", "codex_tui__"))
+                or item.endswith(("__read_thread", "__send_message_to_thread", "__create_thread"))
+            ):
+                return True
+        return False
 
     @staticmethod
     def _build_tool_runtime_context_block(state: AgentState) -> str:

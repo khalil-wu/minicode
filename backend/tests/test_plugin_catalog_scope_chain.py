@@ -200,7 +200,9 @@ def test_public_catalog_uses_real_pinned_metadata_assets_and_runtime_restriction
     assert all(item["name"] != "openai-curated" for item in markets)
     bundled = next(item for item in markets if item["name"] == "minicode-bundled")
     assert public["revision"] == "d420d13051bffe4543ed39e30fa46b87148e47dd"
-    assert len(public["plugins"]) == 51 and len(bundled["plugins"]) == 1
+    bundled_names = {item["name"] for item in bundled["plugins"]}
+    assert len(public["plugins"]) == 51 and bundled_names == {"computer-use", "visualize"}
+    assert not (bundled_names & {"codex-app-tools", "unified-computer-use", "codex-dream-memory"})
     assert len({item["id"] for item in public["plugins"]}) == 51
     assert any(item["id"] == "aws-core@openai-api-curated" for item in public["plugins"])
     assert not any(item["name"] == "gmail" for item in public["plugins"])
@@ -218,7 +220,8 @@ def test_public_catalog_uses_real_pinned_metadata_assets_and_runtime_restriction
             if item.get(key):
                 assert (assets / item[key]).is_file()
     assert sum("iconAsset" in item for item in public["plugins"]) == 48
-    logo = env.client.get("/api/plugins/asset", params={"plugin_path": bundled["plugins"][0]["path"], "variant": "logo", "workspace_root": ""})
+    computer_use = next(item for item in bundled["plugins"] if item["name"] == "computer-use")
+    logo = env.client.get("/api/plugins/asset", params={"plugin_path": computer_use["path"], "variant": "logo", "workspace_root": ""})
     assert logo.status_code == 200 and logo.content == (assets / "apps/computer-use.png").read_bytes()
     from backend.plugins.manager import _assert_marketplace_plugin_installable
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: Visualize
+  short_description: Create interactive charts, maps, simulations, diagrams, and UI mockups in conversation.
+  default_prompt: Turn this dataset into an interactive explorer with filters and selectable details.
