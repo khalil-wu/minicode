@@ -490,18 +490,31 @@ def test_bundled_domain_a2_plugins_and_skills_validate_and_load_with_dual_surfac
         bundled_root / "record-and-replay/skills/record-and-replay",
         bundled_root / "computer-history/skills/computer-history",
         bundled_root / "messages/skills/messages",
-        repo_root / "bundled-skills/onboard-new-user",
+        repo_root / "backend/skills/curated/onboard-new-user",
     )
     for skill_dir in expected_skills:
         valid, msg = qv_mod.validate_skill(skill_dir)
         assert valid, f"Skill {skill_dir} invalid: {msg}"
 
-    onboard_text = (repo_root / "bundled-skills/onboard-new-user/SKILL.md").read_text(encoding="utf-8")
-    assert "name: setup-minicode" in onboard_text
+    # Single source of truth for onboard-new-user is backend/skills/curated/onboard-new-user wired in public-catalog.json
+    curated_onboard = repo_root / "backend/skills/curated/onboard-new-user/SKILL.md"
+    onboard_text = curated_onboard.read_text(encoding="utf-8")
     assert "Start MiniCode setup" in onboard_text
-    assert "Codex" not in onboard_text
+    assert "Personalize MiniCode" in onboard_text
+    public_catalog = json.loads((repo_root / "backend/skills/public-catalog.json").read_text(encoding="utf-8"))
+    catalog_onboard = next((entry for entry in public_catalog["skills"] if entry.get("id") == "onboard-new-user"), None)
+    assert catalog_onboard is not None
+    assert catalog_onboard["path"] == "skills/.curated/onboard-new-user"
 
-    # Browser & Chrome progressive docs & turn_ended lifecycle hooks
+    # Browser & Chrome progressive docs, valid diagnostic commands & turn_ended lifecycle hooks
+    removed_legacy_scripts = (
+        "chrome-is-running.js",
+        "installed-browsers.js",
+        "check-extension-installed.js",
+        "check-native-host-manifest.js",
+        "open-chrome-window.js",
+        "installManifest.mjs",
+    )
     for browser_plugin in ("browser", "chrome"):
         hooks_data = json.loads((bundled_root / browser_plugin / "hooks/hooks.json").read_text(encoding="utf-8"))
         hooks_map = hooks_data["hooks"]
@@ -513,6 +526,14 @@ def test_bundled_domain_a2_plugins_and_skills_validate_and_load_with_dual_surfac
             assert hook["tool"] == "turn_ended", f"{browser_plugin} {event_name} hook mismatch"
         assert (bundled_root / browser_plugin / "docs/documents.json").is_file()
         assert len(list((bundled_root / browser_plugin / "docs").rglob("*.md"))) >= 25
+        troubleshoot = (bundled_root / browser_plugin / "docs/chrome-troubleshooting.md").read_text(encoding="utf-8")
+        for legacy in removed_legacy_scripts:
+            assert legacy not in troubleshoot, f"{browser_plugin} chrome-troubleshooting.md still references {legacy}"
+        assert "check_chrome_extension.mjs" in troubleshoot
+        assert "check_chrome_extension.py" in troubleshoot
+        assert "extension-ids.json" in troubleshoot
+    for real_script in ("check_chrome_extension.mjs", "check_chrome_extension.py", "extension-ids.json"):
+        assert (bundled_root / "chrome/scripts" / real_script).is_file()
 
     # Marketplace registry dual-surface visibility (executor keeps hidden system plugins)
     raw_bundled = MarketplaceRegistry(workspace_root=None, include_bundled=True).get("minicode-bundled")
@@ -669,9 +690,64 @@ def test_w10app07_latex_scripts_and_codex_app_tools_latex_end_to_end(tmp_path):
         assert compiled["ok"] is True
         assert compiled["compiler"] == "tectonic"
         assert Path(compiled["pdfPath"]).is_file()
+
+        # Omitting workspaceRoot falls back to MINICODE_WORKSPACE_ROOT (never plugin source dir)
+        rel_create = send_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_latex_project",
+                    "arguments": {"directory": "rel-paper", "title": "Env Root Fallback"},
+                },
+            }
+        )
+        assert not rel_create["result"].get("isError"), rel_create
+        assert (workspace / "rel-paper/main.tex").is_file()
+        assert not (server_path.parent / "rel-paper").exists()
+
+        # Symlink inside workspace pointing outside must be rejected via realpath containment
+        outside_dir = tmp_path / "outside-target"
+        outside_dir.mkdir()
+        escape_link = workspace / "escape-link"
+        escape_link.symlink_to(outside_dir, target_is_directory=True)
+        symlink_escape = send_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_latex_project",
+                    "arguments": {"directory": str(escape_link / "pwn"), "workspaceRoot": str(workspace)},
+                },
+            }
+        )
+        assert symlink_escape["result"].get("isError") is True
+        assert "escapes workspaceRoot" in symlink_escape["result"]["content"][0]["text"]
+        assert not (outside_dir / "pwn").exists()
     finally:
         proc.stdin.close()
         proc.wait(timeout=10)
+
+    # Omitting BOTH workspaceRoot and MINICODE_WORKSPACE_ROOT fails closed
+    no_root_env = {k: v for k, v in env.items() if k != "MINICODE_WORKSPACE_ROOT"}
+    no_root_resps = _run_jsonrpc_stdio(
+        ["node", str(server_path)],
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "create_latex_project", "arguments": {"directory": "no-root-paper"}},
+            }
+        ],
+        env=no_root_env,
+        cwd=server_path.parent,
+    )
+    assert no_root_resps[0]["result"].get("isError") is True
+    assert "MINICODE_WORKSPACE_ROOT" in no_root_resps[0]["result"]["content"][0]["text"]
+    assert not (server_path.parent / "no-root-paper").exists()
 
 
 def test_w10app09_chrome_extension_and_native_host_diagnostics_py_and_mjs(tmp_path):
@@ -986,5 +1062,10 @@ def test_w10app10_messages_mcp_server_fail_closed_and_readonly_sqlite(tmp_path):
     )
     assert non_mac[0]["result"]["isError"] is True
     assert json.loads(non_mac[0]["result"]["content"][0]["text"])["code"] == "macos_only"
+
+    # AppleScript chat matching must enforce exact delimiter boundaries (never substring `contains targetId`)
+    server_src = server_path.read_text(encoding="utf-8")
+    assert "contains targetId" not in server_src
+    assert 'cid is targetId or cid ends with (";-;" & targetId) or cid ends with (";+;" & targetId)' in server_src
 
 

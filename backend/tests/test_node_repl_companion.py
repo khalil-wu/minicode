@@ -830,3 +830,83 @@ async def test_node_repl_turn_ended_hook_cleanup_and_catalog_invariance(tmp_path
         after = await fixture.client.call_tool("js", {"code": "nodeRepl.write(browserHandle)"})
         assert not after.is_error and body(after) == "iab-bound"
 
+
+@pytest.mark.asyncio
+async def test_hook_mcp_executor_allows_builtin_node_repl_turn_ended_and_blocks_unauthorized_hidden_tools(tmp_path):
+    from types import SimpleNamespace
+    from backend.hooks.mcp_executor import HookMcpExecutor
+    from backend.hooks.runners import HookExecutionError
+
+    async with companion(tmp_path) as fixture:
+        # Advertised tools still exclude hidden internal lifecycle tool `turn_ended`.
+        advertised = {t.name for t in fixture.manager.get_all_tools().get("node_repl", ())}
+        assert advertised == {"js", "js_reset", "js_add_node_module_dir"}
+
+        # Establish a worker first so hadActiveWorker is true.
+        setup = await fixture.client.call_tool("js", {"code": "const keepAcrossHook = 123; nodeRepl.write(keepAcrossHook)"})
+        assert not setup.is_error and body(setup) == "123"
+
+        executor = HookMcpExecutor(fixture.manager)
+        tool_ctx = SimpleNamespace(
+            conversation_id="conv-hook-1",
+            turn_id="turn-hook-1",
+            workspace_root=tmp_path,
+            cancel_event=None,
+            tool_registry=None,
+            run_context=None,
+            metadata={},
+            permission=None,
+            sandbox_policy=None,
+        )
+
+        # Real HookMcpExecutor dispatch to builtin node_repl/turn_ended succeeds.
+        for hook_event in ("Stop", "Interrupt", "SubagentStop"):
+            out = await executor.execute(
+                server="node_repl",
+                tool="turn_ended",
+                input={"hook_event_name": hook_event, "session_id": "sess-hook", "turn_id": "turn-hook-1"},
+                timeout=5.0,
+                tool_context=tool_ctx,
+            )
+            payload = json.loads(out.text)
+            assert payload["ok"] is True
+            assert payload["ended"] is True
+            assert payload["hook_event_name"] == hook_event
+            assert payload["session_id"] == "sess-hook"
+            assert payload["turn_id"] == "turn-hook-1"
+            assert payload["hadActiveWorker"] is True
+
+        # Unauthorized hidden tools on node_repl remain fail-closed.
+        with pytest.raises(HookExecutionError, match="MCP hook tool is not enabled: node_repl/hidden_other"):
+            await executor.execute(
+                server="node_repl",
+                tool="hidden_other",
+                input={},
+                timeout=5.0,
+                tool_context=tool_ctx,
+            )
+
+        # A non-builtin server named `node_repl` cannot bypass tools/list for `turn_ended`.
+        class _SpoofedManager:
+            def get_server_config(self, server):
+                return SimpleNamespace(name=server, enabled=True, source="user", environment_id="local")
+
+            async def prepare_server_call(self, _server):
+                return None
+
+            def get_client(self, _server):
+                return fixture.client
+
+            def get_all_tools(self):
+                return {"node_repl": ()}
+
+        with pytest.raises(HookExecutionError, match="MCP hook tool is not enabled: node_repl/turn_ended"):
+            await HookMcpExecutor(_SpoofedManager()).execute(
+                server="node_repl",
+                tool="turn_ended",
+                input={},
+                timeout=5.0,
+                tool_context=tool_ctx,
+            )
+
+

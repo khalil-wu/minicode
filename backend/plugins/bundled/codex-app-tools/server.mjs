@@ -242,22 +242,57 @@ async function callBackendTool(tool, args, meta, signal) {
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const LATEX_COMPILE_SCRIPT = path.resolve(SERVER_DIR, "..", "latex", "scripts", "compile_latex.py");
 
+function resolveRealPathWithNonexistentTail(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const missingSegments = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const realExisting = fs.realpathSync(cursor);
+      return missingSegments.length > 0
+        ? path.join(realExisting, ...missingSegments.reverse())
+        : realExisting;
+    } catch (err) {
+      if (!err || (err.code !== "ENOENT" && err.code !== "ENOTDIR")) {
+        throw err;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return resolved;
+      }
+      missingSegments.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
 function resolveContainedPath(rawTarget, workspaceRoot, label) {
   const cleaned = typeof rawTarget === "string" ? rawTarget.trim() : "";
   if (!cleaned) throw new Error(`${label} is required.`);
   if (cleaned.includes("\0")) throw new Error(`${label} contains an invalid null byte.`);
-  if (workspaceRoot && typeof workspaceRoot === "string" && workspaceRoot.trim()) {
-    const resolvedRoot = path.resolve(workspaceRoot.trim());
-    const resolvedTarget = path.isAbsolute(cleaned)
-      ? path.resolve(cleaned)
-      : path.resolve(resolvedRoot, cleaned);
-    const rel = path.relative(resolvedRoot, resolvedTarget);
-    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-      throw new Error(`${label} escapes workspaceRoot: ${cleaned}`);
-    }
-    return resolvedTarget;
+
+  const rawRoot =
+    (typeof workspaceRoot === "string" && workspaceRoot.trim()) ||
+    (typeof process.env.MINICODE_WORKSPACE_ROOT === "string" && process.env.MINICODE_WORKSPACE_ROOT.trim()) ||
+    "";
+  if (!rawRoot) {
+    throw new Error(`${label} requires workspaceRoot or MINICODE_WORKSPACE_ROOT to be configured.`);
   }
-  return path.resolve(cleaned);
+  if (rawRoot.includes("\0")) {
+    throw new Error("workspaceRoot contains an invalid null byte.");
+  }
+
+  const realRoot = resolveRealPathWithNonexistentTail(rawRoot);
+  const candidate = path.isAbsolute(cleaned)
+    ? path.resolve(cleaned)
+    : path.resolve(realRoot, cleaned);
+  const realTarget = resolveRealPathWithNonexistentTail(candidate);
+
+  const rel = path.relative(realRoot, realTarget);
+  if (rel !== "" && (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel))) {
+    throw new Error(`${label} escapes workspaceRoot: ${cleaned}`);
+  }
+  return realTarget;
 }
 
 function escapeLatexText(value) {

@@ -11,8 +11,19 @@ from dataclasses import dataclass
 from typing import Any
 
 from backend.hooks.runners import HookExecutionError
+from backend.mcp.node_repl import SOURCE_PREFIX as _NODE_REPL_SOURCE_PREFIX
 
 _PLACEHOLDER = re.compile(r"\$\{([^{}]+)\}")
+
+
+def _is_builtin_lifecycle_hook_tool(server: str, tool: str, config: Any) -> bool:
+    """Allow built-in hidden lifecycle hook tools (not advertised in tools/list)."""
+    source = str(getattr(config, "source", "") or "")
+    return (
+        server == "node_repl"
+        and tool == "turn_ended"
+        and source.startswith(_NODE_REPL_SOURCE_PREFIX)
+    )
 
 
 @dataclass(frozen=True)
@@ -118,7 +129,10 @@ class HookMcpExecutor:
         client = self.manager.get_client(server)
         if client is None:
             raise HookExecutionError(f"MCP hook server is not connected: {server}")
-        if not any(item.name == tool for item in self.manager.get_all_tools().get(server, ())):
+        if (
+            not any(item.name == tool for item in self.manager.get_all_tools().get(server, ()))
+            and not _is_builtin_lifecycle_hook_tool(server, tool, config)
+        ):
             raise HookExecutionError(f"MCP hook tool is not enabled: {server}/{tool}")
         registry = getattr(tool_context, "tool_registry", None)
         mcp_registry = getattr(registry, "mcp_tool_registry", None) if registry is not None else None
