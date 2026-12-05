@@ -852,4 +852,32 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     fireEvent.click(screen.getByTestId("scheduled-history-archive-all"));
     await waitFor(() => expect(screen.getByTestId("scheduled-history-toggle-archived").textContent).toContain("1"));
   });
+
+  it("W10APP-14: gates archive-all behind confirmation and copies task deeplink via detail button and context menu", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await renderPage();
+
+    // Select A task and trigger Copy task link in detail view
+    fireEvent.click(screen.getByRole("button", { name: /A task/ }));
+    fireEvent.click(await screen.findByTestId("scheduled-copy-task-link"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("minicode://automations/A"));
+
+    // Context menu also offers Copy task link
+    const actionsBtn = document.querySelector(".scheduled-task-actions") as HTMLButtonElement;
+    fireEvent.click(actionsBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "复制任务链接" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+
+    // Reject confirmation -> archive-all must not archive
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByTestId("scheduled-history-archive-all"));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId("scheduled-history-toggle-archived")).toBeNull();
+
+    // Accept confirmation -> archive-all completes
+    mocks.confirm.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByTestId("scheduled-history-archive-all"));
+    await waitFor(() => expect(screen.getByTestId("scheduled-history-toggle-archived").textContent).toContain("1"));
+  });
 });

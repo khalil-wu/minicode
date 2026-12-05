@@ -4653,4 +4653,17 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       });
     }
   });
+
+  it("W8FE1-05: advances OnboardingRoutes across /welcome, /select-workspace, and /first-run steps", async () => {
+    const { OnboardingRoutes } = await import("./OnboardingRoutes");
+    const onComplete = vi.fn();
+    render(<OnboardingRoutes initialStep="welcome" onComplete={onComplete} />);
+    expect(screen.getByTestId("onboarding-step-welcome")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("onboarding-import-continue"));
+    expect(screen.getByTestId("onboarding-step-select-workspace")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("onboarding-start-scratch"));
+    expect(screen.getByTestId("onboarding-step-first-run")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("onboarding-finish"));
+    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
+  });
 });

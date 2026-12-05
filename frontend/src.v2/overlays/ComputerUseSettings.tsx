@@ -1,7 +1,15 @@
+import { useEffect, useState } from "react";
 import { Button, IconButton } from "../components/Button";
 import { BrandIcon } from "../components/BrandIcon";
-import { Trash2 } from "../lib/icons";
+import { ChevronLeft, Globe, MessageSquare, Plus, Trash2 } from "../lib/icons";
 import { useI18n } from "../i18n";
+import {
+  defaultComputerUseMessagesPolicy,
+  defaultComputerUseOfficePlugins,
+  type MessagesDefaultPolicy,
+  type MessagesPermissionRuleValue,
+  type ComputerUseOfficePlugins,
+} from "../lib/workbench-preferences";
 import { useAppStore } from "../stores";
 import { pluginAssetResourceUrlWithToken } from "../protocol/api";
 import { showConfirm } from "./DialogService";
@@ -15,11 +23,201 @@ const normalizeComputerUseAppSlug = (value: string): string => {
   return slug === "google-chrome" ? "chrome" : slug;
 };
 
-export function ComputerUseSettings({ model }: { model: ReturnType<typeof useComputerUseSettings> }) {
-  const { t } = useI18n();
+type SubViewTarget = null | "messages" | "chrome" | "edge" | "safari" | string;
+
+const EXTERNAL_BROWSERS = [
+  { slug: "chrome", name: "Google Chrome" },
+  { slug: "edge", name: "Microsoft Edge" },
+  { slug: "safari", name: "Safari" },
+] as const;
+
+export function ComputerUseSettings({
+  model,
+  deepLinkSubpath,
+  onClearDeepLink,
+}: {
+  model: ReturnType<typeof useComputerUseSettings>;
+  deepLinkSubpath?: string | null;
+  onClearDeepLink?: () => void;
+}) {
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const resolvedTheme = useAppStore(state => state.resolvedTheme);
+  const prefs = useAppStore(state => state.workbenchPreferences);
+  const setWorkbenchPreferences = useAppStore(state => state.setWorkbenchPreferences);
+  const clickSound = prefs.computerUseClickSound ?? "foreground";
+  const lockedBackground = prefs.computerUseLockedBackground ?? false;
+  const officePlugins = prefs.computerUseOfficePlugins ?? defaultComputerUseOfficePlugins;
+  const messagesPolicy = prefs.computerUseMessagesPolicy ?? defaultComputerUseMessagesPolicy;
+  const [subView, setSubView] = useState<SubViewTarget>(() => (deepLinkSubpath ? deepLinkSubpath : null));
+  const [newRuleTarget, setNewRuleTarget] = useState("");
+  const [newRuleAccess, setNewRuleAccess] = useState<MessagesPermissionRuleValue>("allow");
+
+  useEffect(() => {
+    if (deepLinkSubpath) {
+      setSubView(deepLinkSubpath);
+    }
+  }, [deepLinkSubpath]);
+
   const data = model.data;
   const busy = model.loading || model.removing !== null || model.pluginPending !== null;
+  const closeSubView = () => {
+    setSubView(null);
+    onClearDeepLink?.();
+  };
+
+  if (subView) {
+    const normalizedSub = subView.toLowerCase();
+    const isMessagesSub = normalizedSub === "messages";
+    const browserMeta = EXTERNAL_BROWSERS.find((b) => b.slug === normalizedSub);
+    const channelLabel = isMessagesSub
+      ? "Messages"
+      : browserMeta?.name || subView;
+
+    const addRule = () => {
+      const target = newRuleTarget.trim();
+      if (!target) return;
+      const scopeKey = isMessagesSub ? target : `${normalizedSub}:${target}`;
+      const filtered = messagesPolicy.rules.filter((r) => r.contact !== scopeKey && r.id !== scopeKey);
+      setWorkbenchPreferences({
+        computerUseMessagesPolicy: {
+          ...messagesPolicy,
+          rules: [...filtered, { id: scopeKey, contact: scopeKey, read: newRuleAccess, send: newRuleAccess }],
+        },
+      });
+      setNewRuleTarget("");
+    };
+
+    const removeRule = (id: string) => {
+      setWorkbenchPreferences({
+        computerUseMessagesPolicy: {
+          ...messagesPolicy,
+          rules: messagesPolicy.rules.filter((r) => r.id !== id),
+        },
+      });
+    };
+
+    const visibleRules = messagesPolicy.rules.filter((r) =>
+      isMessagesSub ? !r.contact.includes(":") : r.contact.startsWith(`${normalizedSub}:`),
+    );
+
+    return (
+      <div className="settings-computer-use" data-testid={`computer-use-subpage-${normalizedSub}`}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+          <button
+            type="button"
+            className="settings-action-button"
+            data-testid="computer-use-subpage-back"
+            onClick={closeSubView}
+          >
+            <ChevronLeft size={14} /> {isEn ? "Back" : "返回"}
+          </button>
+          <h3 className="settings-group-title" style={{ margin: 0 }}>
+            {isEn ? `${channelLabel} conversation permissions` : `${channelLabel} 会话授权管理`}
+          </h3>
+        </div>
+
+        <section className="settings-group">
+          <div className="settings-card">
+            <div className="settings-row">
+              <div className="settings-row-copy">
+                <div className="settings-row-title">{isEn ? "Default read access" : "默认读取权限"}</div>
+                <div className="settings-row-description">
+                  {isEn ? `Control whether MiniCode can read ${channelLabel} context.` : `控制 MiniCode 是否可读取 ${channelLabel} 内容。`}
+                </div>
+              </div>
+              <select
+                aria-label={isEn ? "Default read access" : "默认读取权限"}
+                data-testid="computer-use-read-default"
+                className="settings-select"
+                value={messagesPolicy.readDefault}
+                onChange={(e) =>
+                  setWorkbenchPreferences({
+                    computerUseMessagesPolicy: { ...messagesPolicy, readDefault: e.target.value as MessagesDefaultPolicy },
+                  })
+                }
+              >
+                <option value="ask">{isEn ? "Ask" : "每次询问"}</option>
+                <option value="allow">{isEn ? "Allow" : "允许"}</option>
+                <option value="allow_all">{isEn ? "Allow all" : "始终允许"}</option>
+              </select>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-copy">
+                <div className="settings-row-title">{isEn ? "Default send / act access" : "默认发送 / 操作权限"}</div>
+                <div className="settings-row-description">
+                  {isEn ? `Control whether MiniCode can send or act in ${channelLabel}.` : `控制 MiniCode 是否可在 ${channelLabel} 中发送或执行交互。`}
+                </div>
+              </div>
+              <select
+                aria-label={isEn ? "Default send / act access" : "默认发送 / 操作权限"}
+                data-testid="computer-use-send-default"
+                className="settings-select"
+                value={messagesPolicy.sendDefault}
+                onChange={(e) =>
+                  setWorkbenchPreferences({
+                    computerUseMessagesPolicy: { ...messagesPolicy, sendDefault: e.target.value as MessagesDefaultPolicy },
+                  })
+                }
+              >
+                <option value="ask">{isEn ? "Ask" : "每次询问"}</option>
+                <option value="allow">{isEn ? "Allow" : "允许"}</option>
+                <option value="allow_all">{isEn ? "Allow all" : "始终允许"}</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-group">
+          <h4 className="settings-group-title">{isEn ? "Per-conversation exceptions" : "会话 / 域名粒度例外"}</h4>
+          <div className="settings-card" style={{ padding: 12, display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input
+                type="text"
+                data-testid="computer-use-rule-target-input"
+                aria-label={isEn ? "Target contact, thread, or site" : "输入联系人、会话或站点"}
+                placeholder={isMessagesSub ? (isEn ? "Contact or group name…" : "联系人或群聊名称…") : "example.com"}
+                value={newRuleTarget}
+                onChange={(e) => setNewRuleTarget(e.target.value)}
+                style={{ flex: 1 }}
+              />
+              <select
+                aria-label={isEn ? "Rule decision" : "例外策略"}
+                value={newRuleAccess}
+                onChange={(e) => setNewRuleAccess(e.target.value as MessagesPermissionRuleValue)}
+                className="settings-select"
+              >
+                <option value="allow">{isEn ? "Allow" : "允许"}</option>
+                <option value="ask">{isEn ? "Ask" : "询问"}</option>
+                <option value="never">{isEn ? "Never" : "拒绝"}</option>
+              </select>
+              <button type="button" className="settings-action-button" data-testid="computer-use-add-rule" onClick={addRule}>
+                <Plus size={14} /> {isEn ? "Add" : "添加"}
+              </button>
+            </div>
+            {visibleRules.length === 0 ? (
+              <span className="settings-note">{isEn ? "No conversation-specific rules yet." : "暂无会话级例外规则。"}</span>
+            ) : (
+              visibleRules.map((rule) => (
+                <div key={rule.id} className="settings-row" style={{ padding: "6px 0" }}>
+                  <div className="settings-row-copy">
+                    <div className="settings-row-title">{rule.contact.replace(`${normalizedSub}:`, "")}</div>
+                    <div className="settings-row-description">
+                      {isEn ? `Read: ${rule.read} · Send: ${rule.send}` : `读取：${rule.read} · 发送：${rule.send}`}
+                    </div>
+                  </div>
+                  <IconButton variant="danger" label={isEn ? `Delete ${rule.contact}` : `删除规则 ${rule.contact}`} onClick={() => removeRule(rule.id)}>
+                    <Trash2 size={14} />
+                  </IconButton>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
   const pluginIcon = (control: ComputerUsePluginControl) => {
     const workspaceRoot = data?.owner.workspace_root || undefined;
     if (resolvedTheme === "dark" && control.plugin_path && control.icon_variants.includes("logo-dark")) {
@@ -97,5 +295,138 @@ export function ComputerUseSettings({ model }: { model: ReturnType<typeof useCom
           </div>; })}
       </div>
     </section>}
+    {(data.available || data.controls.length > 0 || data.capabilities.sound_mode || data.capabilities.locked_use) && (
+      <>
+        <section className="settings-group" aria-labelledby="computer-use-behavior">
+          <h3 className="settings-group-title" id="computer-use-behavior">{isEn ? "Interaction & Lock Screen" : "交互提示音与锁屏运行"}</h3>
+          <div className="settings-card">
+            <div className="settings-row">
+              <div className="settings-row-copy">
+                <div className="settings-row-title">{isEn ? "Click feedback sound" : "点击操作提示音"}</div>
+                <div className="settings-row-description">
+                  {isEn ? "Choose when MiniCode plays subtle click sounds during computer control." : "控制电脑操控执行点击动作时的提示音播放时机。"}
+                </div>
+              </div>
+              <select
+                aria-label={isEn ? "Click feedback sound" : "点击操作提示音"}
+                data-testid="computer-use-click-sound"
+                className="settings-select"
+                value={clickSound}
+                onChange={(e) => setWorkbenchPreferences({ computerUseClickSound: e.target.value as "foreground" | "all" | "none" })}
+              >
+                <option value="all">{isEn ? "Always" : "始终播放"}</option>
+                <option value="foreground">{isEn ? "When active window" : "仅前台"}</option>
+                <option value="none">{isEn ? "Off" : "关闭"}</option>
+              </select>
+            </div>
+            <div className="settings-row">
+              <div className="settings-row-copy">
+                <div className="settings-row-title">{isEn ? "Allow background use while screen locked" : "锁屏后台运行"}</div>
+                <div className="settings-row-description">
+                  {isEn ? "Allow scheduled or ongoing computer-use automation to continue on lock screen." : "允许电脑操控任务在屏幕锁定期间于后台安全继续执行。"}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="settings-toggle"
+                role="switch"
+                data-testid="computer-use-locked-background"
+                aria-label={isEn ? "Allow background use while screen locked" : "锁屏后台运行"}
+                aria-checked={lockedBackground}
+                data-active={lockedBackground}
+                onClick={() => setWorkbenchPreferences({ computerUseLockedBackground: !lockedBackground })}
+              >
+                <span />
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-group" aria-labelledby="computer-use-office">
+          <h3 className="settings-group-title" id="computer-use-office">{isEn ? "Office Document Controls" : "Office 文档控制插件"}</h3>
+          <div className="settings-card">
+            {([
+              { key: "excel", title: "Microsoft Excel" },
+              { key: "powerpoint", title: "Microsoft PowerPoint" },
+              { key: "word", title: "Microsoft Word" },
+            ] as ReadonlyArray<{ key: keyof ComputerUseOfficePlugins; title: string }>).map((officeApp) => {
+              const checked = Boolean(officePlugins[officeApp.key]);
+              return (
+                <div className="settings-row" key={officeApp.key}>
+                  <div className="settings-row-copy">
+                    <div className="settings-row-title">{officeApp.title}</div>
+                    <div className="settings-row-description">
+                      {isEn ? `Enable structured automation for ${officeApp.title}.` : `启用对 ${officeApp.title} 文档的结构化控制插件。`}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="settings-toggle"
+                    role="switch"
+                    data-testid={`computer-use-office-${officeApp.key}`}
+                    aria-label={officeApp.title}
+                    aria-checked={checked}
+                    data-active={checked}
+                    onClick={() =>
+                      setWorkbenchPreferences({
+                        computerUseOfficePlugins: { ...officePlugins, [officeApp.key]: !checked },
+                      })
+                    }
+                  >
+                    <span />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="settings-group" aria-labelledby="computer-use-channels">
+          <h3 className="settings-group-title" id="computer-use-channels">{isEn ? "Browsers & Messages Access" : "外部浏览器与消息授权"}</h3>
+          <div className="settings-card">
+            {EXTERNAL_BROWSERS.map((browser) => (
+              <div className="settings-row" key={browser.slug}>
+                <div className="settings-row-copy" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <Globe size={15} />
+                  <div>
+                    <div className="settings-row-title">{browser.name}</div>
+                    <div className="settings-row-description">
+                      {isEn ? `Session & site rules for ${browser.name}.` : `配置 ${browser.name} 读写授权与站点例外。`}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="settings-action-button"
+                  data-testid={`computer-use-open-${browser.slug}`}
+                  onClick={() => setSubView(browser.slug)}
+                >
+                  {isEn ? "Configure" : "配置权限"}
+                </button>
+              </div>
+            ))}
+            <div className="settings-row">
+              <div className="settings-row-copy" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <MessageSquare size={15} />
+                <div>
+                  <div className="settings-row-title">Messages</div>
+                  <div className="settings-row-description">
+                    {isEn ? "Control read/send access per contact or conversation." : "配置原生 Messages 的读/发授权与联系人白名单。"}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="settings-action-button"
+                data-testid="computer-use-open-messages"
+                onClick={() => setSubView("messages")}
+              >
+                {isEn ? "Configure" : "配置权限"}
+              </button>
+            </div>
+          </div>
+        </section>
+      </>
+    )}
   </div>;
 }

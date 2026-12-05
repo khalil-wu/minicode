@@ -347,10 +347,10 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           aria-checked={preferences.showBottomPanel} data-active={preferences.showBottomPanel}
           onClick={() => void update({ showBottomPanel: !preferences.showBottomPanel })}><span /></button>
       </SettingsRow>
-      {preferences.showBottomPanel && <SettingsRow title={t("默认终端位置")} description={t("选择终端快捷键和环境动作打开终端标签页的位置。")}>
+      <SettingsRow title={t("默认终端位置")} description={t("选择终端快捷键和环境动作打开终端标签页的位置。")}>
         <SegmentedPreference label={t("默认终端位置")} value={preferences.defaultTerminalLocation} choices={TERMINAL_LOCATION_CHOICES}
           onSelect={location => void update({ defaultTerminalLocation: location })} disabled={!active} />
-      </SettingsRow>}
+      </SettingsRow>
       {desktop()!.platformInfo.platform !== "win32" && <SettingsRow title={t("运行时防止系统休眠")} description={t("MiniCode 执行任务时保持电脑唤醒。")}>
         <button type="button" className="settings-toggle" role="switch" aria-label={t("运行时防止系统休眠")}
           aria-checked={preferences.preventSleepWhileRunning} data-active={preferences.preventSleepWhileRunning}

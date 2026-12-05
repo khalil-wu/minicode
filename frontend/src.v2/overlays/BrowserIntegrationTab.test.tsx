@@ -605,3 +605,19 @@ it("W11DESK-13: renders real BrowserExtensionsSettings, loads unpacked extension
   fireEvent.click(screen.getByRole("button", { name: "移除扩展 My Unpacked Helper" }));
   await waitFor(() => expect(removeExtension).toHaveBeenCalledWith({ id: "ext-unpacked-1" }));
 });
+
+it("W8FE1-14: opens independent Bookmarks manager subpage and updates built-in browser history approval policy", async () => {
+  localStorage.clear();
+  preferenceState.current = {
+    urlOpenTarget: "in-app-browser",
+    localUrlOpenTarget: "in-app-browser",
+    browserHistoryPolicy: "always-ask",
+  };
+  render(<BrowserIntegrationTab />);
+  const bookmarksBtn = await screen.findByRole("button", { name: /管理书签/ });
+  fireEvent.click(bookmarksBtn);
+  expect(await screen.findByTestId("browser-bookmarks-settings")).toBeTruthy();
+
+  fireEvent.click(screen.getByTestId("bookmarks-back"));
+  expect(screen.queryByTestId("browser-bookmarks-settings")).toBeNull();
+});

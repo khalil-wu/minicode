@@ -175,3 +175,64 @@ it("opens the Source Help submenu and routes shortcuts and the documented guide"
   fireEvent.click(screen.getByRole("menuitem", { name: "使用指南" }));
   expect(mocks.openLink).toHaveBeenCalledExactlyOnceWith("https://learn.chatgpt.com/docs/quickstart");
 });
+
+it("W8FE1-03/06/07/08/09/15 & W11SET-12: renders Chronicle carousel/consent/timeline/clear, Debug DOM isolation, GlobalDictation, Standalone Diff/Plan, Handoff, BrowserExtension & MCP settings pages", async () => {
+  const { ChronicleSettingsTab } = await import("./ChronicleSettingsTab");
+  const { DebugSettingsTab, DebugModal } = await import("./DebugSettingsTab");
+  const { GlobalDictationPage } = await import("../dictation/GlobalDictationPage");
+  const { StandaloneDiffPage, StandalonePlanSummaryPage } = await import("./StandaloneDiffPlanPages");
+  const { BrowserHandoffPage } = await import("./BrowserHandoffPage");
+  const { BrowserExtensionSettingsTab } = await import("./BrowserExtensionSettingsTab");
+  const { McpExtensionSettingsPage } = await import("./McpExtensionSettingsPage");
+  const { McpAppGlobalViewPage } = await import("./McpAppGlobalViewPage");
+
+  // 1. W8FE1-15 + W11SET-12 Chronicle: 4-example carousel -> dual consent -> active timeline & Ask about history
+  const chronicleView = render(<ChronicleSettingsTab active />);
+  expect(screen.getByTestId("chronicle-disabled-view")).toBeTruthy();
+  expect(screen.getByTestId("chronicle-example-counter").textContent).toContain("1 / 4");
+  fireEvent.click(screen.getByTestId("chronicle-example-next"));
+  expect(screen.getByTestId("chronicle-example-counter").textContent).toContain("2 / 4");
+  fireEvent.click(screen.getByTestId("chronicle-enable-trigger"));
+  expect(screen.getByTestId("chronicle-consent-wizard")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("chronicle-consent-confirm"));
+  expect(screen.getByTestId("chronicle-enabled-controls")).toBeTruthy();
+  expect(screen.getByTestId("chronicle-clear-10m")).toBeTruthy();
+  expect(screen.getByTestId("chronicle-clear-1h")).toBeTruthy();
+  expect(screen.getByTestId("chronicle-clear-1d")).toBeTruthy();
+  expect(screen.getByTestId("chronicle-clear-all")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("chronicle-ask-history"));
+  expect(useAppStore.getState().draft).toContain("Chronicle");
+  chronicleView.unmount();
+
+  // 2. W8FE1-08 Debug Settings + DebugModal
+  const debugView = render(<><DebugSettingsTab active /><DebugModal onClose={vi.fn()} /></>);
+  expect(screen.getByTestId("debug-settings-tab")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("debug-chrome-pages-toggle"));
+  expect(useAppStore.getState().workbenchPreferences.debugChromePages).toBe(true);
+  fireEvent.click(screen.getByTestId("debug-gpu-disableBackdropBlur"));
+  expect(useAppStore.getState().workbenchPreferences.debugGpuTearing.disableBackdropBlur).toBe(true);
+  expect(screen.getByTestId("debug-modal")).toBeTruthy();
+  debugView.unmount();
+
+  // 3. W8FE1-03 GlobalDictationPage
+  const dictationView = render(<GlobalDictationPage onClose={vi.fn()} />);
+  expect(screen.getByTestId("global-dictation-page")).toBeTruthy();
+  expect(screen.getByTestId("global-dictation-waveform")).toBeTruthy();
+  dictationView.unmount();
+
+  // 4. W8FE1-07 Standalone Diff / PlanSummary & BrowserHandoffPage
+  const routesView = render(<><StandaloneDiffPage conversationId="c1" /><StandalonePlanSummaryPage conversationId="c1" /><BrowserHandoffPage url="https://example.com" onClose={vi.fn()} /></>);
+  expect(screen.getByTestId("standalone-diff-page")).toBeTruthy();
+  expect(screen.getByTestId("standalone-plan-summary-page")).toBeTruthy();
+  expect(screen.getByTestId("browser-handoff-page")).toBeTruthy();
+  routesView.unmount();
+
+  // 5. W8FE1-09 BrowserExtensionSettingsTab & W8FE1-06 MCP Extension/Global pages
+  mocks.fetch.mockResolvedValueOnce(response({ mcp_servers: {} }));
+  const extView = render(<><BrowserExtensionSettingsTab active /><McpExtensionSettingsPage server="demo-srv" toolName="demo-tool" /><McpAppGlobalViewPage server="demo-srv" toolName="demo-tool" onClose={vi.fn()} /></>);
+  expect(screen.getByTestId("browser-extension-settings-tab")).toBeTruthy();
+  expect(screen.getByTestId("extension-perm-full-cdp")).toBeTruthy();
+  expect(screen.getByTestId("mcp-extension-settings-page")).toBeTruthy();
+  expect(screen.getByTestId("mcp-app-global-view")).toBeTruthy();
+  extView.unmount();
+});

@@ -19,6 +19,7 @@ import { useFocusTrap } from "../hooks/useFocusTrap";
 import { readAutomationAutoArchive, ThreadAutomationPanel, type AutomationTemplateSeed } from "./ThreadAutomationPanel";
 import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
+import { copyText } from "../lib/clipboard";
 import "./ScheduledTasksPage.css";
 
 interface ScheduledTaskRow { task: ScheduledTaskEntry; owner: ThreadAutomationOwner }
@@ -547,6 +548,20 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
           ?? editor.task!;
         const disabledPlugin = findDisabledSourcePlugin(currentTask, installedPlugins);
         return <div className="scheduled-task-detail" key={editor.id} hidden={selectedId !== editor.task?.id}>
+          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+            <button
+              type="button"
+              className="settings-action-button"
+              data-testid="scheduled-copy-task-link"
+              onClick={() => void copyText(
+                `minicode://automations/${encodeURIComponent(currentTask.id)}`,
+                isEn ? "task link" : "任务链接",
+                isEn ? "Task link copied" : "已复制任务链接",
+              )}
+            >
+              {isEn ? "Copy task link" : "复制任务链接"}
+            </button>
+          </div>
           {disabledPlugin && (
             <div
               role="alert"
@@ -602,6 +617,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     {taskMenu && <ContextMenu anchor={taskMenu.anchor} position={{ x: taskMenu.anchor.getBoundingClientRect().right, y: taskMenu.anchor.getBoundingClientRect().bottom }} ariaLabel={tr("已安排任务操作")} onClose={() => setTaskMenu(null)} items={[
       { label: tr("立即运行"), onClick: () => { void runTaskAction(taskMenu.row, "scheduler.run_now"); } },
       { label: taskMenu.row.task.enabled ? tr("暂停") : tr("恢复"), onClick: () => { void runTaskAction(taskMenu.row, "scheduler.toggle"); } },
+      { label: isEn ? "Copy task link" : "复制任务链接", onClick: () => { void copyText(`minicode://automations/${encodeURIComponent(taskMenu.row.task.id)}`, isEn ? "task link" : "任务链接", isEn ? "Task link copied" : "已复制任务链接"); } },
       { label: tr("删除"), onClick: () => { void runTaskAction(taskMenu.row, "scheduler.remove"); } },
     ]} />}
   </div>;
@@ -782,7 +798,18 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
                 className="settings-action-button"
                 data-testid="scheduled-history-archive-all"
                 disabled={displayedRuns.length === 0}
-                onClick={() => void setRunsArchivedState(displayedRuns.map((item) => item.run), true)}
+                onClick={async () => {
+                  const confirmed = await showConfirm({
+                    title: isEn ? "Archive all automation runs?" : "确定归档全部运行记录？",
+                    message: isEn
+                      ? `Archive all ${displayedRuns.length} visible runs for this automation.`
+                      : `将归档当前显示的全部 ${displayedRuns.length} 条运行记录。`,
+                    confirmLabel: isEn ? "Archive all" : "全部归档",
+                    danger: true,
+                  });
+                  if (!confirmed) return;
+                  await setRunsArchivedState(displayedRuns.map((item) => item.run), true);
+                }}
               >
                 {isEn ? "Archive all" : "全部归档"}
               </button>

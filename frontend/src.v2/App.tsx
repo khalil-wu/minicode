@@ -23,6 +23,11 @@ import { attachWorkspaceTabsBridge, closeWorkspaceTabsOverview, useWorkspaceTabs
 import { attachAppToolsRelay } from "./desktop/appToolsRelay";
 import { registerHandoffStoreSnapshotGetter } from "./lib/thread-handoff-state";
 import { bindGitPreferencesEventListener, refreshGitBasedReviewPreference } from "./protocol/git-preferences";
+import {
+  parseExtraSettingsRoute,
+  parseStandaloneRoute,
+  useStandaloneRouteStore,
+} from "./lib/standalone-routes";
 
 const CommandPalette = lazy(() => import("./overlays/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 const SpotlightPage = lazy(() => import("./overlays/SpotlightPage").then((m) => ({ default: m.SpotlightPage })));
@@ -43,6 +48,13 @@ const FeedbackDiagnosticsModal = lazy(() => import("./overlays/FeedbackDiagnosti
 const WorkspaceTabsOverview = lazy(() => import("./workbench/WorkspaceTabsOverview").then((m) => ({ default: m.WorkspaceTabsOverview })));
 const WorkbookEditor = lazy(() => import("./editors/WorkbookEditor").then((m) => ({ default: m.WorkbookEditor })));
 const PresentationEditor = lazy(() => import("./editors/PresentationEditor").then((m) => ({ default: m.PresentationEditor })));
+const GlobalDictationPage = lazy(() => import("./dictation/GlobalDictationPage").then((m) => ({ default: m.GlobalDictationPage })));
+const OnboardingRoutes = lazy(() => import("./overlays/OnboardingRoutes").then((m) => ({ default: m.OnboardingRoutes })));
+const McpAppGlobalViewPage = lazy(() => import("./overlays/McpAppGlobalViewPage").then((m) => ({ default: m.McpAppGlobalViewPage })));
+const BrowserHandoffPage = lazy(() => import("./overlays/BrowserHandoffPage").then((m) => ({ default: m.BrowserHandoffPage })));
+const StandaloneDiffPage = lazy(() => import("./overlays/StandaloneDiffPlanPages").then((m) => ({ default: m.StandaloneDiffPage })));
+const StandalonePlanSummaryPage = lazy(() => import("./overlays/StandaloneDiffPlanPages").then((m) => ({ default: m.StandalonePlanSummaryPage })));
+const DebugModal = lazy(() => import("./overlays/DebugSettingsTab").then((m) => ({ default: m.DebugModal })));
 
 const DeferredDesktopEffectsHost = () => {
   const [ready, setReady] = useState(false);
@@ -83,6 +95,10 @@ const AppContent = () => {
   const spotlightOpen = useSpotlightStore((s) => s.open);
   const closeSpotlight = useSpotlightStore((s) => s.closeSpotlight);
   const standaloneSpotlight = isStandaloneSpotlightRoute();
+  const standaloneRoute = useStandaloneRouteStore((s) => s.activeRoute);
+  const closeStandaloneRoute = useStandaloneRouteStore((s) => s.closeStandaloneRoute);
+  const debugModalOpen = useStandaloneRouteStore((s) => s.debugModalOpen);
+  const closeDebugModal = useStandaloneRouteStore((s) => s.closeDebugModal);
   const taskRunnerOpen = useAppStore((s) => s.taskRunnerOpen);
   const testExplorerOpen = useAppStore((s) => s.testExplorerOpen);
   const pullRequestsOpen = useAppStore((s) => s.pullRequestsOpen);
@@ -161,6 +177,43 @@ const AppContent = () => {
         publishSettingsDeepLink({ section: "general", subpath: "gateways" });
         openSettings("general");
       }
+      const extraSettings = parseExtraSettingsRoute(window.location.pathname, window.location.hash);
+      if (extraSettings) {
+        if (extraSettings.kind === "debug") {
+          publishSettingsDeepLink({ section: "general", subpath: "debug" });
+          openSettings("general");
+        } else if (extraSettings.kind === "extension") {
+          publishSettingsDeepLink({ section: "browser", subpath: "extension" });
+          openSettings("browser");
+        } else if (extraSettings.kind === "chronicle") {
+          publishSettingsDeepLink({ section: "general", subpath: "chronicle" });
+          openSettings("general");
+        } else if (extraSettings.kind === "mcp-extension") {
+          publishSettingsDeepLink({
+            section: "plugins",
+            subpath: `plugins/${encodeURIComponent(extraSettings.server)}/${encodeURIComponent(extraSettings.toolName)}`,
+          });
+          openSettings("plugins");
+        } else if (extraSettings.kind === "browser-bookmarks") {
+          publishSettingsDeepLink({ section: "browser", subpath: "bookmarks" });
+          openSettings("browser");
+        } else if (extraSettings.kind === "computer-use-messages") {
+          publishSettingsDeepLink({ section: "computerUse", subpath: "messages" });
+          openSettings("computerUse");
+        } else if (extraSettings.kind === "computer-use-browser") {
+          publishSettingsDeepLink({
+            section: "computerUse",
+            subpath: `browser/${encodeURIComponent(extraSettings.browserFamily)}`,
+          });
+          openSettings("computerUse");
+        }
+      }
+      const nextStandalone = parseStandaloneRoute(
+        window.location.pathname,
+        window.location.hash,
+        window.location.search,
+      );
+      useStandaloneRouteStore.getState().setActiveRoute(nextStandalone);
     };
     syncLocationRoute();
     window.addEventListener("popstate", syncLocationRoute);
@@ -290,6 +343,75 @@ const AppContent = () => {
               title={artifactEditorRoute.title}
               onClose={closeArtifactEditor}
             />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+      {standaloneRoute?.kind === "global-dictation" && (
+        <ChunkErrorBoundary resetKey="global-dictation">
+          <Suspense fallback={<RouteLoading label={isEn ? "Loading global dictation" : "正在加载全局听写"} />}>
+            <GlobalDictationPage onClose={closeStandaloneRoute} />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+      {standaloneRoute?.kind === "onboarding" && (
+        <ChunkErrorBoundary resetKey={`onboarding:${standaloneRoute.step}`}>
+          <Suspense fallback={<RouteLoading label={isEn ? "Loading onboarding" : "正在加载启动引导"} />}>
+            <OnboardingRoutes initialStep={standaloneRoute.step} onComplete={closeStandaloneRoute} />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+      {standaloneRoute?.kind === "mcp-app" && (
+        <ChunkErrorBoundary resetKey={`mcp-app:${standaloneRoute.server}:${standaloneRoute.toolName}`}>
+          <Suspense fallback={<RouteLoading label={isEn ? "Loading MCP app" : "正在加载 MCP 应用"} />}>
+            <McpAppGlobalViewPage
+              server={standaloneRoute.server}
+              toolName={standaloneRoute.toolName}
+              pluginId={standaloneRoute.pluginId}
+              onClose={closeStandaloneRoute}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+      {standaloneRoute?.kind === "browser-handoff" && (
+        <ChunkErrorBoundary resetKey="browser-handoff">
+          <Suspense fallback={<RouteLoading label={isEn ? "Loading browser handoff" : "正在加载浏览器交接页"} />}>
+            <BrowserHandoffPage
+              threadId={standaloneRoute.threadId}
+              tabId={standaloneRoute.tabId}
+              connectionThreadId={standaloneRoute.connectionThreadId}
+              url={standaloneRoute.url}
+              title={standaloneRoute.title}
+              onClose={closeStandaloneRoute}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+      {standaloneRoute?.kind === "diff" && (
+        <ChunkErrorBoundary resetKey="standalone-diff">
+          <Suspense fallback={<RouteLoading label={isEn ? "Loading diff review" : "正在加载差异审阅"} />}>
+            <StandaloneDiffPage
+              initialPath={standaloneRoute.path}
+              initialFilter={standaloneRoute.filter}
+              conversationId={standaloneRoute.conversationId}
+              onClose={closeStandaloneRoute}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+      {standaloneRoute?.kind === "plan-summary" && (
+        <ChunkErrorBoundary resetKey="standalone-plan-summary">
+          <Suspense fallback={<RouteLoading label={isEn ? "Loading plan summary" : "正在加载计划摘要"} />}>
+            <StandalonePlanSummaryPage
+              conversationId={standaloneRoute.conversationId}
+              onClose={closeStandaloneRoute}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+      {debugModalOpen && (
+        <ChunkErrorBoundary resetKey="debug-modal">
+          <Suspense fallback={<RouteLoading label={isEn ? "Loading debug panel" : "正在加载调试面板"} />}>
+            <DebugModal onClose={closeDebugModal} />
           </Suspense>
         </ChunkErrorBoundary>
       )}

@@ -110,6 +110,7 @@ describe("CommandPalette pending user action guard", () => {
     expect(screen.getByText(/needle-at-the-end/)).toBeTruthy();
   });
   beforeEach(() => {
+    localStorage.clear();
     vi.clearAllMocks();
     bodySearchRequest.mockResolvedValue({ data: [], next_cursor: null });
     __resetOpenWebInBrowserForTests();
@@ -132,6 +133,7 @@ describe("CommandPalette pending user action guard", () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.removeItem("minicode.commandPalette.recentSearches");
   });
 
   it("merges body-only results with immediate metadata matches and reveals the producing message without overwriting drafts", async () => {
@@ -821,7 +823,7 @@ describe("CommandPalette pending user action guard", () => {
     const view = render(<CommandPalette />);
     const dialog = screen.getByRole("dialog", { name: "命令面板" });
     const tabs = within(dialog).getAllByRole("tab");
-    expect(tabs).toHaveLength(7);
+    expect(tabs).toHaveLength(9);
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
 
     // Tab cycles All -> Chats -> Actions -> Files -> Text -> Browser tabs -> Skills
@@ -1094,5 +1096,74 @@ describe("CommandPalette pending user action guard", () => {
     });
     expect(await screen.findByTestId("feedback-copy-path")).toBeTruthy();
     expect(screen.getByText(/\/tmp\/minicode-redacted-feedback\.zip/)).toBeTruthy();
+  });
+
+  it("W10APP-14: filters Code & Images scopes and persists Recent searches with click-to-fill and clear", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("search-content")) {
+        return new Response(JSON.stringify({
+          files: [{
+            path: "src/app.ts",
+            content: "",
+            original: "",
+            content_hash: "",
+            size_bytes: 20,
+            read_only: false,
+            from_buffer: false,
+            matches: [{ id: "m1", offset: 0, length: 10, line: 12, column: 3, end_line: 12, end_column: 13, snippet: "const tokenMatch = 1;", groups: [], named_groups: {} }],
+          }],
+        }), { status: 200 });
+      }
+      if (url.includes("/api/workspace/")) {
+        return new Response(JSON.stringify({
+          results: [
+            { path: "assets/diagram.png", name: "diagram.png", is_dir: false },
+            { path: "src/app.ts", name: "app.ts", is_dir: false },
+          ],
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useAppStore.setState({
+      isConnected: true,
+      workingDirectory: "/repo",
+      conversationId: "conv-w10app14",
+      commandPaletteOpen: true,
+      conversations: [],
+      slashCommands: [],
+    });
+
+    const view = render(<CommandPalette />);
+    const dialog = screen.getByRole("dialog", { name: "命令面板" });
+
+    // Switch to Code scope and verify code search results render
+    fireEvent.click(within(dialog).getByRole("tab", { name: "代码" }));
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "tokenMatch" } });
+    expect(await within(dialog).findByText("src/app.ts:12")).toBeTruthy();
+
+    // Switch to Images scope and verify only image assets appear
+    fireEvent.click(within(dialog).getByRole("tab", { name: "图像" }));
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "diagram" } });
+    expect(await within(dialog).findByRole("option", { name: /diagram\.png/ })).toBeTruthy();
+    expect(within(dialog).queryByRole("option", { name: /app\.ts/ })).toBeNull();
+
+    // Run a query in Actions scope to persist a recent search
+    fireEvent.click(within(dialog).getByRole("tab", { name: "命令" }));
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "设置" } });
+    fireEvent.click(within(dialog).getByRole("option", { name: /打开设置/ }));
+
+    // Reopen with empty query -> Recent searches bar displays saved term and supports fill + clear
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    const reopened = await screen.findByRole("dialog", { name: "命令面板" });
+    const recentStrip = within(reopened).getByTestId("command-palette-recent-searches");
+    fireEvent.click(within(recentStrip).getByRole("button", { name: "设置" }));
+    expect((within(reopened).getByRole("combobox") as HTMLInputElement).value).toBe("设置");
+
+    fireEvent.change(within(reopened).getByRole("combobox"), { target: { value: "" } });
+    fireEvent.click(within(reopened).getByRole("button", { name: "清除最近搜索" }));
+    expect(within(reopened).queryByTestId("command-palette-recent-searches")).toBeNull();
+    view.unmount();
   });
 });

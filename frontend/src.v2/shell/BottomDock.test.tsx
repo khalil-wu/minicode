@@ -295,4 +295,35 @@ describe("BottomDock", () => {
     // Debug tab must never flash unrelated chat WS connection stats
     expect(screen.queryByText(/流式输出：/)).toBeNull();
   });
+
+  it("W10CHK-08: hides BottomDock cleanly when desktop showBottomPanel preference is false", async () => {
+    const listeners = new Set<(prefs: Record<string, unknown>) => void>();
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        preferences: {
+          get: async () => ({ showBottomPanel: false }),
+          set: async (patch: Record<string, unknown>) => patch,
+          onChanged: (fn: (prefs: Record<string, unknown>) => void) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+          },
+        },
+      },
+    } as never;
+
+    try {
+      useAppStore.setState({ appMode: "code", dockCollapsed: false, activeBottomTab: "terminal" });
+      const { container } = render(<BottomDock />);
+      await waitFor(() => expect(container.querySelector(".mc-bottom-drawer")?.getAttribute("data-open")).toBe("false"));
+
+      act(() => {
+        for (const listener of listeners) listener({ showBottomPanel: true });
+      });
+      await waitFor(() => expect(container.querySelector(".mc-bottom-drawer")?.getAttribute("data-open")).toBe("true"));
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
+  });
 });

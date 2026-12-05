@@ -20,6 +20,7 @@ import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { isDesktop, runtime } from "../desktop/runtime";
 import { isMacDesktop } from "../desktop/platform";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { getConnectionPresentation } from "./connectionPresentation";
 import { toggleAutomationsSidebar, useAutomationsPageState } from "../lib/automations-navigation";
 import { PanelVisibilityContext } from "./panelVisibility";
@@ -300,7 +301,8 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   }, []);
   const codePrimaryChatOpen = appMode === "code" && !rightPanelOpen && codeChatVisibility.visible;
   const codeIdeShell = appMode === "code" && !compact && !settingsOpen && !automationsOpen && !projectsOpen && !skillsMarketplaceOpen;
-  const bottomVisible = !automationsOpen && !codePanelMaximized && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !expandedRight;
+  const { preferences: desktopPreferences } = useDesktopPreferences();
+  const bottomVisible = (desktopPreferences?.showBottomPanel !== false) && !automationsOpen && !codePanelMaximized && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !expandedRight;
   const showConversationTitle = !automationsOpen && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && appMode !== "chat";
   const compactPageGutter = !codeIdeShell && !settingsOpen && !compact && leftPanelAvailable && !automationsOpen && !projectsOpen && leftSidebarWidth > 0;
   const [rightTabsTitlebar, setRightTabsTitlebar] = useState<HTMLDivElement | null>(null);

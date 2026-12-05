@@ -104,6 +104,7 @@ export interface ReviewDeepLinkIntent {
   path?: string;
   line?: number;
   side?: "left" | "right";
+  diffFilter?: string;
 }
 
 let pendingReviewDeepLink: ReviewDeepLinkIntent | null = null;
