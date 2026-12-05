@@ -132,7 +132,11 @@ def base_provider(settings) -> dict:
 class GcpAuth:
     def __init__(self, config, *, cwd, network_policy=None):
         self.config = deepcopy(config)
-        self.request_auth = CommandBearerAuth(gcp_command_config(config, cwd=cwd), network_policy=network_policy)
+        self.request_auth = CommandBearerAuth(
+            gcp_command_config(config, cwd=cwd),
+            network_policy=network_policy,
+            provider_id="gcp",
+        )
 
     def check(self, value):
         return {"type": "api_key", "source": "command"}
@@ -158,6 +162,172 @@ def llm_settings(settings, *, cwd: Path, model_override=None):
         small_fast_model="gpt-6-luna", reasoning_effort=config.get("reasoning_effort", ""),
         proxy_mode=config.get("proxy_mode", "inherit"), input_modalities=model.input if model else (),
         default_headers=tuple(config.get("headers", {}).items()))
+
+
+def _ensure_gcp_login_allowed(config=None) -> None:
+    """Enforce managed `allowed_login_methods` (1:1 with Codex gcp_setup.rs:37)."""
+    from backend.config import load_config
+
+    cfg = config if config is not None else load_config(cwd=None, resolve_credentials=False)
+    requirements = cfg.config_layer_stack.requirements.raw if cfg.config_layer_stack is not None else {}
+    if "allowed_login_methods" not in requirements or requirements["allowed_login_methods"] is None:
+        return
+    methods = requirements["allowed_login_methods"]
+    if isinstance(methods, (list, tuple)):
+        normalized = {str(method).strip().lower() for method in methods if str(method).strip()}
+        if "api" not in normalized:
+            raise ValueError("Google Cloud Vertex AI login is disabled. Use ChatGPT login instead.")
+
+
+class GcpSetupError(ValueError):
+    """Structured setup error matching Codex `gcp_setup.rs::AuthErrorReason`."""
+
+    def __init__(self, message: str, *, reason: str | None = None):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _validate_gcp_credential_file_strict(path_str: str, *, cwd: Path) -> Path:
+    raw = str(path_str or "").strip()
+    if not raw:
+        raise GcpSetupError("credentialFile must be a non-empty absolute path", reason="credentialFileInvalid")
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        raise GcpSetupError(
+            "Google Cloud credential file must be an absolute path.",
+            reason="credentialFileInvalid",
+        )
+    if not candidate.exists() or not candidate.is_file():
+        raise GcpSetupError(
+            f"Cannot read the Google Cloud credential file: {candidate}",
+            reason="credentialFileInvalid",
+        )
+    if not _validate_credential_file(candidate):
+        raise GcpSetupError(
+            "Expected a Google Cloud credential file containing a JSON object with a nonempty string type.",
+            reason="credentialFileInvalid",
+        )
+    return candidate.resolve()
+
+
+async def setup_gcp_provider(
+    *,
+    project_id: str,
+    location: str | None = None,
+    credential_file: str | None = None,
+    cwd: Path | None = None,
+    verify_auth_command: bool = False,
+) -> dict:
+    """Validate and persist `[model_providers.gcp]` settings (1:1 Codex `gcp_setup.rs`)."""
+    from backend.application_network import reload_application_config
+    from backend.async_cleanup import to_thread_cancel_safe
+    from backend.config import SETTINGS_FILE, _update_settings_json, load_config
+    from backend.hooks.runtime import raise_if_config_change_blocked, run_config_change_hook
+
+    cfg = await to_thread_cancel_safe(lambda: load_config(cwd=cwd, resolve_credentials=False))
+    _ensure_gcp_login_allowed(config=cfg)
+
+    effective = cfg.config_layer_stack.effective_config() if cfg.config_layer_stack is not None else {}
+    existing_gcp = provider_config(effective) if isinstance(effective, dict) else {}
+    if existing_gcp.get("base_url"):
+        raise GcpSetupError(
+            "Google Cloud has a custom `base_url`. Clear `model_providers.gcp.base_url` before configuring a project and location."
+        )
+
+    clean_project = str(project_id or "").strip()
+    clean_location = str(location or "").strip() or "global"
+    candidate_cfg: dict = {
+        **existing_gcp,
+        "project_id": clean_project,
+        "location": clean_location,
+    }
+    # Validate project_id & location rules via vertex_base_url (exact ASCII rules).
+    resolved_url = vertex_base_url(candidate_cfg)
+
+    resolved_cwd = (cwd or Path.cwd()).expanduser().resolve()
+    clean_cred_file: str | None = None
+    if credential_file is not None and str(credential_file).strip():
+        validated_path = await to_thread_cancel_safe(
+            _validate_gcp_credential_file_strict, str(credential_file), cwd=resolved_cwd
+        )
+        clean_cred_file = str(validated_path)
+    elif credential_file is None:
+        # Clearing active user override: verify another non-user layer doesn't still force a credential_file.
+        if cfg.config_layer_stack is not None:
+            for layer in cfg.config_layer_stack.layers:
+                if layer.source.kind == "user":
+                    continue
+                layer_gcp = provider_config(layer.config) if isinstance(layer.config, dict) else {}
+                if layer_gcp.get("credential_file"):
+                    raise GcpSetupError(
+                        "Another configuration layer still supplies `model_providers.gcp.credential_file`; remove it there to use ADC.",
+                        reason="credentialFileInvalid",
+                    )
+
+    if verify_auth_command:
+        default_gcloud = candidate_cfg.get("auth") is None
+        if default_gcloud and shutil.which("gcloud.cmd" if os.name == "nt" else "gcloud") is None:
+            raise GcpSetupError(
+                "Cannot find gcloud on the app-server host. Check its installation and PATH.",
+                reason="gcloudNotInstalled",
+            )
+        auth_cfg = gcp_command_config(candidate_cfg, cwd=resolved_cwd)
+        if clean_cred_file:
+            env = dict(auth_cfg.get("env") or {})
+            env["GOOGLE_APPLICATION_CREDENTIALS"] = clean_cred_file
+            auth_cfg["env"] = env
+        try:
+            await CommandBearerAuth(auth_cfg, provider_id="gcp").token(force=True)
+        except FileNotFoundError as exc:
+            raise GcpSetupError(
+                "Cannot find gcloud on the app-server host. Check its installation and PATH.",
+                reason="gcloudNotInstalled",
+            ) from exc
+        except Exception as exc:
+            raise GcpSetupError(f"Google Cloud auth command failed: {exc}", reason="authCommandFailed") from exc
+
+    hook = await run_config_change_hook(source="llm", file_path=str(SETTINGS_FILE))
+    raise_if_config_change_blocked(hook, source="llm", file_path=str(SETTINGS_FILE))
+
+    def _apply(settings: dict) -> None:
+        providers = settings.setdefault("model_providers", {})
+        if not isinstance(providers, dict):
+            providers = {}
+            settings["model_providers"] = providers
+        gcp_entry = providers.get("gcp")
+        if not isinstance(gcp_entry, dict):
+            gcp_entry = {}
+            providers["gcp"] = gcp_entry
+        gcp_entry["project_id"] = clean_project
+        gcp_entry["location"] = clean_location
+        if clean_cred_file is not None:
+            gcp_entry["credential_file"] = clean_cred_file
+        else:
+            gcp_entry.pop("credential_file", None)
+
+        llm_section = settings.setdefault("llm", {})
+        if isinstance(llm_section, dict):
+            llm_gcp = llm_section.get("gcp")
+            if not isinstance(llm_gcp, dict):
+                llm_gcp = {}
+                llm_section["gcp"] = llm_gcp
+            llm_gcp["project_id"] = clean_project
+            llm_gcp["location"] = clean_location
+            if clean_cred_file is not None:
+                llm_gcp["credential_file"] = clean_cred_file
+            else:
+                llm_gcp.pop("credential_file", None)
+
+    await to_thread_cancel_safe(_update_settings_json, _apply)
+    await to_thread_cancel_safe(
+        lambda: reload_application_config(load_config, revoke_destinations=[resolved_url])
+    )
+    return {
+        "project_id": clean_project,
+        "location": clean_location,
+        "credential_file": clean_cred_file,
+        "base_url": resolved_url,
+    }
 
 
 def _model_settings(model):

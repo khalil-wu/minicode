@@ -28,6 +28,10 @@ def skills_settings_payload(*, skill_manager: Any, workspace_root: str = "", inc
     inventory = snapshot.list_settings()
     skills = [{**skill, "uninstall_name": user_skill_uninstall_name(skill["path"])}
         for skill in inventory if skill["source_level"] != "plugin"]
+    errors: list[dict[str, str]] = [dict(item) for item in snapshot.discovery_errors()]
+    seen_errors: set[tuple[str, str]] = {
+        (str(item.get("path") or ""), str(item.get("message") or "")) for item in errors
+    }
     if include_projects:
         from backend.workspace.recent_projects import RecentProjectStore
 
@@ -48,22 +52,34 @@ def skills_settings_payload(*, skill_manager: Any, workspace_root: str = "", inc
         seen = {canonical_file_path_key(skill["path"]) for skill in skills}
         other_roots = [value for key, value in roots.items() if key != current_key]
 
-        def project_skills(item: tuple[str, str, str]) -> list[dict[str, Any]]:
+        def project_skills(item: tuple[str, str, str]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
             root, group_id, group_name = item
             project = snapshot.snapshot(root, force_reload=True, discovery_cache=discovery_cache)
-            return [scoped(skill, root, group_id, group_name) for skill in project.list_settings(source_level="workspace")]
+            return (
+                [scoped(skill, root, group_id, group_name) for skill in project.list_settings(source_level="workspace")],
+                [dict(err) for err in project.discovery_errors()],
+            )
 
         if other_roots:
             with ThreadPoolExecutor(max_workers=5) as pool:
-                for entries in pool.map(project_skills, other_roots):
+                for entries, proj_errors in pool.map(project_skills, other_roots):
                     for skill in entries:
                         key = canonical_file_path_key(skill["path"])
                         if key not in seen:
                             seen.add(key)
                             skills.append(skill)
-    return {"skills": skills, "available_skills": snapshot.list_all(),
+                    for err in proj_errors:
+                        ekey = (str(err.get("path") or ""), str(err.get("message") or ""))
+                        if ekey not in seen_errors:
+                            seen_errors.add(ekey)
+                            errors.append(err)
+    return {
+        "skills": skills,
+        "available_skills": snapshot.list_all(),
         "plugin_skills": [skill for skill in inventory if skill["source_level"] == "plugin"],
-        "workspace_root": workspace_root}
+        "workspace_root": workspace_root,
+        "errors": errors,
+    }
 
 
 def skill_detail_payload(path: str, *, skill_manager: Any, workspace_root: str = "") -> dict[str, Any]:

@@ -286,6 +286,13 @@ class BedrockRequestAuth(httpx.Auth):
             yield request
 
     async def _recover(self, generation: int):
+        from backend.llm.command_auth import notify_auth_recovery
+
+        notify_auth_recovery(
+            "started",
+            provider="bedrock",
+            message="Refreshing Amazon Bedrock credentials...",
+        )
         if self.exporter is not None:
             await self.exporter.recover(self.refresher)
         else:
@@ -295,6 +302,11 @@ class BedrockRequestAuth(httpx.Auth):
         self.session = aws_session(self.config, proxy_mode=self.proxy_mode, base_url=self.base_url,
             **({"network_policy": self.network_policy} if self.network_policy.managed else {}))
         self.credentials = None
+        notify_auth_recovery(
+            "completed",
+            provider="bedrock",
+            message="Refreshed Amazon Bedrock credentials.",
+        )
 
     async def aclose(self):
         if self.network_policy.managed:

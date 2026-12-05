@@ -2046,11 +2046,147 @@ class AppServerExtendedHandlersMixin:
         failed_ids = [str(err.get("id") or "") for err in (pm_res.get("errors") or []) if isinstance(err, Mapping)]
         if isinstance(mk_res, Mapping) and isinstance(mk_res.get("failed"), list):
             failed_ids.extend(str(x) for x in mk_res["failed"])
+        if hasattr(self, "_refresh_and_broadcast_app_list"):
+            try:
+                await self._refresh_and_broadcast_app_list({"cwd": str(self.default_workspace)}, trigger_session=_session)
+            except Exception:
+                pass
         return {
             "changedPlugins": list(mk_res.get("changed", [])) if isinstance(mk_res, Mapping) else [],
             "failedRemotePluginIds": failed_ids,
             "failedMaterializationRemotePluginIds": [],
         }
+
+    async def handle_account_bedrock_discover(
+        self, params: dict[str, Any], _session: JsonRpcSession
+    ) -> dict[str, Any]:
+        """Discover local AWS profiles and Bedrock env credentials (`v2/bedrock.rs::BedrockDiscoverResponse`)."""
+        from backend.services.bedrock_service import discover_bedrock_for_account
+
+        try:
+            raw = await to_thread_cancel_safe(discover_bedrock_for_account)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        except Exception as exc:
+            raise JsonRpcError(INTERNAL_ERROR, f"failed to discover AWS profiles: {exc}") from exc
+        profiles = [
+            {
+                "name": str(item.get("name") or ""),
+                "region": str(item["region"]) if item.get("region") else None,
+            }
+            for item in (raw.get("profiles") or ())
+            if isinstance(item, Mapping) and str(item.get("name") or "").strip()
+        ]
+        env_creds = [
+            {
+                "type": (
+                    "bedrockApiKey"
+                    if str(item.get("type") or "") in {"bedrockApiKey", "bedrock_api_key", "apiKey"}
+                    else "accessKeys"
+                ),
+                "region": str(item["region"]) if item.get("region") else None,
+            }
+            for item in (raw.get("environmentCredentials") or raw.get("environment_credentials") or ())
+            if isinstance(item, Mapping)
+        ]
+        return {
+            "profiles": profiles,
+            "environmentCredentials": env_creds,
+        }
+
+    async def handle_account_bedrock_setup(
+        self, params: dict[str, Any], _session: JsonRpcSession
+    ) -> dict[str, Any]:
+        """Validate and persist Amazon Bedrock provider setup (`v2/bedrock.rs::BedrockSetupParams`)."""
+        from backend.services.bedrock_service import BedrockSetupRequest, setup_bedrock
+
+        setup_type = _non_empty_str(params.get("type"), "type")
+        if setup_type not in {"profile", "environment", "amazonBedrock", "amazonBedrockAccessKeys"}:
+            raise JsonRpcError(
+                INVALID_PARAMS,
+                f"Unsupported Bedrock setup type: {setup_type!r}",
+            )
+        region = _non_empty_str(params.get("region"), "region")
+        raw_profile = params.get("profile")
+        if setup_type == "profile":
+            profile_val = _non_empty_str(raw_profile, "profile")
+        else:
+            profile_val = str(raw_profile).strip() if isinstance(raw_profile, str) and raw_profile.strip() else None
+
+        endpoint = str(params.get("endpoint") or "mantle").strip() or "mantle"
+        if endpoint not in {"mantle", "runtime"}:
+            raise JsonRpcError(INVALID_PARAMS, f"Unsupported Bedrock endpoint: {endpoint!r}")
+
+        req = BedrockSetupRequest(
+            type=setup_type,  # type: ignore[arg-type]
+            region=region,
+            profile=profile_val,
+            endpoint=endpoint,  # type: ignore[arg-type]
+            apiKey=str(params.get("apiKey") or ""),
+            accessKeyId=str(params.get("accessKeyId") or ""),
+            secretAccessKey=str(params.get("secretAccessKey") or ""),
+            sessionToken=(
+                str(params["sessionToken"])
+                if isinstance(params.get("sessionToken"), str)
+                else None
+            ),
+            confirm_sensitive_change=True,
+        )
+        try:
+            await setup_bedrock(req)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        except Exception as exc:
+            raise JsonRpcError(INTERNAL_ERROR, f"Amazon Bedrock setup failed: {exc}") from exc
+        return {}
+
+    async def handle_account_bedrock_check_gov_cloud_requirements(
+        self, _params: dict[str, Any], _session: JsonRpcSession
+    ) -> dict[str, Any]:
+        """Advisory check for active Bedrock GovCloud managed requirements (`v2/bedrock.rs`)."""
+        from backend.services.bedrock_service import bedrock_gov_cloud_check
+
+        try:
+            result = await to_thread_cancel_safe(bedrock_gov_cloud_check)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        except Exception as exc:
+            raise JsonRpcError(INTERNAL_ERROR, str(exc)) from exc
+        return {
+            "isGovCloud": bool(result.get("isGovCloud", False)),
+            "shouldWarn": bool(result.get("shouldWarn", False)),
+        }
+
+    async def handle_account_gcp_setup(
+        self, params: dict[str, Any], _session: JsonRpcSession
+    ) -> dict[str, Any]:
+        """Validate and persist Google Cloud Vertex AI provider setup (`v2/gcp.rs::GcpSetupParams`)."""
+        from backend.llm.gcp import GcpSetupError, setup_gcp_provider
+
+        project_id = _non_empty_str(params.get("projectId"), "projectId")
+        raw_location = params.get("location")
+        if raw_location is not None and not isinstance(raw_location, str):
+            raise JsonRpcError(INVALID_PARAMS, "location must be a string or null")
+        raw_cred_file = params.get("credentialFile")
+        if raw_cred_file is not None and not isinstance(raw_cred_file, str):
+            raise JsonRpcError(INVALID_PARAMS, "credentialFile must be a string or null")
+        verify_auth = bool(params.get("verifyAuthCommand", False))
+        try:
+            await setup_gcp_provider(
+                project_id=project_id,
+                location=raw_location,
+                credential_file=raw_cred_file,
+                cwd=self.default_workspace,
+                verify_auth_command=verify_auth,
+            )
+        except GcpSetupError as exc:
+            err_data = {"reason": exc.reason} if exc.reason else None
+            raise JsonRpcError(INVALID_REQUEST, str(exc), data=err_data) from exc
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+        except Exception as exc:
+            raise JsonRpcError(INTERNAL_ERROR, f"Google Cloud setup failed: {exc}") from exc
+        return {}
 
     async def handle_environment_status(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Return observed readiness status from the shared EnvironmentManager (`environment_processor.rs`)."""
@@ -2396,7 +2532,7 @@ class AppServerExtendedHandlersMixin:
 
     def _create_or_import_project_sync(
         self, params: Mapping[str, Any], *, bind_threads: bool
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], bool, list[str]]:
         name = _non_empty_str(params.get("name"), "name")
         roots = self._normalize_project_roots(params.get("roots"))
         raw_meta = params.get("metadata")
@@ -2412,7 +2548,7 @@ class AppServerExtendedHandlersMixin:
             if isinstance(rec, Mapping):
                 proj = store.project_for_root(str(rec.get("path") or ""))
                 if proj is not None:
-                    return self._serialize_project(existing_id, proj, rec)
+                    return self._serialize_project(existing_id, proj, rec), False, []
 
         try:
             proj = store.create(name, roots)
@@ -2427,20 +2563,46 @@ class AppServerExtendedHandlersMixin:
             meta["byIdem"][idem] = pid
         self._save_project_meta(meta)
 
+        bound_thread_ids: list[str] = []
         if bind_threads and isinstance(params.get("threads"), list):
             for raw_tid in params["threads"]:
                 if isinstance(raw_tid, str) and raw_tid.strip():
-                    self.repository.set_conversation_project(raw_tid.strip(), proj.path)
-        return self._serialize_project(pid, proj, rec)
+                    clean_tid = raw_tid.strip()
+                    self.repository.set_conversation_project(clean_tid, proj.path)
+                    bound_thread_ids.append(clean_tid)
+        return self._serialize_project(pid, proj, rec), True, bound_thread_ids
 
     async def handle_project_create(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Create a project idempotently using RecentProjectStore."""
-        project = await to_thread_cancel_safe(self._create_or_import_project_sync, params, bind_threads=False)
+        project, created, _ = await to_thread_cancel_safe(
+            self._create_or_import_project_sync, params, bind_threads=False
+        )
+        if created:
+            await self._broadcast_notification(
+                "project/changed",
+                {"projectId": str(project.get("id") or ""), "changeType": "created"},
+                trigger_session=_session,
+            )
         return {"project": project}
 
     async def handle_project_import(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Import a project and optionally assign listed threads to it."""
-        project = await to_thread_cancel_safe(self._create_or_import_project_sync, params, bind_threads=True)
+        project, created, bound_threads = await to_thread_cancel_safe(
+            self._create_or_import_project_sync, params, bind_threads=True
+        )
+        pid = str(project.get("id") or "")
+        if created:
+            await self._broadcast_notification(
+                "project/changed",
+                {"projectId": pid, "changeType": "created"},
+                trigger_session=_session,
+            )
+        for tid in bound_threads:
+            await self._broadcast_notification(
+                "thread/project/updated",
+                {"threadId": tid, "projectId": pid or None},
+                trigger_session=_session,
+            )
         return {"project": project}
 
     async def handle_project_update(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -2466,22 +2628,39 @@ class AppServerExtendedHandlersMixin:
             return self._serialize_project(pid, updated_proj, rec)
 
         project = await to_thread_cancel_safe(_update)
+        await self._broadcast_notification(
+            "project/changed",
+            {"projectId": str(project.get("id") or pid_arg), "changeType": "updated"},
+            trigger_session=_session,
+        )
         return {"project": project}
 
     async def handle_project_delete(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Delete a project and clear its conversation project memberships."""
         pid_arg = _non_empty_str(params.get("projectId"), "projectId")
 
-        def _delete() -> None:
+        def _delete() -> tuple[str, list[str]]:
             pid, proj, _, meta = self._find_project_by_id(pid_arg)
             self._project_store().remove(proj.path)
             meta["byId"].pop(pid, None)
             meta["order"] = [item for item in meta["order"] if item != pid]
             meta["byIdem"] = {k: v for k, v in meta["byIdem"].items() if v != pid}
             self._save_project_meta(meta)
-            self.repository.remove_project_memberships(proj.path, tuple(proj.workspace_roots))
+            unbound_threads = self.repository.remove_project_memberships(proj.path, tuple(proj.workspace_roots))
+            return pid, list(unbound_threads or ())
 
-        await to_thread_cancel_safe(_delete)
+        deleted_pid, unbound_threads = await to_thread_cancel_safe(_delete)
+        await self._broadcast_notification(
+            "project/changed",
+            {"projectId": deleted_pid, "changeType": "deleted"},
+            trigger_session=_session,
+        )
+        for tid in unbound_threads:
+            await self._broadcast_notification(
+                "thread/project/updated",
+                {"threadId": tid, "projectId": None},
+                trigger_session=_session,
+            )
         return {}
 
     async def handle_project_move(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -2517,6 +2696,11 @@ class AppServerExtendedHandlersMixin:
             return pid
 
         pid = await to_thread_cancel_safe(_move)
+        await self._broadcast_notification(
+            "project/changed",
+            {"projectId": pid, "changeType": "updated"},
+            trigger_session=_session,
+        )
         return {"projectId": pid}
 
     @staticmethod
@@ -2957,6 +3141,8 @@ class AppServerExtendedHandlersMixin:
                 }
                 if llm_msg.role == "assistant":
                     transcript_msg["terminal_status"] = "completed"
+                if v2_item.get("type") == "functionCallOutput":
+                    transcript_msg["blocks"] = [{"type": "thread_item", "item": copy.deepcopy(v2_item)}]
                 self.repository.append_transcript_message(tid, transcript_msg)
             return emitted_v2
 

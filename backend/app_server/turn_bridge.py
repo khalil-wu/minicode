@@ -554,6 +554,109 @@ def _build_v2_agent_message_item(
     return item
 
 
+_SUBAGENT_ACTIVITY_KINDS: dict[str, str] = {
+    "started": "started",
+    "spawned": "started",
+    "running": "started",
+    "interacted": "interacted",
+    "steered": "interacted",
+    "sent_input": "interacted",
+    "interrupted": "interrupted",
+    "cancelled": "interrupted",
+    "canceled": "interrupted",
+    "completed": "completed",
+    "finished": "completed",
+    "closed": "completed",
+    "failed": "completed",
+}
+
+
+def build_v2_hook_prompt_item(
+    item_id: str,
+    fragments: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build 1:1 Codex v2 `ThreadItem::HookPrompt` (`v2/item.rs:351`)."""
+    norm_fragments: list[dict[str, str]] = []
+    for frag in fragments or ():
+        if not isinstance(frag, Mapping):
+            continue
+        text = str(frag.get("text") or frag.get("content") or "")
+        hook_run_id = str(frag.get("hookRunId") or frag.get("hook_run_id") or frag.get("run_id") or "").strip()
+        if text or hook_run_id:
+            norm_fragments.append({"text": text, "hookRunId": hook_run_id})
+    return {
+        "id": str(item_id),
+        "type": "hookPrompt",
+        "fragments": norm_fragments,
+    }
+
+
+def build_v2_function_call_output_item(
+    item_id: str,
+    name: str,
+    output: Any,
+    *,
+    namespace: str | None = None,
+) -> dict[str, Any]:
+    """Build 1:1 Codex v2 `ThreadItem::FunctionCallOutput` (`v2/item.rs:373`)."""
+    if isinstance(output, (str, list)):
+        norm_output: Any = copy.deepcopy(output)
+    elif output is None:
+        norm_output = ""
+    else:
+        norm_output = json.dumps(output, ensure_ascii=False)
+    clean_ns = str(namespace).strip() if isinstance(namespace, str) and namespace.strip() else None
+    return {
+        "id": str(item_id),
+        "type": "functionCallOutput",
+        "name": str(name or ""),
+        "namespace": clean_ns,
+        "output": norm_output,
+    }
+
+
+def build_v2_subagent_activity_item(
+    item_id: str,
+    kind: str,
+    agent_thread_id: str,
+    agent_path: str,
+    *,
+    model: str | None = None,
+    reasoning_effort: str | None = None,
+) -> dict[str, Any]:
+    """Build 1:1 Codex v2 `ThreadItem::SubAgentActivity` (`v2/item.rs:504`)."""
+    norm_kind = _SUBAGENT_ACTIVITY_KINDS.get(str(kind or "").strip().lower(), "started")
+    clean_model = str(model).strip() if isinstance(model, str) and model.strip() else None
+    clean_effort = str(reasoning_effort).strip() if isinstance(reasoning_effort, str) and reasoning_effort.strip() else None
+    return {
+        "id": str(item_id),
+        "type": "subAgentActivity",
+        "kind": norm_kind,
+        "agentThreadId": str(agent_thread_id or ""),
+        "agentPath": str(agent_path or ""),
+        "model": clean_model,
+        "reasoningEffort": clean_effort,
+    }
+
+
+def build_v2_entered_review_mode_item(item_id: str, review: str) -> dict[str, Any]:
+    """Build 1:1 Codex v2 `ThreadItem::EnteredReviewMode` (`v2/item.rs:525`)."""
+    return {
+        "id": str(item_id),
+        "type": "enteredReviewMode",
+        "review": str(review or ""),
+    }
+
+
+def build_v2_exited_review_mode_item(item_id: str, review: str) -> dict[str, Any]:
+    """Build 1:1 Codex v2 `ThreadItem::ExitedReviewMode` (`v2/item.rs:531`)."""
+    return {
+        "id": str(item_id),
+        "type": "exitedReviewMode",
+        "review": str(review or ""),
+    }
+
+
 def _extract_patch_diff_lines(patch: str, prefix: str) -> str:
     """Reconstruct added or deleted file body from a unified diff chunk."""
     lines: list[str] = []
@@ -1772,7 +1875,17 @@ def response_item_to_llm_message_and_v2(
             tool_call_id=call_id,
             provider_items=[raw_copy],
         )
-        return msg, None
+        v2_output_item = build_v2_function_call_output_item(
+            str(item.get("id") or call_id or f"fco_{uuid.uuid4().hex[:12]}"),
+            str(item.get("name") or ""),
+            raw_out if isinstance(raw_out, (str, list)) else out_text,
+            namespace=(
+                str(item.get("namespace")).strip()
+                if isinstance(item.get("namespace"), str) and str(item.get("namespace")).strip()
+                else None
+            ),
+        )
+        return msg, v2_output_item
 
     if itype == "reasoning":
         summary_parts = []
@@ -2933,6 +3046,12 @@ async def run_thread_turn(
     completed_messages: set[str] = set()
     started_compactions: set[str] = set()
     completed_compactions: set[str] = set()
+    started_extra_items: set[str] = set()
+    completed_extra_items: set[str] = set()
+    turn_extra_items: list[dict[str, Any]] = []
+    entered_review_label: str | None = None
+    exited_review_emitted = False
+    auth_recovery_token: Any = None
     message_text_by_id: dict[str, list[str]] = {}
     final_chunks: list[str] = []
     reasoning_chunks: list[str] = []
@@ -3084,6 +3203,7 @@ async def run_thread_turn(
             or turn_tool_calls
             or turn_async_items
             or turn_plan_items
+            or turn_extra_items
             or reasoning_text
             or persisted_terminal_status != "completed"
             or bool(error_obj)
@@ -3098,6 +3218,11 @@ async def run_thread_turn(
                 })
             for call in turn_tool_calls:
                 blocks.append({"type": "tool_call", "record": call})
+            for extra_item in turn_extra_items:
+                blocks.append({
+                    "type": "thread_item",
+                    "item": copy.deepcopy(extra_item),
+                })
             for async_item in turn_async_items:
                 text_block: dict[str, Any] = {
                     "type": "text",
@@ -4663,7 +4788,87 @@ async def run_thread_turn(
                         await _emit_item_completed({"id": pid, "type": "plan", "text": plan_text})
                         await _persist_turn_progress("in_progress")
 
+        def _record_turn_extra_item(v2_item: dict[str, Any]) -> None:
+            eid = str(v2_item.get("id") or "")
+            if eid:
+                for idx, existing in enumerate(turn_extra_items):
+                    if str(existing.get("id") or "") == eid:
+                        turn_extra_items[idx] = copy.deepcopy(v2_item)
+                        return
+            turn_extra_items.append(copy.deepcopy(v2_item))
+
+        async def _emit_structured_extra_item(
+            v2_item: dict[str, Any],
+            *,
+            phase_event: str = "item.completed",
+            safe: bool = False,
+        ) -> None:
+            eid = str(v2_item.get("id") or "")
+            if phase_event in {"agent_message.started", "item.started"}:
+                if eid in started_extra_items:
+                    return
+                started_extra_items.add(eid)
+                await _emit_item_started(v2_item, safe=safe)
+                return
+            if eid in completed_extra_items:
+                return
+            if eid not in started_extra_items:
+                started_extra_items.add(eid)
+                await _emit_item_started(v2_item, safe=safe)
+            completed_extra_items.add(eid)
+            _record_turn_extra_item(v2_item)
+            await _emit_item_completed(v2_item, safe=safe)
+
+        async def _notify_auth_recovery(phase: str, provider: str, message: str) -> None:
+            if completed_emitted or active_turn.termination_reason == "deleted":
+                return
+            method_name = (
+                "modelProvider/authRecoveryStarted"
+                if phase == "started"
+                else "modelProvider/authRecoveryCompleted"
+            )
+            await _safe_notify(method_name, {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "provider": str(provider or "provider"),
+                "message": str(message or ""),
+            })
+
+        async def _notify_model_rerouted(
+            from_model: str,
+            to_model: str,
+            reason: str = "highRiskCyberActivity",
+        ) -> None:
+            if completed_emitted or active_turn.termination_reason == "deleted":
+                return
+            if not from_model or not to_model or from_model == to_model:
+                return
+            await _safe_notify("model/rerouted", {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "fromModel": str(from_model),
+                "toModel": str(to_model),
+                "reason": str(reason or "highRiskCyberActivity"),
+            })
+
+        async def _notify_environment_connection(env_id: str, *, connected: bool) -> None:
+            if completed_emitted or active_turn.termination_reason == "deleted":
+                return
+            clean_env = str(env_id or "").strip()
+            if not clean_env:
+                return
+            method_name = (
+                "thread/environment/connected"
+                if connected
+                else "thread/environment/disconnected"
+            )
+            await _safe_notify(method_name, {
+                "threadId": thread_id,
+                "environmentId": clean_env,
+            })
+
         async def _handle_runtime_item_event(phase_event: str, event_data: Mapping[str, Any]) -> None:
+            nonlocal entered_review_label, exited_review_emitted
             raw_item = dict(event_data.get("item") or {})
             fallback_id = str(event_data.get("item_id") or event_data.get("tool_call_id") or event_data.get("id") or f"msg_{turn_id}")
             msg_id = str(raw_item.get("id") or fallback_id)
@@ -4673,8 +4878,62 @@ async def run_thread_turn(
                 if raw_type in {"agent_message", "agentMessage"}
                 else "contextCompaction"
                 if raw_type in {"context_compaction", "contextCompaction"}
+                else "hookPrompt"
+                if raw_type in {"hook_prompt", "hookPrompt"}
+                else "functionCallOutput"
+                if raw_type in {"function_call_output", "functionCallOutput"}
+                else "subAgentActivity"
+                if raw_type in {"subagent_activity", "sub_agent_activity", "subAgentActivity"}
+                else "enteredReviewMode"
+                if raw_type in {"entered_review_mode", "enteredReviewMode"}
+                else "exitedReviewMode"
+                if raw_type in {"exited_review_mode", "exitedReviewMode"}
                 else raw_type
             )
+
+            if norm_type == "hookPrompt":
+                v2_item = build_v2_hook_prompt_item(
+                    msg_id,
+                    raw_item.get("fragments") if isinstance(raw_item.get("fragments"), list) else (),
+                )
+                await _emit_structured_extra_item(v2_item, phase_event=phase_event)
+                return
+
+            if norm_type == "functionCallOutput":
+                v2_item = build_v2_function_call_output_item(
+                    msg_id,
+                    str(raw_item.get("name") or raw_item.get("tool") or ""),
+                    raw_item.get("output"),
+                    namespace=raw_item.get("namespace"),
+                )
+                await _emit_structured_extra_item(v2_item, phase_event=phase_event)
+                return
+
+            if norm_type == "subAgentActivity":
+                v2_item = build_v2_subagent_activity_item(
+                    msg_id,
+                    str(raw_item.get("kind") or "started"),
+                    str(raw_item.get("agentThreadId") or raw_item.get("agent_thread_id") or ""),
+                    str(raw_item.get("agentPath") or raw_item.get("agent_path") or ""),
+                    model=raw_item.get("model"),
+                    reasoning_effort=raw_item.get("reasoningEffort") or raw_item.get("reasoning_effort"),
+                )
+                await _emit_structured_extra_item(v2_item, phase_event=phase_event)
+                return
+
+            if norm_type == "enteredReviewMode":
+                review_text = str(raw_item.get("review") or "")
+                entered_review_label = review_text
+                v2_item = build_v2_entered_review_mode_item(msg_id, review_text)
+                await _emit_structured_extra_item(v2_item, phase_event=phase_event)
+                return
+
+            if norm_type == "exitedReviewMode":
+                exited_review_emitted = True
+                review_text = str(raw_item.get("review") or entered_review_label or "")
+                v2_item = build_v2_exited_review_mode_item(msg_id, review_text)
+                await _emit_structured_extra_item(v2_item, phase_event=phase_event)
+                return
 
             if norm_type == "contextCompaction":
                 src = str(raw_item.get("source") or "automatic")
@@ -4925,6 +5184,37 @@ async def run_thread_turn(
                 "turnId": resolved_turn,
                 "run": copy.deepcopy(dict(run_obj)),
             })
+            if event_type == "hook.completed":
+                raw_frags = (
+                    event_data.get("fragments")
+                    or event_data.get("promptFragments")
+                    or run_obj.get("fragments")
+                    or run_obj.get("promptFragments")
+                )
+                fragments: list[dict[str, str]] = []
+                if isinstance(raw_frags, list):
+                    for f in raw_frags:
+                        if isinstance(f, Mapping):
+                            ftext = str(f.get("text") or f.get("content") or "")
+                            frid = str(f.get("hookRunId") or f.get("hook_run_id") or run_id or "")
+                            if ftext:
+                                fragments.append({"text": ftext, "hookRunId": frid})
+                else:
+                    raw_ctxs = event_data.get("additional_contexts") or event_data.get("additionalContexts")
+                    if isinstance(raw_ctxs, list):
+                        for ctx_item in raw_ctxs:
+                            ctext = str(
+                                ctx_item.get("text") if isinstance(ctx_item, Mapping) else getattr(ctx_item, "text", ctx_item)
+                            ).strip()
+                            if ctext:
+                                fragments.append({"text": ctext, "hookRunId": run_id})
+                if fragments:
+                    hp_id = str(event_data.get("hook_prompt_id") or f"hook_prompt_{run_id or uuid.uuid4().hex[:10]}")
+                    await _emit_structured_extra_item(
+                        build_v2_hook_prompt_item(hp_id, fragments),
+                        phase_event="item.completed",
+                        safe=True,
+                    )
 
         async def _on_runtime_emit(event_type: str, event_data: Mapping[str, Any]) -> None:
             if not isinstance(event_data, Mapping):
@@ -4947,6 +5237,61 @@ async def run_thread_turn(
             if event_type in {"hook.started", "hook.completed"}:
                 await _notify_hook_lifecycle(event_type, event_data)
                 return
+            if event_type in {"auth_recovery.started", "auth_recovery.completed"}:
+                await _notify_auth_recovery(
+                    "started" if event_type == "auth_recovery.started" else "completed",
+                    str(event_data.get("provider") or "provider"),
+                    str(event_data.get("message") or ""),
+                )
+                return
+            if event_type in {"model.rerouted", "model_rerouted"}:
+                await _notify_model_rerouted(
+                    str(event_data.get("fromModel") or event_data.get("from_model") or ""),
+                    str(event_data.get("toModel") or event_data.get("to_model") or ""),
+                    str(event_data.get("reason") or "highRiskCyberActivity"),
+                )
+                return
+            if event_type in {"environment.connected", "environment.disconnected"}:
+                await _notify_environment_connection(
+                    str(event_data.get("environmentId") or event_data.get("environment_id") or ""),
+                    connected=(event_type == "environment.connected"),
+                )
+                return
+            if event_type in {"hook_prompt", "hook.prompt"}:
+                hp_id = str(event_data.get("id") or f"hook_prompt_{uuid.uuid4().hex[:10]}")
+                await _emit_structured_extra_item(
+                    build_v2_hook_prompt_item(hp_id, event_data.get("fragments") if isinstance(event_data.get("fragments"), list) else ()),
+                    phase_event="item.completed",
+                    safe=True,
+                )
+                return
+            if event_type in {"subagent_activity", "subagent.activity"}:
+                sa_id = str(event_data.get("id") or event_data.get("event_id") or f"subagent_act_{uuid.uuid4().hex[:10]}")
+                await _emit_structured_extra_item(
+                    build_v2_subagent_activity_item(
+                        sa_id,
+                        str(event_data.get("kind") or "started"),
+                        str(event_data.get("agentThreadId") or event_data.get("agent_thread_id") or ""),
+                        str(event_data.get("agentPath") or event_data.get("agent_path") or ""),
+                        model=event_data.get("model"),
+                        reasoning_effort=event_data.get("reasoningEffort") or event_data.get("reasoning_effort"),
+                    ),
+                    phase_event="item.completed",
+                    safe=True,
+                )
+                return
+            if event_type in {"entered_review_mode", "exited_review_mode"}:
+                await _handle_runtime_item_event(
+                    "item.completed",
+                    {
+                        "item": {
+                            "id": str(event_data.get("id") or f"{event_type}_{uuid.uuid4().hex[:10]}"),
+                            "type": event_type,
+                            "review": str(event_data.get("review") or ""),
+                        }
+                    },
+                )
+                return
             if event_type == "goal.updated":
                 raw_goal = event_data.get("goal")
                 if isinstance(raw_goal, Mapping):
@@ -4962,7 +5307,23 @@ async def run_thread_turn(
                 raw_item = event_data.get("item")
                 if isinstance(raw_item, Mapping):
                     rtype = str(raw_item.get("type") or "")
-                    if rtype in {"agent_message", "agentMessage", "context_compaction", "contextCompaction"}:
+                    if rtype in {
+                        "agent_message",
+                        "agentMessage",
+                        "context_compaction",
+                        "contextCompaction",
+                        "hook_prompt",
+                        "hookPrompt",
+                        "function_call_output",
+                        "functionCallOutput",
+                        "subagent_activity",
+                        "sub_agent_activity",
+                        "subAgentActivity",
+                        "entered_review_mode",
+                        "enteredReviewMode",
+                        "exited_review_mode",
+                        "exitedReviewMode",
+                    }:
                         await _handle_runtime_item_event(event_type, event_data)
 
         current_prompt = prompt
@@ -4977,6 +5338,21 @@ async def run_thread_turn(
         if clean_responses_meta:
             turn_base_metadata["responsesapi_client_metadata"] = copy.deepcopy(clean_responses_meta)
             turn_base_metadata["_source_responses_metadata"] = copy.deepcopy(clean_responses_meta)
+        from backend.llm.command_auth import _AUTH_RECOVERY_LISTENER
+
+        def _on_transport_auth_recovery(phase: str, provider: str, message: str):
+            return _notify_auth_recovery(phase, provider, message)
+
+        auth_recovery_token = _AUTH_RECOVERY_LISTENER.set(_on_transport_auth_recovery)
+        if bool(params.get("reviewMode")) or str(params.get("reviewLabel") or "").strip():
+            init_review_label = str(params.get("reviewLabel") or "Code review").strip()
+            entered_review_label = init_review_label
+            await _emit_structured_extra_item(
+                build_v2_entered_review_mode_item(f"review_enter_{turn_id}", init_review_label),
+                phase_event="item.completed",
+                safe=True,
+            )
+
         while True:
             query_kwargs: dict[str, Any] = {
                 "run_context": run_context,
@@ -5485,6 +5861,55 @@ async def run_thread_turn(
                     await _notify_guardian_warning(data)
                 elif etype in {"hook.started", "hook.completed"}:
                     await _notify_hook_lifecycle(etype, data)
+                elif etype in {"auth_recovery.started", "auth_recovery.completed"}:
+                    await _notify_auth_recovery(
+                        "started" if etype == "auth_recovery.started" else "completed",
+                        str(data.get("provider") or "provider"),
+                        str(data.get("message") or ""),
+                    )
+                elif etype in {"model.rerouted", "model_rerouted"}:
+                    await _notify_model_rerouted(
+                        str(data.get("fromModel") or data.get("from_model") or ""),
+                        str(data.get("toModel") or data.get("to_model") or ""),
+                        str(data.get("reason") or "highRiskCyberActivity"),
+                    )
+                elif etype in {"environment.connected", "environment.disconnected"}:
+                    await _notify_environment_connection(
+                        str(data.get("environmentId") or data.get("environment_id") or ""),
+                        connected=(etype == "environment.connected"),
+                    )
+                elif etype in {"hook_prompt", "hook.prompt"}:
+                    hp_id = str(data.get("id") or f"hook_prompt_{uuid.uuid4().hex[:10]}")
+                    await _emit_structured_extra_item(
+                        build_v2_hook_prompt_item(hp_id, data.get("fragments") if isinstance(data.get("fragments"), list) else ()),
+                        phase_event="item.completed",
+                        safe=True,
+                    )
+                elif etype in {"subagent_activity", "subagent.activity"}:
+                    sa_id = str(data.get("id") or data.get("event_id") or f"subagent_act_{uuid.uuid4().hex[:10]}")
+                    await _emit_structured_extra_item(
+                        build_v2_subagent_activity_item(
+                            sa_id,
+                            str(data.get("kind") or "started"),
+                            str(data.get("agentThreadId") or data.get("agent_thread_id") or ""),
+                            str(data.get("agentPath") or data.get("agent_path") or ""),
+                            model=data.get("model"),
+                            reasoning_effort=data.get("reasoningEffort") or data.get("reasoning_effort"),
+                        ),
+                        phase_event="item.completed",
+                        safe=True,
+                    )
+                elif etype in {"entered_review_mode", "exited_review_mode"}:
+                    await _handle_runtime_item_event(
+                        "item.completed",
+                        {
+                            "item": {
+                                "id": str(data.get("id") or f"{etype}_{uuid.uuid4().hex[:10]}"),
+                                "type": etype,
+                                "review": str(data.get("review") or ""),
+                            }
+                        },
+                    )
                 elif etype == "goal.updated":
                     raw_goal = data.get("goal")
                     if isinstance(raw_goal, Mapping):
@@ -5705,7 +6130,7 @@ async def run_thread_turn(
             error_payload = None
 
         async def _finalize_turn() -> None:
-            nonlocal completed_emitted, last_notified_goal_key
+            nonlocal completed_emitted, last_notified_goal_key, exited_review_emitted
             if active_turn.suspended:
                 # Codex Op::SuspendTurnAndShutdown parity (turn_suspension.rs:57-121):
                 # Do not emit TurnAborted / turn/completed / Interrupt hooks / failed tool items.
@@ -6024,6 +6449,14 @@ async def run_thread_turn(
                             except Exception:
                                 pass
 
+            if entered_review_label is not None and not exited_review_emitted:
+                exited_review_emitted = True
+                exit_summary = "".join(final_chunks).strip() or entered_review_label
+                await _emit_structured_extra_item(
+                    build_v2_exited_review_mode_item(f"review_exit_{turn_id}", exit_summary),
+                    phase_event="item.completed",
+                    safe=True,
+                )
             await _close_active_reasoning(safe=True)
             await _persist_turn_progress(
                 status,
@@ -6188,6 +6621,15 @@ async def run_thread_turn(
                             input_messages=turn_input_messages,
                             last_assistant_message=last_assistant_text,
                         )
+
+        if auth_recovery_token is not None:
+            try:
+                from backend.llm.command_auth import _AUTH_RECOVERY_LISTENER
+
+                _AUTH_RECOVERY_LISTENER.reset(auth_recovery_token)
+            except Exception:
+                pass
+            auth_recovery_token = None
 
         # Shield finalization (session close, interrupted-tool recording,
         # durable transcript/context snapshot persistence, and turn/completed

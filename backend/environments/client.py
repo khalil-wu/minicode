@@ -82,6 +82,7 @@ class ExecutorClient:
         self.resource_receipts: list[dict] = []
         self.transport_receipts: list[TransportCloseReceipt] = []
         self.on_idle: Callable[[], object] | None = None
+        self.on_connection_change: Callable[[str, bool], object] | None = None
         self.http_streams: dict[str, Any] = {}
         self.http_stream_handles = WeakSet()
         self.http_queued_bytes = 0
@@ -193,10 +194,19 @@ class ExecutorClient:
             raise ExecutorRpcError(-32601, f"method not found: {method}")
         return await self.inbound_request(method, params)
 
+    def _emit_connection_change(self, connected: bool) -> None:
+        cb = self.on_connection_change
+        if cb is not None:
+            try:
+                cb(self.spec.id, connected)
+            except Exception:
+                pass
+
     def _disconnected(self, rpc: RpcConnection, error: Exception) -> None:
         if self.closed or rpc is not self.connection:
             return
         self.failure = error
+        self._emit_connection_change(False)
         for route in tuple(self.http_streams.values()):
             route.fail_transport(error)
         if self.spec.url is not None and self.session_id and self.recovery_task is None:
@@ -246,6 +256,7 @@ class ExecutorClient:
             rpc = await self._open_initialized(None)
             self.connection = rpc
             self.failure = None
+            self._emit_connection_change(True)
             return rpc
         except Exception as error:
             self.failure = error
@@ -288,6 +299,7 @@ class ExecutorClient:
                         self.connecting_connection = None
                     self.connection = rpc
                     self.failure = None
+                    self._emit_connection_change(True)
                     return
                 except Exception as error:
                     if not _retryable(error):

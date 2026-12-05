@@ -379,6 +379,19 @@ def _project_turn_items_view(items: list[dict[str, Any]], items_view: str) -> li
                 for change in item["changes"]:
                     if isinstance(change, dict) and "diff" in change:
                         change["diff"] = _truncate_summary_text(change["diff"])
+        elif itype == "hookPrompt" and isinstance(item.get("fragments"), list):
+            for frag in item["fragments"]:
+                if isinstance(frag, dict) and "text" in frag:
+                    frag["text"] = _truncate_summary_text(frag["text"])
+        elif itype == "functionCallOutput":
+            if isinstance(item.get("output"), str):
+                item["output"] = _truncate_summary_text(item["output"])
+            elif isinstance(item.get("output"), list):
+                for part in item["output"]:
+                    if isinstance(part, dict) and "text" in part:
+                        part["text"] = _truncate_summary_text(part["text"])
+        elif itype in {"enteredReviewMode", "exitedReviewMode"} and "review" in item:
+            item["review"] = _truncate_summary_text(item["review"])
         projected.append(item)
     return projected
 
@@ -1450,6 +1463,70 @@ def _extract_transcript_turns(
                             started_at_ms=msg_started_ms,
                             completed_at_ms=msg_completed_ms,
                         )
+                elif block.get("type") == "thread_item" and isinstance(block.get("item"), dict):
+                    raw_ti = copy.deepcopy(block["item"])
+                    ti_type = str(raw_ti.get("type") or "")
+                    ti_id = str(raw_ti.get("id") or f"{msg_id}_ti_{b_idx}")
+                    if ti_type in {
+                        "hookPrompt",
+                        "functionCallOutput",
+                        "subAgentActivity",
+                        "enteredReviewMode",
+                        "exitedReviewMode",
+                    } and ti_id not in {str(existing.get("id") or "") for existing in turn["items"]}:
+                        raw_ti["id"] = ti_id
+                        _append_item(
+                            turn,
+                            raw_ti,
+                            started_at_ms=msg_started_ms,
+                            completed_at_ms=msg_completed_ms,
+                        )
+                elif block.get("type") in {
+                    "hook_prompt",
+                    "function_call_output",
+                    "subagent_activity",
+                    "entered_review_mode",
+                    "exited_review_mode",
+                }:
+                    from backend.app_server.turn_bridge import (
+                        build_v2_entered_review_mode_item,
+                        build_v2_exited_review_mode_item,
+                        build_v2_function_call_output_item,
+                        build_v2_hook_prompt_item,
+                        build_v2_subagent_activity_item,
+                    )
+
+                    bid = str(block.get("itemId") or block.get("item_id") or block.get("id") or f"{msg_id}_blk_{b_idx}")
+                    if bid not in {str(existing.get("id") or "") for existing in turn["items"]}:
+                        blk_type = str(block.get("type"))
+                        if blk_type == "hook_prompt":
+                            rebuilt = build_v2_hook_prompt_item(bid, block.get("fragments") if isinstance(block.get("fragments"), list) else ())
+                        elif blk_type == "function_call_output":
+                            rebuilt = build_v2_function_call_output_item(
+                                bid,
+                                str(block.get("name") or ""),
+                                block.get("output"),
+                                namespace=block.get("namespace"),
+                            )
+                        elif blk_type == "subagent_activity":
+                            rebuilt = build_v2_subagent_activity_item(
+                                bid,
+                                str(block.get("kind") or "started"),
+                                str(block.get("agentThreadId") or block.get("agent_thread_id") or ""),
+                                str(block.get("agentPath") or block.get("agent_path") or ""),
+                                model=block.get("model"),
+                                reasoning_effort=block.get("reasoningEffort") or block.get("reasoning_effort"),
+                            )
+                        elif blk_type == "entered_review_mode":
+                            rebuilt = build_v2_entered_review_mode_item(bid, str(block.get("review") or ""))
+                        else:
+                            rebuilt = build_v2_exited_review_mode_item(bid, str(block.get("review") or ""))
+                        _append_item(
+                            turn,
+                            rebuilt,
+                            started_at_ms=msg_started_ms,
+                            completed_at_ms=msg_completed_ms,
+                        )
 
             text = str(msg.get("content") or "")
             if text:
@@ -1462,6 +1539,40 @@ def _extract_transcript_turns(
                     },
                     started_at_ms=msg_started_ms,
                     completed_at_ms=msg_completed_ms,
+                )
+            continue
+
+        if role == "tool":
+            blocks = msg.get("blocks")
+            emitted_ti = False
+            if isinstance(blocks, list):
+                for b_idx, block in enumerate(blocks):
+                    if isinstance(block, dict) and block.get("type") == "thread_item" and isinstance(block.get("item"), dict):
+                        raw_ti = copy.deepcopy(block["item"])
+                        ti_id = str(raw_ti.get("id") or msg_id)
+                        if ti_id not in {str(existing.get("id") or "") for existing in turn["items"]}:
+                            raw_ti["id"] = ti_id
+                            _append_item(
+                                turn,
+                                raw_ti,
+                                started_at_ms=msg_started_ms,
+                                completed_at_ms=msg_completed_ms or msg_started_ms,
+                            )
+                            emitted_ti = True
+            if not emitted_ti:
+                from backend.app_server.turn_bridge import build_v2_function_call_output_item
+
+                fco = build_v2_function_call_output_item(
+                    msg_id,
+                    str(msg.get("name") or ""),
+                    msg.get("output") if "output" in msg else str(msg.get("content") or ""),
+                    namespace=msg.get("namespace"),
+                )
+                _append_item(
+                    turn,
+                    fco,
+                    started_at_ms=msg_started_ms,
+                    completed_at_ms=msg_completed_ms or msg_started_ms,
                 )
             continue
 
@@ -1482,6 +1593,68 @@ def _extract_transcript_turns(
                     started_at_ms=msg_started_ms,
                     completed_at_ms=msg_completed_ms or msg_started_ms,
                 )
+            if isinstance(blocks, list):
+                for b_idx, block in enumerate(blocks):
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "thread_item" and isinstance(block.get("item"), dict):
+                        raw_ti = copy.deepcopy(block["item"])
+                        ti_id = str(raw_ti.get("id") or f"{msg_id}_sys_{b_idx}")
+                        if ti_id not in {str(existing.get("id") or "") for existing in turn["items"]}:
+                            raw_ti["id"] = ti_id
+                            _append_item(
+                                turn,
+                                raw_ti,
+                                started_at_ms=msg_started_ms,
+                                completed_at_ms=msg_completed_ms or msg_started_ms,
+                            )
+                    elif block.get("itemKind") in {
+                        "hook_prompt",
+                        "function_call_output",
+                        "subagent_activity",
+                        "entered_review_mode",
+                        "exited_review_mode",
+                    }:
+                        from backend.app_server.turn_bridge import (
+                            build_v2_entered_review_mode_item,
+                            build_v2_exited_review_mode_item,
+                            build_v2_function_call_output_item,
+                            build_v2_hook_prompt_item,
+                            build_v2_subagent_activity_item,
+                        )
+
+                        ik = str(block.get("itemKind"))
+                        sid = str(block.get("id") or msg_id)
+                        if sid in {str(existing.get("id") or "") for existing in turn["items"]}:
+                            continue
+                        if ik == "hook_prompt":
+                            sys_item = build_v2_hook_prompt_item(sid, block.get("fragments") if isinstance(block.get("fragments"), list) else ())
+                        elif ik == "function_call_output":
+                            sys_item = build_v2_function_call_output_item(
+                                sid,
+                                str(block.get("name") or ""),
+                                block.get("output"),
+                                namespace=block.get("namespace"),
+                            )
+                        elif ik == "subagent_activity":
+                            sys_item = build_v2_subagent_activity_item(
+                                sid,
+                                str(block.get("kind") or "started"),
+                                str(block.get("agentThreadId") or block.get("agent_thread_id") or ""),
+                                str(block.get("agentPath") or block.get("agent_path") or ""),
+                                model=block.get("model"),
+                                reasoning_effort=block.get("reasoningEffort") or block.get("reasoning_effort"),
+                            )
+                        elif ik == "entered_review_mode":
+                            sys_item = build_v2_entered_review_mode_item(sid, str(block.get("review") or ""))
+                        else:
+                            sys_item = build_v2_exited_review_mode_item(sid, str(block.get("review") or ""))
+                        _append_item(
+                            turn,
+                            sys_item,
+                            started_at_ms=msg_started_ms,
+                            completed_at_ms=msg_completed_ms or msg_started_ms,
+                        )
 
     for active_tid in active_turn_ids:
         tid_str = str(active_tid or "").strip()
@@ -3616,6 +3789,41 @@ class AppServerService(AppServerExtendedHandlersMixin):
             disabled_plugin_ids=frozenset(disabled_ids),
         )
 
+    def _on_environment_connection_change(self, environment_id: str, connected: bool) -> None:
+        """Broadcast `thread/environment/{connected,disconnected}` for loaded threads on that environment."""
+        method_name = (
+            "thread/environment/connected"
+            if connected
+            else "thread/environment/disconnected"
+        )
+        target_threads: set[str] = set()
+        for tid in list(self._loaded_threads):
+            try:
+                rec = self.repository.get_conversation_summary(tid)
+            except Exception:
+                rec = None
+            rec_env = str(getattr(rec, "environment_id", "") or "").strip() if rec is not None else ""
+            if rec_env == environment_id or (not rec_env and environment_id == "local"):
+                target_threads.add(tid)
+        for (_sid, tid), rt in list(self._thread_runtimes.items()):
+            rt_env = str(getattr(rt, "environment_id", "") or "").strip()
+            if rt_env == environment_id:
+                target_threads.add(tid)
+        if not target_threads:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        for tid in sorted(target_threads):
+            loop.create_task(
+                self._notify_thread_subscribers(
+                    tid,
+                    method_name,
+                    {"threadId": tid, "environmentId": environment_id},
+                )
+            )
+
     def environment_manager(self) -> Any:
         if self._environment_manager is None:
             from backend.agent.environment_selection import EnvironmentManagerLease
@@ -3623,7 +3831,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             from backend.environments.manager import EnvironmentManager
             from backend.workspace.executor_local import LocalExecutionEnvironmentBackend
 
-            manager = EnvironmentManager(STATE_ROOT, local_backend=LocalExecutionEnvironmentBackend())
+            manager = EnvironmentManager(
+                STATE_ROOT,
+                local_backend=LocalExecutionEnvironmentBackend(),
+                on_connection_change=self._on_environment_connection_change,
+            )
             self._environment_manager = manager
             self._environment_manager_lease = EnvironmentManagerLease.own(manager)
         return self._environment_manager
@@ -4218,6 +4430,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "thread/sample": self.handle_thread_sample,
             "thread/sample/cancel": self.handle_thread_sample_cancel,
             "feedback/save": self.handle_feedback_save,
+            "account/bedrock/discover": self.handle_account_bedrock_discover,
+            "account/bedrock/setup": self.handle_account_bedrock_setup,
+            "account/bedrock/checkGovCloudRequirements": self.handle_account_bedrock_check_gov_cloud_requirements,
+            "account/gcp/setup": self.handle_account_gcp_setup,
         }
         for method, handler in handlers.items():
             session.register_request(method, handler)
@@ -9924,6 +10140,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             only_needing_auth=True,
         )
         self._invalidate_skills_cache()
+        try:
+            await self._refresh_and_broadcast_app_list({"cwd": str(cwd)}, trigger_session=_session)
+        except Exception:
+            pass
         response: dict[str, Any] = {
             "authPolicy": auth_policy,
             "appsNeedingAuth": apps_needing_auth,
@@ -9959,6 +10179,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if isinstance(result, dict) and isinstance(runtime_refresh, dict):
                 result["runtime_refresh"] = runtime_refresh
         self._invalidate_skills_cache()
+        try:
+            await self._refresh_and_broadcast_app_list({"cwd": str(cwd)}, trigger_session=_session)
+        except Exception:
+            pass
         return result
 
     async def handle_plugin_skill_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -10203,6 +10427,36 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "toolSummaries": tool_summaries,
         }
 
+    async def _broadcast_app_list_updated(
+        self,
+        serialized_apps: list[dict[str, Any]],
+        *,
+        trigger_session: JsonRpcSession | None = None,
+        force: bool = False,
+    ) -> None:
+        fingerprint = json.dumps(serialized_apps, sort_keys=True, ensure_ascii=False)
+        previous = getattr(self, "_last_app_list_fingerprint", None)
+        if not force and previous == fingerprint:
+            return
+        self._last_app_list_fingerprint = fingerprint
+        await self._broadcast_notification(
+            "app/list/updated",
+            {"data": copy.deepcopy(serialized_apps)},
+            trigger_session=trigger_session,
+        )
+
+    async def _refresh_and_broadcast_app_list(
+        self,
+        params: Mapping[str, Any] | None = None,
+        *,
+        trigger_session: JsonRpcSession | None = None,
+        force: bool = True,
+    ) -> list[dict[str, Any]]:
+        snap, _stack, _cwd = await self._resolve_apps_snapshot(dict(params or {}), force_refresh=True)
+        serialized = [self._serialize_app_info(item) for item in snap.get("apps", ())]
+        await self._broadcast_app_list_updated(serialized, trigger_session=trigger_session, force=force)
+        return serialized
+
     async def handle_app_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """List available apps/connectors with pagination (`v2/apps.rs::AppsListResponse`)."""
         from .extended_handlers import _paginate_slice, _parse_offset_cursor
@@ -10214,6 +10468,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
         snap, _stack, _cwd = await self._resolve_apps_snapshot(params, force_refresh=raw_force)
         serialized = [self._serialize_app_info(item) for item in snap.get("apps", ())]
+        if raw_force or getattr(self, "_last_app_list_fingerprint", None) is not None:
+            await self._broadcast_app_list_updated(serialized, trigger_session=_session, force=raw_force)
+        else:
+            self._last_app_list_fingerprint = json.dumps(serialized, sort_keys=True, ensure_ascii=False)
         page, next_cursor = _paginate_slice(serialized, start=start, limit=limit)
         return {
             "data": page,
@@ -10226,6 +10484,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not isinstance(raw_force, bool):
             raise JsonRpcError(INVALID_PARAMS, "forceRefresh must be a boolean")
         snap, _stack, _cwd = await self._resolve_apps_snapshot(params, force_refresh=raw_force)
+        if raw_force:
+            serialized = [self._serialize_app_info(item) for item in snap.get("apps", ())]
+            await self._broadcast_app_list_updated(serialized, trigger_session=_session, force=True)
         installed_apps = [
             {
                 "id": str(item.get("id") or ""),
@@ -10563,6 +10824,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             await _maybe_await(self._on_mcp_reload())
         elif self.mcp_manager is not None and hasattr(self.mcp_manager, "reload_config"):
             await self.mcp_manager.reload_config()
+        try:
+            await self._refresh_and_broadcast_app_list({}, trigger_session=_session, force=True)
+        except Exception:
+            pass
         return {}
 
     async def handle_mcp_resource_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -11079,7 +11344,25 @@ class AppServerService(AppServerExtendedHandlersMixin):
             else:
                 updated.context_snapshot["daybreak_enabled"] = daybreak
 
+        project_updated = False
+        new_project_id: str | None = None
+        if "projectId" in params:
+            raw_pid = params.get("projectId")
+            if raw_pid is not None and (not isinstance(raw_pid, str) or not raw_pid.strip()):
+                raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
+            clean_pid = raw_pid.strip() if isinstance(raw_pid, str) else ""
+            if clean_pid != str(getattr(updated, "project_id", "") or ""):
+                updated.project_id = clean_pid
+                project_updated = True
+                new_project_id = clean_pid or None
+
         saved = await to_thread_cancel_safe(self.repository.save_conversation, updated)
+        if project_updated:
+            await self._broadcast_notification(
+                "thread/project/updated",
+                {"threadId": tid, "projectId": new_project_id},
+                trigger_session=_session,
+            )
         return {
             "thread": self._serialize_thread_for_service(
                 saved,
@@ -13027,7 +13310,52 @@ class AppServerService(AppServerExtendedHandlersMixin):
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
         if thread_id:
-            prepared = {**prepared, "reviewThreadId": thread_id}
+            from backend.app_server.turn_bridge import build_v2_entered_review_mode_item
+
+            review_label = str(
+                prepared.get("review_label")
+                or prepared.get("user_facing_hint")
+                or prepared.get("summary")
+                or request_message
+                or mode
+            ).strip()
+            enter_id = f"review_enter_{uuid.uuid4().hex[:10]}"
+            enter_item = build_v2_entered_review_mode_item(enter_id, review_label)
+            review_turn_id = str(params.get("turnId") or f"turn-review-{uuid.uuid4().hex[:8]}").strip()
+            try:
+                if await to_thread_cancel_safe(self.repository.get_conversation_summary, thread_id) is not None:
+                    await to_thread_cancel_safe(
+                        self.repository.append_transcript_message,
+                        thread_id,
+                        {
+                            "id": enter_id,
+                            "role": "system",
+                            "content": review_label,
+                            "turn_id": review_turn_id,
+                            "timestamp": int(time.time() * 1000),
+                            "blocks": [{"type": "thread_item", "item": copy.deepcopy(enter_item)}],
+                        },
+                    )
+            except Exception:
+                pass
+            await self._notify_thread_subscribers(
+                thread_id,
+                "item/started",
+                {"threadId": thread_id, "turnId": review_turn_id, "item": enter_item},
+                trigger_session=_session,
+            )
+            await self._notify_thread_subscribers(
+                thread_id,
+                "item/completed",
+                {"threadId": thread_id, "turnId": review_turn_id, "item": enter_item},
+                trigger_session=_session,
+            )
+            prepared = {
+                **prepared,
+                "reviewThreadId": thread_id,
+                "reviewTurnId": review_turn_id,
+                "enteredReviewModeItem": enter_item,
+            }
         return prepared
 
     async def handle_thread_queue_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:

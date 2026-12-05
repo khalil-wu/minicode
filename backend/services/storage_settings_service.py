@@ -51,6 +51,7 @@ def storage_records() -> FileSwarmStore:
 def disk_usage(root: Path = DATA_ROOT, *, repository=None, worktree_paths=(), visualization_paths=(),
         records: FileSwarmStore | None = None, workspace_root: str | Path | None = None) -> dict[str, Any]:
     sizes = dict.fromkeys(("chats", "archived", "subagents", "unclassified", "worktrees", "visualizations", "other"), 0)
+    incomplete_flags: list[bool] = []
     conversations = repository.list_conversations(include_attached=True) if repository is not None else []
     conversations_by_id = {conversation.id: conversation for conversation in conversations}
     journal_categories = {}
@@ -107,13 +108,13 @@ def disk_usage(root: Path = DATA_ROOT, *, repository=None, worktree_paths=(), vi
     for path in worktree_paths:
         worktree = Path(path)
         if not worktree.is_relative_to(root) and not _is_link(worktree):
-            sizes["worktrees"] += _disk_bytes(worktree)
+            sizes["worktrees"] += _disk_bytes(worktree, incomplete_out=incomplete_flags)
     seen = []
     for visualization in sorted(set(map(Path, visualization_paths)), key=lambda path: len(path.parts)):
         if visualization.is_relative_to(root) or any(visualization.is_relative_to(parent) for parent in seen):
             continue
         if not _is_link(visualization):
-            sizes["visualizations"] += _disk_bytes(visualization)
+            sizes["visualizations"] += _disk_bytes(visualization, incomplete_out=incomplete_flags)
             seen.append(visualization)
     resolved_workspace: str | None = None
     workspace_bytes: int | None = None
@@ -128,6 +129,7 @@ def disk_usage(root: Path = DATA_ROOT, *, repository=None, worktree_paths=(), vi
                     max_entries=_WORKSPACE_DISK_WALK_MAX_ENTRIES,
                     deadline_seconds=_WORKSPACE_DISK_WALK_DEADLINE_SECONDS,
                     prune_dirs=_WORKSPACE_PRUNE_DIRS,
+                    incomplete_out=incomplete_flags,
                 )
     categories = [{"name": name, "bytes": size} for name, size in sizes.items()]
     payload: dict[str, Any] = {
@@ -136,6 +138,8 @@ def disk_usage(root: Path = DATA_ROOT, *, repository=None, worktree_paths=(), vi
         "total_bytes": sum(item["bytes"] for item in categories),
         "workspace_root": resolved_workspace,
         "categories": categories,
+        "incomplete": bool(incomplete_flags),
+        "cleanup_supported": bool(root.exists() and os.access(root, os.W_OK)),
     }
     if workspace_bytes is not None:
         payload["workspace_bytes"] = workspace_bytes
@@ -184,13 +188,18 @@ def _disk_bytes(
     max_entries: int | None = None,
     deadline_seconds: float | None = None,
     prune_dirs: frozenset[str] | set[str] | None = None,
+    incomplete_out: list[bool] | None = None,
 ) -> int:
     if _is_link(path):
         return 0
     if path.is_file():
         try:
             return file_disk_bytes(path)
-        except (FileNotFoundError, PermissionError):
+        except PermissionError:
+            if incomplete_out is not None:
+                incomplete_out.append(True)
+            return 0
+        except FileNotFoundError:
             return 0
     size = 0
     seen_entries = 0
@@ -201,11 +210,17 @@ def _disk_bytes(
     )
 
     def walk_error(error):
-        if error.errno not in {errno.ENOENT, errno.EACCES, errno.EPERM}:
+        if error.errno in {errno.EACCES, errno.EPERM}:
+            if incomplete_out is not None:
+                incomplete_out.append(True)
+            return
+        if error.errno != errno.ENOENT:
             raise error
 
     for current, directories, files in os.walk(path, followlinks=False, onerror=walk_error):
         if deadline is not None and time.monotonic() >= deadline:
+            if incomplete_out is not None:
+                incomplete_out.append(True)
             break
         directories[:] = [
             name
@@ -215,15 +230,23 @@ def _disk_bytes(
         ]
         for name in files:
             if max_entries is not None and seen_entries >= max_entries:
+                if incomplete_out is not None:
+                    incomplete_out.append(True)
                 return size
             if deadline is not None and (seen_entries & 255) == 0 and time.monotonic() >= deadline:
+                if incomplete_out is not None:
+                    incomplete_out.append(True)
                 return size
             seen_entries += 1
             file = Path(current, name)
             if not _is_link(file):
                 try:
                     size += file_disk_bytes(file)
-                except (FileNotFoundError, PermissionError):
+                except PermissionError:
+                    if incomplete_out is not None:
+                        incomplete_out.append(True)
+                    continue
+                except FileNotFoundError:
                     continue
     return size
 

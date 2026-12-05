@@ -2,19 +2,57 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
-from contextlib import suppress
+from collections.abc import Callable, Mapping
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from copy import deepcopy
 import os
 from pathlib import Path
 import signal
 import subprocess
 import time
+from typing import Literal
 
 import anyio
 import httpx
 
 from backend.application_network import application_network_policy
+
+AuthRecoveryListener = Callable[[Literal["started", "completed"], str, str], object]
+_AUTH_RECOVERY_LISTENER: ContextVar[AuthRecoveryListener | None] = ContextVar(
+    "minicode_auth_recovery_listener", default=None
+)
+
+
+@contextmanager
+def bind_auth_recovery_listener(listener: AuthRecoveryListener | None):
+    """Bind a task-scoped listener for modelProvider/authRecovery* notifications."""
+    token = _AUTH_RECOVERY_LISTENER.set(listener)
+    try:
+        yield
+    finally:
+        _AUTH_RECOVERY_LISTENER.reset(token)
+
+
+def notify_auth_recovery(
+    phase: Literal["started", "completed"],
+    *,
+    provider: str,
+    message: str,
+) -> None:
+    """Invoke any bound task-scoped auth-recovery listener without raising."""
+    listener = _AUTH_RECOVERY_LISTENER.get()
+    if listener is None:
+        return
+    try:
+        result = listener(phase, str(provider or "").strip() or "provider", str(message or "").strip())
+        if asyncio.iscoroutine(result):
+            try:
+                asyncio.get_running_loop().create_task(result)
+            except RuntimeError:
+                result.close()
+    except Exception:
+        pass
 
 
 def command_auth_config(value, *, cwd: Path) -> dict:
@@ -67,9 +105,10 @@ def command_auth_config(value, *, cwd: Path) -> dict:
 class CommandBearerAuth(httpx.Auth):
     """One captured command and token cache shared by runtime and HTTP requests."""
 
-    def __init__(self, config: dict, *, network_policy=None):
+    def __init__(self, config: dict, *, network_policy=None, provider_id: str = ""):
         self.config = deepcopy(config)
         self.network_policy = network_policy if network_policy is not None else application_network_policy()
+        self.provider_id = str(provider_id or "").strip()
         self._lock = asyncio.Lock()
         self._token: str | None = None
         self._fetched_at = 0.0
@@ -79,7 +118,7 @@ class CommandBearerAuth(httpx.Auth):
         if (self.network_policy.controller is policy.controller
                 and self.network_policy.generation == policy.generation):
             return self
-        return CommandBearerAuth(self.config, network_policy=policy)
+        return CommandBearerAuth(self.config, network_policy=policy, provider_id=self.provider_id)
 
     async def _token_with_generation(
         self,
@@ -171,6 +210,17 @@ class CommandBearerAuth(httpx.Auth):
         response = yield request
         if response.status_code == 401:
             await response.aread()
+            provider_label = self.provider_id or "custom"
+            notify_auth_recovery(
+                "started",
+                provider=provider_label,
+                message=f"Refreshing {provider_label} authentication credentials...",
+            )
             refreshed, _ = await self._token_with_generation(rejected_generation=generation)
+            notify_auth_recovery(
+                "completed",
+                provider=provider_label,
+                message=f"Refreshed {provider_label} authentication credentials.",
+            )
             request.headers["authorization"] = "Bearer " + refreshed
             yield request

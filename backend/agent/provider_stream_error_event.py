@@ -211,7 +211,26 @@ async def handle_provider_error_event(
         )
         if close_stream is not None:
             await close_stream()
+        provider_label = str(
+            provider_failure_data.get("provider")
+            or raw.get("provider")
+            or "provider"
+        ).strip() or "provider"
+        yield AgentEvent(
+            type="auth_recovery.started",
+            data={
+                "provider": provider_label,
+                "message": f"Refreshing {provider_label} authentication credentials...",
+            },
+        )
         if await refresh_auth():
+            yield AgentEvent(
+                type="auth_recovery.completed",
+                data={
+                    "provider": provider_label,
+                    "message": f"Refreshed {provider_label} authentication credentials.",
+                },
+            )
             yield AgentEvent.progress(
                 "认证已刷新，正在重试请求。", stage="status", status="running",
                 phase="recover", label="provider", provider_state="reconnecting",

@@ -604,6 +604,67 @@ def _project_block(value: Any) -> dict[str, Any] | None:
             if text and target_key not in block:
                 block[target_key] = text
         return block
+    if block_type == "thread_item":
+        raw_item = value.get("item")
+        if not isinstance(raw_item, Mapping):
+            return None
+        item_type = public_text(raw_item.get("type"), max_chars=64, single_line=True)
+        item_id = public_text(raw_item.get("id"), max_chars=1_024, single_line=True)
+        if not item_id:
+            return None
+        if item_type == "hookPrompt":
+            frags: list[dict[str, str]] = []
+            for frag in (raw_item.get("fragments") if isinstance(raw_item.get("fragments"), list) else ()):
+                if isinstance(frag, Mapping):
+                    frags.append({
+                        "text": public_text(frag.get("text"), max_chars=262_144),
+                        "hookRunId": public_text(frag.get("hookRunId"), max_chars=256, single_line=True),
+                    })
+            return {"type": "thread_item", "item": {"id": item_id, "type": "hookPrompt", "fragments": frags}}
+        if item_type == "functionCallOutput":
+            raw_out = raw_item.get("output")
+            safe_out: Any = (
+                public_text(raw_out, max_chars=262_144)
+                if isinstance(raw_out, str)
+                else _public_json(raw_out) if isinstance(raw_out, list) else public_text(raw_out, max_chars=262_144)
+            )
+            ns_val = raw_item.get("namespace")
+            safe_ns = public_text(ns_val, max_chars=256, single_line=True) if isinstance(ns_val, str) and ns_val.strip() else None
+            return {
+                "type": "thread_item",
+                "item": {
+                    "id": item_id,
+                    "type": "functionCallOutput",
+                    "name": public_text(raw_item.get("name"), max_chars=256, single_line=True),
+                    "namespace": safe_ns,
+                    "output": safe_out,
+                },
+            }
+        if item_type == "subAgentActivity":
+            model_val = raw_item.get("model")
+            effort_val = raw_item.get("reasoningEffort")
+            return {
+                "type": "thread_item",
+                "item": {
+                    "id": item_id,
+                    "type": "subAgentActivity",
+                    "kind": public_text(raw_item.get("kind"), max_chars=64, single_line=True) or "started",
+                    "agentThreadId": public_text(raw_item.get("agentThreadId"), max_chars=256, single_line=True),
+                    "agentPath": public_text(raw_item.get("agentPath"), max_chars=1_024, single_line=True),
+                    "model": public_text(model_val, max_chars=256, single_line=True) if isinstance(model_val, str) and model_val.strip() else None,
+                    "reasoningEffort": public_text(effort_val, max_chars=64, single_line=True) if isinstance(effort_val, str) and effort_val.strip() else None,
+                },
+            }
+        if item_type in {"enteredReviewMode", "exitedReviewMode"}:
+            return {
+                "type": "thread_item",
+                "item": {
+                    "id": item_id,
+                    "type": item_type,
+                    "review": public_text(raw_item.get("review"), max_chars=262_144),
+                },
+            }
+        return None
     if block_type == "thinking":
         visibility = public_text(value.get("visibility"), max_chars=64, single_line=True).lower()
         source = public_text(value.get("source"), max_chars=128, single_line=True).lower()
