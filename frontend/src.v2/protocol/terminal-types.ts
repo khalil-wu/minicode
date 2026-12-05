@@ -201,7 +201,7 @@ interface TerminalOwnedCommand {
 export interface TerminalCreateCommand extends TerminalOwnedCommand {
   type: "terminal.create";
   cwd?: string;
-  shell?: "powershell" | "pwsh" | "cmd" | "bash" | "zsh" | "sh" | "system";
+  shell?: "powershell" | "pwsh" | "cmd" | "gitBash" | "wsl" | "bash" | "zsh" | "sh" | "system";
 }
 
 export interface TerminalListCommand extends TerminalOwnedCommand {

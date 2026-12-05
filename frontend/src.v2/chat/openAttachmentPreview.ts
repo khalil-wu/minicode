@@ -274,9 +274,10 @@ export const openArtifactPreview = (target: ArtifactPreviewTarget): boolean => {
   // Native image artifacts are already owner-scoped in ArtifactStore. Fetch
   // them through the signed raw endpoint instead of sending megabytes of
   // base64 through the WebSocket read_artifact response.
-  const nativeUrl = mediaType && (
-    supportsNativePreview(mediaType) || target.kind === "binary" || kindForMediaType(mediaType) === "binary"
-  ) && sessionId
+  const isNativeOrBinary = Boolean(
+    mediaType && (supportsNativePreview(mediaType) || target.kind === "binary" || kindForMediaType(mediaType) === "binary"),
+  );
+  const nativeUrl = isNativeOrBinary && sessionId
     ? artifactRawResourceUrlWithToken(artifactId, sessionId, conversationId)
     : "";
   if (nativeUrl) {
@@ -292,6 +293,10 @@ export const openArtifactPreview = (target: ArtifactPreviewTarget): boolean => {
   }
   if (!socket) {
     failPreview(lease, conversationId, base, "连接已断开，重连后可预览文件。");
+    return false;
+  }
+  if (isNativeOrBinary && !sessionId) {
+    failPreview(lease, conversationId, base, "连接正在恢复，完成后请重试预览该文件。");
     return false;
   }
   void sendClientCommandAwaitResult({
@@ -369,16 +374,20 @@ export const openWorkspaceFileLink = (target: WorkspaceFilePreviewTarget,
     && desktop()?.embeddedBrowser && !runtime()?.remoteHost) {
     const browserConversationId = owner.conversationId ?? browserOwnerId(state);
     void Promise.all([embeddedBrowserGetSettings(""), embeddedBrowserFileUrl(absolute)]).then(([settings, url]) => {
+      const current = useAppStore.getState();
+      if (current.conversationId !== conversationId || current.activeConversationDraftId !== draftId || current.pendingConversationSwitchId) return;
       if (settings?.browserEnabled) {
         const fileUrl = new URL(url);
         fileUrl.hash = target.urlFragment == null ? "" : `#${target.urlFragment}`;
         openLocalFileInBrowser(fileUrl.toString(), browserConversationId);
         return;
       }
+      openWorkspaceFilePreview(preview);
+    }).catch((error: unknown) => {
       const current = useAppStore.getState();
       if (current.conversationId !== conversationId || current.activeConversationDraftId !== draftId || current.pendingConversationSwitchId) return;
-      openWorkspaceFilePreview(preview);
-    }).catch((error: unknown) => { pushToast(error instanceof Error ? error.message : String(error), "error"); });
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    });
     return true;
   }
   if ((options.openInSidePanel ?? (html || !modified)) || !isDesktop()) return openWorkspaceFilePreview(preview);
@@ -462,17 +471,21 @@ export const openLocalFilePreview = (target: LocalFilePreviewTarget): boolean =>
   });
 
   if (isText && target.file) {
-    void target.file.text()
+    const MAX_LOCAL_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;
+    const rawFile = target.file;
+    const slicedByBytes = typeof rawFile.size === "number" && rawFile.size > MAX_LOCAL_TEXT_PREVIEW_BYTES && typeof rawFile.slice === "function";
+    const chunk = slicedByBytes ? rawFile.slice(0, MAX_LOCAL_TEXT_PREVIEW_BYTES) : rawFile;
+    void chunk.text()
       .then((content) => {
         if (!isPreviewRequestCurrent(lease)) return;
-        const visible = content.slice(0, 2 * 1024 * 1024);
+        const visible = content.slice(0, MAX_LOCAL_TEXT_PREVIEW_BYTES);
         publishPreview(lease, conversationId, {
           ...base,
           content: visible,
           url: supportsNativePreview(mediaType) ? url : undefined,
-          sizeBytes: target.file?.size,
-          contentChars: content.length,
-          truncated: visible.length < content.length,
+          sizeBytes: rawFile.size,
+          contentChars: visible.length,
+          truncated: slicedByBytes || visible.length < content.length,
           loading: false,
           loadedAt: Date.now(),
         });

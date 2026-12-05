@@ -286,13 +286,14 @@ export async function fetchWorkspacePullRequests(
   workingDirectory: string,
   state: PullRequestFilterState = "open",
   limit = 30,
+  signal?: AbortSignal,
 ): Promise<WorkspacePullRequestListResponse> {
   const url = new URL("/api/workspace/github/prs", apiBase());
   url.searchParams.set("workspace_root", workingDirectory);
   url.searchParams.set("state", state);
   url.searchParams.set("limit", String(limit));
   appendWorkspaceOwner(url, workspaceRequestOwner());
-  const response = await fetchWithTimeout(url, { headers: authHeaders() });
+  const response = await fetchWithTimeout(url, { headers: authHeaders(), signal });
   if (!response.ok) {
     throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
   }
@@ -309,11 +310,12 @@ export async function fetchWorkspacePullRequests(
 export async function fetchWorkspacePullRequestDetail(
   workingDirectory: string,
   prNumber: number,
+  signal?: AbortSignal,
 ): Promise<WorkspacePullRequestDetail> {
   const url = new URL(`/api/workspace/github/prs/${prNumber}`, apiBase());
   url.searchParams.set("workspace_root", workingDirectory);
   appendWorkspaceOwner(url, workspaceRequestOwner());
-  const response = await fetchWithTimeout(url, { headers: authHeaders() });
+  const response = await fetchWithTimeout(url, { headers: authHeaders(), signal });
   if (!response.ok) {
     throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
   }

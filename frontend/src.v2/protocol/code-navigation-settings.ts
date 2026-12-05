@@ -1,15 +1,47 @@
+import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "./api";
 import { currentSettingsHost, settingsRequest } from "./settings-host";
 
 export const CODE_NAVIGATION_SETTINGS_CHANGED_EVENT = "code-navigation:settings-changed";
 export const CODE_NAVIGATION_STATUS_REFRESH_EVENT = "code-navigation:status-refresh";
 
-export type CodeNavigationLanguageId = "python" | "yaml" | "c" | "cpp";
-export type CodeNavigationServerId = "pyright" | "yaml-language-server" | "clangd";
-export type CodeNavigationSettingsChangeReason = "update" | "stop";
+export const SUPPORTED_CODE_NAVIGATION_LANGUAGES = [
+  "python",
+  "typescript",
+  "javascript",
+  "rust",
+  "go",
+  "java",
+  "kotlin",
+  "swift",
+  "latex",
+  "yaml",
+  "c",
+  "cpp",
+] as const;
+
+export const SUPPORTED_CODE_NAVIGATION_SERVERS = [
+  "pyright",
+  "typescript-language-server",
+  "rust-analyzer",
+  "gopls",
+  "jdtls",
+  "kotlin-language-server",
+  "sourcekit-lsp",
+  "texlab",
+  "yaml-language-server",
+  "clangd",
+] as const;
+
+export type BuiltinCodeNavigationLanguageId = (typeof SUPPORTED_CODE_NAVIGATION_LANGUAGES)[number];
+export type BuiltinCodeNavigationServerId = (typeof SUPPORTED_CODE_NAVIGATION_SERVERS)[number];
+export type CodeNavigationLanguageId = BuiltinCodeNavigationLanguageId | (string & {});
+export type CodeNavigationServerId = BuiltinCodeNavigationServerId | (string & {});
+export type CodeNavigationSettingsChangeReason = "update" | "stop" | "remove";
 
 export interface CodeNavigationSettingsChangeMeta {
   reason?: CodeNavigationSettingsChangeReason;
   stopped_server_id?: CodeNavigationServerId;
+  removed_server_id?: CodeNavigationServerId;
   changed?: {
     enabled?: boolean;
     project?: boolean;
@@ -144,5 +176,40 @@ export async function stopCodeNavigationServer(
       stopped_server_id: serverId,
     });
   }
+  return normalized;
+}
+
+export async function removeCodeNavigationServer(
+  serverId: CodeNavigationServerId,
+  hostId: string,
+  workspaceRoot: string,
+): Promise<CodeNavigationSnapshot> {
+  const targetHost = hostId || currentSettingsHost().id;
+  if (targetHost !== currentSettingsHost().id) {
+    throw new Error("Removing a language server is only supported on the connected host.");
+  }
+  const url = new URL("/api/settings/code-navigation/servers/remove", apiBase());
+  const response = await fetchWithTimeout(url, {
+    method: "POST",
+    headers: authHeaders({ "content-type": "application/json" }),
+    cache: "no-store",
+    body: JSON.stringify({
+      server_id: serverId,
+      host_id: "local",
+      workspace_root: workspaceRoot || "",
+    }),
+  });
+  if (response.status === 404 || response.status === 405 || response.status === 501) {
+    throw new Error("This language server cannot be removed from settings on the active backend.");
+  }
+  if (!response.ok) {
+    throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+  }
+  const snapshot = await response.json() as CodeNavigationSnapshot;
+  const normalized: CodeNavigationSnapshot = { ...snapshot, host_id: targetHost };
+  emitCodeNavigationSettingsChanged(normalized, {
+    reason: "remove",
+    removed_server_id: serverId,
+  });
   return normalized;
 }

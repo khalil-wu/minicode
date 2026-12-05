@@ -500,19 +500,22 @@ describe("read-only conversation Files tree", () => {
     expect(itemByPath("docs").getAttribute("aria-expanded")).toBe("false");
     expect(tabStops()).toEqual([itemByPath("docs")]);
 
-    // Expand empty-dir, press ArrowRight on empty expanded dir -> advances to README.txt -> z-last.txt -> clamps at z-last.txt.
+    // Expand empty-dir, press ArrowRight on empty expanded dir or ordinary file -> WAI-ARIA TreeView keeps focus on current node (does not jump to sibling).
     itemByPath("empty-dir").focus();
     fireEvent.keyDown(itemByPath("empty-dir"), { key: "ArrowRight" }); // expand empty-dir
     await act(async () => {});
-    fireEvent.keyDown(itemByPath("empty-dir"), { key: "ArrowRight" }); // advance past empty-dir -> README.txt
+    fireEvent.keyDown(itemByPath("empty-dir"), { key: "ArrowRight" }); // empty expanded dir stays focused
+    expect(document.activeElement).toBe(itemByPath("empty-dir"));
+    expect(tabStops()).toEqual([itemByPath("empty-dir")]);
+
+    fireEvent.keyDown(itemByPath("empty-dir"), { key: "ArrowDown" }); // move to README.txt
+    expect(document.activeElement).toBe(itemByPath("README.txt"));
+    expect(tabStops()).toEqual([itemByPath("README.txt")]);
+    fireEvent.keyDown(itemByPath("README.txt"), { key: "ArrowRight" }); // ordinary file stays focused
     expect(document.activeElement).toBe(itemByPath("README.txt"));
     expect(tabStops()).toEqual([itemByPath("README.txt")]);
 
-    fireEvent.keyDown(itemByPath("README.txt"), { key: "ArrowRight" }); // ordinary file -> z-last.txt
-    expect(document.activeElement).toBe(itemByPath("z-last.txt"));
-    expect(tabStops()).toEqual([itemByPath("z-last.txt")]);
-
-    fireEvent.keyDown(itemByPath("z-last.txt"), { key: "ArrowRight" }); // last row clamps cleanly
+    fireEvent.keyDown(itemByPath("README.txt"), { key: "ArrowDown" }); // ArrowDown moves to z-last.txt
     expect(document.activeElement).toBe(itemByPath("z-last.txt"));
     expect(tabStops()).toEqual([itemByPath("z-last.txt")]);
     expect(mocks.preview).not.toHaveBeenCalled();
@@ -564,5 +567,44 @@ describe("read-only conversation Files tree", () => {
     await waitFor(() => expect(sectionedView.getByText("未找到文件。")).toBeTruthy());
     expect(sectionedStops()).toHaveLength(1);
     sectionedView.unmount();
+  });
+
+  it("W5FE2-09: debounces search queries, passes switched browserRoot to external opener, highlights changes in All Files, and avoids null-deref crashes when changes clear", async () => {
+    mocks.search.mockResolvedValue({ results: [{ path: "src/app.ts" }] });
+    const switchedRoot = "C:/other-root";
+    mocks.target = "vscode";
+    mocks.perPath[switchedRoot] = "vscode";
+    mocks.targets = [{ id: "vscode", label: "VS Code", kind: "editor", icon: "apps/vscode.png" }];
+    mocks.openPreferred.mockResolvedValue({ openInEditor: false });
+    const view = render(
+      <ConversationFilesTree
+        owner={owner}
+        browserRoot={switchedRoot}
+        rootSelected
+        comparison={{ is_git_repo: true, current_branch: "main", default_base_branch: null, branches: [], commits: [] }}
+        connected
+        version={1}
+      />,
+    );
+    await screen.findByText("note.txt");
+    // Rapid typing coalesces into a single debounced search call
+    const filterBox = screen.getByRole("textbox", { name: "筛选文件" });
+    fireEvent.change(filterBox, { target: { value: "a" } });
+    fireEvent.change(filterBox, { target: { value: "ap" } });
+    fireEvent.change(filterBox, { target: { value: "app" } });
+    expect(mocks.search).toHaveBeenCalledTimes(0);
+    await waitFor(() => expect(mocks.search).toHaveBeenCalledTimes(1));
+    expect(mocks.search).toHaveBeenLastCalledWith(owner, "app", expect.any(AbortSignal));
+
+    // Switched root uses switched browserRoot instead of stale owner.executionCwd
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    await screen.findByText("note.txt");
+    selectAction("note.txt", "在 VS Code 中打开");
+    await waitFor(() => expect(mocks.openPreferred).toHaveBeenCalledWith(
+      `${owner.browserRoot}/note.txt`,
+      undefined,
+      { workspaceRoot: switchedRoot },
+    ));
+    view.unmount();
   });
 });

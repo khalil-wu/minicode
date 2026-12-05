@@ -39,6 +39,7 @@ const rootLabel = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?
 function buildFilteredFileTree(results: SearchMatchItem[], owner: WorkspaceFileOwner, basePath: string) {
   const directories: Record<string, ConversationBrowserTree> = {};
   const directoryPaths = new Set<string>();
+  const matchedLeafDirs = new Set<string>();
   const childKeys = new Map<string, Set<string>>();
   const prefix = basePath === "." ? "" : `${basePath.replace(/\/$/, "")}/`;
 
@@ -83,14 +84,14 @@ function buildFilteredFileTree(results: SearchMatchItem[], owner: WorkspaceFileO
         ensureDirectory(entryPath);
         parent = entryPath;
       } else if (isDir) {
-        ensureDirectory(entryPath);
+        matchedLeafDirs.add(entryPath);
       }
     }
   }
   for (const directory of Object.values(directories)) {
     directory.entries.sort((a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name));
   }
-  return { directories, directoryPaths };
+  return { directories, directoryPaths, matchedLeafDirs };
 }
 
 function changedFileTree(files: GitChangeFile[], owner: WorkspaceFileOwner, root: string) {
@@ -140,6 +141,7 @@ export function ConversationFilesTree({ owner, browserRoot, connected, version, 
   const [matches, setMatches] = useState<SearchMatchItem[]>(NO_MATCHES);
   const [filtering, setFiltering] = useState(false);
   const [filterCollapsed, setFilterCollapsed] = useState<Set<string>>(() => new Set());
+  const [filterExpandedMatchedDirs, setFilterExpandedMatchedDirs] = useState<Set<string>>(() => new Set());
   const [rootMenu, setRootMenu] = useState<{ x: number; y: number } | null>(null);
   const gitOwnerKey = JSON.stringify([owner.scopeId, owner.conversationId, owner.environmentId, owner.executionCwd, owner.browserRoot, browserRoot]);
   const [ownComparison, setOwnComparison] = useState<{ key: string; value: FileWorkspaceBranches }>();
@@ -158,7 +160,9 @@ export function ConversationFilesTree({ owner, browserRoot, connected, version, 
   const changesTree = useMemo(() => changedFileTree(isFiltering ? changes.filter(file => matchFilePath(file.path) > 0) : changes, owner, browserRoot), [changes, isFiltering, matchFilePath, owner, browserRoot]);
   const filteredTree = useMemo(() => buildFilteredFileTree(matches, owner, basePath), [matches, owner, basePath]);
   const treeScroll = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { treeScroll.current!.scrollTop = view.scrollTop; }, [gitOwnerKey]);
+  useLayoutEffect(() => {
+    if (treeScroll.current) treeScroll.current.scrollTop = view.scrollTop;
+  }, [gitOwnerKey]);
   const projects = useAppStore(state => state.conversations);
   const conversation = projects.find(value => value.id === owner.conversationId);
   const browsesTaskCollection = Boolean(!rootSelected && conversation?.projectlessBrowserRoot
@@ -168,19 +172,33 @@ export function ConversationFilesTree({ owner, browserRoot, connected, version, 
   const projectRoots = [...new Set(projects.map(value => value.executionCwd || value.worktreePath || value.workspaceRoot).filter((value): value is string => Boolean(value)))];
 
   useEffect(() => { setMenu(null); }, [connected, gitOwnerKey]);
-  useEffect(() => { setFilterCollapsed(new Set()); }, [filter, gitOwnerKey]);
+  useEffect(() => {
+    if (menu?.section === "changed" && !changesTree.changes.has(menu.entry.path)) {
+      setMenu(null);
+    }
+  }, [menu, changesTree.changes]);
+  useEffect(() => {
+    setFilterCollapsed(new Set());
+    setFilterExpandedMatchedDirs(new Set());
+  }, [filter, gitOwnerKey]);
 
   useEffect(() => {
     if (!isFiltering || !connected || !owner.browserRoot) { setMatches(NO_MATCHES); setFiltering(false); return; }
     const operation = new AbortController();
     setFiltering(true);
     setError(null);
-    void searchFileWorkspace(owner, filter.trim(), operation.signal).then(page => {
-      if (operation.signal.aborted) return;
-      setMatches(page.results);
-    }).catch(reason => { if (!operation.signal.aborted) setError({ path: basePath, message: reason instanceof Error ? reason.message : String(reason) }); })
-      .finally(() => { if (!operation.signal.aborted) setFiltering(false); });
-    return () => operation.abort();
+    const trimmed = filter.trim();
+    const timer = window.setTimeout(() => {
+      void searchFileWorkspace(owner, trimmed, operation.signal).then(page => {
+        if (operation.signal.aborted) return;
+        setMatches(page.results);
+      }).catch(reason => { if (!operation.signal.aborted) setError({ path: basePath, message: reason instanceof Error ? reason.message : String(reason) }); })
+        .finally(() => { if (!operation.signal.aborted) setFiltering(false); });
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      operation.abort();
+    };
   }, [filter, isFiltering, connected, owner.conversationId, owner.executionCwd, owner.browserRoot, basePath, version, fileRevision]);
   useEffect(() => {
     if (!connected || !owner.browserRoot || comparison !== undefined) return;
@@ -204,7 +222,9 @@ export function ConversationFilesTree({ owner, browserRoot, connected, version, 
     return () => operation.abort();
   }, [comparisonOwner, browserRoot, connected, Boolean(git?.is_git_repo), browsesTaskCollection, changesKey]);
 
-  const preferredTarget = preferences ? preferredFileTargetForWorkspace(preferences, owner.executionCwd) : "minicode";
+  const switchedBrowserRoot = Boolean(rootSelected) || (Boolean(browserRoot) && !workspaceRootsEqual(browserRoot, owner.browserRoot));
+  const effectiveWorkspaceRoot = switchedBrowserRoot ? browserRoot : owner.executionCwd;
+  const preferredTarget = preferences ? preferredFileTargetForWorkspace(preferences, effectiveWorkspaceRoot) : "minicode";
   const fileTarget = (entry: ConversationBrowserEntry) => preferredTarget !== "minicode" && isNativeExternalFile(entry.path) ? "system" : preferredTarget;
   const absolutePath = (entry: ConversationBrowserEntry) => workspaceFileAbsolutePath(owner, entry.path);
   const ownerIsCurrent = () => {
@@ -217,14 +237,18 @@ export function ConversationFilesTree({ owner, browserRoot, connected, version, 
   const openFile = (entry: ConversationBrowserEntry, keep = false) =>
     useAppStore.getState().openWorkspaceFileTab(owner, entry.path, entry.name.split("/").at(-1), undefined, { transient: !keep, workspaceRoot: browserRoot });
   const openChangedFile = (entry: ConversationBrowserEntry, keep = false) => {
-    const change = changesTree.changes.get(entry.path)!;
+    const change = changesTree.changes.get(entry.path);
+    if (!change) {
+      openFile(entry, keep);
+      return;
+    }
     const isDeleted = change.status === "D";
     useAppStore.getState().openWorkspaceFileTab(owner, entry.path, entry.name, undefined, {
       transient: !keep, workspaceRoot: browserRoot, comparisonTarget: isDeleted || fileSupportsComparison(entry.path) ? selection : undefined, isDeleted,
     });
   };
   const runFileAction = async (entry: ConversationBrowserEntry, section: "changed" | "all", action: "open-in" | "save" | "attach", targetId?: FileOpenTargetId) => {
-    const signal = controller.current!.signal;
+    const signal = controller.current?.signal ?? new AbortController().signal;
     try {
       if (action === "open-in") {
         const fullPath = absolutePath(entry);
@@ -232,24 +256,25 @@ export function ConversationFilesTree({ owner, browserRoot, connected, version, 
           if (!ownerIsCurrent()) return;
           if (section === "changed") { openChangedFile(entry); return; }
           const state = useAppStore.getState();
-          if (workspaceRootsEqual(state.workingDirectory, owner.executionCwd) && workspacePathWithin(fullPath, owner.executionCwd) && isTextMediaType("", entry.name)) {
-            openWorkspaceSourceFile(fullPath, owner.executionCwd);
+          if (workspaceRootsEqual(state.workingDirectory, effectiveWorkspaceRoot) && workspacePathWithin(fullPath, effectiveWorkspaceRoot) && isTextMediaType("", entry.name)) {
+            openWorkspaceSourceFile(fullPath, effectiveWorkspaceRoot);
           } else openFile(entry);
         };
         if (!ownerIsCurrent()) return;
         if (!desktop() || (targetId ?? fileTarget(entry)) === "minicode") openInApp();
         else {
-          const result = await desktop()!.openPreferredPath(fullPath, undefined, { workspaceRoot: owner.executionCwd, ...(targetId ? { targetId } : {}) });
+          const result = await desktop()!.openPreferredPath(fullPath, undefined, { workspaceRoot: effectiveWorkspaceRoot, ...(targetId ? { targetId } : {}) });
           if (result.openInEditor) openInApp();
         }
         return;
       }
-      const isDeleted = section === "changed" && changesTree.changes.get(entry.path)!.status === "D";
-      const blob = section === "changed" && (isDeleted || fileSupportsComparison(entry.path))
+      const changeEntry = section === "changed" ? changesTree.changes.get(entry.path) : undefined;
+      const isDeleted = changeEntry?.status === "D";
+      const blob = section === "changed" && changeEntry && (isDeleted || fileSupportsComparison(entry.path))
         ? await readFileWorkspaceComparisonOriginal(owner, entry.path, selection, isDeleted ? "old" : "new", signal, browserRoot)
         : await readFileWorkspaceOriginal(owner, entry.path, signal);
       if (!ownerIsCurrent()) return;
-      const fileName = entry.name.split(/[\\/]/).at(-1)!;
+      const fileName = entry.name.split(/[\\/]/).at(-1) || entry.name;
       if (action === "attach") {
         uploadComposerFiles([new File([blob], fileName, { type: blob.type })]);
         return;
@@ -272,12 +297,35 @@ export function ConversationFilesTree({ owner, browserRoot, connected, version, 
     setSelected: (next: Parameters<typeof tree.setSelected>[0]) => { view.setSelectedSection("changed"); tree.setSelected(next); },
     toggle: (entry: ConversationBrowserEntry) => view.setCollapsedChangedPaths(current => { const next = new Set(current); next.has(entry.path) ? next.delete(entry.path) : next.add(entry.path); return next; }),
   };
+  const mergedFilteredDirectories = useMemo(
+    () => (isFiltering ? { ...directories, ...filteredTree.directories } : directories),
+    [isFiltering, directories, filteredTree.directories],
+  );
   const allTree = isFiltering
-    ? { ...tree, directories: filteredTree.directories, loading: NO_LOADING,
-        expanded: new Set([...filteredTree.directoryPaths].filter(path => !filterCollapsed.has(path))),
+    ? {
+        ...tree,
+        directories: mergedFilteredDirectories,
+        expanded: new Set([
+          ...[...filteredTree.directoryPaths].filter(path => !filterCollapsed.has(path)),
+          ...filterExpandedMatchedDirs,
+        ]),
         selected: !sectioned || view.selectedSection === "all" || !changesTree.changes.has(tree.selected ?? "") ? tree.selected : null,
         setSelected: (next: Parameters<typeof tree.setSelected>[0]) => { view.setSelectedSection("all"); tree.setSelected(next); },
-        toggle: (entry: ConversationBrowserEntry) => setFilterCollapsed(current => { const next = new Set(current); next.has(entry.path) ? next.delete(entry.path) : next.add(entry.path); return next; }),
+        toggle: (entry: ConversationBrowserEntry) => {
+          if (filteredTree.directoryPaths.has(entry.path)) {
+            setFilterCollapsed(current => { const next = new Set(current); next.has(entry.path) ? next.delete(entry.path) : next.add(entry.path); return next; });
+            return;
+          }
+          const opening = !filterExpandedMatchedDirs.has(entry.path);
+          setFilterExpandedMatchedDirs(current => {
+            const next = new Set(current);
+            opening ? next.add(entry.path) : next.delete(entry.path);
+            return next;
+          });
+          if (opening && !directories[entry.path]) {
+            void loadDirectory(entry.path, controller.current?.signal);
+          }
+        },
       }
     : { ...tree, selected: !sectioned || view.selectedSection === "all" || !changesTree.changes.has(tree.selected ?? "") ? tree.selected : null,
         setSelected: (next: Parameters<typeof tree.setSelected>[0]) => { view.setSelectedSection("all"); tree.setSelected(next); },
@@ -332,13 +380,17 @@ export function ConversationFilesTree({ owner, browserRoot, connected, version, 
           event.preventDefault();
           if (collapsed) setCollapsed(false);
           else {
-            const rows = Array.from(event.currentTarget.closest('[role="tree"]')!.querySelectorAll<HTMLElement>('[role="treeitem"]'));
+            const treeEl = event.currentTarget.closest('[role="tree"]');
+            if (!treeEl) return;
+            const rows = Array.from(treeEl.querySelectorAll<HTMLElement>('[role="treeitem"]'));
             const index = rows.indexOf(event.currentTarget);
             rows[index + 1]?.focus();
           }
         } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
           event.preventDefault();
-          const rows = Array.from(event.currentTarget.closest('[role="tree"]')!.querySelectorAll<HTMLElement>('[role="treeitem"]'));
+          const treeEl = event.currentTarget.closest('[role="tree"]');
+          if (!treeEl) return;
+          const rows = Array.from(treeEl.querySelectorAll<HTMLElement>('[role="treeitem"]'));
           const index = rows.indexOf(event.currentTarget);
           const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
           rows[next]?.focus();
@@ -377,17 +429,19 @@ export function ConversationFilesTree({ owner, browserRoot, connected, version, 
       <div className="mc-file-tree-all-section">{sectionHeader("section:all", t("所有文件"), view.allCollapsed, view.setAllCollapsed, false, allFilesStatus)}
         {!view.allCollapsed && <ConversationFilesTreeBody owner={owner} connected={connected} tree={allTree} entries={allEntries}
           asGroup depthOffset={1} consumeNavigation focusScope="all" focusedKey={activeTabstopKey} onFocusItem={setFocusedItemKey}
+          getChangeStatus={status} containsChange={entry => entry.is_dir && changesTree.directoryPaths.has(entry.path)}
           onSelectFile={entry => openFile(entry)} onKeepFile={entry => openFile(entry, true)}
           onContextMenu={(entry, event) => setMenu({ entry, section: "all", x: event.clientX, y: event.clientY })} />}
       </div>
     </div>}
     {!sectioned && <ConversationFilesTreeBody owner={owner} connected={connected} tree={allTree} entries={allEntries}
       consumeNavigation focusScope="all" focusedKey={activeTabstopKey} onFocusItem={setFocusedItemKey}
+      getChangeStatus={status} containsChange={entry => entry.is_dir && changesTree.directoryPaths.has(entry.path)}
       onSelectFile={entry => openFile(entry)} onKeepFile={entry => openFile(entry, true)}
       onContextMenu={(entry, event) => setMenu({ entry, section: "all", x: event.clientX, y: event.clientY })} />}
     {!filtering && !error && (isFiltering ? filteredTree.directories[basePath].entries.length === 0 && (!sectioned || changesTree.directories[basePath].entries.length === 0) : directories[basePath]?.entries.length === 0) && <p style={{ margin: "4px 14px", color: "var(--text-muted)", fontSize: "var(--text-xs)" }}>{t("未找到文件。")}</p>}
     {error && <div role="alert" className="mc-file-tree-error">{error.message}
-      <button type="button" className="btn-ghost" disabled={!connected} onClick={() => void loadDirectory(error.path, controller.current!.signal)}>{t("重试")}</button></div>}
+      <button type="button" className="btn-ghost" disabled={!connected} onClick={() => void loadDirectory(error.path, controller.current?.signal)}>{t("重试")}</button></div>}
     {failure && <div role="alert" className="mc-file-tree-error">{failure}
       <button type="button" className="btn-ghost" disabled={!connected} onClick={() => setGitRefresh(value => value + 1)}>{t("重试")}</button></div>}
     </div>

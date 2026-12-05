@@ -6,6 +6,7 @@ import { currentSettingsHost } from "../protocol/settings-host";
 import {
   CODE_NAVIGATION_STATUS_REFRESH_EVENT,
   fetchCodeNavigationSettings,
+  removeCodeNavigationServer,
   stopCodeNavigationServer,
   updateCodeNavigationSettings,
   type CodeNavigationLanguageId,
@@ -145,6 +146,16 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
       `server:${serverId}`,
       () => stopCodeNavigationServer(serverId, requestHost, workspaceRoot),
       "无法停止语言服务器：{error}",
+    );
+  };
+
+  const removeServer = (serverId: CodeNavigationServerId) => {
+    const requestHost = hostId;
+    const workspaceRoot = effectiveWorkspace;
+    void enqueueWrite(
+      `remove:${serverId}`,
+      () => removeCodeNavigationServer(serverId, requestHost, workspaceRoot),
+      "无法保存代码导航设置：{error}",
     );
   };
 
@@ -398,17 +409,30 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
                       {[server.languages.join(" / "), statusText].filter(Boolean).join(" · ")}
                     </div>
                   </div>
-                  {server.status === "running" && (
+                  {(server.status === "running" || server.can_remove) && (
                     <div className="settings-row-control">
-                      <button
-                        type="button"
-                        className="settings-action-button"
-                        aria-label={t("停止 {server}", { server: server.name })}
-                        disabled={!active || busy}
-                        onClick={() => stopServer(server.id)}
-                      >
-                        {t("停止")}
-                      </button>
+                      {server.status === "running" && (
+                        <button
+                          type="button"
+                          className="settings-action-button"
+                          aria-label={t("停止 {server}", { server: server.name })}
+                          disabled={!active || busy}
+                          onClick={() => stopServer(server.id)}
+                        >
+                          {t("停止")}
+                        </button>
+                      )}
+                      {server.can_remove && (
+                        <button
+                          type="button"
+                          className="settings-action-button"
+                          aria-label={locale === "en-US" ? `Remove ${server.name}` : `移除 ${server.name}`}
+                          disabled={!active || busy}
+                          onClick={() => removeServer(server.id)}
+                        >
+                          {locale === "en-US" ? "Remove" : "移除"}
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
