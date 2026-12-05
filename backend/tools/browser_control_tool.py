@@ -367,8 +367,12 @@ class BrowserControlTool(BaseTool):
 
     async def prepare_for_execution(self, context, args: dict[str, Any]):
         endpoint = str(os.environ.get("MINICODE_EMBEDDED_BROWSER_ENDPOINT") or "").strip()
-        if not endpoint or str(args.get("cdp_endpoint") or "").strip():
+        if not endpoint:
             return self
+        if str(args.get("cdp_endpoint") or "").strip():
+            raise ValueError(
+                "External cdp_endpoint cannot be used while the embedded browser is configured."
+            )
         from backend.agent.final_tool_request import canonical_tool_request_digest
         digest = canonical_tool_request_digest(self.policy_identity, args)
         if self._prepared_request is not None:
@@ -394,7 +398,11 @@ class BrowserControlTool(BaseTool):
             return self._error_result(validation)
         action = args["action"].strip().lower()
         embedded_endpoint = str(os.environ.get("MINICODE_EMBEDDED_BROWSER_ENDPOINT") or "").strip()
-        uses_embedded = bool(self._prepared_request is not None or embedded_endpoint and not str(args.get("cdp_endpoint") or "").strip())
+        if embedded_endpoint and str(args.get("cdp_endpoint") or "").strip():
+            return self._error_result(
+                "External cdp_endpoint cannot be used while the embedded browser is configured."
+            )
+        uses_embedded = bool(self._prepared_request is not None or embedded_endpoint)
         if uses_embedded:
             from backend.agent.final_tool_request import canonical_tool_request_digest
             if self._prepared_request is None or self._prepared_browser_service.endpoint != embedded_endpoint:
@@ -415,7 +423,10 @@ class BrowserControlTool(BaseTool):
         if action == "wait_for_element":
             timeout_ms = args.get("timeout_ms", 5000)
             if timeout_ms:
-                timeout = timeout_ms / 1000
+                # Provide headroom above the inner selector poll deadline so
+                # normal element-missing timeout completes cleanly instead of
+                # racing with the outer operation timeout.
+                timeout = (float(timeout_ms) / 1000.0) + 5.0
         deadline = asyncio.get_running_loop().time() + timeout
         if context is not None and context.deadline_monotonic is not None:
             deadline = min(deadline, context.deadline_monotonic)
@@ -455,7 +466,19 @@ class BrowserControlTool(BaseTool):
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
         action = str(args.get("action") or "").strip().lower()
-        if action in {"create_tab", "close_tab", "history_search", "wait_for_file_chooser", "upload_files", "cdp", "webmcp_list_tools", "webmcp_invoke_tool"}:
+        if action in {
+            "create_tab",
+            "close_tab",
+            "history_search",
+            "wait_for_file_chooser",
+            "upload_files",
+            "cdp",
+            "webmcp_list_tools",
+            "webmcp_invoke_tool",
+            "allow_download",
+            "set_blob_download_origin",
+            "list_downloads",
+        }:
             return self._error_result(f"{action} requires the configured embedded browser")
         if action == "navigate":
             # A workspace HTML file (or a file:// URL pointing at one) is a
@@ -540,6 +563,8 @@ class BrowserControlTool(BaseTool):
             return self._error_result(f"CDP HTTP request failed: {exc}")
         except TimeoutError:
             raise
+        except json.JSONDecodeError as exc:
+            return self._error_result(f"Invalid CDP JSON response: {exc}")
         except RuntimeError as exc:
             return self._error_result(str(exc))
         except OSError as exc:
@@ -894,14 +919,56 @@ class BrowserControlTool(BaseTool):
         target_text = selector or "active element"
         return ToolResult(content=f"Typed {len(text)} character(s) into {target_text}", result_kind=self.result_kind, display_summary="Browser type")
 
+    _CDP_SPECIAL_KEYS: dict[str, tuple[int, str, str]] = {
+        "Enter": (13, "Enter", "\r"),
+        "Return": (13, "Enter", "\r"),
+        "Tab": (9, "Tab", ""),
+        "Escape": (27, "Escape", ""),
+        "Backspace": (8, "Backspace", ""),
+        "Delete": (46, "Delete", ""),
+        "Space": (32, "Space", " "),
+        "ArrowLeft": (37, "ArrowLeft", ""),
+        "ArrowUp": (38, "ArrowUp", ""),
+        "ArrowRight": (39, "ArrowRight", ""),
+        "ArrowDown": (40, "ArrowDown", ""),
+        "Home": (36, "Home", ""),
+        "End": (35, "End", ""),
+        "PageUp": (33, "PageUp", ""),
+        "PageDown": (34, "PageDown", ""),
+    }
+
     async def _press_key(self, endpoint: str, args: dict[str, Any]) -> ToolResult:
         key = str(args.get("key") or "").strip()
-        text = key if len(key) == 1 else ""
+        special = self._CDP_SPECIAL_KEYS.get(key)
+        if special is not None:
+            vk_code, dom_code, text = special
+            canonical_key = "Enter" if key == "Return" else (" " if key == "Space" else key)
+            down_payload: dict[str, Any] = {
+                "type": "keyDown",
+                "key": canonical_key,
+                "code": dom_code,
+                "windowsVirtualKeyCode": vk_code,
+                "nativeVirtualKeyCode": vk_code,
+            }
+            if text:
+                down_payload["text"] = text
+                down_payload["unmodifiedText"] = text
+            up_payload: dict[str, Any] = {
+                "type": "keyUp",
+                "key": canonical_key,
+                "code": dom_code,
+                "windowsVirtualKeyCode": vk_code,
+                "nativeVirtualKeyCode": vk_code,
+            }
+        else:
+            text = key if len(key) == 1 else ""
+            down_payload = {"type": "keyDown", "key": key, "text": text}
+            up_payload = {"type": "keyUp", "key": key}
         target = await self._select_target(endpoint, str(args.get("target_id") or "").strip())
         target_ws = _validate_ws_url(str(target.get("webSocketDebuggerUrl") or ""))
         async with _cdp_session(target_ws) as session:
-            await session.call("Input.dispatchKeyEvent", {"type": "keyDown", "key": key, "text": text})
-            await session.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": key})
+            await session.call("Input.dispatchKeyEvent", down_payload)
+            await session.call("Input.dispatchKeyEvent", up_payload)
         return ToolResult(content=f"Pressed key: {key}", result_kind=self.result_kind, display_summary="Browser key")
 
     async def _scroll(self, endpoint: str, args: dict[str, Any]) -> ToolResult:

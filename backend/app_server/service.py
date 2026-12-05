@@ -12931,25 +12931,66 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_review_start(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         from backend.services.code_review_service import prepare_code_review_on_executor
 
+        thread_id = str(params.get("threadId") or params.get("thread_id") or "").strip()
+        target = params.get("target")
         raw_mode = str(params.get("mode") or "").strip()
-        mode = "base-branch" if raw_mode == "base_branch" else raw_mode
-        if not mode:
-            raise JsonRpcError(INVALID_PARAMS, "mode is required")
-        cwd = _resolve_fs_path(params.get("cwd") or ".", self.default_workspace)
         base_branch = str(params.get("baseBranch") or params.get("base_branch") or "")
         merge_base_sha = str(params.get("mergeBaseSha") or params.get("merge_base_sha") or "")
         request_message = str(params.get("requestMessage") or params.get("request_message") or "")
+        commit_sha = str(params.get("commitSha") or params.get("commit_sha") or params.get("sha") or "")
+        commit_title = str(params.get("commitTitle") or params.get("commit_title") or params.get("title") or "")
+        custom_instructions = str(params.get("instructions") or "")
+
+        if isinstance(target, Mapping):
+            target_type = str(target.get("type") or "").strip()
+            if target_type in {"uncommittedChanges", "uncommitted"}:
+                mode = "uncommitted"
+            elif target_type in {"baseBranch", "base-branch", "base_branch"}:
+                mode = "base-branch"
+                base_branch = str(target.get("branch") or target.get("baseBranch") or base_branch)
+                merge_base_sha = str(target.get("mergeBaseSha") or merge_base_sha)
+            elif target_type == "commit":
+                mode = "commit"
+                commit_sha = str(target.get("sha") or target.get("commitSha") or commit_sha)
+                commit_title = str(target.get("title") or target.get("commitTitle") or commit_title)
+            elif target_type == "custom":
+                mode = "custom"
+                custom_instructions = str(target.get("instructions") or custom_instructions)
+            else:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"Unsupported review target type: {target_type!r}",
+                )
+        else:
+            mode = "base-branch" if raw_mode in {"base_branch", "baseBranch"} else (
+                "uncommitted" if raw_mode == "uncommittedChanges" else raw_mode
+            )
+            if not mode:
+                raise JsonRpcError(INVALID_PARAMS, "mode or target is required")
+
+        raw_cwd = params.get("cwd")
+        if not raw_cwd and thread_id:
+            summary = self._safe_get_summary(thread_id)
+            if summary is not None:
+                raw_cwd = summary.execution_cwd or summary.worktree_path or summary.workspace_root or "."
+        cwd = _resolve_fs_path(raw_cwd or ".", self.default_workspace)
         try:
-            return await prepare_code_review_on_executor(
+            prepared = await prepare_code_review_on_executor(
                 str(cwd),
                 None,
                 mode,
                 base_branch=base_branch,
                 merge_base_sha=merge_base_sha,
                 request_message=request_message,
+                commit_sha=commit_sha,
+                commit_title=commit_title,
+                custom_instructions=custom_instructions,
             )
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        if thread_id:
+            prepared = {**prepared, "reviewThreadId": thread_id}
+        return prepared
 
     async def handle_thread_queue_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         from .extended_handlers import _paginate_slice, _parse_offset_cursor, _parse_page_limit as _parse_ext_limit

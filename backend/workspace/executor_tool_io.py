@@ -232,7 +232,7 @@ async def executor_edit_file(tool, args: dict, context) -> ToolResult:
 
 async def generate_executor_tool_diff(tool_name: str, args: dict, context) -> dict | None:
     """The caller supplies its detached args copy; review never records a read hash."""
-    if tool_name not in {"write_file", "edit_file", "apply_patch", "run_command"}:
+    if tool_name not in {"write_file", "edit_file", "apply_patch", "run_command", "notebook_edit"}:
         return None
     rebased_shell_patch: str | None = None
     if tool_name == "run_command":
@@ -271,13 +271,26 @@ async def generate_executor_tool_diff(tool_name: str, args: dict, context) -> di
                 plans, expected = await plan_executor_patch(service, patch_source)
                 args["_expected_hashes"] = expected
                 return executor_changes_diff(service, plans)
-            path = service.resolve(args.get("file_path") or args.get("path") or "")
+            path = service.resolve(
+                args.get("notebook_path")
+                if tool_name == "notebook_edit"
+                else (args.get("file_path") or args.get("path") or "")
+            )
             previous = await _current_text(service, path)
             # Preserve the actual read-time guard. Reading for approval does not
             # silently bless a file the model has not read or a stale earlier read.
             args["expected_hash"] = executor_read_hash(context, path.uri) or ""
             if tool_name == "write_file":
                 updated = args["content"]
+            elif tool_name == "notebook_edit":
+                from backend.tools.notebook_tool import NotebookEditTool
+
+                if previous is None or path.suffix.lower() != ".ipynb":
+                    return None
+                prepared = NotebookEditTool()._edit_content(args, previous)
+                if isinstance(prepared, ToolResult):
+                    return None
+                updated, _action, _count = prepared
             else:
                 from backend.tools.edit_file import prepare_edit_content
 

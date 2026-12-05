@@ -184,14 +184,15 @@ def _read_role_file_text(
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(str(path), flags)
     try:
-        with os.fdopen(fd, "rb") as fh:
-            return fh.read().decode("utf-8")
+        fh = os.fdopen(fd, "rb")
     except Exception:
         try:
             os.close(fd)
         except OSError:
             pass
         raise
+    with fh:
+        return fh.read().decode("utf-8")
 
 
 def read_role_file(

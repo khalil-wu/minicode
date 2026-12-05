@@ -57,7 +57,12 @@ class _CDPSession:
             await self._websocket.send(json.dumps({"id": call_id, "method": method, "params": params or {}}))
             while True:
                 raw = await self._websocket.recv()
-                message = json.loads(raw)
+                try:
+                    message = json.loads(raw)
+                except (json.JSONDecodeError, TypeError) as exc:
+                    raise RuntimeError(f"Malformed CDP JSON frame: {exc}") from exc
+                if not isinstance(message, dict):
+                    continue
                 if message.get("id") != call_id:
                     self._remember_event(message)
                     continue
@@ -77,7 +82,12 @@ class _CDPSession:
                 raw = await asyncio.wait_for(self._websocket.recv(), timeout=remaining)
             except asyncio.TimeoutError:
                 return
-            self._remember_event(json.loads(raw))
+            try:
+                parsed = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(parsed, dict):
+                self._remember_event(parsed)
 
     def events(self, method: str | None = None) -> list[dict[str, Any]]:
         if method is None:
@@ -573,7 +583,17 @@ def _focus_selector_js(selector: str, clear: bool) -> str:
   el.focus();
   if (clear) {
     if ('value' in el) {
-      el.value = '';
+      const proto = el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : el instanceof HTMLInputElement
+          ? HTMLInputElement.prototype
+          : Object.getPrototypeOf(el);
+      const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) {
+        setter.call(el, '');
+      } else {
+        el.value = '';
+      }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     } else {
