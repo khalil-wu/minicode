@@ -21,7 +21,13 @@
 - [ ] `[AUDIT261205-CORE-014]` [P2] Code Mode 的 store 写入在脚本完成前就进入会话共享存储，取消脚本后也保留，后续cell能读到未提交/已取消的值。
 - [ ] `[AUDIT261205-CORE-015]` [P3] 命令活动目录名只取末段，未跳过 src/build/dist/node_modules，列表/搜索标题显示通用目录而丢失参考保留的所属项目名称。
 
+- [ ] `[AUDIT261205-CORE-016]` [P2] auto_review.timeout_ms 已解析但审查总截止时间固定90秒；20ms配置仍在100ms模型响应后批准，0也未关闭审查截止时间。
+
 ## 旧项重开（不计入净新项）
+
+- [ ] `[AUDIT261204-W10APP-02]` [P3] 仅补sender证据预算子项：900字节预算误按字符计算，中文/emoji及配对助手上下文超预算仍完整进入真实reviewer输入；不重开来源认证P1。
+
+- [ ] `[AUDIT261204-W8RS1-16]` [P2] 仅补circuit_break_action消费者：省略/default仍写strict专属too_many_denials结构错误并进入父代理错误通知；其余5项不据此重开。
 
 - [ ] `[AUDIT261204-HOOKS-01]` [P2] 仅重开 tool_cwd 子项：shell 调用者先剥离 cwd/workdir，manager 的 TOOL_CWD 修复无法收到真实值；matcher 与异步并发子项不据此重开。
 - [ ] `[AUDIT261204-W10HRS-02]` [P2] 仅重开规范 exec_command 的同调用沙箱拒绝重试子项：两处调度/重试门控只认 run_command；不据此重开 NeedsHumanApproval 护栏。
@@ -33,6 +39,7 @@
 
 - [ ] `[AUDIT261204-W8RS1-14]` [P2] 仅重开回合末压缩阈值运行时子项：配置与状态计算已有，但完成回复后的调用链不消费该阈值；互参 W6BE1-06，不重复计数。
 - [ ] `[AUDIT261204-W5AG2-03]` [P2] 仅续证记忆引用隐藏子项：完整 citation 开标签后的正文不能解析时，闭合/EOF 两条路径仍将控制标签投为公开回答；有效引用与其他已修状态机子项保持通过。
+- [ ] `[AUDIT261204-LLM-01]` [P2] 仅续证 WebSocket 取消复用子项：收到 accepted 就归还连接，未等待旧 response 完成且不校验 ACK 的 response_id；下一请求读取旧回答及用量。
 
 ## AUDIT261205-CORE-001
 
@@ -534,3 +541,90 @@
 **去重及边界**：旧W5AG1-13/报告25四子项为shell壳解包、head/tail旗标、AST/shlex异常和远端cwd解析，142验收同样没有short_display_path；不重开这些已修边界。前端FE001–024未报此项。这个展示偏差不改变命令执行路径、安全授权或展开后的原始命令，按P3独立记录。
 
 **验收**：列表/搜索路径缩短遵循参考跳过集合与全过滤回退规则，普通路径、Windows斜杠、单独src/、query包含斜杠及read的完整path保持正确；真实活动标题与原始命令展示同时核验。
+
+## 旧 AUDIT261204-LLM-01：WebSocket 取消确认后过早复用，旧完成事件进入下一请求
+
+**状态：真实 loopback WebSocket、生产取消 waiter、OpenAIAdapter parser/连接池探针确认；本子项P2，待修复。** 沿用旧ID，不新增CORE，也不重开60分钟连接上限、trace header键或其他错误分类子项。
+
+**触发条件**：Responses WebSocket已收到旧请求的response.created，用户取消正在等待的生成；服务端合法按`response.interrupt.accepted(old-response)`→`response.completed(old-response)`返回。随后同一thread的新turn发起完全不同的用户请求。另一个独立的确认边界是accepted携带其他response_id；当前也会被误当作有效确认。
+
+**参考期望与实际调用链**：
+
+1. `codex-api/src/common.rs:426–444`明确区分Drain/Cancel并要求继续消费到完成；`core/src/session/turn.rs:3759–3765`在真实回合取消路径发送Cancel。
+2. 通用`codex-api/src/endpoint/responses_websocket.rs:920–945`要求ACK属于当前response，accepted本身不结束排空；`:990–1030`等完成和所需ACK都到达后才允许结束。`:408–440`在消费者已离开时分离旧socket清理，新请求可建立独立连接。普通回合测试`core/tests/suite/pending_input.rs:1700–1810`覆盖accepted先到、旧完成仍被gate阻塞时新请求使用第二连接完成；不是只拿Guardian行为替代普通回合契约。
+3. 参考`ext/guardian-v2/src/async_scorer/sampler/connection_pool_cancellation_tests.rs:23–52,102–127`另覆盖ACK→completed、completed→ACK都完整排空后复用，以及错误response_id拒绝；这是共享传输契约的附加例证，本条不声称已验证MiniCode Guardian路径。
+4. MiniCode真实入口`provider_stream_wait.py:63–70`→`first_byte_waiter.py:34,66–67,79–85`取消正在执行的`__anext__`并等待清理。`responses_websocket.py:346–352`捕获取消调用interrupt；`:175–178`一见accepted就置`_interrupt_reusable=True`返回，既未检查response_id也未消费之后的旧完成。
+5. `responses_websocket.py:383–389`据该标记把socket归还thread池。新请求`:305–344`发送自己的response.create后直接读取socket上尚未消费的旧response.completed。`openai_adapter.py:3740–3777,3808–3851`走真实响应解析、产生TEXT_CHUNK/USAGE/DONE并据旧完成建立新baseline；没有后续响应身份门控将其拒绝。
+
+**探针结果**：`probe_websocket_cancel_drain.py/.json`使用真实`wait_for_provider_event(cancel_event)`、真实本地TCP WebSocket服务器、生产`OpenAIAdapter.stream_chat`和连接池。服务器确认第二个response.create的input为`NEW QUESTION`；新完成内容固定为`FRESH_ANSWER`、input_tokens22，旧完成为`STALE_OLD_ANSWER`、input_tokens11。
+
+| 服务端取消响应次序 | 取消后idle连接 | 下一请求输出/输入用量 | 连接数 |
+| --- | ---: | --- | ---: |
+| 合法accepted(old)→completed(old) | 1 | STALE_OLD_ANSWER / 11，随后DONE | 1 |
+| accepted(wrong-id)→completed(old) | 1 | STALE_OLD_ANSWER / 11，随后DONE | 1 |
+| completed(old)→accepted(old) | 0 | FRESH_ANSWER / 22 | 2 |
+| interrupt.failed(old) | 0 | FRESH_ANSWER / 22 | 2 |
+
+四例均已取消且最终pending cleanup tasks为0。主审复跑曾遇生产250ms等待后仍有pending read，初版探针过早aclose导致夹具竞态；现按owner语义有界等待清理任务结束再close，生产timeout未改，重跑4/4。后两例是不会污染新回答的正控，其中completed先到目前保守关闭，参考可在完整握手后复用。前两例证明新请求的模型输出被旧请求完成覆盖，并将旧usage交给新请求；未运行真实供应商、完整Agent/UI/持久化或工具，所以不把它扩大为已实测用户数据落盘错误或工具执行。
+
+**去重与核销边界**：旧报告07:130–155已包含response.interrupt取消复用；Gate131:27–30称该子项闭环，却没有验证“确认与完成双条件、response_id匹配”。本条作为该子项残余，不单开净新ID。当前60分钟重连和其他错误码修复不因本条被整体推翻。
+
+**验收**：取消后旧完成事件与usage只属于旧请求；合法两种ACK/完成次序都完整排空或退役socket，错误/缺失ID与failed/timeout不能放回可用池。下一请求必须得到自己response的文本/用量，旧完成仍未到达时不得阻塞替换请求。用真实adapter和生产取消入口复验四组及完成延迟边界。
+
+
+## CORE-016：Guardian总超时配置未进入实际审查截止时间
+
+**触发条件**：开启自动审批审查，在标准`auto_review.timeout_ms`设置有限预算（例如20ms），或设置0以禁用该审查总截止时间。与第一方分类器可用性无关，普通自定义provider同样可达。
+
+**真实调用链**：`backend/config.py:1356`已用`AutoReviewConfig.from_mapping`接收字段，`guardian/config.py:28,42–45,72`保留数值；但`guardian/service.py:143–145`仅构造`now + GUARDIAN_REVIEW_TIMEOUT`再与父deadline取最小。`guardian/config.py:325`另外硬写reviewer的max_turn_seconds=90，`guardian/runtime.py:644–650`再以这个值限制真实QueryEngine。配置没有到达总预算消费者。
+
+**参考**：`config/src/config_toml.rs:583–590`声明包括setup/retries的总预算、默认90000ms和0禁用截止时间；`core/src/config/mod.rs:4758–4764`实际转换为Some(90s)、指定Duration或None；`core/src/guardian/decision.rs:175`将该值交给review，`ext/guardian-reviewer/src/deadline.rs:1–68`的Unlimited不触发截止，但仍处理取消。不是把独立传输超时当无限制。
+
+**已运行探针**：`probe_guardian_config_consumers.py`与同名JSON。时间分支使用真实service→pool→GuardianRuntime→QueryEngine、生产配置解析器及设置层；仅LLM返回由明确的100ms延迟fixture提供，不替换服务计时/状态/最终assessment。
+
+- 省略值：约90秒剩余预算，允许回复，正控。
+- timeout_ms=20：解析结果20，reviewer收到约89.995秒，100ms延迟回复仍approved，最终assessment也approved（首次测得133.5ms）。
+- timeout_ms=0：解析结果0，但reviewer仍收到约90秒有限deadline；未真实等待90秒，结果仅证明无限deadline没有传入。
+- 20ms配置另加20ms父deadline：真实timed_out及最终assessment timed_out，证明fixture和取消/截止消费者本身有效。
+
+**影响与限制**：用户配置的小预算不能终止慢审查；希望关闭总预算的0仍有90秒上限。未调用外部模型、真实shell、AppServer/UI，也不声称模型批准内容不安全。该脚本还含下方旧circuit子项，共7组；断言通过是复现差异和正控，不是parity通过。
+
+**去重**：报告48的W8RS1-16仅列circuit/history prompt/history output/browser2/CUA1这6个键，没有timeout；TOOLS-11是输入/图片预算，W10HRS-07是guardianReview入口，均不覆盖总截止时间配置。因而本条记净新CORE016，circuit严格沿旧ID。
+
+**验收**：默认值仍90秒，正整数覆盖包括setup/retries的总预算，0仅禁用review总截止；父取消与独立传输超时仍生效。用真实reviewer harness与延迟回复确认有限预算不会迟到批准，并检查0传到所有二级deadline/max_turn_seconds消费者。
+
+## 旧 AUDIT261204-W8RS1-16：default熔断仍进入strict结构错误分支
+
+**仅此子项**：标准`auto_review.circuit_break_action`省略或显式default，在同一普通回合连续三次真实Guardian deny后，仍写`too_many_denials`结构错误。不是缺少字段解析，也不以本证据重开Browser/CUA及历史摘要配置。
+
+**当前链与参考**：`guardian/config.py:29,46–52,73`解析default/strict，孤立helper`format_circuit_break_interruption:100–119`没有生产调用；真实`guardian/service.py:440–459`无条件写`run_context.turn_abort_error`。`query_terminal.py:235–245`把它投影进最终terminal.error；`agent/runtime.py:3425–3451`把普通被中断child带入Guardian特例outbox，`mailbox_delivery.py:780–800`形成要求用户确认才可继续的errored消息。参考`config/src/config_toml.rs:588–614`明确default仅warning+interrupt、Strict才有结构error；`core/src/guardian/review_request.rs:338–346`实际用Strict条件过滤ErrorEvent。
+
+**真实消费者证据**：同一个`probe_guardian_config_consumers.py`通过生产V2 spawn→child QueryEngine→GuardianReviewService三次deny→cancel→durable terminal→parent outbox→模型通知投影。三组分别省略/default/strict，子代理effective配置均与输入一致；三组都得到terminal.error.codex_error_info=too_many_denials、父通知同码、模型输入要求“until the user explicitly confirms”。strict是正控；前两组是差异。原有partial output三组均保留。
+
+Reviewer回答由ControlledRuntime注入固定deny，父子harness、service、终态持久化及outbox消费者都是真实产品；不存在真实被拒绝shell执行、外部模型或UI。临时状态目录在本域output内创建并在脚本退出清理，留下可复验脚本/JSON。
+
+**去重与核销边界**：报告48:356–375即含该键，Gate167:12声称AutoReviewConfig+format helper已完整落实，但实际消费者未调用。沿旧W8RS1-16补证，不计净新；既有strict熔断阈值和部分输出保留没有被本条否定。
+
+**验收**：default和省略值保留warning/interrupt，但不写strict专属结构错误，不生成由该错误驱动的父代理errored通知；strict保持当前错误身份。需真实child终态和父通知消费验证，单测孤立format helper不足。
+
+
+## 旧 AUDIT261204-W10APP-02：发送者证据900字节预算误按字符计算
+
+**触发条件与影响**：主机会话委派携带合法sender provenance，最近用户消息或紧邻助手上下文包含多字节文字；渲染字符数不超过900，但UTF-8字节总量超过900。本地会把参考要求省略的内容完整放入Guardian输入。此子项仅P3预算/省略契约差异，不宣称伪造来源、权限放大、错误批准或无界内存。
+
+**真实链**：`turn_iteration_runtime.py:734–759`admission调用`capture_sender_user_messages`并记录fragment；`guardian/sender_context.py:235–322`由活跃sender/持久化来源得到retained上下文；`sender_evidence.py:92,99`用Python字符len对用户以及用户+助手执行900门控；`guardian/prompt.py:244–246`直接将render结果交给reviewer。Reference `ext/guardian-reviewer/src/sender_evidence.rs:1–47`选择最近3条exchange，`core/src/context/guardian_sender_messages.rs:55–74`分别以String.len（UTF-8字节）执行900门控和omission通知。原报告61/Gate127把该阈值误述为字符，不能代替当前参考源码。
+
+**已运行**：`probe_guardian_sender_bytes.py`及JSON使用生产capture→owner record/snapshot→service/pool→GuardianRuntime/QueryEngine，直接检查真实reviewer模型收到的sender区段：
+
+| case | 用户渲染字节 | 助手渲染字节 | 实际模型输入 | reference预算应有行为 |
+| --- | ---: | ---: | --- | --- |
+| ASCII850字符 | 857 | 0 | 完整用户、无省略 | 保留（正控） |
+| 中文400字符 | 1207 | 0 | 完整用户、无省略 | 用户不可用提示 |
+| emoji230字符 | 927 | 0 | 完整用户、无省略 | 用户不可用提示 |
+| yes + 中文助手300字符 | 10 | 912 | 用户+助手完整、无省略 | 保留用户，省略助手并提示不完整 |
+
+四例通过表示当前差异和正控被复现。发送者retained内容、活跃lookup及模型回答均是显式内存fixture；未运行完整admission、跨会话transport、真实provider、shell或UI。参考期望来自实际Rust字节门控源码，没有声称运行参考Rust服务。临时runtime状态在本域output创建后清理。
+
+**去重**：旧W10APP-02包含GuardianSenderMessages预算与render，因此继续原ID；Gate127:17和Gate128的来源保护修复没有覆盖UTF-8预算。只补这一P3子项，不把原P1认证/非人类消息过滤整体重开；TOOLS-11的总输入/图像预算不重复本次单exchange900字节约束。
+
+**验收**：用户和配对助手都按渲染后UTF-8字节计数，边界900保留、901省略；中文/emoji与ASCII在真实reviewer输入上的遗漏提示应遵循相同预算，同时保留用户优先和来源隔离。

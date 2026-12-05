@@ -90,3 +90,11 @@
 - SVC011：实际nativeTemplate_b producer发variants，经真实host/controller得到count0/无保存；原版现装236465实际schema、reducer、builder和effect保存selectedVariants，400187 D6SK实际存储/投影实现已读。探针两端保持边界，原版xs仅捕获调用，正确记录的本地下游投影正控有效；没有执行真实React/Electron/HTTP/model。归旧W11UI05漏子场景，不声称旧报告验收过variants。
 - 参考 ext/goal/src/accounting.rs691行已分段全文读完并补齐截断；app-server/request_processors/memory_status.rs全文64行已读。目标参考Plan不计费与本地WS入口候选、普通可视化passive_context提交接线仍待等价入口验证，暂不计确认问题。AppServer目标计费已有Plan门控，不能泛化成所有入口错误。
 - 其余goal测试和大文件仅读片段，未计全文。第七批FE025/026、CORE015、DESK014的根独立复核范围和验证见REVIEW_LOG，参考bundle仅实际范围，不把读取若干模块算整包完成。
+
+## 批次 12：Plan计费、普通可视化提交与第八批交叉复核
+
+- 补记上一上下文已逐段全文读完的official_agents/session_store、ws/turn_settings、agent/loop_session、test_goal_permission_chain、ComposerTipsBanner、useDesktopPreferences、Rust thread_store_builder、first_byte_waiter共8文件。另全文读sendChatMessage877行、useOfficialAgentSelection158、ws/handlers/realtime62、command_results30、guardian/sender_evidence170，以及参考sender messages78/sender evidence47/deadline68。逐文件SHA/实际EOF见coverage，保留read-not-compared，不把某个问题的证据当整文件已经对齐。
+- SVC012确认真实agent_mode=plan经populate转collaboration_mode=plan仍创建目标计费owner；实际UI触发限定为clearGoal失败后active目标共存。真实WS捕获/计费与合成60token对照，Plan/Build都耗尽50预算，feature off/no goal正常。参考extension/accounting门控及本地AppServer正确分支已核，不重开全部目标功能。
+- SVC013以已保存widget state为前提，完整真实sendChatMessage运行至内存发送边界，无passive_context；普通WS闭包不读保存记录，真实inject helper返回空。queued/显式context对照能提交2项。现装原版普通ea完整producer、D6SK完整模块及真实注入消费块执行验证，首次注入、重复key不再注入。普通调度与随后turn请求源码也已读，范围见根REVIEW_LOG。不是上批variants未保存的重复问题。
+- 根复核FE027/028、DESK015/016、旧LLM01、CORE016及两个Guardian旧子项；大文件仅实际片段记在根REVIEW_LOG，没有虚增全文。新增探针只写本审计目录；有些内存fixture使用生产QueryEngine，仍未执行外部模型、真实用户会话或UI，不把它写成端到端。
+- 可视化probe首次用系统Python3.9触发datetime.UTC导入错误，改项目.venv后通过；WS取消probe早期清理竞态由责任agent修probe后根复跑通过。两者均是探针运行边界，不新增产品问题。继续主清单服务与集成文件、真实参考反向调用链。

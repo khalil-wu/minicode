@@ -216,3 +216,49 @@
 - 8 PNG通过view_image逐项实际查看，包含Dock深浅图1024px、app icon256px、tray44px、imagegen/creator/installer100px；ICO目录7个16–256px/32bit图像项边界有效，未逐尺寸渲染。2 WAV解析均48000Hz/16bit双声道PCM，classic1.384625s、notification0.570875s，未播放、未声称听感相同。PowerShell ModuleAnalysisCache4222字节仅签名/ASCII模块命令库存/散列检查，不把二进制标成逐行阅读。imagegen/skill-creator图片和小SVG、skill-installer PNG与codex-src相同；installer小SVG不等仅作后续格式/内容对照线索，不据此立项。
 - 当前原版main实际读3384800–3390561（eRM idle scheduler）、3675800–3679900（真实background启动、设置订阅、归档producer）、3531000–3536800（每connection execution assignments与config.features.local_thread_store_compression门禁、断线重置、rollout/compress）。原先旧版eMo符号在当前版已是artifact action类，不能按名字跨版直接认同。自动归档60s检查/900s idle+间隔/50项限额、pinned和heartbeat排除已见；是否所有失败/取消/恢复语义对齐仍待核。
 - 本地general-maintenance/dock-icon/notification-sounds全文重看，main2470–2535、ipc1510–1535；跨域general_maintenance.py和routes_general_maintenance.py全文、extended_handlers3090–3170、GeneralTab335–380与原Rust rollout.rs全文实际显示。压缩原版由config与账户gate触发，本地桌面独立偏好/REST调度，尚需原版设置producer、可达条件和旧账去重，保持候选未确认；前端责任方无重复项。只写本desktop审计目录，未改产品或执行Git写操作。
+
+## 批次 25：冻结期测试全文补记与压缩设置配置源真实联动
+
+- 第七批0f19bd10后解除冻结，已核目录/任务分支/HEAD和空暂存区；只写本desktop审计目录。补记13个真实全文显示测试：electron-smoke323、mini-quick-chat345、browser-autofill383、crash-reporter364、pty-cleanup-regressions394、task-presence409、backend-sidecar454、window-manager475、notifications-source477、embedded-browser-bridge498、desktop-read-regressions515、open-targets535、appshots556。前11为冻结期实读，后2补齐此前partial；所有SHA与分配清单一致。只有阅读，未执行Electron/原生输入/网络或真实文件fixture测试。
+- 主分配现319 read-not-compared、43 resource-reviewed、4 partial、17未记录。文本全文350（319源码/文档、31文本资源），另12二进制资源检查。仍有大量原版逐分支比较未完成，不能以全文阅读数声称全量对齐。
+- DESK015确认压缩设置使用独立桌面JSON，未读写实际features配置。补齐原版UI t9/s3A1→Gg2s mutation→DBCl.Bic/d5Fp.Bi→config/batchWrite，以及main eME config/read→rollout/compress与Rust thread-store builder真实消费。特意核原Rust默认false、Desktop无payload assignment默认false、正常账户gate回退，触发限定显式config/桌面偏好不一致；不称原版全用户默认开启。原UI写用户层且受requirements校验，读有效配置，未夸大为可覆盖任意高优先层。
+- 新完整跨域useDesktopPreferences196、Rust thread_store_builder108；GeneralTab1–180/335–380、feature_flags1–140/190–215、Rust features1440–1475、config_processor140–200/280–325、config_manager130–215/240–375/460–560/622–675实际显示。本地main/preload/IPC/preferences/maintenance和后端REST消费者已重核，无feature同步bridge。coverage精确保存范围及SHA；未将搜索命中当全文。
+- 原版实际显示UI378472 Unicode150612–152122/207606–209136及相邻重复片段、32338450500–52348、4001877996500–8000500、97618567700–71000/89400–94000/138059–141059；main3530568–3536800/714500–716100/717700–721400。后一个JlzJ模块实际为remote key错误，已明确更正先前检索误定位，真实Bic来自d5Fp。整bundle没有冒称全文阅读。
+- references/desk015-memory-probe.cjs/result.json保留原版完整eME和UI真实callback/helper、本地完整preferences/maintenance及真实IPC callback的内存结果。显式true/false交叉状态、双false/双true正控和缺省账户gate两值均成功；原版UI写feature，本地仅桌面JSON+即时维护请求。无真实后端启动/磁盘压缩/窗口/网络/shell。主审已收到待独立复核，不将该证据扩大为算法或UI E2E结论。
+- 旧40报告35–65、12/04主表W7DT02实际去重，前端和core责任方无重复；旧运行期触发已修，本项为配置源联动新问题。继续剩余17未记录及4partial、此前源码全部参考分支/反向功能清单；审计未完成。
+
+## 批次 26：桌面余下平台、偏好、宿主与语音测试全文
+
+- 新全文8测试：dictation-darwin591、packaged-smoke556、registered-settings-target561、preferences603、pet-manager628、realtime-voice-manager678、updater682、backend-host-contract809，均分段实际显示无截断，SHA与分配清单一致。只读，没有运行会启动真实窗口/服务/socket、音频、原生输入、压缩导出、应用回滚或文件fixture的测试。
+- 主分配现327 read-not-compared、43 resource-reviewed、4 partial、9未记录；文本全文358（327源码/文档+31文本资源），另12二进制检查。完整阅读仍不等于已逐分支对照原版，本轮继续原版反向功能与剩余分支。
+- 真实测试覆盖听写权限/手势/目标token/取消/恢复/快捷键双向同步，打包实际sidecar与媒体预览及退出，注册设置目标跨host/用户层/项目层owner，桌面偏好原子失败/发现/默认目录/终端选择，pet owner/请求/静音/状态持久化，voice claim/transfer/取消/HTTP与WS停止，update preflight/下载/备份/回滚/idle安装；host文件另含Artifact导出、template picker与app pipe。此前DESK008/011已覆盖导出语义及缺用户选择，不将“ZIP存在/模型ID选择”测试误作原版交互对齐通过。
+- voice WS stop测试缺client_command_id的receipt只为关联边界候选，core责任方无重复；尚未证明生产触发/原版差异，不登记确认issue。继续剩余6个未读测试、3大资源和4partial，以及全部未完成参考对照。
+
+## 批次 27：远程、多窗口、PTY、sandbox、安全与工具测试全文
+
+- 新全文6测试：remote-host844、multiwindow-ownership824、pty-manager905、mcp-app-sandbox1219、security1425、utils1262。前四项及security1–500为前一上下文实际显示，续齐security501–1425与utils全文；所有SHA再次核对与分配清单一致。主分配现333 read-not-compared、43 resource-reviewed、4 partial、3未记录；文本全文364（333源码/文档、31文本资源），另12二进制资源检查。
+- 只读测试，未执行真实socket/SSH、PTY、sandbox窗口、文件删除/拖拽、进程终止、数据库写入或打包步骤。核读覆盖远程登录/WSL/断开与退避、多窗口owner隔离、PTY输入/重连/resize/退出、MCP分区/URL/CSP/权限、路径空白与symlink/readonly root、深链参数、搜索worker/FTS/取消/跨host、history并发、原生策略平台降级、协议Range/HEAD和许可证生成。字符串断言及fixture通过预期不是实际原版调用链或E2E证据。
+- 完整测试阅读未新增确认问题；DESK015主审已独立复核通过。仍继续4个partial与3大资源适当检查，以及所有read-not-compared生产分支的真实参考核对，未宣称全量审计完成。
+
+## 批次 28：菜单测试续齐，语音停止真实producer/serializer/consumer闭环核验
+
+- application-menu.test补读106–389、511–1144，与此前1–105、390–510合并为完整1144行；SHA仍与清单一致，未运行测试。主分配334 read-not-compared、43 resource-reviewed、3 partial、3未记录；文本全文365，另12二进制检查。全文测试不等于原版全部菜单功能通过。
+- DESK016确认W10DW3-02回执子项重开。原初“client_command_id未校验”仅候选，没有据此立项；实际发现decoder错误降低payload层级，丢弃真实顶层command字段。已实际读本地stop调用链和后端producer→事件序列化→归属路由→outbox envelope→send_json，不只检索协议字段。HTTP200成功路径不受影响，后端成功关闭仍已执行；不把假timeout误报成必然资源泄漏。
+- 跨域新全文：backend/ws/handlers/realtime.py61行、command_results.py30行。新增partial实际范围见coverage，包括AgentEvent242–244/1935–1955、permission_runtime579–596、handler路由/事件合并/serializer、event_outbox、event_log脱敏、realtime协议与session owner、routes_voice stop全段、dispatcher1–150。生产边界使用当前SHA，未把AST载入整类冒称全文阅读。
+- 原版main完整eTx UTF-16[3189085,3200851)实际显示（两段连续至3204385，后续类仅按实际片段），真实注册callback3574636–3574787及其上下文、sendAppServerRequest lazy forward841893–843493实际显示；Ruststop协议/dispatcher/turn_processor实际范围见coverage。没有把整bundle或整个Rustprocessor标成已读。
+- references/desk016-backend-payload.py、desk016-memory-probe.cjs和result.json：真实backend AST方法产生success/error，完整本地模块三组真实回执均pending后fake timer超时，旧wrapper与HTTP200正控成功；完整原版eTx+真实main回调成功/失败行为正确。repo/runtime/transport/RPC结果为内存fixture，无网络、音频、窗口、真实文件fixture或应用启动。主审已收到，待独立复核。
+- 协助frontend核FE028去重：实际读useOfficialAgentSelection110–153、FooterRow588–622及旧36报告191–214，W6FE2-06是通知同步，未覆盖失败/blocked返回值被丢弃；由frontend维护，不重复建项。
+
+## 批次 29：三个大型资源结构检查与浏览器生命周期测试续读
+
+- package-lock、native-execpolicy/Cargo.lock、THIRD_PARTY_NOTICES按资源检查，全文由parser/结构脚本扫描，不冒称逐行全文显示。实际文本只显示各自头尾范围（coverage记录）。npm lock v3共330package，root与直接依赖声明一致，全部registry URL与integrity存在；Cargo lock v4共275package（271registry+4local），checksum格式/依赖名/工作区exact pin均一致。没有联网下载、重装、编译或验证所有第三方包字节。
+- Notices34,451,234字节、649985行，仅UTF8/段落标题/交叉引用结构审查：591节、40bundled资源、291去重引用均存在目标，3个desktop运行时依赖有对应标题。当前快照仍嵌混合平台Rust原始notice，不能直接判当前打包遗漏/冗余：package.json16–17的release前置会重新生成；collect-third-party-notices159–256已实际复核其过滤/去重和写出逻辑。没有宣称所有第三方正文逐字或法律充分性已审，也没有运行生成器改写资源。
+- 主分配现334 read-not-compared、46 resource-reviewed、3 partial、0未记录；全文显示文本仍365（334源码/文档+31全文文本资源），另3大型文本仅结构审查、12二进制检查。这是有阅读/资源审查记录的覆盖，不是全量参考对齐完成。
+- browser-lifecycle-audit.test从1–150续至1–640；首次151–430输出仅28字符截断处已285–320补读，无执行。覆盖人工/agent导航授权、DNS/private网络、permission排队和重复请求、hidden/visible/导航生命周期、native child POST与referrer、站点内容策略。剩余1441行及另外两partial继续；已读production仍需逐分支参考比较。
+- frontend历史ArrowUp候选去重实际读Textarea245–295、Composer855–903、旧41报告82–113与132门禁57，旧W7FE1-03范围存储/富文档，未覆盖首次召回门控；该候选仍由frontend核验维护。
+
+## 批次 30：浏览器生命周期测试续齐与第八批提交冻结
+
+- browser-lifecycle-audit.test641–2081已连续分段全文显示，与批次29合并为2081行全文；embedded-browser-manager.test续读251–460，仍partial（1–460、1810–1860、2260–2380）。所有本域SHA与清单一致，无执行真实HTTP/WS、native child/音频/权限/下载、进程终止或文件fixture测试。
+- 主分配335 read-not-compared、46 resource-reviewed、2 partial、0未记录。全文显示文本366（335源码/文档+31文本资源），另3大型文本结构检查及12二进制检查；仍不等价于功能与原版全量对齐。其余partial为embedded-browser-manager.test及canonical_unicode.rs，中间表仍未逐行显示。
+- DESK016主审已独立读两探针、完整原版class和实际生产事件链并复跑，确认success后端已close但桌面报timeout、error原因丢失、HTTP与旧wrapper正控一致；issue状态已更新。按主审要求完成本批记录后冻结desktop审计文件/probe结果供第八批提交，期间继续只读后续。

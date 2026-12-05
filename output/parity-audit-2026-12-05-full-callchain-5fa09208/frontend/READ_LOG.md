@@ -199,3 +199,45 @@
 - FE026确认展开正常完成时setDraft清richDraft、实际layout effect以EditorState.create重新初始化，导致此前Undo消失、实际caret到全文末尾。探针精确执行本地三callback及现装579325字符60873–61094/61094–62430两个editor方法，两端相同plain-mode ProseMirror输入、选区与history；本地1→0且undo失败，原版1→2并可恢复原文。新探针/JSON均在本域，边界写明插件工厂仅保留history、没有React/UI/真实store或网络，格式损失与侧聊append候选未并入。
 - 旧报告65:145/Gate126:39只验展开，AttachmentStrip.test仅事件/移除。FE026归旧功能遗漏编辑事务分支，与FE025 owner/取消不同触发和根因；主审待独立复核。前端现26处确认，产品均未修。
 - 追加1全读+4已有消费者记录后198记录/171唯一：150 read-not-compared、1 compared、20 partial，151个完整读取；2166项中1995项没有记录，参考全面对照仍远未完成。未改产品、未执行Git写操作/构建/测试套件。
+
+## 批次 FE-22 · 添加菜单全文、会话引用提交边界与目标模式交叉核对
+
+- 第七批0f19bd10解冻后核对目录/分支/HEAD与暂存区，补冻结期间全读ComposerAddMenu115、rich-composer-format365、workbenchContextSources325（三者保存SHA均复算一致）；续完ComposerAddMenu.chain.test176–580（1–175此前已读，哈希在续读结束采集，不冒称此前字节证明）。新增全文useComposerPlugins59及测试85、MenuOverlay1020、ThreadReferencePicker233、thread-references322、settings-host86、ComposerTipsBanner298、send-state16，共12个新全读文件。所有测试仅阅读设计，未运行测试套件。
+- FE027确认引用提交不捕获快照且准入完成全组清理：准备阶段粘贴B混入已经发送的first body；准入等待阶段新增B未发送却被旧成功回执清除。探针原样提取三个实际callback及完整引用模块，以延迟附件/准入fixture运行，并执行原版getter/调用点属性/ms作捕获正控。第一轮探针封装编译语法错误后已修好，未将脚本失败当产品缺陷；没有React、live store、真实剪贴板/WS/模型。与FE024侧聊命令草稿、FE025附件恢复owner分开，归旧W10APP03的独立引用提交分支。
+- 原版新增精读852088字符308094–308564、380007–382000、432000–451819及579325字符52801–53035，真实捕获数组→异步归一化→context与一次释放/清理已接通；未声称整包已读。另纠正旧报告61的参考误读：旧111385字符195000–202000（已读）与现装433422字符181000–187200/969264字符42500–48000的k3jg是本地thread://引用补environmentId，readThread失败仍保留引用，不是“粘贴有效性门禁”。现装47960@59544邻域的readThread只异步补标题；不据旧报告误述登记无效深链问题。
+- 跨域给主审SVC012独立复核：setAgentMode193–228不清activeGoal，正常submit/deriveSendState不排除Plan+activeGoal；FooterRow458–468清goal失败仅toast而Plan切换仍继续。收窄TipsBanner：实际Composer2735只在emptyConversation且非streaming挂载，不能用于普通已有历史goal聊天触发。仅提供证据给主审，不在FE重复登记根的目标问题。
+- workbenchContextSources终端owner/failure fallback、会话引用Host导航、格式菜单等仍为待核；有实际本地线索不等于已证实原版差异。跨工作区原生附件候选仍未登记，继续保留此前明确边界。
+- 本批共追加19记录后217记录/185唯一：162 read-not-compared、1 compared、22 partial，即163个完整读过，2166项中1981项仍没有记录。入账时184份哈希全部匹配，最后追加的测试局部亦记录当前SHA，read范围有效；git diff --check通过。前端现27处未修子问题，FE027待主审独立复核。仅本域output写入，产品与Git无写操作，无测试套件/构建。
+
+
+## 批次 FE-23 · 模型设置真实回执、官方账号推理强度与选择菜单
+
+- 延续第七批解冻授权，核目录/分支/HEAD与暂存区后只写本域审计。新增7份完整阅读：composer-suggestion-match382、mentionCache15、FooterRow1458、serviceTierState128、AppshotsBridge198、useOfficialAgentSelection158、ModelPickerMenu785；FooterRow从既有partial升级，全文均为先前连续分段输出，7份SHA入账前逐个复算一致。另两份现有测试只登记已实际读取的成功通知/新草稿模型分组局部，不把截断输出计完整。
+- 官方账号effort失败候选已沿真实调用链追实：Footer switchEffort调用hook.select，而select丢弃mutate的false；Footer无条件accepted=true，displayedEffort在authoritative仍旧值时不清。真实模型按钮/滑块未因isStreaming禁用，但hook blocked提前返回。已有测试W6FE2-06只验证成功通知同步，非此失败分支；审计总账agent交叉确认未覆盖。
+- 原版实际链852088字符260000–271000 → 79584的sU9s50493–53500 → 32118的yxal63285–85000 → 133982的Eklu70314–71281；相应哈希留在探针及会话。Eklu失败后清pending/inflight overlay并返回false；yxal消费overlay空值后回权威设置。只读这些巨型bundle片段，未冒领整包阅读。官方账号入口是项目扩展，本次只比较共有的模型设置失败/显示语义。
+- probe_official_effort_failure.cjs/.json原样提取本地mutate/select/switchEffort/display/effect及原版Eklu整模块；fixture HTTP和atom底层，验证本地HTTP失败与streaming blocked显示high、实际low，成功正控一致；原版false/throw都清overlay、显示low，成功high。首次运行通过；无React挂载、真实账号/HTTP/模型操作，没有把片段执行称端到端。候选等待主审独立复核，暂不提前编issue号。
+- 只读跨域routes_official_conversations.py109–144确认PATCH在active turn/账号不可用/模型失效时可409/422且写store之前拒绝；未对整个后端文件申报coverage。Appshot owner与service tier草稿范围线索仍需真实消费者与参考，不登记issue。
+- 本批追加9条coverage后226记录/193唯一：169 read-not-compared、1 compared、23 partial，即170完整阅读；2166清单中1973项仍无记录。已确认issue仍27项，未修复；产品源码未改，无Git写、构建或测试套件。全量覆盖仍未完成。
+
+
+## 批次 FE-24 · 排队消息真实编辑/撤销消费者与输入历史
+
+- 新增8份全文阅读：QueuedMessageList623、queued-message-edit424、queued-message-undo130、prompt-history214、PromptHistoryOverlay118、prompt-history.test100、submittedDraftClaim56与test40。分段完整输出；queued-message-edit340–385补读首轮截断缺口；8份SHA采集与入账复核一致。只读测试，不运行测试套件。登记read-not-compared，未将局部真实链对照冒充整文件通过。
+- 当前原版旧i5AJ职责已内联于852088字符407000–420000，读到真实remove/restore/edit、输入历史group及附件defer cleanup。redo失败清理附件疑点经本地uploads24–94引用保护复核暂排除，不因上游onFinalize调用就断言真实DELETE；未新增issue。
+- 读原版SIrR于581645字符123723–128900（额外至139000输出仅为邻域），SHA 6d27c9d1fe20bb6777054a53c10d9aba32d510453ad7e4b52732d17b8dc0586b，确实从当前editor消费history与空草稿/末尾键盘门控；本地历史入口门控是待探针候选。旧W7FE1-03对话/工作区映射与20/100条细节单独核对，未混入一个泛化差异。
+- 队列移到侧聊定位完整参考menu→onOpenInSideChatMessage→v3→transfer→seW7：898327字符28000–40000、852088493500–495200/523358调用点、6455962815–18000及23800–26200。645596 SHA 6841809fdd5bd71f73df31503f01f13b49e687331ffbc74b302608e9ca2337e0；原版保留context/restoreMessage并在失败还原队列。本地是否丢具体结构上下文还在受控验证，不提前登记。巨型bundle只计上述片段，未计whole-file。
+- 额外跨域只读chat-slice1992–2030确认新side contextRefs初始空、backend PATCH109–144；旧测试queued-message-chain745–805/870–910与若干Composer局部只做追踪，不冒领完整阅读。上一批official effort候选等待主审复核仍未编号。
+- 本批追加8条，合计234 records/201 unique：177 read-not-compared、1 compared、23 partial，即178完整阅读；2166分配中1965无记录。前端issue仍27，产品只读、仅output写、无Git写/构建/测试套件。
+
+
+### FE-23b · 模型设置候选正式登记
+
+- 主审确认FE028按P2净新遗漏登记并开始独立复核；补ISSUES及三份已读消费者续证。已有官方账号是项目扩展入口，记录共有设置回执/权威值语义，未声称原版有相同第三方账号UI。
+- FE028原样双端探针首次通过、真实PATCH拒绝入口已读、ledger域确认W6FE2-06/SKL06不重复。第八批暂不纳入后续队列/历史候选；其证据继续保留待下一批。记录总数237，unique201与状态计数不变；已登记前端issue28处，均未修复。
+
+
+### FE-24b · SVC013普通发送交叉核对与第八批冻结
+
+- 根已独立复核FE028并复跑6个场景通过。另只读交叉核对根SVC013：readVisualizationPassiveContext完整18行只有定义零调用；普通Composer987–1011/1737–1770无passive context参数，完整已读sendChatMessage的options/dispatch只透传显式untrusted/mcp attachment而无passive context。根探针普通命令未附状态与本地真实消费者一致；旧W4FE1-09为缓存/注册表/iframe，W5FE1-07为陈旧sender，W3STRE10为rewind去重键，未将这些并成新问题。root域issue与探针由root持有。
+- 新增1完整阅读记录后238 records/202 unique，178 read-not-compared、1 compared、23 partial，即179完整阅读；2166中1964无记录。冻结前202份最新SHA全部一致、ranges有效，git diff --check通过。前端28 issue均未修复，产品源码未改。
+- 第八批冻结：此后只读，不写任何本域审计/探针结果直至根解冻。后续候选probe_queue_sidechat_context.cjs/.json首次通过但未编issue，不纳本批；history键盘门控尚无探针。保留probe_cross_workspace_reference.cjs/.json更早候选身份。FE028 probe_official_effort_failure.cjs/.json属于已确认本批，可纳入。

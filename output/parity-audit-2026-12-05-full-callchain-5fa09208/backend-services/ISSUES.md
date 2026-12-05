@@ -116,6 +116,27 @@
 - **探针/边界**：[probe_visualization_variant_context.cjs](probe_visualization_variant_context.cjs)与[结果](probe_visualization_variant_context.json)执行原样内置producer、完整本地host handler及AST提取的controller方法，DOM/存储/传输为内存fixture。warm→cool两次真实producer消息都被确认成功但count=0、保存0、passive context为空；平面旧格式可记录是正控。另执行现装原版完整reducer、真实context builder与save-effect，捕获到warm/cool两个正确interaction保存调用；xs持久层此探针只捕获，其真实实现另已源码核验。把该结构交给现有生产passive projection可正确输出，证明不是下游投影缺失。没有挂载React/Electron、HTTP或模型，也没有读写用户数据。
 - **去重/验收**：报告69:97–108及旧W11UI-05覆盖Design Tweak摘要应用条，未覆盖variants持久化/后续上下文；当前controller.test.ts:504–532直接喂平面自造对象，仅验证record/toggle/apply，没有真实模板协议或持久交互入口。经前端agent交叉复核，记“旧功能漏掉的子场景”，关联W11UI-05但不声称这项variants验收曾经通过。W4GD-13损坏JSON自愈、W4FE1-09缓存生命周期与SVC010数值预算均是不同根因。验收应覆盖原生variants新增/更新/清空、active及身份边界，直接提交与队列重放均读到最新选择。
 
+## AUDIT261205-SVC-012 · P2 · WS 对话 Plan 回合仍扣目标预算，预算耗尽时提前结束计划
+
+- 状态：确认；原账本遗漏，关联但不重复旧GOAL-01（原项为AppServer续跑、set校验与资源清理）。本条只覆盖普通MiniCode WebSocket会话；官方代理绑定会先进入另一路径，AppServer已有Plan门控，不整体重开这两入口。
+- 触发：features.goals启用、线程已有active目标，实际发送agent_mode=plan。生产UI可达路径为FooterRow458–468切Plan时异步clearGoal失败：catch只toast，setAgentMode仍执行；GoalControls.chain.test163–174明确保留activeGoal与plan共存。setAgentMode及普通发送没有activeGoal排斥，故后续Plan消息进入真实WS链。普通clear成功后已无目标，不触发；TipsBanner直接切Plan仅在空会话挂载，不能泛化到全部历史线程。
+- 模式等价核验：sendChatMessage558–586发送agent_mode；command_dispatcher1830–1834/1984–1990规范化并保留；agent_runner1663/4535捕获、传入元数据；loop_session263–283的真实populate_prompt_context将agent_mode=plan映射为collaboration_mode=plan，ContextBuilder4137–4147消费原版Plan指令。探针使用permission=confirm，排除旧只读权限Plan的同名歧义。
+- 本地根因：agent_runner4316–4328仅按goals feature创建GoalTurnAccounting，不看捕获/实际turn的collaboration mode；4750也仅feature禁用时清空。loop211–212注册实际turn_usage，411–418每轮调用account，达到budget即设置goal_budget_exhausted/partial并break。goal_runtime125–157/253–300按token增量扣账，无Plan防护。
+- 真实参考：codex-rs/ext/goal/src/extension.rs265–276使用input.collaboration_mode调用start_turn，Plan明确clear_current_turn_goal并返回；accounting.rs93–110令account_tokens=false，284–303 record_token_usage和403–409 progress_snapshot拒绝计费，592–600总增量排除Plan；现有tests/accounting.rs47–61也明确该规范。本地AppServer turn_bridge3898/4409–4421已按is_plan_collaboration_mode禁止创建计费owner，证明不是全产品缺失。参考Rust本次仅源码及原有测试审阅，未编译执行。
+- 受控证据：[probe_goal_plan_accounting.py](probe_goal_plan_accounting.py)/[结果](probe_goal_plan_accounting.json)执行真实SessionAgentRunnerMixin._run_agent与capture，真实prompt population、GoalTurnAccounting及原样AST抽取的loop注册/结算块。repository、执行环境、官方绑定查找为内存fixture；_run_agent_locked模型主体替换为消费合成UsageInfo。active预算50、60计费token：Plan实际collaboration=plan仍变tokens_used60/status budget_limited，并产生goal_budget_exhausted；Build正控同样正常扣费，关闭feature和无goal两个正控不扣费/不终止。query claim正常释放，无provider、模型、磁盘用户数据、工具或UI操作，不宣称完整回合端到端。
+- 影响与验收：计划讨论会消耗本应保留给目标执行的token预算，低预算时被目标限额截停。修复需在真实turn模式确定后统一计费owner，覆盖显式发送模式、持久模式及队列回放；保持Default真实计费。这里只确认token，不把原版独立wall clock语义混报为时间免费。
+- 去重：两旧总账及本轮域报告未见同类Plan计费条目；前端责任agent交叉核过clear失败共存及发送门控。图片不适用于此预算状态差异，保留源码与内存结果，不生成参考截图。
+
+## AUDIT261205-SVC-013 · P2 · 普通对话提交未读取已保存的可视化状态
+
+- 状态/触发：真实两端发送生产函数及后端注入消费者的受控探针确认。可视化通过`updateWidgetState`成功保存`modelContent`后，在同一空闲会话普通发送“按我选的颜色修改”；普通请求没有带入状态。队列派发会重读保存记录，不能据此判定普通发送也已接线。本项不要求可视化作者未保存的内容自动进入模型。
+- 本地入口：`visualization-host-handlers.ts:165–170`→`visualization-service.ts:123–142`→`routes_visualizations.py:108–121`→`VisualizationStateStore.save`确实能保存状态。`visualization-state-projection.ts:10–18`定义了读取和投影helper，但全生产前端没有调用者；`sendChatMessage.ts:572–612`构造的真实`user_message`没有`passive_context`。普通Composer发送的`allowWhileStreaming=true`仅允许忙时排队，空闲时并不产生`_queued_user_message_dispatch`。
+- 后端消费：`command_dispatcher.py:1812–1828`只规范化传入的上下文，不读取已存状态。`agent_runner.py:5937–5963`只在`_queued_user_message_dispatch`时调用`read_visualization_passive_context`，普通分支取不存在的`run_metadata["passive_context"]`。`ws/passive_context.py:24–26`在无context和responseItems时直接返回false；`loop_bootstrap.py:898–899`实际调用该闭包，`ContextBuilder.inject_passive_context:1854–1868`下游可写模型历史，却收不到普通发送的状态。手工协议传入有效context及队列派发是正常正控，不扩大为所有入口不可用。
+- 真实参考：现装26.1123的`298629.f334e22e71.js`实际普通start producer `ea`在`start.context.passiveContext`调用`D6SK.QG(scope, managerHostId, threadId, attachments)`；`400187.2ef54b8a93.js`完整D6SK读取已存两个map并投影为成对`untrusted_input`。同包实际turn-start消费者解构passiveContext后，在会话空闲且key变化时先`thread/inject_items`再发`turn/start`/`turn/addUserMessage`，成功后记key避免重复注入。实际producer/注入片段的JS UTF-16偏移和完整bundle SHA保存在探针JSON；根另读实际普通start调度与后续请求消费者，不仅核对接口定义。
+- 受控复现：[probe_visualization_regular_submission.py](probe_visualization_regular_submission.py)/[结果](probe_visualization_regular_submission.json)。本地执行完整真实sendChatMessage模块，正常乐观追加用户消息及awaitAdmission，截在内存发送边界；不是skipLocalAppend专用路径。真实store.save写内存文件map并读回，真实JS投影生成2项。原样WS闭包+真实持久化注入helper：普通command读store0次、注入0、提交0；queued对照读1次、注入2、提交1；显式context对照注入2、提交1。原版执行完整ea和D6SK模块，再执行原样实际注入块，生成并注入2项，同key重复只注入一次。
+- 验证边界：两端UI/store/权限/附件依赖为内存fixture；本地builder和repository的I/O为替身，真实context builder只做源码核对，没有完整模型回合。无网络、真实用户文件、React/Electron或界面截图。初次误用系统Python3.9无法导入datetime.UTC，切到项目`.venv`后全部断言通过，环境错误不记产品问题。
+- 去重/验收：两旧账本未覆盖普通发送读取链；W4GD-13只涵盖存储损坏和路径，W11UI-05是可视化操作界面，SVC011是内置variants从未保存。本条以已成功保存的widget state为前提，是独立的净新遗漏。验收应从真实widget保存→空闲普通提交→模型历史贯通，并保留host/thread所有权、队列最新重读、相同key去重及状态更新后重新注入。
+
 ## 继续核对的范围
 
 - 文档解析与附件存储全文已读，上传入口、资源访问、原文重取、provider 原生附件及 Desktop UI 的参考链仍在比对，不能据此宣称这部分全对齐。

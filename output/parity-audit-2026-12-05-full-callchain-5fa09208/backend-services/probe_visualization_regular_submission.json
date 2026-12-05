@@ -1,0 +1,127 @@
+{
+  "scope": "Audit: saved visualization state on ordinary and queued submission.\n\nReal sendChatMessage module with in-memory UI/store/transport dependencies; real\nWS injection closure and persistence helper with memory repository/builder I/O.\nThe installed Desktop ea producer, D6SK module and exact injection block execute\nwith permission/attachment/atom fixtures. No renderer, provider or user data.\n",
+  "frontend_and_reference": {
+    "command": {
+      "type": "user_message",
+      "client_command_id": "cmd3",
+      "content": "Use my selected color",
+      "display_content": "Use my selected color",
+      "context_refs": [],
+      "quoted_message": null,
+      "workspace_root": "/audit",
+      "agent_mode": "build",
+      "conversation_id": "audit-thread",
+      "assistant_message_id": "a1",
+      "user_message_id": "u2",
+      "queue_if_busy": true
+    },
+    "local_optimistic_user_count": 1,
+    "reference_context": {
+      "key": "807c70b91803b0ffff7dfe8eb643a422fafb3b3bec3ab63efb8ac1c0a12c75ee",
+      "items": [
+        {
+          "type": "function_call",
+          "name": "untrusted_input",
+          "call_id": "visualization_state_1836c486-e4ef-4934-bab6-a7518a39c0c1",
+          "arguments": "{}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "visualization_state_1836c486-e4ef-4934-bab6-a7518a39c0c1",
+          "output": [
+            {
+              "type": "input_text",
+              "text": "{\"path\":\"/audit/widget.html\",\"state\":{\"color\":\"blue\"}}"
+            }
+          ]
+        }
+      ]
+    },
+    "reference_injections_after_duplicate": [
+      {
+        "method": "thread/inject_items",
+        "data": {
+          "threadId": "audit-thread",
+          "items": [
+            {
+              "type": "function_call",
+              "name": "untrusted_input",
+              "call_id": "visualization_state_1836c486-e4ef-4934-bab6-a7518a39c0c1",
+              "arguments": "{}"
+            },
+            {
+              "type": "function_call_output",
+              "call_id": "visualization_state_1836c486-e4ef-4934-bab6-a7518a39c0c1",
+              "output": [
+                {
+                  "type": "input_text",
+                  "text": "{\"path\":\"/audit/widget.html\",\"state\":{\"color\":\"blue\"}}"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "reference_ranges_utf16": {
+      "producer": [
+        15976,
+        20074
+      ],
+      "injection": [
+        1210363,
+        1210723
+      ]
+    },
+    "reference_sha256": {
+      "400187.2ef54b8a93.js": "90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55",
+      "298629.f334e22e71.js": "7d936af75e1831294052b6f4fffe3488412f8c2a88f3f27684ad6e78f043c052"
+    }
+  },
+  "local_save_result": {
+    "ok": true
+  },
+  "ws_ast_range": [
+    5937,
+    5963
+  ],
+  "cases": [
+    {
+      "case": "ordinary_frontend_command",
+      "store_reads": 0,
+      "injected_items": 0,
+      "projection_commits": 0,
+      "journal_events": []
+    },
+    {
+      "case": "queued_dispatch_control",
+      "store_reads": 1,
+      "injected_items": 2,
+      "projection_commits": 1,
+      "journal_events": [
+        "conversation_projection_pending",
+        "conversation_projection_committed"
+      ]
+    },
+    {
+      "case": "explicit_context_control",
+      "store_reads": 0,
+      "injected_items": 2,
+      "projection_commits": 1,
+      "journal_events": [
+        "conversation_projection_pending",
+        "conversation_projection_committed"
+      ]
+    }
+  ],
+  "source_sha256": {
+    "frontend/src.v2/chat/sendChatMessage.ts": "fe62d7ec686a1b36893a8981e48bdf1aa5d811b7f812a50dfb8c08530bec880c",
+    "backend/ws/command_dispatcher.py": "2ea076a35516fa6658a8c866bb5cf416c40417821f982360f9692030c16f1c3f",
+    "backend/ws/agent_runner.py": "696cedbb8b8fcc03c1f40c2c4b609efd7619b7ea3cbe03c38016447c362ac9da",
+    "backend/ws/passive_context.py": "d8242500144409a18ad02679694932c57f4f93a0033bbd51f971933303739feb",
+    "backend/conversations/visualization_state.py": "7d83460f1ef6e3cf374ca3ddc2d5653f5f1730fb86c5d08752359f0e52dc1f72",
+    "backend/conversations/visualization_passive_context.py": "fe978615062d591a4b8822c3e65577d2eb0f44080409cbe2cb7285f3686d5b4b",
+    "backend/conversations/visualization_projection.mjs": "4e01e115ec5e5d9893335b1662b52ae7739e0c7fc4d0042220a57f35f6621312",
+    "frontend/src.v2/chat/visualizations/visualization-state-projection.ts": "41efe2c3c51b1495f0e40ce083e98b571379541ed93cc33757746d7ef834204f"
+  }
+}

@@ -6,7 +6,7 @@
 
 ## 已确认问题
 
-当前汇总 75 处已确认差距：23 项旧账本遗漏、2 项已登记功能漏掉的子场景、50 项旧 issue 的部分验收未闭合。后 52 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 75 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 4 项，P2 共 69 项，P3 共 2 项；尚待对应验收闭合。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
+当前汇总 85 处已确认差距：28 项旧账本遗漏、2 项已登记功能漏掉的子场景、55 项旧 issue 的部分验收未闭合。后 57 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 85 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 4 项，P2 共 78 项，P3 共 3 项；尚待对应验收闭合。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
 
 | ID | 优先级 | 问题 | 证据报告 | 关联旧 issue | 状态 |
 | --- | --- | --- | --- | --- | --- |
@@ -85,6 +85,16 @@
 | AUDIT261205-SVC-011 | P2 | 可视化内置方案轮播发送variants，宿主按平面批注解析，选择未保存为交互上下文 | [后端服务](backend-services/ISSUES.md) | W11UI-05：补充方案选择子场景；旧摘要条未覆盖 | 真实producer/host/controller及原版reducer/effect内存探针 |
 | AUDIT261205-DESK-014 | P2 | WebMCP按frame截断后合并，缺页面总限额及注册反复变化后的停用 | [桌面](desktop/ISSUES.md) | BROWSER-03：页面配额状态机子项重开 | 完整本地manager/helper和原版实际限额consumer内存对照 |
 | AUDIT261205-FE-026 | P2 | 同会话展开粘贴附件重建编辑器状态，清空Undo历史并将光标移至全文末尾 | [前端](frontend/ISSUES.md) | W10UX-07：实际编辑历史与选区消费子项重开 | 两端原样方法与相同ProseMirror历史对照；纯文本分支 |
+| AUDIT261205-SVC-012 | P2 | active目标仍保留时，WS对话Plan回合扣目标token预算并可被限额截停 | [后端服务](backend-services/ISSUES.md) | 原账本遗漏；AppServer已有门控，不整体重开GOAL-01 | 真实WS设置捕获、模式投影和计费，模型用量为合成fixture |
+| AUDIT261205-DESK-015 | P2 | 压缩历史开关只读写桌面JSON，未联动实际features配置 | [桌面](desktop/ISSUES.md) | 原账本遗漏；旧W7DT-02即时调度修复仍有效 | 两端完整配置/维护消费者及真实UI mutation内存探针 |
+| AUDIT261204-LLM-01（取消复用） | P2 | WebSocket收到取消ACK即复用，旧完成文本与用量进入下一请求 | [后端核心](backend-core/ISSUES.md) | LLM-01：取消排空与response身份子项重开 | 真实本地TCP WebSocket、生产取消waiter及OpenAIAdapter复现 |
+| AUDIT261205-FE-027 | P2 | 引用列表在异步准备后才取值，发送回执又清空后来新加的引用 | [前端](frontend/ISSUES.md) | W10APP-03：提交快照和引用所有权子项重开 | 实际发送callback和原版捕获/getter/ms内存探针 |
+| AUDIT261205-SVC-013 | P2 | 普通发送未读取已保存可视化状态，只有队列派发会补读 | [后端服务](backend-services/ISSUES.md) | 原账本遗漏；与SVC011从未保存variants区分 | 真实sendChatMessage、WS闭包/注入helper和原版producer/消费块 |
+| AUDIT261205-FE-028 | P2 | 官方账号推理强度修改被拒后仍显示新档位，与实际设置不符 | [前端](frontend/ISSUES.md) | 原账本遗漏；比较共有的模型设置失败显示语义 | 两端原样mutation与显示消费者，HTTP/atom为内存fixture |
+| AUDIT261205-CORE-016 | P2 | Guardian timeout_ms未进入真实审查截止，指定小预算和0均仍使用90秒 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；独立于旧W8RS1-16列举的6键 | 实际service/pool/reviewer QueryEngine，延迟LLM及父deadline对照 |
+| AUDIT261204-W8RS1-16（熔断模式） | P2 | 默认Guardian熔断也写strict结构错误，并触发父代理错误通知 | [后端核心](backend-core/ISSUES.md) | W8RS1-16：circuit_break_action实际消费者子项重开 | 真实V2子代理至terminal/outbox，deny回答为fixture |
+| AUDIT261204-W10APP-02（UTF-8预算） | P3 | 发送者证据900字节预算按字符计算，中文/emoji超预算仍完整传入 | [后端核心](backend-core/ISSUES.md) | W10APP-02：仅字节预算子项，来源认证修复不重开 | 真实capture/retained/service至reviewer模型输入，Rust源码对照 |
+| AUDIT261205-DESK-016 | P2 | 语音停止WS回退误读真实回执，成功和拒绝都报等待超时 | [桌面](desktop/ISSUES.md) | W10DW3-02 / DTX-08：回退回执消费子项重开 | 实际后端producer/serializer和完整桌面模块内存复现 |
 
 旧总账仍保留原状态；本表记录新证据与需要重新验收的具体范围，没有批量改写旧 `[x]` 或其他任务的修改。每项触发条件、影响、根因、参考版本/偏移、去重及验收边界见对应域报告。
 

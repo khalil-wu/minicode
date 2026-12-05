@@ -231,3 +231,47 @@
 - reference core/turn_diff_tracker.rs403全文，core/tools/events570–670局部。reconcile_local_paths全库搜索没有生产调用，不能将这个闲置helper与参考不重读磁盘的契约差异当作实际shell行为缺陷；新增/删除/rename的基本聚合实现与所列参考逐分支核对。其余LLM/Query模块参考仍待继续，不因全文读取升级parity通过。
 - 第七批冻结后只读追查Responses WebSocket取消复用链，loopback探针仍仅内存候选；没有写入正式issue或新probe工件，本批仍15净新CORE+9旧子项，共24unchecked。细节将在解冻后的批次单独登记与复验。
 - 当前266条有效coverage，195最新路径，173全文路径，其中assigned171/545。仅backend-core审计目录写入，无产品修改、无暂存/提交；全责任域和参考分支尚未审完。
+
+
+## 批次 28：WebSocket取消握手、排空与下一请求真实消费
+
+- 第七批0f19bd10ee1b1d12433cf4ee2878bf3a0190fc04解冻后重新核对cwd/branch/HEAD、工作树与空暂存区，仅本域output写入。冻结期间已逐段全文读完reference codex-api/endpoint/responses_websocket.rs1573行；common415–462、session/turn3740–3795、pending_input1580–1650/1690–1810、model_request255–365及guardian取消测试1–175都是局部，不当全文。
+- 生产responses_websocket393、first_byte_waiter96、provider_stream_wait91复读；adapter735–770/2895–2945/3720–3885/4500–4620与provider_stream_runtime1–130、async_cleanup1–170仅新增局部。相同SHA累计所有旧范围/参考/issue，保留既有全文状态。
+- 旧LLM-01仅取消复用子项续证：合法accepted→completed立即复用socket，下一NEW QUESTION真实请求消费旧回答/usage11并DONE；错误ACK response_id同样。生产wait_for_provider_event取消入口、真实loopback TCP WS、生产OpenAIAdapter parser/连接池四例probe已保存；completed先到/failed两个正控新连并得fresh22。参考普通turn取消测试也明确replacement不消费旧完成；Guardian测试只是共享传输额外证明。无外部provider/工具/完整Agent/UI/持久化，不把当前观测扩大到未运行消费者。
+- 初轮内存直接task.cancel后第二请求server记录存在调度观察竞态，正式probe改用生产cancel_event waiter并等待server确认第二create，结果稳定；不是产品第二create缺失。主审首次独立复跑遇到生产250ms清理超时、pending1时probe立即aclose与未结束__anext__相撞；探针已按生产owner语义有界等待pending任务settle后再close，不改生产timeout，重跑4/4。该夹具同步错误不记产品新增。探针4/4仅表示差异及正控复现，不是parity通过。
+- 当前15净新CORE+10旧ID特定子项，共25unchecked；272条有效coverage、196最新路径、173全文，其中assigned171/545。全域继续未完成，产品保持只读。
+
+
+## 批次 29：Guardian传输、异步分类与保守边界复核
+
+- 新全文15个guardian模块：connection_pool334、async_sampler323、async_config208、async_request240、async_decisions189、heartbeat75、truncation21、skills43、images71、manual_approval59、reconciled69、context112、contract108、async_conversation284、async_service710。压缩前逐段已完整实际读取；本批登记并复读服务比较入口和Decisions全文，没有触碰产品。
+- reference新增全文guardian-reviewer/assessment120、guardian-context/images212、guardian-v2/async_scorer/decisions423、sampler/response79、trusted_skills73、truncation78行。早前摘要估算的assessment/images/skills/truncation行数以当前wc实际EOF纠正。classification270–360、decisions_tests232–325为局部；tests首次合并输出截断不算全文。
+- 排除误报：Guardian连接池未完成取消会关闭连接，与普通LLM-01独立；同步assessment宽松JSON/default与参考一致；用户技能canonical目录/数量预算和图片4张/8MiB基本约束已对读；异步会话仅提交更新索引、失败保留旧committed history。全文件仍read-not-compared，不能把这些局部结论扩大为全部通过。
+- Decisions仅保留候选：本地conversation分支async_service459无条件unsupported_evidence，reference classification331–334对prepared.request.input发比较、decisions333–398保留system/developer/assistant role并略过reasoning/compaction，reference tests232–325明确契约。旧22报告429–432把该可选第一方shadow端点非user/checkpoint拒绝归入外部边界；本地feature默认underDevelopment/False，真实受支持账号访问尚未证明。因此本批不新开ID、不把缺失影子诊断当审批或安全问题。
+- 当前仍15净新CORE+10旧ID特定子项，25unchecked；287条有效coverage、211最新路径、188全文，其中assigned186/545。产品只读；全域与参考分支尚未完成。
+
+
+## 批次 30：Guardian总超时与熔断真实配置消费者
+
+- 新全文guardian/async_progress213、action198、config345、pool137、service462、tool_approval93、runtime767与agent/query_terminal490行。runtime的初轮合并输出截断已补125–215/340–378/495–529，service/pool与terminal分段补齐，按完整实际范围登记。agent/runtime3415–3465和mailbox_delivery704–835只复核相关消费者，保留旧同SHA累计。
+- reference新增全文guardian-reviewer/model84、settings124、deadline68、circuit_breaker102；settings被截断的ReviewerConfig/guardian_cyber_access_program段20–40已独立补读。core/config4745–4778、config_toml580–616、guardian/decision140–200和review_request140–190/315–346仅局部。相关现有测试作fixture参考，不计545产品清单覆盖。
+- CORE016 P2净新：timeout_ms配置20被解析后仍用约90秒总预算，实际reviewer QueryEngine的100ms回复仍approved（最终JSON130.15ms）；0仍传有限约90秒，未等待90秒。省略90秒与父deadline20ms两正控均符合预期。没有替换计时消费者；模型回复是明确fixture。报告48旧W8RS1-16的6键不含timeout，去重后单列。
+- 旧W8RS1-16仅circuit子项：实际V2 spawn→child QueryEngine→Guardian三拒绝→durable terminal→outbox→父模型通知投影，省略/default/strict三组全部too_many_denials及用户确认指令；前两组差异、strict正控。child effective配置已核对，partial输出保留。不把其余5键重开。Gate167仅称format helper落实而真实service没有调用。
+- probe_guardian_config_consumers.py/JSON七组已通过；第二次运行是为新增真实父模型通知投影断言，非无变化重复测试。无外部provider、实际shell或UI；timeout使用真实GuardianRuntime+合成LLM，circuit仅reviewer回答由ControlledRuntime替身，父子harness/服务/终态持久化都参与。临时状态全部在本域output下并已清理。
+- 当前16净新CORE+11旧ID特定子项，27unchecked；297条coverage、220最新路径、196全文，其中assigned194/545。产品未改，全部参考分支仍远未完成。
+
+
+## 批次 31：Guardian保留证据、主机与sender字节预算
+
+- 全文新增guardian/host403、prompt366、sender_context322、sender_evidence170、retained704。host170–403、prompt1–193/193–280/280–366、retained140–190/380–530已独立补首轮合并输出截断部分；turn_iteration_runtime706–775仅复读，保留同SHA先前累计全文。
+- reference core/agent/control/sender_context125、core/context/guardian_sender_messages78、ext/guardian-reviewer/sender_evidence47行全文。选最近3条本地user与紧邻assistant、继承/verified答复忽略、真实call_id和工具namespace门控已读；未借这些局部结论宣称host/retained所有分支对齐。
+- 旧W10APP-02补P3预算子项：Python len字符与Rust String.len字节不等，中文字1207/emoji927字节以及user10+assistant912字节均完整进入reviewer模型输入，参考应省略相应部分；ASCII857正控。production capture→owner→service/pool/GuardianRuntime/QueryEngine四例probe保存，模型回答和active sender lookup为显式fixture，无完整admission/跨线程transport/provider/shell/UI。原P1认证保护不因预算子项重开；报告61/Gate127误称900字符，当前记录以参考源码字节契约纠正。
+- 当前16净新CORE+12旧ID特定子项，28unchecked；303条coverage、225最新路径、201全文，其中assigned199/545。产品只读，全域仍未完成。
+
+
+## 批次 32：Guardian剩余模块、捆绑提示与AWS凭证基础
+
+- 新全文guardian/node_repl489、v3_board678、__init__1，resources/NOTICE9/LICENSE201/policy-template78/policy65/node-repl-policy11/async-classifier-instructions82，以及llm/bedrock_credentials178/bedrock_network248，共11个路径。首轮资源合并输出截断后四个提示已分别完整重新读取。
+- reference guardian-v3/lib62全文、housekeeper1–200局部；检索两侧实际生产调用都只找到app-server删除清理，未把闲置housekeeper启动/路由helper差异报为本地实际缺陷。node_repl/AWS其余完整reference仍未覆盖，status保持read-not-compared。
+- 三份资源policy/node-repl-policy/async-classifier与当前reference文件SHA完全相同；policy-template只有post-denial user approval那一行措辞更明确，未推断实际审批错误或据此新开issue。资源出处文本也已读；不把文件自称1:1当作证明。
+- 当前仍16净新CORE+12旧子项=28unchecked；314条coverage、236最新路径、212全文，其中assigned210/545。全责任域与reference逐分支比较仍未完成。
