@@ -31,7 +31,104 @@ def _resolve_bundled_hatch_dir() -> Path:
 
 BUNDLED_HATCH_DIR = _resolve_bundled_hatch_dir()
 _HATCH_COPY_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".pytest_cache", "tests")
+_HATCH_IGNORE_DIRS = frozenset({"__pycache__", ".pytest_cache", "tests"})
+_HATCH_IGNORE_SUFFIXES = (".pyc", ".pyo")
+_BUNDLED_SKILL_MARKER_FILENAME = ".minicode-bundled-skill.marker"
+_BUNDLED_SKILL_MARKER_SALT = "v1"
 _VALIDATE_ATLAS_TIMEOUT_SECONDS = 60
+
+
+def bundled_skill_fingerprint(source_dir: Path) -> str:
+    """Compute a deterministic content fingerprint for a bundled skill tree."""
+    root = Path(source_dir).resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(f"Bundled skill directory not found: {source_dir}")
+    items: list[tuple[str, str | None]] = []
+    for current_root, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            name for name in dirnames if name not in _HATCH_IGNORE_DIRS
+        )
+        current_path = Path(current_root)
+        for dirname in dirnames:
+            rel = (current_path / dirname).relative_to(root).as_posix()
+            items.append((rel, None))
+        for filename in sorted(filenames):
+            if filename.endswith(_HATCH_IGNORE_SUFFIXES) or filename == _BUNDLED_SKILL_MARKER_FILENAME:
+                continue
+            file_path = current_path / filename
+            if file_path.is_symlink() or not file_path.is_file():
+                continue
+            rel = file_path.relative_to(root).as_posix()
+            file_digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+            items.append((rel, file_digest))
+    items.sort(key=lambda item: item[0])
+    hasher = hashlib.sha256()
+    hasher.update(f"{_BUNDLED_SKILL_MARKER_SALT}\0".encode("utf-8"))
+    for rel, digest in items:
+        hasher.update(rel.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update((digest or "<dir>").encode("utf-8"))
+        hasher.update(b"\n")
+    return hasher.hexdigest()
+
+
+def _read_bundled_marker(target: Path) -> str | None:
+    marker_path = target / _BUNDLED_SKILL_MARKER_FILENAME
+    if marker_path.is_symlink() or not marker_path.is_file():
+        return None
+    try:
+        return marker_path.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def _sync_bundled_hatch_skill(
+    source_dir: Path,
+    target: Path,
+    *,
+    force_reinstall: bool = False,
+) -> bool:
+    """Install or refresh a bundled skill atomically when missing, incomplete, or updated."""
+    expected_fingerprint = bundled_skill_fingerprint(source_dir)
+    if (
+        not force_reinstall
+        and target.is_dir()
+        and not target.is_symlink()
+        and (target / "SKILL.md").is_file()
+        and _read_bundled_marker(target) == expected_fingerprint
+    ):
+        return False
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stage_dir = Path(tempfile.mkdtemp(prefix=".hatch-pet-stage-", dir=str(target.parent)))
+    backup_dir: Path | None = None
+    try:
+        staged_bundle = stage_dir / target.name
+        shutil.copytree(source_dir, staged_bundle, ignore=_HATCH_COPY_IGNORE)
+        (staged_bundle / _BUNDLED_SKILL_MARKER_FILENAME).write_text(
+            f"{expected_fingerprint}\n",
+            encoding="utf-8",
+        )
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+            os.replace(staged_bundle, target)
+        elif target.exists():
+            backup_dir = stage_dir / f"{target.name}.prev"
+            os.replace(target, backup_dir)
+            try:
+                os.replace(staged_bundle, target)
+            except Exception:
+                if backup_dir.exists() and not target.exists():
+                    try:
+                        os.replace(backup_dir, target)
+                    except OSError:
+                        pass
+                raise
+        else:
+            os.replace(staged_bundle, target)
+        return True
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 def hatch_runtime() -> dict:
@@ -42,21 +139,25 @@ def hatch_runtime() -> dict:
             "pet_directory": str(get_minicode_config_home_dir() / "pets")}
 
 
-async def prepare_hatch_pet(skill_manager, *, provider: str | None = None) -> dict:
+async def prepare_hatch_pet(
+    skill_manager,
+    *,
+    provider: str | None = None,
+    force_reinstall: bool = False,
+) -> dict:
     from backend.async_cleanup import to_thread_cancel_safe
 
     image = get_image_generation_settings(provider, settings_data=load_config_layer_stack(cwd=None).effective_config())
     if not image["enabled"]:
         raise ValueError(image.get("reason") or "An image channel must be configured before creating a pet.")
     target = Path(hatch_runtime()["skill_directory"])
-    if not target.exists():
-        source_dir = BUNDLED_HATCH_DIR if BUNDLED_HATCH_DIR.is_dir() else _resolve_bundled_hatch_dir()
-        await to_thread_cancel_safe(
-            shutil.copytree,
-            source_dir,
-            target,
-            ignore=_HATCH_COPY_IGNORE,
-        )
+    source_dir = BUNDLED_HATCH_DIR if BUNDLED_HATCH_DIR.is_dir() else _resolve_bundled_hatch_dir()
+    await to_thread_cancel_safe(
+        _sync_bundled_hatch_skill,
+        source_dir,
+        target,
+        force_reinstall=force_reinstall,
+    )
     skill_path = (target / "SKILL.md").resolve()
     hook = await run_config_change_hook(source="user_settings", file_path=str(SETTINGS_FILE))
     raise_if_config_change_blocked(hook, source="user_settings", file_path=str(SETTINGS_FILE))

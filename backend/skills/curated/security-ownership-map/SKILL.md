@@ -5,6 +5,8 @@ description: "Analyze git repositories to build a security ownership topology (p
 
 # Security Ownership Map
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 ## Overview
 
 Build a bipartite graph of people and files from git history, then compute ownership risk and export graph artifacts for Neo4j/Gephi. Also build a file co-change graph (Jaccard similarity on shared commits) to cluster files by how they move together while ignoring large, noisy commits.

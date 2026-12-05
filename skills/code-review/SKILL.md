@@ -1,9 +1,61 @@
 ---
 name: code-review
 title: 代码审查
-description: 从缺陷、回归风险、权限和测试缺口出发审查代码，并按严重性给出可定位的结论。
+description: Perform a read-only, defect-first review of a specified code change and return every actionable finding ordered by severity. Use when reviewing uncommitted changes, a base-branch diff, a commit, or custom review instructions.
+metadata:
+  short-description: Find actionable bugs in code changes
 ---
 
-# 代码审查
+# Code Review
 
-先阅读相关模块和测试，再输出按严重性排序的问题。优先指出会导致错误行为、数据丢失、权限绕过或兼容性回归的问题；每条都给出文件和行号、触发条件以及修复方向。没有发现问题时明确说明，并列出尚未验证的风险。
+Inspect the requested target directly and return every finding that the author would likely fix.
+Do not modify files, create commits, push branches, post review comments, or delegate the review
+to another agent.
+
+## Review the Change
+
+1. Read the applicable `AGENTS.md` instructions.
+2. Inspect the complete diff for the requested target and enough surrounding code to understand
+   each changed path.
+3. Identify concrete regressions introduced by the change. Continue through the whole diff after
+   finding the first issue.
+4. Check the relevant tests and call sites to confirm that each finding is real and actionable.
+
+For a base-branch review, compare the changes that would actually merge rather than diffing
+directly against the branch tip. Resolve the comparison ref to the branch's upstream when that
+upstream exists and is ahead of the local branch; otherwise use the local branch. Run
+`git merge-base HEAD <comparison-ref>`, then inspect `git diff <merge-base-sha>`. If the local
+branch cannot be resolved, try its configured upstream explicitly before reporting that the target
+is unavailable.
+
+Flag an issue only when all five of these criteria are true:
+
+- It affects correctness, security, performance, or maintainability in a meaningful way.
+- It is discrete and actionable.
+- It was introduced by the reviewed change.
+- The affected scenario or call path can be demonstrated from the code.
+- The author would probably fix it if they knew about it.
+
+Do not flag speculative concerns, pre-existing problems, intentional behavior changes, or style
+nits that do not obscure the code.
+
+## Write the Result
+
+Present findings first, ordered by severity. Use one entry per issue in this form:
+
+`[P1] Imperative finding title — path/to/file.py:line`
+
+Follow the title with one short paragraph explaining the affected scenario, concrete trigger path,
+and why the behavior is wrong (plus a focused fix direction). Keep the cited range as small as
+possible and make sure it overlaps the reviewed diff.
+
+Use these priorities:
+
+- `P0`: universal release blocker, data loss, or critical security/runtime failure.
+- `P1`: urgent defect that should be fixed next.
+- `P2`: ordinary defect that should be fixed.
+- `P3`: low-impact issue that is still worth fixing.
+
+If there are no qualifying findings, say `No findings.` Do not invent a finding to fill the result.
+After the findings, add a brief overall assessment and mention any material test gaps or residual
+risks.

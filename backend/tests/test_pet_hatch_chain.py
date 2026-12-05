@@ -186,3 +186,64 @@ def test_publish_validates_v2_and_emits_selection_event_for_the_actual_pet(tmp_p
     assert not republish.is_error
     assert json.loads((published / "pet.json").read_text())["displayName"] == "Test Pet v2"
     assert len(events) == 2
+
+
+def test_skl05_bundled_hatch_pet_fingerprints_refreshes_atomically_and_uses_builtin_scope(tmp_path, monkeypatch):
+    from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack, ConfigRequirements
+    from backend.skills.loader import SkillLoader
+
+    config_dir = tmp_path / "config"
+    source_bundle = tmp_path / "bundled-src" / "hatch-pet"
+    (source_bundle / "scripts").mkdir(parents=True)
+    (source_bundle / "SKILL.md").write_text("---\nname: hatch-pet\ndescription: Bundled v1\n---\nBody v1\n", encoding="utf-8")
+    (source_bundle / "scripts" / "helper.py").write_text("VERSION = 1\n", encoding="utf-8")
+
+    monkeypatch.setenv("MINICODE_CONFIG_DIR", str(config_dir))
+    monkeypatch.setattr(pet_hatch_service, "BUNDLED_HATCH_DIR", source_bundle)
+    monkeypatch.setattr(pet_hatch_service, "get_image_generation_settings", lambda *_args, **_kwargs: {"enabled": True})
+
+    result = asyncio.run(pet_hatch_service.prepare_hatch_pet(SkillManager()))
+    target_dir = config_dir / "skills" / ".bundled" / "hatch-pet"
+    marker = target_dir / ".minicode-bundled-skill.marker"
+    assert marker.is_file()
+    v1_fingerprint = pet_hatch_service.bundled_skill_fingerprint(source_bundle)
+    assert marker.read_text(encoding="utf-8").strip() == v1_fingerprint
+    assert Path(result["skill"]["path"]).resolve() == (target_dir / "SKILL.md").resolve()
+
+    # Source upgrade changes fingerprint -> automatic atomic refresh updates target & marker.
+    (source_bundle / "SKILL.md").write_text("---\nname: hatch-pet\ndescription: Bundled v2\n---\nBody v2\n", encoding="utf-8")
+    (source_bundle / "scripts" / "helper.py").write_text("VERSION = 2\n", encoding="utf-8")
+    v2_fingerprint = pet_hatch_service.bundled_skill_fingerprint(source_bundle)
+    assert v2_fingerprint != v1_fingerprint
+    asyncio.run(pet_hatch_service.prepare_hatch_pet(SkillManager()))
+    assert marker.read_text(encoding="utf-8").strip() == v2_fingerprint
+    assert "Body v2" in (target_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert "VERSION = 2" in (target_dir / "scripts" / "helper.py").read_text(encoding="utf-8")
+
+    # Corrupted/missing SKILL.md triggers repair automatically; force_reinstall overwrites even with matching marker.
+    (target_dir / "SKILL.md").unlink()
+    asyncio.run(pet_hatch_service.prepare_hatch_pet(SkillManager()))
+    assert (target_dir / "SKILL.md").is_file()
+    (target_dir / "SKILL.md").write_text("---\nname: hatch-pet\ndescription: Local edit\n---\nLocal edit\n", encoding="utf-8")
+    asyncio.run(pet_hatch_service.prepare_hatch_pet(SkillManager(), force_reinstall=True))
+    assert "Body v2" in (target_dir / "SKILL.md").read_text(encoding="utf-8")
+
+    # SkillLoader classifies .bundled/hatch-pet as builtin: disabled by skills.bundled.enabled=False,
+    # and preserved under strict_plugin_only_customization=["skills"].
+    loader = SkillLoader(None)
+    loader._config_stack = ConfigLayerStack((ConfigLayer(ConfigLayerSource("user"), {}),))
+    hatch_meta = next(m for m in loader.discover() if m.name == "hatch-pet")
+    assert hatch_meta.source_level == "builtin"
+
+    disabled_loader = SkillLoader(None)
+    disabled_loader._config_stack = ConfigLayerStack((
+        ConfigLayer(ConfigLayerSource("user"), {"skills": {"bundled": {"enabled": False}}}),
+    ))
+    assert all(m.name != "hatch-pet" for m in disabled_loader.discover())
+
+    plugin_only_loader = SkillLoader(None)
+    plugin_only_loader._config_stack = ConfigLayerStack(
+        (ConfigLayer(ConfigLayerSource("user"), {}),),
+        requirements=ConfigRequirements(raw={"strict_plugin_only_customization": ["skills"]}),
+    )
+    assert any(m.name == "hatch-pet" and m.source_level == "builtin" for m in plugin_only_loader.discover())

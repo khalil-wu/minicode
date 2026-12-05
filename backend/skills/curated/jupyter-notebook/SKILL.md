@@ -6,6 +6,8 @@ description: "Use when the user asks to create, scaffold, or edit Jupyter notebo
 
 # Jupyter Notebook Skill
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Create clean, reproducible Jupyter notebooks for two primary modes:
 
 - Experiments and exploratory analysis
@@ -27,11 +29,11 @@ Prefer the bundled templates and the helper script for consistent structure and 
 ## Skill path (set once)
 
 ```bash
-export CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
-export JUPYTER_NOTEBOOK_CLI="$CODEX_HOME/skills/jupyter-notebook/scripts/new_notebook.py"
+export MINICODE_HOME="${MINICODE_HOME:-$HOME/.minicode}"
+export JUPYTER_NOTEBOOK_CLI="$MINICODE_HOME/skills/jupyter-notebook/scripts/new_notebook.py"
 ```
 
-User-scoped skills install under `$CODEX_HOME/skills` (default: `~/.codex/skills`).
+User-scoped skills install under `${MINICODE_HOME:-$HOME/.minicode}/skills` (default: `~/.minicode/skills`).
 
 ## Workflow
 1. Lock the intent.
@@ -79,7 +81,7 @@ Use the final pass checklist in `references/quality-checklist.md`.
 - The helper script loads a template, updates the title cell, and writes a notebook.
 
 Script path:
-- `$JUPYTER_NOTEBOOK_CLI` (installed default: `$CODEX_HOME/skills/jupyter-notebook/scripts/new_notebook.py`)
+- `$JUPYTER_NOTEBOOK_CLI` (installed default: `$MINICODE_HOME/skills/jupyter-notebook/scripts/new_notebook.py`)
 
 ## Temp and output conventions
 - Use `tmp/jupyter-notebook/` for intermediate files; delete when done.

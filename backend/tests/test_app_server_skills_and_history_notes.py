@@ -288,14 +288,16 @@ def test_skills_list_reload_cache_and_invalidation(
 def test_setup_codex_recommended_catalog_detail_and_local_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    expected_sha256 = "f090176c6b7fcf3049e9a05f4bb72541ea3c1dac2176cb8a68d022b789aff826"
+    curated_onboard = Path(__file__).resolve().parents[1] / "skills" / "curated" / "onboard-new-user" / "SKILL.md"
+    expected_bytes = curated_onboard.read_bytes()
+    expected_sha256 = hashlib.sha256(expected_bytes).hexdigest()
 
     listing = bundled_skills_marketplace()
     entries = {s["name"]: s for s in listing["skills"]}
     assert "setup-codex" in entries
     entry = entries["setup-codex"]
     assert entry["id"] == "onboard-new-user"
-    assert entry["title"] == "Setup Codex"
+    assert entry["title"] == "Setup MiniCode"
     assert entry["path"] == "skills/.curated/onboard-new-user"
     assert entry["installed"] is False
 
@@ -303,6 +305,8 @@ def test_setup_codex_recommended_catalog_detail_and_local_install(
     detail_by_id = bundled_skill_detail("onboard-new-user")
     assert detail_by_name == detail_by_id
     assert hashlib.sha256(detail_by_name["raw_content"].encode("utf-8")).hexdigest() == expected_sha256
+    assert "MiniCode" in detail_by_name["raw_content"]
+    assert "Codex" not in detail_by_name["raw_content"]
 
     install_root = tmp_path / "installed-skills"
     install_root.mkdir()

@@ -5,6 +5,8 @@ description: Migrate supported instruction files, skills, agents, and MCP config
 
 # Migrate to Codex
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 ## Autonomy
 
 Keep going until the selected migration is completely done: run the migrator, inspect the report, fix migrated Codex instructions/skills/agents/MCP config, and re-run checks without stopping to ask for confirmation of the next step. If the user has selected a target, do not ask before creating, editing, replacing, or deleting generated Codex artifacts in that target (`AGENTS.md`, `.codex/`, `.agents/`, or `~/.codex/`). Preserve unrelated existing Codex config entries in `.codex/config.toml` or `~/.codex/config.toml`, such as `notify`, `projects`, `marketplaces`, or unrelated MCP servers; do not ask about them unless they fail validation or directly conflict with the migration. Do not edit source Claude Code files (`.claude/`, `~/.claude/`, `.mcp.json`, or `.claude.json`), unrelated project code, secrets, or another repository.
@@ -84,7 +86,7 @@ Do not edit source Claude Code files, unrelated project code, secrets, or anothe
 Choose the migrator command.
 
    ```bash
-   MIGRATE_TO_CODEX='python3 .codex/skills/migrate-to-codex/scripts/migrate-to-codex.py'
+   MIGRATE_TO_CODEX='python3 "${MINICODE_HOME:-$HOME/.minicode}/skills/migrate-to-codex/scripts/migrate-to-codex.py"'
    ```
 
 Inspect the migration before writing.

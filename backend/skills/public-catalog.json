@@ -135,14 +135,6 @@
       "iconAsset": "apps/skill-logos/d55a9baa41798d8b5108.png"
     },
     {
-      "name": "hatch-pet",
-      "title": "Hatch Pet",
-      "description": "Create, repair, validate, visually QA, and package Codex-compatible animated pets and pet spritesheets from character art, generated images, company or prospect brand cues, or visual references. Use when a user wants a lightweight-worker Codex pet workflow, a non-pixel custom pet style, a prospect or company mascot pet, or a full 8x9 animated pet atlas with transparent unused cells, QA contact sheets, and pet.json packaging. This skill composes the installed $imagegen system skill for visual generation and uses bundled scripts for deterministic spritesheet assembly.",
-      "shortDescription": "Hatch style-flexible Codex pets",
-      "source": "openai",
-      "path": "skills/.curated/hatch-pet"
-    },
-    {
       "name": "jupyter-notebook",
       "title": "Jupyter Notebooks",
       "description": "Use when the user asks to create, scaffold, or edit Jupyter notebooks (`.ipynb`) for experiments, explorations, or tutorials; prefer the bundled templates and run the helper script `new_notebook.py` to generate a clean starting notebook.",
@@ -216,9 +208,9 @@
     {
       "id": "onboard-new-user",
       "name": "setup-codex",
-      "title": "Setup Codex",
-      "description": "Guide a user through a Codex setup prototype that personalizes Codex around their role, helps them choose a first real task, gathers concise task details, and creates a first artifact. Use when the user starts setup with setup-codex, asks to personalize Codex, wants onboarding around their job or role, or needs a first-task Codex setup flow using role pickers, onboarding input forms, progress panels, and existing artifact surfaces.",
-      "shortDescription": "Personalize Codex around your role and start a first task",
+      "title": "Setup MiniCode",
+      "description": "Guide a user through a MiniCode setup prototype that personalizes MiniCode around their role, helps them choose a first real task, gathers concise task details, and creates a first artifact. Use when the user starts setup with setup-codex, asks to personalize MiniCode, wants onboarding around their job or role, or needs a first-task MiniCode setup flow using role pickers, onboarding input forms, progress panels, and existing artifact surfaces.",
+      "shortDescription": "Personalize MiniCode around your role and start a first task",
       "source": "openai",
       "path": "skills/.curated/onboard-new-user",
       "bundledLocal": true

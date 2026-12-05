@@ -5,6 +5,8 @@ description: Deploy applications and infrastructure to Cloudflare using Workers,
 
 # Cloudflare Deploy
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Consolidated skill for building on the Cloudflare platform. Use decision trees below to find the right product, then load detailed references.
 
 ## Prerequisites

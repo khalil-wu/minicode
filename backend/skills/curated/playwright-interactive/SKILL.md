@@ -10,7 +10,7 @@ Use a persistent `js_repl` Playwright session to debug local web or Electron app
 ## Preconditions
 
 - `js_repl` must be enabled for this skill.
-- If `js_repl` is missing, enable it in `~/.codex/config.toml`:
+- If `js_repl` is missing, enable it in `${MINICODE_HOME:-$HOME/.minicode}/config.toml`:
 
 ```toml
 [features]

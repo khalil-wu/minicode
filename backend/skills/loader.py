@@ -263,15 +263,17 @@ class SkillLoader:
         dirs: list[tuple[str, Path]] = []
         plugin_only = self._plugin_only_customization(stack)
         workspace_ancestors = self._workspace_ancestors(stack)
-        dirs.append(("managed", _get_managed_minicode_dir() / "skills"))
-        dirs.extend(self._plugin_search_dirs(stack))
+        # Order roots from nearest workspace scope to user, plugin, bundled/system,
+        # and admin/managed fallbacks (aligned with codex-rs/ext/skills/src/host_roots.rs).
+        dirs.extend(("workspace", path / ".minicode" / "skills") for path in workspace_ancestors)
+        dirs.extend(("workspace", path / ".agents" / "skills") for path in workspace_ancestors)
         dirs.append(("user", get_minicode_config_home_dir() / "skills"))
-        dirs.append(("user", get_minicode_config_home_dir() / "skills" / ".bundled"))
         dirs.append(("user", Path.home() / ".agents" / "skills"))
         dirs.extend(("user", path) for path in self._extra_roots)
-        dirs.extend(("workspace", path / ".minicode" / "skills") for path in workspace_ancestors)
-        dirs.extend(("workspace", path / ".agents" / "skills") for path in reversed(workspace_ancestors))
+        dirs.extend(self._plugin_search_dirs(stack))
+        dirs.append(("builtin", get_minicode_config_home_dir() / "skills" / ".bundled"))
         dirs.append(("builtin", PROJECT_ROOT / "skills"))
+        dirs.append(("managed", _get_managed_minicode_dir() / "skills"))
 
         if plugin_only:
             dirs = [

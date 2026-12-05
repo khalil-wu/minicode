@@ -5,6 +5,8 @@ description: Deploy web projects to Netlify using the Netlify CLI (`npx netlify`
 
 # Netlify Deployment Skill
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Deploy web projects to Netlify using the Netlify CLI with intelligent detection of project configuration and deployment context.
 
 ## Overview
@@ -242,6 +244,6 @@ For secrets and configuration:
 
 ## Bundled References (Load As Needed)
 
-- [CLI commands](references/cli-commands.md)
-- [Deployment patterns](references/deployment-patterns.md)
-- [netlify.toml guide](references/netlify-toml.md)
+- CLI commands (`references/cli-commands.md`, bundled after install)
+- Deployment patterns (`references/deployment-patterns.md`, bundled after install)
+- netlify.toml guide (`references/netlify-toml.md`, bundled after install)

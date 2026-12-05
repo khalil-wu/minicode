@@ -1,0 +1,7 @@
+interface:
+  display_name: "Skill Installer"
+  short_description: "Install curated skills from openai/skills or other repos"
+  icon_small: "./assets/skill-installer-small.svg"
+  icon_large: "./assets/skill-installer.png"
+  brand_color: "#2563eb"
+  default_prompt: "Use $skill-installer to list or install a skill from openai/skills or a GitHub repository."

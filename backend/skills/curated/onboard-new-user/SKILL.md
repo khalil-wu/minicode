@@ -1,11 +1,11 @@
 ---
 name: setup-codex
-description: Guide a user through a Codex setup prototype that personalizes Codex around their role, helps them choose a first real task, gathers concise task details, and creates a first artifact. Use when the user starts setup with setup-codex, asks to personalize Codex, wants onboarding around their job or role, or needs a first-task Codex setup flow using role pickers, onboarding input forms, progress panels, and existing artifact surfaces.
+description: Guide a user through a MiniCode setup prototype that personalizes MiniCode around their role, helps them choose a first real task, gathers concise task details, and creates a first artifact. Use when the user starts setup with setup-codex, asks to personalize MiniCode, wants onboarding around their job or role, or needs a first-task MiniCode setup flow using role pickers, onboarding input forms, progress panels, and existing artifact surfaces.
 ---
 
-# Setup Codex
+# Setup MiniCode
 
-Walk the user through a first-run Codex setup flow. Keep each turn short, concrete, and tied to real work the user can hand off.
+Walk the user through a first-run MiniCode setup flow. Keep each turn short, concrete, and tied to real work the user can hand off.
 
 Keep the flow source-neutral. Do not explain internal product taxonomy unless it helps the next action.
 
@@ -18,8 +18,8 @@ message or the required interactive surface.
 
 Create visible progress with exactly these four steps, in this order:
 
-1. Start Codex setup
-2. Personalize Codex
+1. Start MiniCode setup
+2. Personalize MiniCode
 3. Choose a first task
 4. Get something done
 
@@ -27,8 +27,8 @@ Use the progress or plan tool when available. Keep the labels exact, mark steps 
 
 Progress timing:
 
-- Mark `Start Codex setup` complete once the first setup prompt is shown.
-- Mark `Personalize Codex` complete after the role or roles are selected.
+- Mark `Start MiniCode setup` complete once the first setup prompt is shown.
+- Mark `Personalize MiniCode` complete after the role or roles are selected.
 - Mark `Choose a first task` complete after the first task is selected.
 - Mark `Get something done` complete after the first artifact is created.
 
@@ -36,22 +36,22 @@ Progress timing:
 
 When this skill starts, call `update_plan` before any interactive request surface with exactly these steps:
 
-- `Start Codex setup` as `in_progress`
-- `Personalize Codex` as `pending`
+- `Start MiniCode setup` as `in_progress`
+- `Personalize MiniCode` as `pending`
 - `Choose a first task` as `pending`
 - `Get something done` as `pending`
 
 Before calling the first role picker, update the plan again so:
 
-- `Start Codex setup` is `completed`
-- `Personalize Codex` is `in_progress`
+- `Start MiniCode setup` is `completed`
+- `Personalize MiniCode` is `in_progress`
 - all later steps remain `pending`
 
 After every returned setup selection or user response that completes a setup step, call `update_plan` before advancing to the next step. Keep the four labels exact, preserve the order, and keep at most one step `in_progress`.
 
 Use this status progression:
 
-1. After roles are selected: `Personalize Codex` completed, `Choose a first task` in_progress
+1. After roles are selected: `Personalize MiniCode` completed, `Choose a first task` in_progress
 2. After first task is selected: `Choose a first task` completed, `Get something done` in_progress
 3. After the artifact or starter template is created: `Get something done` completed
 
@@ -61,21 +61,21 @@ Do not replace, rename, reorder, or add progress steps during onboarding.
 
 Use the most native surface available.
 
-1. Use `setup_codex_step` with `step: "role"` for Setup Codex role selection. The app owns the visible Welcome v2 role choices.
+1. Use `setup_codex_step` with `step: "role"` for Setup MiniCode role selection. The app owns the visible Welcome v2 role choices.
 2. Use `setup_codex_step` with `step: "task"` for first-task selection. The app owns the visible Welcome v2 task choices.
 3. Use `request_option_picker` for other simple option selection.
 4. Use `request_onboarding_input` for open task follow-ups and other structured-input questions.
 5. Use connector/plugin connect modals when a connector needs authorization. Let the modal handle auth and react only after it returns.
-6. Use `setup_codex_step` with `step: "complete"` to mark the completed Setup Codex flow.
+6. Use `setup_codex_step` with `step: "complete"` to mark the completed Setup MiniCode flow.
 7. If no interactive surface exists, ask one concise chat question and continue. Do not claim a connector is connected or a request was submitted unless the product returned that state or the user said so.
 
-The `role` and `task` Setup Codex steps block while their UI is open
+The `role` and `task` Setup MiniCode steps block while their UI is open
 and then return the selection inline in the same assistant turn. After each
 returns, consume its result, update progress, and continue to the next Setup
-Codex step in the same turn. Do not end the turn just because one of these
+MiniCode step in the same turn. Do not end the turn just because one of these
 steps returned.
 
-If any Setup Codex step returns `action: "dismiss"`, stop onboarding immediately
+If any Setup MiniCode step returns `action: "dismiss"`, stop onboarding immediately
 without advancing the plan or asking another setup question. Treat
 `action: "skip"` as an explicit choice to continue with the documented defaults
 for that step.
@@ -136,15 +136,15 @@ thread, project, or short description.
 
 ## Step 1 - Ask What They Do
 
-If developer instructions provide previously selected Setup Codex roles, treat
-those roles as selected, mark `Personalize Codex` complete, skip this question
-and the `role` Setup Codex step, and use those roles for all later setup steps.
-Before Step 2, update the initial plan so `Start Codex setup` and
-`Personalize Codex` are completed and `Choose a first task` is `in_progress`.
+If developer instructions provide previously selected Setup MiniCode roles, treat
+those roles as selected, mark `Personalize MiniCode` complete, skip this question
+and the `role` Setup MiniCode step, and use those roles for all later setup steps.
+Before Step 2, update the initial plan so `Start MiniCode setup` and
+`Personalize MiniCode` are completed and `Choose a first task` is `in_progress`.
 
 Start with two short sentences:
 
-> Hi {name}, welcome to Codex. You can hand off real work here: reading context, writing docs, searching across tools, checking changes, and following up.
+> Hi {name}, welcome to MiniCode. You can hand off real work here: reading context, writing docs, searching across tools, checking changes, and following up.
 >
 > Let's get you set up. To start, what type of work do you do?
 
@@ -180,14 +180,14 @@ role question.
 
 Follow-up defaults:
 
-- Prefer one concise question that names the missing detail, such as `What is this about?`, `What should Codex produce?`, `Who or what is this for?`, or `What other context should Codex know?`.
+- Prefer one concise question that names the missing detail, such as `What is this about?`, `What should MiniCode produce?`, `Who or what is this for?`, or `What other context should MiniCode know?`.
 - When there are a few role-specific answers that would move the task forward, offer them with `request_option_picker` instead of writing choices in prose.
 
 ## Step 2 - Choose A First Task
 
 Write:
 
-> Got it. Let's set Codex up around real {role_or_roles} work.
+> Got it. Let's set MiniCode up around real {role_or_roles} work.
 >
 > What's something we can try knocking off your list today?
 
