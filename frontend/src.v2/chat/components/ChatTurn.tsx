@@ -28,7 +28,12 @@ import { knownFilePathsForCell } from "../cells/activityCellHelpers";
 import { conversationReadingState, createConversationReadingState, TranscriptConversationReadingContext, TranscriptReadingContext, turnReadingState } from "../transcriptReadingState";
 import { McpAppInlineSlot } from "../mcp-apps/app-surfaces";
 import { OrdinaryVisualizationTranscriptScope } from "../visualizations/OrdinaryVisualizationSurface";
-import type { ToolCallRecord } from "../../lib/tool-call-reducer";
+import {
+  isToolCallAwaitingApproval,
+  isToolCallExecuting,
+  type ToolCallRecord,
+} from "../../lib/tool-call-reducer";
+import { activityKindFromToolRecord } from "../../lib/turn-projection";
 import { AsyncUserMessage } from "./AsyncUserMessage";
 import { sendChatMessage } from "../sendChatMessage";
 import { userMessageAttachmentsForTransport } from "../userMessageInput";
@@ -276,11 +281,14 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
 
     case "activity":
       if (conversationId && cell.toolCallRecords?.some(record => record.mcpApp)) return <>
-        {cell.toolCallRecords.map(record => record.mcpApp
-          ? <McpAppActivity key={record.id} cell={cell} record={record} conversationId={conversationId}
-              workspaceRoot={workspaceRoot} readOnly={isTranscriptMode} />
-          : <ActivityCell key={record.id} cell={{ ...cell, id: record.id, toolCallRecords: [record] }}
-              conversationId={conversationId} workspaceRoot={workspaceRoot} />)}
+        {cell.toolCallRecords.map(record => {
+          const singleCell = splitActivityCellForRecord(cell, record);
+          return record.mcpApp
+            ? <McpAppActivity key={record.id} cell={singleCell} record={record} conversationId={conversationId}
+                workspaceRoot={workspaceRoot} readOnly={isTranscriptMode} />
+            : <ActivityCell key={record.id} cell={singleCell}
+                conversationId={conversationId} workspaceRoot={workspaceRoot} />;
+        })}
       </>;
       return <ActivityCell cell={cell} conversationId={conversationId} workspaceRoot={workspaceRoot} />;
 
@@ -346,10 +354,39 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
   }
 });
 
+function splitActivityCellForRecord(cell: ActivityCellState, record: ToolCallRecord): ActivityCellState {
+  const totalRecords = cell.toolCallRecords?.length ?? 0;
+  const reviews = cell.automaticApprovalReviews?.filter(
+    (review) => review.target_item_id === record.id || totalRecords === 1,
+  );
+  const status: ActivityCellState["status"] = record.status === "success" ? "done"
+    : ["failed", "blocked", "timeout"].includes(record.status) ? "failed"
+    : record.status === "cancelled" ? "interrupted"
+    : record.status === "partial" ? "partial"
+    : isToolCallExecuting(record) ? "running"
+    : isToolCallAwaitingApproval(record) ? "pending_approval"
+    : "pending";
+  const guardianDeclined = record.errorKind === "approval_rejected"
+    && Boolean(reviews?.some((review) => review.status === "denied"));
+  const artifacts = record.artifactId
+    ? cell.artifacts?.filter((artifact) => artifact.artifactId === record.artifactId)
+    : undefined;
+  return {
+    ...cell,
+    id: `${cell.id}:${record.id}`,
+    activityKind: activityKindFromToolRecord(record),
+    status,
+    toolCallRecords: [record],
+    automaticApprovalReviews: reviews,
+    guardianDeclined,
+    artifacts,
+  };
+}
+
 function McpAppActivity({ cell, record, conversationId, workspaceRoot, readOnly }: {
   cell: ActivityCellState; record: ToolCallRecord; conversationId: string; workspaceRoot?: string; readOnly: boolean;
 }) {
   return <McpAppInlineSlot app={record.mcpApp!} conversationId={conversationId} readOnly={readOnly}
-    fallback={<ActivityCell cell={{ ...cell, id: record.id, toolCallRecords: [record] }}
+    fallback={<ActivityCell cell={cell}
       conversationId={conversationId} workspaceRoot={workspaceRoot} />} />;
 }

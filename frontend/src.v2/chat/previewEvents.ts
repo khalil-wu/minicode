@@ -29,14 +29,19 @@ export const handlePreviewEvent = (e: ServerEvent): boolean => {
     && eventConversationId === activeConversationId,
   );
   const owner = s.conversations.find((conversation) => conversation.id === eventConversationId);
+  const sideChatOwner = s.sideChats[eventConversationId];
+  const hasKnownOwnerScope = isActiveEvent || Boolean(owner) || Boolean(sideChatOwner?.workspaceRoot);
   const ownerWorkspaceRoot = isActiveEvent
     ? activeWorkspaceRoot
-    : normalizeWorkspaceRoot(owner?.executionCwd || owner?.worktreePath || owner?.workspaceRoot) || activeWorkspaceRoot;
+    : normalizeWorkspaceRoot(
+        owner?.executionCwd || owner?.worktreePath || owner?.workspaceRoot
+        || sideChatOwner?.workspaceRoot,
+      );
   const isKnownConversation = Boolean(
     eventConversationId
     && (
       isActiveEvent
-      || s.conversations.some((conversation) => conversation.id === eventConversationId)
+      || Boolean(owner)
       || Object.prototype.hasOwnProperty.call(s.sideChats, eventConversationId)
       || Object.prototype.hasOwnProperty.call(s.conversationMessages, eventConversationId)
       || Object.prototype.hasOwnProperty.call(s.conversationWorkbenchStates, eventConversationId)
@@ -45,9 +50,7 @@ export const handlePreviewEvent = (e: ServerEvent): boolean => {
   if (
     !eventConversationId
     || !isKnownConversation
-    || !eventWorkspaceRoot
-    || !ownerWorkspaceRoot
-    || eventWorkspaceRoot !== ownerWorkspaceRoot
+    || (hasKnownOwnerScope && eventWorkspaceRoot !== ownerWorkspaceRoot)
   ) {
     return true;
   }
@@ -216,11 +219,11 @@ export const handlePreviewEvent = (e: ServerEvent): boolean => {
           ...current,
           status: "crashed",
           exit_code: ev.exit_code,
-          stderr_tail: ev.stderr_tail,
+          stderr_tail: ev.stderr_tail ?? current.stderr_tail,
         }, eventConversationId);
         s.removePreviewServer(current.port, eventConversationId);
       }
-      if (isActiveEvent) {
+      if (isActiveEvent && !isReplayed(e)) {
         pushToast(`预览服务 ${ev.id} 已退出（${ev.exit_code ?? "未知"}）`, "error");
       }
       return true;
@@ -239,7 +242,7 @@ export const handlePreviewEvent = (e: ServerEvent): boolean => {
           cleanup_reason: ev.cleanup_reason ?? current.cleanup_reason,
         }, eventConversationId);
       }
-      if (isActiveEvent) {
+      if (isActiveEvent && !isReplayed(e)) {
         pushToast(`预览服务 ${ev.id} 状态异常：${ev.last_error ?? "无响应"}`, "warning");
       }
       return true;

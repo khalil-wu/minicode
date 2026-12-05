@@ -266,6 +266,7 @@ export function UserMessageCell({
               {messageFormat === "markdown" ? text => <MarkdownRenderer content={text} allowBracketMath={false} serializedParagraphs
                 conversationId={ownerConversationId || undefined} workspaceRoot={workspaceRoot} />
                 : text => <UserMessagePlainText text={text.replaceAll("](codex-text-link://", "](")}
+                  preserveCodeDelimiters={messageFormat === "plain"}
                   renderLink={link => renderPromptFileReference(link, { conversationId: ownerConversationId || undefined, workspaceRoot })} />}
             </UserMessageText>
           ) : null}

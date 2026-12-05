@@ -100,4 +100,15 @@ describe("ordinary plain user-message parsing contracts", () => {
     expect(mounted.container.textContent).toBe(label);
     expect(mounted.getByRole("link", { name: label }).getAttribute("href")).toBe(href);
   });
+
+  it("W7FE1-04: preserves literal backticks and fenced code delimiters when preserveCodeDelimiters is true while still preventing links inside code", () => {
+    const renderLink = vi.fn((link: PlainUserMessageLink) => <a key={link.elementKey} href={link.href}>{link.label}</a>);
+    const text = "See [app](src/app.ts), inline `code [skip](src/skip.ts)` and:\n```ts\nconst x = 1;\n```";
+    const mounted = render(<UserMessagePlainText text={text} preserveCodeDelimiters renderLink={renderLink} />);
+    expect(mounted.container.querySelector("code")).toBeNull();
+    expect(mounted.container.querySelector("pre")).toBeNull();
+    expect(mounted.container.textContent).toBe("See app, inline `code [skip](src/skip.ts)` and:\n```ts\nconst x = 1;\n```");
+    expect(renderLink).toHaveBeenCalledTimes(1);
+    expect(mounted.getByRole("link", { name: "app" }).getAttribute("href")).toBe("src/app.ts");
+  });
 });

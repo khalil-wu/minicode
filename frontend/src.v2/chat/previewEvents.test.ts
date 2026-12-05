@@ -503,4 +503,56 @@ describe("preview verification lifecycle", () => {
     expect(selectPreviewForConversation(useAppStore.getState(), "conv-active").previewLaunchProcesses[0])
       .toMatchObject({ status: "stopping", cleanup_pending: true });
   });
+
+  it("W5FE1-10: accepts projectless & unpaginated cross-workspace background events, suppresses replayed crash/unhealthy toasts, and preserves stderr_tail", async () => {
+    const { pushToast } = await import("../overlays/ToastContainer");
+    const toastMock = vi.mocked(pushToast);
+    toastMock.mockClear();
+
+    // 1. Projectless active conversation accepts preview events with empty workspace_root.
+    useAppStore.setState({
+      conversationId: "conv-projectless",
+      workingDirectory: "",
+      conversations: [{ id: "conv-projectless", title: "Scratch" }],
+      previewServers: [],
+      livePreviewUrl: null,
+      conversationWorkbenchStates: {},
+    });
+    handlePreviewEvent({
+      type: "preview.server.detected",
+      conversation_id: "conv-projectless",
+      port: 3000,
+      url: "http://localhost:3000",
+    } as ServerEvent);
+    expect(useAppStore.getState().previewServers).toEqual([
+      expect.objectContaining({ port: 3000, url: "http://localhost:3000" }),
+    ]);
+
+    // 2. Background conversation absent from paginated s.conversations (only in conversationMessages) accepts its own workspace_root.
+    useAppStore.setState({
+      conversationId: "conv-active",
+      workingDirectory: "C:/active",
+      conversations: [],
+      conversationMessages: { "conv-bg-unpaginated": [] },
+      conversationWorkbenchStates: {},
+    });
+    handlePreviewEvent({
+      type: "preview.launch.started",
+      conversation_id: "conv-bg-unpaginated",
+      workspace_root: "D:/other-workspace",
+      ...launch,
+      cwd: "D:/other-workspace",
+      status: "ready",
+    } as ServerEvent);
+    expect(selectPreviewForConversation(useAppStore.getState(), "conv-bg-unpaginated").livePreviewUrl).toBe(launch.url);
+
+    // 3. Replayed crash/unhealthy suppresses toast AND crash without stderr_tail preserves earlier output stderr_tail.
+    send({ type: "preview.launch.started", ...launch });
+    send({ type: "preview.server.output", id: launch.id, stream: "stderr", line: "fatal: port in use" });
+    toastMock.mockClear();
+    send({ type: "preview.server.crashed", id: launch.id, exit_code: 1, replayed: true });
+    send({ type: "preview.server.unhealthy", id: launch.id, last_error: "timeout", replayed: true });
+    expect(toastMock).not.toHaveBeenCalled();
+    expect(useAppStore.getState().previewLaunchProcesses[0].stderr_tail).toEqual(["fatal: port in use"]);
+  });
 });

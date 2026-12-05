@@ -44,16 +44,17 @@ export const ToolGlyph = ({
   return null;
 };
 
-export const summarizeArgs = (args: Record<string, unknown>): { label: string; value: string }[] => {
+export const summarizeArgs = (args?: Record<string, unknown> | null): { label: string; value: string }[] => {
+  const safeArgs = args && typeof args === "object" && !Array.isArray(args) ? args : {};
   const preferred = ["command", "cmd", "path", "file_path", "target", "filename", "query", "pattern", "url", "cwd"];
   const rows: { label: string; value: string }[] = [];
   for (const key of preferred) {
-    const value = args[key];
+    const value = safeArgs[key];
     if (typeof value === "string" && value.trim()) rows.push({ label: humanizeKey(key), value });
     else if (typeof value === "number" || typeof value === "boolean") rows.push({ label: humanizeKey(key), value: String(value) });
   }
   if (rows.length > 0) return rows.slice(0, 4);
-  const fallback = Object.entries(args)
+  const fallback = Object.entries(safeArgs)
     .filter(([, value]) => typeof value === "string" || typeof value === "number" || typeof value === "boolean")
     .slice(0, 4)
     .map(([key, value]) => ({ label: humanizeKey(key), value: String(value) }));
@@ -62,7 +63,8 @@ export const summarizeArgs = (args: Record<string, unknown>): { label: string; v
 
 export const humanizeKey = (key: string) => key.replace(/_/g, " ");
 
-export function extractToolFilePath(args: Record<string, unknown>): string | null {
+export function extractToolFilePath(args?: Record<string, unknown> | null): string | null {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return null;
   const path = args.file_path ?? args.path ?? args.target ?? args.filename;
   return typeof path === "string" ? path : null;
 }

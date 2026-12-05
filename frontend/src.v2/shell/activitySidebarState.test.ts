@@ -1170,4 +1170,65 @@ describe("buildActivitySidebarState", () => {
     ]);
     expect(state.isEmpty).toBe(false);
   });
+
+  it("W5FE1-06: scales normalized [0, 1] annotation coordinates to percentage and projects subagents into runs", () => {
+    const state = buildActivitySidebarState({
+      conversationId: "conv-w5fe1-06",
+      messages: [],
+      todos: [],
+      plan: null,
+      agentProgress: [],
+      livePreviewUrl: null,
+      previewArtifact: null,
+      previewVerification: null,
+      previewServers: [],
+      previewLaunchProcesses: [],
+      subagents: [
+        {
+          id: "agent-active",
+          role: "explore",
+          status: "running",
+          displayName: "Repo Scout",
+          currentActivity: "Inspecting routes",
+          startedAt: 100,
+        },
+        {
+          id: "agent-hidden-workflow",
+          role: "workflow",
+          status: "running",
+          displayName: "Internal Workflow",
+        },
+      ],
+      browserAnnotations: [
+        {
+          id: "norm-note",
+          targetId: "target-1",
+          url: "http://localhost:5173/dashboard",
+          title: "Dashboard",
+          xPercent: 0.424,
+          yPercent: 0.681,
+          note: "Check spacing",
+          createdAt: 20,
+          screenshotCapturedAt: 19,
+          screenshotWidth: 1440,
+          screenshotHeight: 900,
+        },
+      ],
+    });
+
+    expect(state.browserAnnotations[0]).toMatchObject({
+      id: "norm-note",
+      label: "Point 42%, 68%",
+      screenshotDetail: expect.stringContaining("Point 42%, 68%"),
+    });
+    expect(state.runs).toContainEqual(expect.objectContaining({
+      id: "agent:agent-active",
+      agentId: "agent-active",
+      kind: "agent",
+      label: "Repo Scout",
+      detail: "Inspecting routes",
+      status: "running",
+    }));
+    expect(state.runs.find((item) => item.agentId === "agent-hidden-workflow")).toBeUndefined();
+  });
 });

@@ -1125,7 +1125,7 @@ describe("Composer goal bar", () => {
     await waitFor(() => expect(screen.getByRole("textbox", { name: "composer" })).toBe(input));
     expect(mocks.promptResponse).toHaveBeenCalledWith({ type: "control_response", request_id: "native-composer-approval",
       conversation_id: "native-composer", turn_id: "native-turn", message_id: "native-message", task_id: "native-task",
-      response: { subtype: "success", response: { action: "accept", content: { persist: "session" } } } });
+      response: { subtype: "success", response: { action: "accept", content: {}, _meta: { persist: "session" } } } });
     expect(input.value).toBe("unfinished application task");
     expect([input.selectionStart, input.selectionEnd]).toEqual([2, 9]);
     expect(useAppStore.getState().attachments).toEqual([attachment]);
@@ -1475,5 +1475,35 @@ describe("Composer goal bar", () => {
     render(<Composer />);
     expect(screen.queryByTestId("full-access-warning-banner")).toBeNull();
     localStorage.removeItem("minicode.composer.fullAccessWarningSnoozedUntil");
+  });
+
+  it("W7FE1-03: mirrors conversation submissions to workspace history so new chats can recall prior workspace prompts", async () => {
+    localStorage.clear();
+    mocks.sendChatMessage.mockImplementationOnce(async (options: SendChatMessageOptions) => {
+      options.onSubmitted?.();
+      return true;
+    });
+    useAppStore.setState({
+      conversationId: "conv-existing",
+      workingDirectory: "/tmp/shared-ws",
+      conversations: [{ id: "conv-existing", title: "Existing", workspaceRoot: "/tmp/shared-ws", updatedAt: "now" }],
+      currentModel: "gpt-5",
+      isConnected: true,
+      isStreaming: false,
+      draft: "Workspace shared prompt",
+      attachments: [],
+      selectedSkills: [],
+      selectedMentions: [],
+      slashPanelOpen: false,
+      mentionPanelOpen: false,
+    });
+    render(<Composer />);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(readPromptHistory({ conversationId: "conv-existing", workspaceRoot: "/tmp/shared-ws" }))
+      .toEqual(["Workspace shared prompt"]));
+    // New chat in the same workspace (conversationId: null) immediately recalls it, while global stays clean.
+    expect(readPromptHistory({ conversationId: null, workspaceRoot: "/tmp/shared-ws" }))
+      .toEqual(["Workspace shared prompt"]);
+    expect(readPromptHistory("")).toEqual([]);
   });
 });

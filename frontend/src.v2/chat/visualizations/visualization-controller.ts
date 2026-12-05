@@ -405,7 +405,12 @@ export class VisualizationFrameController {
         reportError: error => this.reportRuntimeFailure(guest, error),
         requestDisplayMode: this.setDisplayMode, openExternal: href => this.options.openExternal(href),
         download: (blob, name) => this.options.download(blob, name), confirmFollowUp: this.confirmation.request,
-        sendFollowUp: (request, signal) => options.sender!(request, signal),
+        sendFollowUp: (request, followUpSignal) => {
+          if (!this.options.allowInteractions || !this.options.sender) {
+            return Promise.reject(new Error("Follow-up interactions are unavailable"));
+          }
+          return this.options.sender(request, followUpSignal);
+        },
         inputMethod: method => {
           if (this.container.contains(this.container.ownerDocument.activeElement)) {
             this.container.dispatchEvent(new VisualizationInputMethodEvent(method));
