@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, ChevronDown, ChevronRight, File, FolderOpen, Globe2, ListFilter, MoreHorizontal, Pause, Play, Search, Trash2, X } from "../lib/icons";
 import { browserHistoryRemove, browserHistorySearch, desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserDataSummary, type BrowserDataType, type BrowserDownload, type BrowserHistoryVisit, type DesktopPreferencesPatch, type EmbeddedBrowserSettings, type EmbeddedBrowserSettingsPatch, type ImportableBrowserProfile } from "../desktop/runtime";
@@ -24,6 +24,10 @@ import { BrowserPersonalDataSettings } from "./BrowserPersonalDataSettings";
 import { BrowserUsePermissions } from "./BrowserUsePermissions";
 import { BrowserExtensionsSettings } from "./BrowserExtensionsSettings";
 
+const BrowserBookmarksSettings = lazy(() =>
+  import("./BrowserBookmarksSettings").then((m) => ({ default: m.BrowserBookmarksSettings })),
+);
+
 function BrowserControlIcon() {
   return <svg width="40" height="40" viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <path fillRule="evenodd" clipRule="evenodd" d="M9.62561 8.79541L9.77112 8.82764L14.1774 10.1499C15.1066 10.4288 15.1641 11.7231 14.2633 12.0835L12.4684 12.8013L11.7506 14.5962C11.3903 15.4971 10.096 15.4395 9.81702 14.5103L8.49475 10.104C8.27544 9.37127 8.90238 8.68518 9.62561 8.79541ZM10.8014 14.1382L11.4977 12.4009L11.5416 12.3062C11.6544 12.0911 11.8405 11.9217 12.068 11.8306L13.8053 11.1343L9.51331 9.84619L10.8014 14.1382Z" fill="currentColor" />
@@ -33,11 +37,20 @@ function BrowserControlIcon() {
   </svg>;
 }
 
-export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) => {
+export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0 }: { active?: boolean; bookmarksDeepLinkSeq?: number }) => {
   const { t, locale } = useI18n();
   const { preferences, error: preferencesError, update } = useDesktopPreferences();
   const section = useAppStore(state => state.browserSettingsSection);
   const setSection = useAppStore(state => state.setBrowserSettingsSection);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  useEffect(() => {
+    if (bookmarksDeepLinkSeq > 0) {
+      setBookmarksOpen(true);
+    }
+  }, [bookmarksDeepLinkSeq]);
+  useEffect(() => {
+    if (section !== "general") setBookmarksOpen(false);
+  }, [section]);
   const [importOpen, setImportOpen] = useState(false);
   const [importAllowed, setImportAllowed] = useState(true);
   const [browserSettings, setBrowserSettings] = useState<EmbeddedBrowserSettings>();
@@ -132,6 +145,13 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
     }
     finally { setSaving(false); }
   };
+  if (bookmarksOpen) {
+    return (
+      <Suspense fallback={null}>
+        <BrowserBookmarksSettings active={active} onBack={() => setBookmarksOpen(false)} />
+      </Suspense>
+    );
+  }
   if (section === "history") return <BrowserHistorySettings active={active} onBack={() => setSection("general")} onClear={clearBrowserData} />;
   if (section === "downloads") return <BrowserDownloadHistory active={active} onBack={() => setSection("general")} />;
   if (section === "extensions") return <BrowserExtensionsSettings onBack={() => setSection("general")} />;
@@ -176,6 +196,23 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
             <option value="always">{locale === "en-US" ? "Always show" : "始终显示"}</option>
             <option value="never">{locale === "en-US" ? "Never show" : "从不显示"}</option>
           </SelectMenu>
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{locale === "en-US" ? "Bookmarks manager" : "书签管理"}</div>
+            <div className="settings-row-description">
+              {locale === "en-US" ? "Add, edit, search, import, or export saved browser bookmarks." : "新增、编辑、搜索及导入导出已保存的浏览器书签。"}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="settings-action-button"
+            data-testid="browser-open-bookmarks-manager"
+            aria-label={locale === "en-US" ? "Manage bookmarks" : "管理书签"}
+            onClick={() => setBookmarksOpen(true)}
+          >
+            {t("管理")}
+          </button>
         </div>
         <BrowserDataSettings />
         {isDesktop() && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览历史")}</div><div className="settings-row-description">{t("查看和管理在内置浏览器中访问过的页面。")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理浏览历史")} onClick={() => setSection("history")}>{t("管理")}</button></div>}

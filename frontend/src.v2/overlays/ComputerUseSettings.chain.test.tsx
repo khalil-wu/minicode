@@ -405,3 +405,37 @@ it("W6FE2-07: mcp_registry_version updates do not flash-blank or abort in-flight
   expect(useAppStore.getState().skillsMarketplaceTab).toBe("plugins");
   expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBe("computer-use@openai-bundled");
 });
+
+it("W8FE1-12: configures clickSound, lockedBackground, Office plugins, and Chrome/Edge/Safari/Messages permission subpages", async () => {
+  mocks.fetch.mockResolvedValue(response(snapshot({
+    available: true,
+    capabilities: { sound_mode: true, locked_use: true },
+    controls: [anyApp({ installed: true, enabled: true, can_toggle: true })],
+  })));
+  render(<Harness />);
+  await screen.findByRole("switch", { name: "切换 Computer Use" });
+
+  fireEvent.change(screen.getByTestId("computer-use-click-sound"), { target: { value: "all" } });
+  expect(useAppStore.getState().workbenchPreferences.computerUseClickSound).toBe("all");
+
+  fireEvent.click(screen.getByTestId("computer-use-locked-background"));
+  expect(useAppStore.getState().workbenchPreferences.computerUseLockedBackground).toBe(true);
+
+  fireEvent.click(screen.getByTestId("computer-use-office-excel"));
+  expect(useAppStore.getState().workbenchPreferences.computerUseOfficePlugins.excel).toBe(true);
+
+  // Navigate to Messages subpage, add rule, delete rule, return
+  fireEvent.click(screen.getByTestId("computer-use-open-subpage-messages"));
+  expect(screen.getByTestId("computer-use-subpage-messages")).toBeTruthy();
+  fireEvent.change(screen.getByTestId("computer-use-rule-target-input"), { target: { value: "Alice" } });
+  fireEvent.click(screen.getByTestId("computer-use-add-rule"));
+  expect(screen.getByText("Alice")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "删除规则 Alice" }));
+  expect(screen.queryByText("Alice")).toBeNull();
+  fireEvent.click(screen.getByTestId("computer-use-subpage-back"));
+  expect(screen.queryByTestId("computer-use-subpage-messages")).toBeNull();
+
+  // Navigate to Chrome subpage
+  fireEvent.click(screen.getByTestId("computer-use-open-subpage-chrome"));
+  expect(screen.getByTestId("computer-use-subpage-chrome")).toBeTruthy();
+});

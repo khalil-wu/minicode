@@ -16,6 +16,7 @@ import { getActiveComposerPromptInput } from "../composer/composer-prompt-input"
 import { getAppLocale } from "../i18n";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { useSpotlightStore } from "../overlays/spotlight-store";
+import { useStandaloneRouteStore } from "../lib/standalone-routes";
 import type { ShortcutActionId } from "../lib/keyboard-shortcuts";
 
 const CAPTURE_APPSHOT_EVENT_NAME = "minicode:capture-appshot";
@@ -470,6 +471,41 @@ export function runExtendedShortcutAction(
         2200,
       );
     }
+    return true;
+  }
+  if (action === "toggleDebugModal") {
+    useStandaloneRouteStore.getState().toggleDebugModal();
+    return true;
+  }
+  if (action === "toggleChatFocus") {
+    const activeEl = document.activeElement as HTMLElement | null;
+    const inSideChat = Boolean(activeEl?.closest(".side-chat-panel, [data-side-chat='true'], .mc-side-chat"));
+    const sideComposer = document.querySelector<HTMLElement>(
+      ".side-chat-panel textarea, .side-chat-panel [contenteditable='true'], [data-side-chat='true'] textarea, [data-side-chat='true'] [contenteditable='true']",
+    );
+    const mainComposer = document.querySelector<HTMLElement>(
+      ".chat-pane textarea, .chat-pane [contenteditable='true'], [data-testid='composer-input']",
+    );
+    if (inSideChat) {
+      if (mainComposer) mainComposer.focus();
+      window.dispatchEvent(new Event("composer:focus"));
+      return true;
+    }
+    if (sideComposer) {
+      sideComposer.focus();
+      return true;
+    }
+    if (s.sideChatOpen) {
+      window.requestAnimationFrame(() => {
+        const delayedSide = document.querySelector<HTMLElement>(
+          ".side-chat-panel textarea, .side-chat-panel [contenteditable='true'], [data-side-chat='true'] textarea, [data-side-chat='true'] [contenteditable='true']",
+        );
+        delayedSide?.focus();
+      });
+      return true;
+    }
+    if (mainComposer) mainComposer.focus();
+    window.dispatchEvent(new Event("composer:focus"));
     return true;
   }
   if (action === "forceReloadSkills") {

@@ -45,6 +45,33 @@ import {
   useSpotlightStore,
   type UnifiedSearchScope,
 } from "./spotlight-store";
+
+type CommandPaletteScope = UnifiedSearchScope | "code" | "images";
+const COMMAND_PALETTE_SCOPES: readonly CommandPaletteScope[] = [...UNIFIED_SEARCH_SCOPES, "code", "images"];
+const RECENT_SEARCHES_KEY = "minicode.commandPalette.recentSearches";
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|ico|bmp|avif)$/i;
+const CODE_MASK_DEFAULT = "*.ts,*.tsx,*.js,*.jsx,*.py,*.rs,*.go,*.java,*.c,*.cpp,*.h,*.css,*.json";
+
+function readRecentSearches(): string[] {
+  try {
+    const raw = window.localStorage.getItem(RECENT_SEARCHES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0).slice(0, 8)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRecentSearches(items: string[]): void {
+  try {
+    window.localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(items.slice(0, 8)));
+  } catch {
+    // Ignore storage quota errors in restricted sandboxes.
+  }
+}
 import type { WorkspaceFileSearchTarget } from "../stores/types";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { setCodeMainChatVisible } from "../shell/code-main-chat";
@@ -206,7 +233,8 @@ const CommandPaletteActions = ({
   const globalSearchEnabled = capabilityFeatureEnabled(runtimeCapabilities, "global_search", true);
   const agentEditorEnabled = capabilityFeatureEnabled(runtimeCapabilities, "agent_editor", true);
   const [query, setQuery] = useState("");
-  const [paletteScope, setPaletteScope] = useState<UnifiedSearchScope>("all");
+  const [paletteScope, setPaletteScope] = useState<CommandPaletteScope>("all");
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => readRecentSearches());
   const [fileMask, setFileMask] = useState("");
   const [maskHistory, setMaskHistory] = useState<string[]>(() => readFileMaskHistory());
   const [searchFolder, setSearchFolder] = useState(workingDirectory);
@@ -230,7 +258,7 @@ const CommandPaletteActions = ({
     }
   }, [commandPaletteOpen]);
   useEffect(() => {
-    if (!commandPaletteOpen || paletteScope !== "files" || !effectiveSearchRoot) {
+    if (!commandPaletteOpen || (paletteScope !== "files" && paletteScope !== "images") || !effectiveSearchRoot) {
       setScopeFileHits([]);
       return;
     }
@@ -244,13 +272,15 @@ const CommandPaletteActions = ({
           if (isConnected) {
             const owner = currentFileWorkspaceOwner(useAppStore.getState());
             const response = await searchFileWorkspace({ ...owner, browserRoot: effectiveSearchRoot }, query.trim(), controller.signal);
-            return (response.results ?? []).filter((e) => !e.is_dir).slice(0, 30).map((e) => ({
+            const items = (response.results ?? []).filter((e) => !e.is_dir).map((e) => ({
               path: e.path,
               name: e.name || e.path.split(/[/\\]/).pop() || e.path,
             }));
+            return (paletteScope === "images" ? items.filter((e) => IMAGE_EXT_RE.test(e.path)) : items).slice(0, 30);
           }
-          const local = await fsSearchFiles(effectiveSearchRoot, query.trim(), 30);
-          return local.map((e) => ({ path: e.path, name: e.name }));
+          const local = await fsSearchFiles(effectiveSearchRoot, query.trim(), 50);
+          const mapped = local.map((e) => ({ path: e.path, name: e.name }));
+          return (paletteScope === "images" ? mapped.filter((e) => IMAGE_EXT_RE.test(e.path)) : mapped).slice(0, 30);
         } catch {
           return [];
         }
@@ -265,22 +295,23 @@ const CommandPaletteActions = ({
     return () => { cancelled = true; window.clearTimeout(timer); controller.abort(); };
   }, [commandPaletteOpen, paletteScope, effectiveSearchRoot, query, isConnected]);
   useEffect(() => {
-    if (!commandPaletteOpen || paletteScope !== "text" || !query.trim() || !effectiveSearchRoot) {
+    if (!commandPaletteOpen || (paletteScope !== "text" && paletteScope !== "code") || !query.trim() || !effectiveSearchRoot) {
       setScopeTextHits([]);
       setScopeSearchError("");
-      if (paletteScope === "text") setScopeSearchLoading(false);
+      if (paletteScope === "text" || paletteScope === "code") setScopeSearchLoading(false);
       return;
     }
     let cancelled = false;
     const controller = new AbortController();
     setScopeSearchLoading(true);
     setScopeSearchError("");
+    const activeMask = paletteScope === "code" ? (fileMask.trim() || CODE_MASK_DEFAULT) : fileMask;
     if (fileMask.trim()) setMaskHistory(rememberFileMask(fileMask));
     const timer = window.setTimeout(() => {
       const owner = currentFileWorkspaceOwner(useAppStore.getState());
       void searchWorkspaceText(
         effectiveSearchRoot,
-        { query: query.trim(), regex: false, caseSensitive: false, wholeWord: false, include: fileMask, exclude: "" },
+        { query: query.trim(), regex: false, caseSensitive: false, wholeWord: false, include: activeMask, exclude: "" },
         [],
         controller.signal,
         owner.conversationId ? owner : undefined,
@@ -1004,21 +1035,22 @@ const CommandPaletteActions = ({
 
   const scopedExtraActions: PaletteAction[] = (() => {
     if (!commandPaletteOpen || paletteScope === "all" || paletteScope === "chats" || paletteScope === "actions") return [];
-    if (paletteScope === "files") {
+    if (paletteScope === "files" || paletteScope === "images") {
       return scopeFileHits.map((hit) => ({
-        id: `scope-file:${hit.path}`,
+        id: `scope-${paletteScope}:${hit.path}`,
         label: hit.name,
         preview: hit.path,
+        hint: paletteScope === "images" ? (locale === "en-US" ? "Image" : "图像") : undefined,
         group: "工作区" as const,
         run: () => openWorkspaceSourceFile(hit.path, effectiveSearchRoot),
       }));
     }
-    if (paletteScope === "text") {
+    if (paletteScope === "text" || paletteScope === "code") {
       const results: PaletteAction[] = [];
       for (const file of scopeTextHits) {
         for (const match of file.matches.slice(0, 5)) {
           results.push({
-            id: `scope-text:${file.path}:${match.line}:${match.column}`,
+            id: `scope-${paletteScope}:${file.path}:${match.line}:${match.column}`,
             label: `${file.path}:${match.line}`,
             preview: match.snippet.trim(),
             hint: `L${match.line}`,
@@ -1074,7 +1106,7 @@ const CommandPaletteActions = ({
 
   const filtered = !commandPaletteOpen
     ? []
-    : paletteScope === "files" || paletteScope === "text" || paletteScope === "browser" || paletteScope === "skills"
+    : paletteScope === "files" || paletteScope === "text" || paletteScope === "code" || paletteScope === "images" || paletteScope === "browser" || paletteScope === "skills"
       ? scopedExtraActions
       : paletteScope === "chats"
         ? actions.filter((a) => a.group === "最近会话" && (!trimmedQuery || globalSearchEnabled || `${a.label} ${a.preview ?? ""}`.toLowerCase().includes(trimmedQuery)))
@@ -1103,6 +1135,14 @@ const CommandPaletteActions = ({
 
   const runAction = (idx: number) => {
     if (filtered[idx]) {
+      const term = query.trim();
+      if (term) {
+        setRecentSearches((prev) => {
+          const next = [term, ...prev.filter((item) => item !== term)].slice(0, 8);
+          writeRecentSearches(next);
+          return next;
+        });
+      }
       filtered[idx].run();
       useAppStore.setState({ commandPaletteOpen: false, commandPaletteInitialQuery: "" });
     }
@@ -1111,8 +1151,8 @@ const CommandPaletteActions = ({
   const MODAL_GLOBAL_ACTIONS = ["commandPalette", "spotlightSearch", "settings", "shortcutHelp", "globalSearch", "openGeneralSettings"] as const;
   const cyclePaletteScope = (direction: 1 | -1) => {
     setPaletteScope((current) => {
-      const idx = UNIFIED_SEARCH_SCOPES.indexOf(current);
-      return UNIFIED_SEARCH_SCOPES[(idx + direction + UNIFIED_SEARCH_SCOPES.length) % UNIFIED_SEARCH_SCOPES.length];
+      const idx = COMMAND_PALETTE_SCOPES.indexOf(current);
+      return COMMAND_PALETTE_SCOPES[(idx + direction + COMMAND_PALETTE_SCOPES.length) % COMMAND_PALETTE_SCOPES.length];
     });
     setActiveIdx(0);
   };
@@ -1162,8 +1202,8 @@ const CommandPaletteActions = ({
     return moved;
   };
 
-  const scopeLabel = (tab: UnifiedSearchScope): string => {
-    const labels: Record<UnifiedSearchScope, [string, string]> = {
+  const scopeLabel = (tab: CommandPaletteScope): string => {
+    const labels: Record<CommandPaletteScope, [string, string]> = {
       all: ["全部", "All"],
       chats: ["聊天", "Chats"],
       actions: ["命令", "Actions"],
@@ -1171,6 +1211,8 @@ const CommandPaletteActions = ({
       text: ["文本", "Text"],
       browser: ["浏览器标签页", "Browser tabs"],
       skills: ["技能", "Skills"],
+      code: ["代码", "Code"],
+      images: ["图像", "Images"],
     };
     return locale === "en-US" ? labels[tab][1] : labels[tab][0];
   };
@@ -1218,7 +1260,7 @@ const CommandPaletteActions = ({
           role="tablist"
           aria-label={locale === "en-US" ? "Command menu scopes" : "命令菜单搜索作用域"}
         >
-          {UNIFIED_SEARCH_SCOPES.map((tab) => {
+          {COMMAND_PALETTE_SCOPES.map((tab) => {
             const active = paletteScope === tab;
             return (
               <button
@@ -1239,9 +1281,41 @@ const CommandPaletteActions = ({
             );
           })}
         </div>
-        {(paletteScope === "files" || paletteScope === "text") && (
+        {recentSearches.length > 0 && !trimmedQuery && (
+          <div className="command-palette-scope-options" data-testid="command-palette-recent-searches">
+            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              {locale === "en-US" ? "Recent searches:" : "最近搜索："}
+            </span>
+            {recentSearches.map((term) => (
+              <button
+                key={term}
+                type="button"
+                className="command-palette-mask-chip"
+                onClick={() => {
+                  setQuery(term);
+                  setActiveIdx(0);
+                  inputRef.current?.focus();
+                }}
+              >
+                {term}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="command-palette-mask-chip"
+              aria-label={locale === "en-US" ? "Clear recent searches" : "清除最近搜索"}
+              onClick={() => {
+                setRecentSearches([]);
+                writeRecentSearches([]);
+              }}
+            >
+              {locale === "en-US" ? "Clear" : "清除"}
+            </button>
+          </div>
+        )}
+        {(paletteScope === "files" || paletteScope === "text" || paletteScope === "code" || paletteScope === "images") && (
           <div className="command-palette-scope-options">
-            {paletteScope === "text" && (
+            {(paletteScope === "text" || paletteScope === "code") && (
               <input
                 ref={maskInputRef}
                 type="text"
@@ -1252,7 +1326,7 @@ const CommandPaletteActions = ({
                 onChange={(event) => setFileMask(event.target.value)}
               />
             )}
-            {paletteScope === "text" && maskHistory.slice(0, 4).map((mask) => (
+            {(paletteScope === "text" || paletteScope === "code") && maskHistory.slice(0, 4).map((mask) => (
               <button
                 key={mask}
                 type="button"

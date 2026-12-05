@@ -13,7 +13,14 @@ import { SelectMenu } from "../components/SelectMenu";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import type { SendShortcut } from "../stores/types";
 import type { ExternalBrowserLinkShortcut, PrimaryNumberShortcutTarget } from "../lib/shortcut-navigation";
+
+type ShortcutGroupFilter = "all" | "navigation" | "panels" | "workspace" | "configure" | "thread" | "skills" | "app";
+type NumberShortcutPreset = PrimaryNumberShortcutTarget | "recentChats";
+type SendShortcutPreset = "enter" | "shift-enter" | "cmdIfMultiline" | "mod-enter" | "off";
+type VoiceDictationMode = "hold" | "tap";
+const NUMBER_PRESET_KEY = "minicode.shortcuts.numberPreset";
 
 type ShortcutCapture = { action: ShortcutActionId; mode: "set" | "replace" | "append"; previousBinding: string | null };
 
@@ -39,14 +46,20 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const secondary = mac ? "⌃" : "Alt+";
   const copy = locale === "en-US" ? {
     number: "Number shortcuts", tabs: `${primary}1–9 for Tabs`, chats: `${primary}1–9 for Chats`,
+    recentChats: `${mac ? "⌘⌥" : "Ctrl+Alt+"}1–6 for Recent chats`,
     numberDescription: `Use ${primary}1–9 to switch ${preferences?.primaryNumberShortcutTarget === "sidebar" ? "chats" : "tabs"} and ${secondary}1–9 to switch ${preferences?.primaryNumberShortcutTarget === "sidebar" ? "tabs" : "chats"}`,
     external: "Open web link in default browser", externalDescription: "Hold the assigned keys while clicking a web link to open it in your default system browser",
+    sendPreset: "Send shortcut preset", sendPresetDescription: "Choose which key combination submits messages across chat and code inputs.",
+    dictationMode: "Voice dictation activation", dictationModeDescription: "Choose whether the dictation shortcut requires holding or single-tap toggling.",
     unassigned: "Unassigned", conflicts: "Some number shortcuts are already assigned to other actions",
     saveError: "Could not save shortcut preference",
   } : {
     number: "数字快捷键", tabs: `${primary}1–9 切换标签页`, chats: `${primary}1–9 选择聊天`,
+    recentChats: `${mac ? "⌘⌥" : "Ctrl+Alt+"}1–6 切换最近聊天`,
     numberDescription: `使用 ${primary}1–9 切换${preferences?.primaryNumberShortcutTarget === "sidebar" ? "聊天" : "标签页"}，使用 ${secondary}1–9 切换${preferences?.primaryNumberShortcutTarget === "sidebar" ? "标签页" : "聊天"}`,
     external: "在默认浏览器中打开网页链接", externalDescription: "按住指定按键并点击网页链接，即可在系统默认浏览器中打开。",
+    sendPreset: "消息发送快捷键预设", sendPresetDescription: "选择在聊天与代码输入框中用于发送消息的组合键。",
+    dictationMode: "语音听写触发方式", dictationModeDescription: "选择通过按住快捷键或单击切换的方式控制语音听写。",
     unassigned: "未分配", conflicts: "部分数字快捷键已分配给其他操作",
     saveError: "保存快捷键设置失败，请重试。",
   };
@@ -72,6 +85,14 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     }
   };
   const [query, setQuery] = useState("");
+  const [groupFilter, setGroupFilter] = useState<ShortcutGroupFilter>("all");
+  const [numberPresetOverride, setNumberPresetOverride] = useState<"recentChats" | null>(() => {
+    try {
+      return window.localStorage.getItem(NUMBER_PRESET_KEY) === "recentChats" ? "recentChats" : null;
+    } catch {
+      return null;
+    }
+  });
   const [byKeystrokes, setByKeystrokes] = useState(false);
   const [recording, setRecording] = useState<ShortcutCapture | null>(null);
   const [captureConflict, setCaptureConflict] = useState<string | null>(null);
@@ -89,6 +110,9 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const bindings = useAppStore(state => state.shortcutBindings);
   const keymap = useAppStore(state => state.shortcutKeymap);
   const appMode = useAppStore(state => state.appMode);
+  const workbenchPreferences = useAppStore(state => state.workbenchPreferences);
+  const setWorkbenchPreferences = useAppStore(state => state.setWorkbenchPreferences);
+  const setSendShortcut = useAppStore(state => state.setSendShortcut);
   const updateShortcutBinding = useAppStore(state => state.updateShortcutBinding);
   const resetShortcutBindings = useAppStore(state => state.resetShortcutBindings);
   const customized = shortcutKeymapActions(keymap);
@@ -126,18 +150,26 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const normalizedQuery = query.trim().toLowerCase();
   const showPreference = (text: string) => isDesktop() && preferences !== null && !byKeystrokes
     && (!normalizedQuery || text.toLowerCase().includes(normalizedQuery));
-  const showNumberPreference = showPreference(`${copy.number} ${copy.numberDescription} ${copy.tabs} ${copy.chats}`);
-  const showExternalPreference = showPreference(`${copy.external} ${copy.externalDescription} ${externalLabels[preferences?.externalBrowserLinkShortcut ?? "primary"]}`);
-  const showReset = customized.length > 0 || isDesktop() && preferences !== null
-    && (preferences.primaryNumberShortcutTarget !== "tabs" || preferences.externalBrowserLinkShortcut !== "primary");
+  const showSendPreference = !byKeystrokes && groupFilter === "all" && (!normalizedQuery || `${copy.sendPreset} ${copy.sendPresetDescription}`.toLowerCase().includes(normalizedQuery));
+  const showDictationModePreference = !byKeystrokes && groupFilter === "all" && (!normalizedQuery || `${copy.dictationMode} ${copy.dictationModeDescription}`.toLowerCase().includes(normalizedQuery));
+  const showNumberPreference = groupFilter === "all" && showPreference(`${copy.number} ${copy.numberDescription} ${copy.tabs} ${copy.chats} ${copy.recentChats}`);
+  const showExternalPreference = groupFilter === "all" && showPreference(`${copy.external} ${copy.externalDescription} ${externalLabels[preferences?.externalBrowserLinkShortcut ?? "primary"]}`);
+  const showReset = customized.length > 0
+    || numberPresetOverride === "recentChats"
+    || workbenchPreferences.sendShortcutPreset !== "enter"
+    || workbenchPreferences.voiceDictationMode !== "hold"
+    || (isDesktop() && preferences !== null
+      && (preferences.primaryNumberShortcutTarget !== "tabs" || preferences.externalBrowserLinkShortcut !== "primary"));
   const desktopEnv = isDesktop();
   const availableShortcuts = useMemo(() => SETTINGS_SHORTCUT_DEFINITIONS
     .filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (desktopEnv || !isDesktopOnlyShortcut(shortcut.id)))
     .map(shortcut => ({ ...shortcut, label: translateShortcutLabel(shortcut, tr, locale), description: translateShortcutDescription(shortcut, tr, locale) })), [appMode, desktopEnv, tr, locale]);
   const matchesLabel = (label: string, search: string) => label === search || label.startsWith(`${search} `);
-  const shortcuts = availableShortcuts.filter(shortcut => !normalizedQuery || (byKeystrokes
-    ? bindings[shortcut.id].some(binding => matchesLabel(formatShortcutForDisplay(binding), query.trim()))
-    : `${shortcut.id} ${"nativeId" in shortcut ? shortcut.nativeId : ""} ${shortcut.label} ${shortcut.description} ${shortcut.action} ${formatShortcutForDisplay(bindings[shortcut.id])}`.toLowerCase().includes(normalizedQuery)));
+  const shortcuts = availableShortcuts
+    .filter(shortcut => groupFilter === "all" || (("group" in shortcut ? shortcut.group : undefined) ?? "app") === groupFilter)
+    .filter(shortcut => !normalizedQuery || (byKeystrokes
+      ? bindings[shortcut.id].some(binding => matchesLabel(formatShortcutForDisplay(binding), query.trim()))
+      : `${shortcut.id} ${"nativeId" in shortcut ? shortcut.nativeId : ""} ${shortcut.label} ${shortcut.description} ${shortcut.action} ${formatShortcutForDisplay(bindings[shortcut.id])}`.toLowerCase().includes(normalizedQuery)));
 
   const persistFailedMessage = tr("无法保存快捷键更改，请检查存储空间后重试。");
   const applyShortcutUpdate = (action: ShortcutActionId, updateSpec: ShortcutBindingUpdate): boolean => {
@@ -361,6 +393,10 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
           return message;
         }
       }
+      setNumberPresetOverride(null);
+      try { window.localStorage.removeItem(NUMBER_PRESET_KEY); } catch {}
+      setWorkbenchPreferences({ sendShortcutPreset: "enter", voiceDictationMode: "hold" });
+      if (useAppStore.getState().sendShortcut !== "enter") setSendShortcut("enter");
       return null;
     } finally { setSavingPreferences(false); }
   };
@@ -387,10 +423,25 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     </SelectMenu></div>
   </div>;
 
+  const groupTabs: ReadonlyArray<{ id: ShortcutGroupFilter; label: string }> = [
+    { id: "all", label: locale === "en-US" ? "All" : "全部" },
+    { id: "navigation", label: locale === "en-US" ? "Navigation" : "导航" },
+    { id: "panels", label: locale === "en-US" ? "Panels" : "面板" },
+    { id: "workspace", label: locale === "en-US" ? "Workspace" : "工作区" },
+    { id: "thread", label: locale === "en-US" ? "Chat" : "聊天" },
+    { id: "configure", label: locale === "en-US" ? "Configure" : "配置" },
+    { id: "skills", label: locale === "en-US" ? "Skills" : "技能" },
+    { id: "app", label: locale === "en-US" ? "App" : "应用" },
+  ];
+  const effectiveNumberValue: NumberShortcutPreset = numberPresetOverride ?? preferences?.primaryNumberShortcutTarget ?? "tabs";
+  const recentChatConflicts = effectiveNumberValue === "recentChats"
+    && (["recentThread1", "recentThread2", "recentThread3", "recentThread4", "recentThread5", "recentThread6"] as const)
+      .some(id => findShortcutConflicts(bindings, id, bindings[id]?.[0] ?? "").some(conflict => !conflict.definition.id.startsWith("recentThread")));
+
   return <>
     {toolbarHost && active && showReset && createPortal(resetAction, toolbarHost)}
     <section className="settings-group settings-shortcuts">
-      <div className="settings-section-heading settings-section-heading-row">
+      <div className="settings-section-heading settings-section-heading-row" style={{ gap: 8, flexWrap: "wrap" }}>
         <label className="settings-shortcut-search" data-shortcut-recording={active && byKeystrokes ? "true" : undefined}>
           <Search aria-hidden="true" />
           <input ref={searchRef} value={query} readOnly={byKeystrokes}
@@ -418,17 +469,95 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
             aria-pressed={byKeystrokes} onMouseDown={event => event.preventDefault()}
             onClick={() => { cancelCapture(); setQuery(""); setByKeystrokes(!byKeystrokes); searchRef.current!.focus(); }}><SettingsHotkeySourceIcon icon="record" size={16} /></button>
         </label>
+        <div role="tablist" aria-label={locale === "en-US" ? "Shortcut categories" : "快捷键分类"} style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+          {groupTabs.map(tab => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={groupFilter === tab.id}
+              data-testid={`shortcuts-group-tab-${tab.id}`}
+              className="settings-segment"
+              data-active={groupFilter === tab.id}
+              onClick={() => setGroupFilter(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </div>
       {resetError && <div className="settings-shortcut-row-error" role="alert" style={{ marginBottom: 12 }}>{resetError}</div>}
       {showNumberPreference && <div className="settings-card settings-shortcut-preference"><div className="settings-row">
         <div className="settings-row-copy"><div className="settings-row-title">{copy.number}</div><div className="settings-row-description">{copy.numberDescription}</div>
-          {hasNumberShortcutConflicts(bindings, preferences!.primaryNumberShortcutTarget, appMode === "code", customized) && <div className="settings-row-description">{copy.conflicts}</div>}
+          {(recentChatConflicts || hasNumberShortcutConflicts(bindings, preferences!.primaryNumberShortcutTarget, appMode === "code", customized)) && <div className="settings-row-description">{copy.conflicts}</div>}
           {numberPrefError && <div className="settings-shortcut-row-error" role="alert">{numberPrefError}</div>}</div>
         <SelectMenu ariaLabel={copy.number} className="settings-select settings-select-regular" align="end" menuWidth={240} disabled={!active || !preferences || savingPreferences}
-          value={preferences!.primaryNumberShortcutTarget} onValueChange={value => void savePreference("number", { primaryNumberShortcutTarget: value as PrimaryNumberShortcutTarget })}>
-          <option value="tabs">{copy.tabs}</option><option value="sidebar">{copy.chats}</option>
+          value={effectiveNumberValue} onValueChange={value => {
+            if (value === "recentChats") {
+              setNumberPresetOverride("recentChats");
+              try { window.localStorage.setItem(NUMBER_PRESET_KEY, "recentChats"); } catch {}
+              return;
+            }
+            setNumberPresetOverride(null);
+            try { window.localStorage.removeItem(NUMBER_PRESET_KEY); } catch {}
+            void savePreference("number", { primaryNumberShortcutTarget: value as PrimaryNumberShortcutTarget });
+          }}>
+          <option value="tabs">{copy.tabs}</option><option value="sidebar">{copy.chats}</option><option value="recentChats">{copy.recentChats}</option>
         </SelectMenu>
       </div></div>}
+      {(showSendPreference || showDictationModePreference) && (
+        <div className="settings-card settings-shortcut-preference" data-testid="shortcuts-behavior-presets-card">
+          {showSendPreference && (
+            <div className="settings-row settings-shortcut-send-row">
+              <div className="settings-row-copy">
+                <div className="settings-row-title">{copy.sendPreset}</div>
+                <div className="settings-row-description">{copy.sendPresetDescription}</div>
+              </div>
+              <SelectMenu
+                ariaLabel={copy.sendPreset}
+                className="settings-select settings-select-regular"
+                align="end"
+                menuWidth={240}
+                disabled={!active || savingPreferences}
+                value={workbenchPreferences.sendShortcutPreset}
+                onValueChange={(value) => {
+                  const preset = value as SendShortcutPreset;
+                  setWorkbenchPreferences({ sendShortcutPreset: preset });
+                  if (preset === "enter" || preset === "cmdIfMultiline" || preset === "mod-enter") {
+                    setSendShortcut(preset as SendShortcut);
+                  }
+                }}
+              >
+                <option value="enter">Enter</option>
+                <option value="shift-enter">Shift+Enter</option>
+                <option value="cmdIfMultiline">{mac ? "⌘+Enter（多行）" : "Ctrl+Enter（多行）"}</option>
+                <option value="mod-enter">{mac ? "⌘+Enter" : "Ctrl+Enter"}</option>
+                <option value="off">{locale === "en-US" ? "Disabled" : "禁用快捷键发送"}</option>
+              </SelectMenu>
+            </div>
+          )}
+          {showDictationModePreference && (
+            <div className="settings-row settings-shortcut-dictation-row">
+              <div className="settings-row-copy">
+                <div className="settings-row-title">{copy.dictationMode}</div>
+                <div className="settings-row-description">{copy.dictationModeDescription}</div>
+              </div>
+              <SelectMenu
+                ariaLabel={copy.dictationMode}
+                className="settings-select settings-select-regular"
+                align="end"
+                menuWidth={240}
+                disabled={!active || savingPreferences}
+                value={workbenchPreferences.voiceDictationMode}
+                onValueChange={(value) => setWorkbenchPreferences({ voiceDictationMode: value as VoiceDictationMode })}
+              >
+                <option value="hold">{locale === "en-US" ? "Hold to dictate" : "按住听写"}</option>
+                <option value="tap">{locale === "en-US" ? "Single tap toggle" : "单击开关"}</option>
+              </SelectMenu>
+            </div>
+          )}
+        </div>
+      )}
       {(shortcuts.length > 0 || showExternalPreference) && <div className="settings-card settings-shortcuts-card">
         {shortcuts.map(shortcut => {
           const actionBindings = bindings[shortcut.id];
@@ -464,7 +593,7 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
         })}
         {!shortcuts.some(shortcut => shortcut.id === "browserTab") && externalPreference}
       </div>}
-      {shortcuts.length === 0 && !showExternalPreference && !showNumberPreference && <div className="settings-card"><div className="settings-empty-inline">{tr("没有匹配的快捷键。")}</div></div>}
+      {shortcuts.length === 0 && !showExternalPreference && !showNumberPreference && !showSendPreference && !showDictationModePreference && <div className="settings-card"><div className="settings-empty-inline">{tr("没有匹配的快捷键。")}</div></div>}
     </section>
   </>;
 };

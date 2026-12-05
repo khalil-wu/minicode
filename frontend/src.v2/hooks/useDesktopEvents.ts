@@ -27,6 +27,7 @@ import { automaticReadHolds, setThreadReadState } from "../chat/threadReadState"
 import { commandResultSucceeded } from "../protocol/ws-outbox";
 import { dispatchImagePreviewZoomCommand, imagePreviewIsOpen, subscribeImagePreviewContext, type ImagePreviewZoomCommand } from "../lib/image-preview-zoom";
 import { currentNewConversationOptions } from "../lib/new-conversation";
+import { parseThreadReviewDeepLink, useStandaloneRouteStore } from "../lib/standalone-routes";
 
 const markViewedConversationRead = (isWindowFocused: () => boolean, pendingReads: Set<string>) => {
   const state = useAppStore.getState();
@@ -351,6 +352,7 @@ export const useDesktopEvents = () => {
     }
     consumeProviderSettings();
     const desktopRuntime = window.__MINICODE_RUNTIME__?.desktop;
+    let showBottomPanelEnabled = true;
     let lastMenuState = "";
     const updateMenuState = () => {
       if (!desktopRuntime) return;
@@ -358,7 +360,7 @@ export const useDesktopEvents = () => {
       const workspaceVisible = !isTopLevelModalOpen(state);
       const menuState = {
         terminalEnabled: workspaceVisible && state.isConnected && Boolean(state.conversationId) && !state.pendingConversationSwitchId,
-        bottomPanelToggleEnabled: workspaceVisible,
+        bottomPanelToggleEnabled: workspaceVisible && showBottomPanelEnabled,
         newProjectEnabled: !state.pendingConversationSwitchId,
         editorFocused: isEditorTextFocused(),
         terminalFocused: isVisibleTerminalFocused(),
@@ -426,13 +428,19 @@ export const useDesktopEvents = () => {
     const removeWindowFocus = desktopRuntime?.windowControls.onStateChanged(updateNativeFocus);
     void desktopRuntime?.windowControls.getState().then(updateNativeFocus);
     const desktopPrefsExt = desktopRuntime?.preferences as (NonNullable<typeof desktopRuntime>["preferences"] & {
-      get?: () => Promise<{ dotNotifications?: boolean }>;
-      onChanged?: (listener: (prefs: { dotNotifications?: boolean }) => void) => () => void;
+      get?: () => Promise<{ dotNotifications?: boolean; showBottomPanel?: boolean }>;
+      onChanged?: (listener: (prefs: { dotNotifications?: boolean; showBottomPanel?: boolean }) => void) => () => void;
     }) | undefined;
     let dotPrefsAlive = true;
-    const applyDotPref = (prefs: { dotNotifications?: boolean } | null | undefined) => {
-      if (!dotPrefsAlive || !prefs || typeof prefs.dotNotifications !== "boolean") return;
-      setDotNotificationsEnabled(prefs.dotNotifications);
+    const applyDotPref = (prefs: { dotNotifications?: boolean; showBottomPanel?: boolean } | null | undefined) => {
+      if (!dotPrefsAlive || !prefs) return;
+      if (typeof prefs.dotNotifications === "boolean") {
+        setDotNotificationsEnabled(prefs.dotNotifications);
+      }
+      if (typeof prefs.showBottomPanel === "boolean") {
+        showBottomPanelEnabled = prefs.showBottomPanel;
+        updateMenuState();
+      }
     };
     const removeDotPrefsListener = desktopPrefsExt?.onChanged?.(applyDotPref);
     void desktopPrefsExt?.get?.().then(applyDotPref).catch(() => {});
@@ -718,6 +726,37 @@ export const useDesktopEvents = () => {
               threadAccess: target.threadAccess,
             });
           }
+          const rawDeepLinkUrl = typeof (payload as { rawUrl?: string; url?: string }).rawUrl === "string"
+            ? (payload as { rawUrl?: string }).rawUrl
+            : typeof (payload as { url?: string }).url === "string"
+              ? (payload as { url?: string }).url
+              : "";
+          const reviewTarget = target as typeof target & { view?: string; diffFilter?: string; path?: string; line?: number };
+          const parsedThreadReview = rawDeepLinkUrl ? parseThreadReviewDeepLink(rawDeepLinkUrl) : null;
+          const reviewView = reviewTarget.view || parsedThreadReview?.view;
+          const reviewDiffFilter = reviewTarget.diffFilter || parsedThreadReview?.diffFilter;
+          const reviewPath = reviewTarget.path || parsedThreadReview?.path;
+          const reviewLine = typeof reviewTarget.line === "number" ? reviewTarget.line : parsedThreadReview?.line;
+          if (reviewView === "plan") {
+            useStandaloneRouteStore.getState().openStandalonePlanSummary(target.conversationId);
+          } else if (reviewView === "review" || reviewView === "diff" || reviewDiffFilter || reviewPath) {
+            publishReviewDeepLink({
+              ...(reviewPath ? { path: reviewPath } : {}),
+              ...(reviewDiffFilter ? { diffFilter: reviewDiffFilter } : {}),
+              ...(reviewLine ? { line: reviewLine } : {}),
+            });
+            const latest = useAppStore.getState();
+            if (reviewPath) {
+              latest.openGitReview({
+                path: reviewPath,
+                section: "working",
+                workspaceRoot: latest.workingDirectory,
+                conversationId: target.conversationId,
+              });
+            }
+            latest.setRightStackTab("diff");
+            if (!latest.rightPanelOpen) latest.toggleRightPanel();
+          }
           if (target.prompt) useAppStore.setState({ draft: target.prompt });
           const current = useAppStore.getState();
           const hasPendingPromptInConversation = [
@@ -797,7 +836,11 @@ export const useDesktopEvents = () => {
           if (matched) {
             openMcpAppPanel(matched.app.id);
           } else {
-            openSettings("connectors", { integrationSearch: target.server });
+            useStandaloneRouteStore.getState().openMcpApp({
+              server: target.server,
+              toolName: target.toolName || target.server,
+              pluginId: target.pluginId,
+            });
           }
         };
         if (target.conversationId) {
@@ -824,12 +867,25 @@ export const useDesktopEvents = () => {
         const rawSection = String(target.section || "general").trim().toLowerCase();
         if (rawSection === "feedback") {
           window.dispatchEvent(new CustomEvent("send-feedback", { detail: { params: target.params } }));
+        } else if (rawSection === "debug" || rawSection === "extension" || rawSection === "chronicle") {
+          publishSettingsDeepLink({
+            section: rawSection === "extension" ? "browser" : "general",
+            subpath: rawSection,
+            sectionPath: rawSection,
+            params: target.params,
+            hash: target.hash,
+          });
+          openSettings(rawSection === "extension" ? "browser" : "general");
         } else {
           const rawSubpath = String(target.subpath || "").trim().replace(/^\/+|\/+$/g, "");
           const subpathFirst = rawSubpath.split("/")[0]?.toLowerCase() || "";
-          const mappedTab = SETTINGS_SECTION_MAP[rawSection]
-            || (subpathFirst ? SETTINGS_SECTION_MAP[subpathFirst] : undefined)
-            || "general";
+          const mappedTab = rawSection === "browser-use"
+            ? "browser"
+            : rawSection === "computer-use"
+              ? "computerUse"
+              : (SETTINGS_SECTION_MAP[rawSection]
+                || (subpathFirst ? SETTINGS_SECTION_MAP[subpathFirst] : undefined)
+                || "general");
           if (mappedTab === "browser" && subpathFirst) {
             const validBrowserSections = new Set(["general", "history", "downloads", "passwords", "contacts", "sites", "extensions"]);
             if (validBrowserSections.has(subpathFirst)) {

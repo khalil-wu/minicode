@@ -170,3 +170,45 @@ it("W10CHK-09: hides desktop-shell-only shortcuts in Web mode while exposing the
     window.__MINICODE_RUNTIME__ = prevRuntime;
   }
 });
+
+it("W10APP-12: exposes category filter tabs, recentChats preset, sendShortcutPreset, voiceDictationMode, and toggleChatFocus", async () => {
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  window.__MINICODE_RUNTIME__ = {
+    desktop: {
+      platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+      preferences: {
+        get: async () => ({ primaryNumberShortcutTarget: "tabs", externalBrowserLinkShortcut: "primary" }),
+        set: async (patch: Record<string, unknown>) => ({ primaryNumberShortcutTarget: "tabs", externalBrowserLinkShortcut: "primary", ...patch }),
+        onChanged: () => () => {},
+      },
+    },
+  } as never;
+
+  try {
+    const { container } = render(<ShortcutsTab active />);
+
+    // toggleChatFocus is listed in Navigation and filtered out when selecting Panels tab
+    expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeTruthy();
+    fireEvent.click(screen.getByTestId("shortcuts-group-tab-panels"));
+    expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeNull();
+    expect(container.querySelector('[data-shortcut-id="openReviewTab"]')).toBeTruthy();
+    fireEvent.click(screen.getByTestId("shortcuts-group-tab-all"));
+
+    // 3rd number preset recentChats persists
+    const numBtn = await screen.findByRole("button", { name: /^数字快捷键，当前：/ });
+    fireEvent.click(numBtn);
+    fireEvent.click(screen.getByRole("option", { name: /1–6 切换最近聊天/ }));
+    expect(localStorage.getItem("minicode.shortcuts.numberPreset")).toBe("recentChats");
+
+    // sendShortcutPreset & voiceDictationMode persist into workbenchPreferences
+    fireEvent.click(screen.getByRole("button", { name: /^消息发送快捷键预设，当前：/ }));
+    fireEvent.click(screen.getByRole("option", { name: "Shift+Enter" }));
+    expect(useAppStore.getState().workbenchPreferences.sendShortcutPreset).toBe("shift-enter");
+
+    fireEvent.click(screen.getByRole("button", { name: /^语音听写触发方式，当前：/ }));
+    fireEvent.click(screen.getByRole("option", { name: "单击开关" }));
+    expect(useAppStore.getState().workbenchPreferences.voiceDictationMode).toBe("tap");
+  } finally {
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
+});

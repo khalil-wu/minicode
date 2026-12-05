@@ -2,6 +2,7 @@ import { useI18n } from "../i18n";
 import { Bug, ChevronDown, ChevronUp, CircleAlert, Columns2, FileText, Plus, TerminalSquare, Trash2, X } from "../lib/icons";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores";
+import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import type { TerminalPanelHandle, TerminalTabSummary } from "../panels/TerminalPanel";
 import { TerminalShellProfilePicker } from "../panels/TerminalShellProfilePicker";
 import {
@@ -46,7 +47,9 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
   const openBottomTab = useAppStore((s) => s.openBottomTab);
   const closeBottomDock = useAppStore((s) => s.closeBottomDock);
   const setDockHeight = useAppStore((s) => s.setDockHeight);
-  const mainVisible = useAppStore((s) => !s.settingsOpen && !s.skillsMarketplaceOpen && !s.rightPanelExpanded) && visible;
+  const { preferences: desktopPreferences } = useDesktopPreferences();
+  const mainVisible = useAppStore((s) => !s.settingsOpen && !s.skillsMarketplaceOpen && !s.rightPanelExpanded)
+    && visible && (desktopPreferences?.showBottomPanel !== false);
   const visibleTab = activeBottomTab === "tasks" || activeBottomTab === "timeline" ? "terminal" : activeBottomTab;
   const isOpen = !dockCollapsed && mainVisible && (appMode === "code" || visibleTab === "terminal");
   const workingDirectory = useAppStore((s) => s.workingDirectory);

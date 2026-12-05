@@ -2,7 +2,10 @@ import { useI18n } from "../i18n";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   Bell,
+  Bug,
   CalendarCheck,
+  Clock,
+  Globe,
   Search,
   X,
 } from "../lib/icons";
@@ -65,6 +68,10 @@ const HooksTab = lazy(() => import("./HooksTab").then(m => ({ default: memo(m.Ho
 const StorageTab = lazy(() => import("./StorageTab").then(m => ({ default: memo(m.StorageTab) })));
 const WorktreesTab = lazy(() => import("./WorktreesTab").then(m => ({ default: memo(m.WorktreesTab) })));
 const GatewaysSettingsTab = lazy(() => import("./GatewaysSettingsTab").then(m => ({ default: memo(m.GatewaysSettingsTab) })));
+const DebugSettingsTab = lazy(() => import("./DebugSettingsTab").then(m => ({ default: memo(m.DebugSettingsTab) })));
+const BrowserExtensionSettingsTab = lazy(() => import("./BrowserExtensionSettingsTab").then(m => ({ default: memo(m.BrowserExtensionSettingsTab) })));
+const ChronicleSettingsTab = lazy(() => import("./ChronicleSettingsTab").then(m => ({ default: memo(m.ChronicleSettingsTab) })));
+const McpExtensionSettingsPage = lazy(() => import("./McpExtensionSettingsPage").then(m => ({ default: memo(m.McpExtensionSettingsPage) })));
 const SourcePetsTab = lazy(() => import("./SourcePetsTab").then(m => ({ default: memo(m.SourcePetsTab) })));
 const ComputerUseSettings = lazy(() => import("./ComputerUseSettings").then(m => ({ default: memo(m.ComputerUseSettings) })));
 
@@ -242,9 +249,25 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     return () => window.removeEventListener("settings:set-integration-search", onSetIntegrationSearch);
   }, [settingsOpen, activeTab]);
   const [licensesOpen, setLicensesOpen] = useState(false);
-  const [gatewaysOpen, setGatewaysOpen] = useState(false);
-  const [gatewaysVisited, setGatewaysVisited] = useState(false);
-  useEffect(() => { if (gatewaysOpen) setGatewaysVisited(true); }, [gatewaysOpen]);
+  type ExtraSettingsSection =
+    | null
+    | { kind: "gateways" }
+    | { kind: "debug" }
+    | { kind: "extension" }
+    | { kind: "chronicle" }
+    | { kind: "mcp-extension"; server: string; toolName: string };
+  const [extraSection, setExtraSection] = useState<ExtraSettingsSection>(null);
+  const [visitedExtraSections, setVisitedExtraSections] = useState<Set<string>>(() => new Set());
+  const gatewaysOpen = extraSection?.kind === "gateways";
+  const debugOpen = extraSection?.kind === "debug";
+  const extensionOpen = extraSection?.kind === "extension";
+  const chronicleOpen = extraSection?.kind === "chronicle";
+  const mcpExtensionOpen = extraSection?.kind === "mcp-extension" ? extraSection : null;
+  const hasExtraSection = extraSection !== null;
+  useEffect(() => {
+    if (!extraSection) return;
+    setVisitedExtraSections((prev) => (prev.has(extraSection.kind) ? prev : new Set([...prev, extraSection.kind])));
+  }, [extraSection]);
   const generalBeforeLicenses = useRef(0);
   const openLicenses = useCallback(() => { generalBeforeLicenses.current = contentRef.current?.scrollTop || 0; setLicensesOpen(true); }, []);
   const closeLicenses = useCallback(() => setLicensesOpen(false), []);
@@ -255,6 +278,8 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   }, [licensesOpen]);
   const [connectionsDeepLink, setConnectionsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
   const [environmentsDeepLink, setEnvironmentsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
+  const [browserBookmarksDeepLinkSeq, setBrowserBookmarksDeepLinkSeq] = useState(0);
+  const [computerUseSubpath, setComputerUseSubpath] = useState<string | null>(null);
   useEffect(() => {
     if (!settingsOpen) return;
     const applyDeepLink = (intent: SettingsDeepLinkIntent | null) => {
@@ -262,23 +287,44 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       if (intent.params?.recording) {
         setVoiceRecordingId(intent.params.recording);
       }
-      const subpath = (intent.subpath || "").trim().toLowerCase();
-      if (subpath === "gateways" || (intent.sectionPath || "").trim().toLowerCase() === "gateways") {
-        setGatewaysOpen(true);
+      const rawSubpath = (intent.subpath || "").trim();
+      const subpath = rawSubpath.toLowerCase();
+      const sectionPath = (intent.sectionPath || "").trim().toLowerCase();
+      const pluginExtMatch = rawSubpath.match(/^plugins\/([^/]+)\/([^/]+)$/i);
+      if (subpath === "gateways" || sectionPath === "gateways") {
+        setExtraSection({ kind: "gateways" });
+      } else if (subpath === "debug" || sectionPath === "debug") {
+        setExtraSection({ kind: "debug" });
+      } else if (subpath === "extension" || sectionPath === "extension") {
+        setExtraSection({ kind: "extension" });
+      } else if (subpath === "chronicle" || sectionPath === "chronicle") {
+        setExtraSection({ kind: "chronicle" });
+      } else if (pluginExtMatch) {
+        setExtraSection({
+          kind: "mcp-extension",
+          server: decodeURIComponent(pluginExtMatch[1]),
+          toolName: decodeURIComponent(pluginExtMatch[2]),
+        });
+      } else if (intent.section === "browser" && subpath === "bookmarks") {
+        setExtraSection(null);
+        setBrowserBookmarksDeepLinkSeq((seq) => seq + 1);
+      } else if (intent.section === "computerUse" && rawSubpath) {
+        setExtraSection(null);
+        setComputerUseSubpath(rawSubpath);
       } else if (intent.section === "general" && subpath === "licenses") {
-        setGatewaysOpen(false);
+        setExtraSection(null);
         openLicenses();
       } else if (intent.section === "plugins" && (subpath === "marketplaces" || subpath === "sources")) {
-        setGatewaysOpen(false);
+        setExtraSection(null);
         setMarketplaceRequest(v => v + 1);
       } else if (intent.section === "connectors" && (subpath === "add" || subpath === "new")) {
-        setGatewaysOpen(false);
+        setExtraSection(null);
         setMcpEditorRequest(v => v + 1);
       } else if (intent.section === "connections") {
-        setGatewaysOpen(false);
+        setExtraSection(null);
         setConnectionsDeepLink(intent);
       } else if (intent.section === "advanced") {
-        setGatewaysOpen(false);
+        setExtraSection(null);
         setEnvironmentsDeepLink(intent);
       }
       const anchor = (intent.hash || intent.app || intent.params?.view || "").trim().replace(/^#/, "");
@@ -455,13 +501,13 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   const activeCrossHostBlocked = Boolean(
     isDifferentFromWindowHost
     && selectedHost
-    && (gatewaysOpen || crossHostWindowTabs.has(activeTab)),
+    && (gatewaysOpen || extensionOpen || crossHostWindowTabs.has(activeTab)),
   );
   useEffect(() => {
-    if (settingsOpen && isRemoteSettingsHost && !gatewaysOpen && !remoteSupportedTabs.has(activeTab)) {
+    if (settingsOpen && isRemoteSettingsHost && !hasExtraSection && !remoteSupportedTabs.has(activeTab)) {
       setActiveTab("config");
     }
-  }, [settingsOpen, isRemoteSettingsHost, gatewaysOpen, activeTab, remoteSupportedTabs, setActiveTab]);
+  }, [settingsOpen, isRemoteSettingsHost, hasExtraSection, activeTab, remoteSupportedTabs, setActiveTab]);
   const documentationHref = activeTab === "config" ? "https://developers.openai.com/codex/config-basic"
     : activeTab === "hooks" ? "https://developers.openai.com/codex/hooks"
     : activeTab === "advanced" ? "https://developers.openai.com/codex/app/local-environments" : null;
@@ -504,7 +550,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     (searchResultsRef.current!.children[highlightedSearchIndex] as HTMLElement).scrollIntoView({ block: "nearest" });
   }, [highlightedSearchIndex]);
   const selectSearchOption = (option: typeof matchingOptions[number]) => {
-    setGatewaysOpen(false);
+    setExtraSection(null);
     if (option.tab === "provider" && option.target?.sourceTitle === "听写模型" && runtime()?.remoteHost) {
       void openDictationProviderSettings().catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
       return;
@@ -650,27 +696,74 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                     key={tab.id}
                     ref={navigationTab === tab.id ? activeTabButtonRef : undefined}
                     aria-label={tab.label}
-                    aria-current={!gatewaysOpen && navigationTab === tab.id ? "page" : undefined}
-                    onClick={() => { setGatewaysOpen(false); setPendingReturnFocus(null); setSearchTarget(null); setActiveTab(tab.id); }}
+                    aria-current={!hasExtraSection && navigationTab === tab.id ? "page" : undefined}
+                    onClick={() => { setExtraSection(null); setPendingReturnFocus(null); setSearchTarget(null); setActiveTab(tab.id); }}
                   >
                     <span className="settings-center-tab-icon" aria-hidden="true">{tab.icon}</span>
                     <span className="settings-center-tab-label">{tab.label}</span>
                   </button>
                 ))}
-                {group === tr("编码") && (
+                {group === tr("settings.nav.group.dataPrivacy") && !isRemoteSettingsHost && (
                   <button
                     type="button"
                     className="settings-center-tab"
-                    data-settings-panel="gateways"
-                    key="gateways"
-                    ref={gatewaysOpen ? activeTabButtonRef : undefined}
-                    aria-label={locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关"}
-                    aria-current={gatewaysOpen ? "page" : undefined}
-                    onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setGatewaysOpen(true); }}
+                    data-settings-panel="chronicle"
+                    key="chronicle"
+                    ref={chronicleOpen ? activeTabButtonRef : undefined}
+                    aria-label={locale === "en-US" ? "Chronicle" : "活动时间线"}
+                    aria-current={chronicleOpen ? "page" : undefined}
+                    onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "chronicle" }); }}
                   >
-                    <span className="settings-center-tab-icon" aria-hidden="true"><SettingsSourceIcon icon="provider" /></span>
-                    <span className="settings-center-tab-label">{locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关"}</span>
+                    <span className="settings-center-tab-icon" aria-hidden="true"><Clock size={16} /></span>
+                    <span className="settings-center-tab-label">{locale === "en-US" ? "Chronicle" : "活动时间线"}</span>
                   </button>
+                )}
+                {group === tr("集成") && !isRemoteSettingsHost && (
+                  <button
+                    type="button"
+                    className="settings-center-tab"
+                    data-settings-panel="extension"
+                    key="extension"
+                    ref={extensionOpen ? activeTabButtonRef : undefined}
+                    aria-label={locale === "en-US" ? "Browser Extension" : "浏览器扩展"}
+                    aria-current={extensionOpen ? "page" : undefined}
+                    onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "extension" }); }}
+                  >
+                    <span className="settings-center-tab-icon" aria-hidden="true"><Globe size={16} /></span>
+                    <span className="settings-center-tab-label">{locale === "en-US" ? "Browser Extension" : "浏览器扩展"}</span>
+                  </button>
+                )}
+                {group === tr("编码") && (
+                  <>
+                    <button
+                      type="button"
+                      className="settings-center-tab"
+                      data-settings-panel="gateways"
+                      key="gateways"
+                      ref={gatewaysOpen ? activeTabButtonRef : undefined}
+                      aria-label={locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关"}
+                      aria-current={gatewaysOpen ? "page" : undefined}
+                      onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "gateways" }); }}
+                    >
+                      <span className="settings-center-tab-icon" aria-hidden="true"><SettingsSourceIcon icon="provider" /></span>
+                      <span className="settings-center-tab-label">{locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关"}</span>
+                    </button>
+                    {!isRemoteSettingsHost && (
+                      <button
+                        type="button"
+                        className="settings-center-tab"
+                        data-settings-panel="debug"
+                        key="debug"
+                        ref={debugOpen ? activeTabButtonRef : undefined}
+                        aria-label={locale === "en-US" ? "Debug" : "调试"}
+                        aria-current={debugOpen ? "page" : undefined}
+                        onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "debug" }); }}
+                      >
+                        <span className="settings-center-tab-icon" aria-hidden="true"><Bug size={16} /></span>
+                        <span className="settings-center-tab-label">{locale === "en-US" ? "Debug" : "调试"}</span>
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             );
@@ -681,11 +774,23 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
         <LeftSidebarResizeHandle {...resizeHandleProps} />
       </aside>
 
-      <section className="settings-center-main" data-settings-panel={gatewaysOpen ? "gateways" : activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
+      <section className="settings-center-main" data-settings-panel={extraSection ? extraSection.kind : activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
             {!(activeTab === "general" && licensesOpen) && <div className="settings-page-header"><header className="settings-page-heading">
               <div className="settings-page-heading-copy">
               <div className="settings-page-heading-title-row">
-                <h1 id="settings-page-title">{gatewaysOpen ? (locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关") : activeTabMeta.label}</h1>
+                <h1 id="settings-page-title">
+                  {gatewaysOpen
+                    ? (locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关")
+                    : debugOpen
+                      ? (locale === "en-US" ? "Debug" : "调试")
+                      : extensionOpen
+                        ? (locale === "en-US" ? "Browser Extension" : "浏览器扩展")
+                        : chronicleOpen
+                          ? (locale === "en-US" ? "Chronicle" : "活动时间线")
+                          : mcpExtensionOpen
+                            ? (locale === "en-US" ? `Extension settings · ${mcpExtensionOpen.toolName}` : `扩展设置 · ${mcpExtensionOpen.toolName}`)
+                            : activeTabMeta.label}
+                </h1>
                 {showGlobalHostSelector && selectedHost && (
                   <span
                     className="settings-active-host-badge"
@@ -712,7 +817,11 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                 )}
               </div>
               {gatewaysOpen && <p>{locale === "en-US" ? "Configure Amazon Bedrock Runtime/Mantle, Google Cloud Vertex AI, and custom OpenAI-compatible gateways." : "配置 Amazon Bedrock Runtime/Mantle、Google Cloud Vertex AI 与自定义兼容网关。"}</p>}
-              {!gatewaysOpen && activeTab === "general" && <p>{activeTabMeta.description}</p>}
+              {debugOpen && <p>{locale === "en-US" ? "Diagnose compositor tearing, backdrop blur, scroll masks, and Chrome debug pages." : "排查渲染合成撕裂、背景模糊、滚动遮罩与 Chrome 调试页面。"}</p>}
+              {extensionOpen && <p>{locale === "en-US" ? "Manage external browser extension permissions for history, WebMCP site tools, and Full CDP." : "管理外部浏览器扩展的历史访问、WebMCP 站点工具与完整 CDP 操控权限。"}</p>}
+              {chronicleOpen && <p>{locale === "en-US" ? "Privately organize local activity timelines, app/domain allowlists, and retention windows." : "管理本地活动时间线、应用与域名过滤规则及隐私清理周期。"}</p>}
+              {mcpExtensionOpen && <p>{locale === "en-US" ? `Configure schema-backed parameters for ${mcpExtensionOpen.server}/${mcpExtensionOpen.toolName}.` : `管理 ${mcpExtensionOpen.server}/${mcpExtensionOpen.toolName} 的 Schema 扩展配置。`}</p>}
+              {!hasExtraSection && activeTab === "general" && <p>{activeTabMeta.description}</p>}
               {activeTab === "import" && <p>{activeTabMeta.description}</p>}
               {activeTab === "appearance" && <p>{activeTabMeta.description}</p>}
               {activeTab === "notifications" && <p>{activeTabMeta.description}</p>}
@@ -775,19 +884,55 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                   selectedHost={selectedHost}
                   windowHost={windowSettingsHost}
                   locale={locale}
-                  sectionLabel={gatewaysOpen ? (locale === "en-US" ? "model providers & gateways" : "模型提供商与网关") : activeTabMeta.label}
+                  sectionLabel={gatewaysOpen
+                    ? (locale === "en-US" ? "model providers & gateways" : "模型提供商与网关")
+                    : extensionOpen
+                      ? (locale === "en-US" ? "browser extension settings" : "浏览器扩展设置")
+                      : activeTabMeta.label}
                   onSelectHost={selectSettingsHost}
                 />
               )}
-              {(gatewaysOpen || gatewaysVisited) && !isDifferentFromWindowHost && (
+              {(gatewaysOpen || visitedExtraSections.has("gateways")) && !isDifferentFromWindowHost && (
                 <div className="settings-tab-pane" data-settings-tab="gateways" hidden={!gatewaysOpen}>
                   <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
                     <GatewaysSettingsTab active={settingsOpen && gatewaysOpen && !isDifferentFromWindowHost} />
                   </Suspense>
                 </div>
               )}
+              {(debugOpen || visitedExtraSections.has("debug")) && (
+                <div className="settings-tab-pane" data-settings-tab="debug" hidden={!debugOpen}>
+                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
+                    <DebugSettingsTab active={settingsOpen && debugOpen} />
+                  </Suspense>
+                </div>
+              )}
+              {(extensionOpen || visitedExtraSections.has("extension")) && !isDifferentFromWindowHost && (
+                <div className="settings-tab-pane" data-settings-tab="extension" hidden={!extensionOpen}>
+                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
+                    <BrowserExtensionSettingsTab active={settingsOpen && extensionOpen && !isDifferentFromWindowHost} />
+                  </Suspense>
+                </div>
+              )}
+              {(chronicleOpen || visitedExtraSections.has("chronicle")) && (
+                <div className="settings-tab-pane" data-settings-tab="chronicle" hidden={!chronicleOpen}>
+                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
+                    <ChronicleSettingsTab active={settingsOpen && chronicleOpen} />
+                  </Suspense>
+                </div>
+              )}
+              {mcpExtensionOpen && (
+                <div className="settings-tab-pane" data-settings-tab="mcp-extension">
+                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
+                    <McpExtensionSettingsPage
+                      server={mcpExtensionOpen.server}
+                      toolName={mcpExtensionOpen.toolName}
+                      onBack={() => setExtraSection(null)}
+                    />
+                  </Suspense>
+                </div>
+              )}
               {Array.from(new Set([...visitedTabs, ...(settingsOpen ? [activeTab, ...(integrationOpen && !isDifferentFromWindowHost ? ["plugins" as const, "connectors" as const, "skills" as const] : [])] : [])])).filter(tab => tab !== "marketplace" && tab !== "provider" && !(isDifferentFromWindowHost && crossHostWindowTabs.has(tab))).map((tab) => <div
-                className="settings-tab-pane" key={tab} data-settings-tab={tab === "plugins" && activeTab === "marketplace" ? "marketplace" : tab} hidden={gatewaysOpen || activeCrossHostBlocked || (tab !== activeTab && !(activeTab === "marketplace" && tab === "plugins"))}>
+                className="settings-tab-pane" key={tab} data-settings-tab={tab === "plugins" && activeTab === "marketplace" ? "marketplace" : tab} hidden={hasExtraSection || activeCrossHostBlocked || (tab !== activeTab && !(activeTab === "marketplace" && tab === "plugins"))}>
               <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
               {tab === "appearance" && <AppearanceTab active={settingsOpen && tab === activeTab} />}
               {tab === "notifications" && <NotificationsTab active={settingsOpen && tab === activeTab} />}
@@ -807,12 +952,12 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               )}
               {tab === "skills" && <SkillsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} loadInventory={settingsOpen && integrationOpen && !isDifferentFromWindowHost} search={integrationSearch} onSkillsChange={setSkillCount} />}
               {tab === "voice" && <VoiceSettings active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} recordingId={voiceRecordingId} onShowAllRecordings={showAllVoiceRecordings} searchTarget={searchTarget?.tab === "voice" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
-              {tab === "computerUse" && <ComputerUseSettings model={computerUse} />}
+              {tab === "computerUse" && <ComputerUseSettings model={computerUse} deepLinkSubpath={computerUseSubpath} onClearDeepLink={() => setComputerUseSubpath(null)} />}
               {tab === "appshots" && <AppshotsTab active={settingsOpen && tab === activeTab} />}
               {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} search={integrationSearch} editorRequest={mcpEditorRequest}
                 onEditorChange={onMcpEditorChange} />}
               {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
-              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} />}
+              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} bookmarksDeepLinkSeq={browserBookmarksDeepLinkSeq} />}
               {tab === "scheduler" && <SchedulerTab active={settingsOpen && tab === activeTab} title={tr("定时任务")} description={tr("自动运行的任务和最近结果。")} />}
               {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}
               {tab === "features" && <FeatureFlagsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "features" ? searchTarget.title : undefined} />}
