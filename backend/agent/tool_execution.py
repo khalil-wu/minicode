@@ -2475,6 +2475,7 @@ def store_result(
         call_source=asdict(tool_ctx.source_for_call(tc.id)) if tool_ctx is not None and tool_ctx.source_for_call(tc.id).kind != "direct" else None,
         tool_call_id=tc.id,
         command_actions=command_actions,
+        terminal_interactions=truncated.runtime_metadata.get("terminal_interactions"),
         stdout_preview=truncated.runtime_metadata.get("stdout_preview"),
         stderr_preview=truncated.runtime_metadata.get("stderr_preview"),
         exit_code=truncated.runtime_metadata.get("exit_code"),
@@ -2555,7 +2556,7 @@ def store_result(
         result_event.data["mcp_source"] = {
             "server": mcp_identity.server, "tool": mcp_identity.tool,
             "result_meta": {key: deepcopy(mcp_source["result_meta"][key]) for key in
-                ("openai/resourceActivities", "openai/toolSource", "codex/toolSurface") if key in mcp_source["result_meta"]},
+                ("openai/resourceActivities", "openai/toolSource", "codex/toolSurface", "browser_use") if key in mcp_source["result_meta"]},
         }
         if isinstance(mcp_source.get("plugin_id"), str):
             result_event.data["mcp_source"]["plugin_id"] = mcp_source["plugin_id"]
@@ -2567,6 +2568,15 @@ def store_result(
     for key in ("stdout_preview", "stderr_preview", "exit_code", "command_id", "process_status"):
         if truncated.runtime_metadata.get(key) is not None:
             result_event.data[key] = truncated.runtime_metadata[key]
+    terminal_interactions = truncated.runtime_metadata.get("terminal_interactions")
+    if isinstance(terminal_interactions, list) and terminal_interactions:
+        result_event.data["terminal_interactions"] = deepcopy(terminal_interactions)
+        cmd_id = str(truncated.runtime_metadata.get("command_id") or "").strip()
+        if cmd_id and tc.name == "monitor":
+            for prior in reversed(state.tool_calls[:-1]):
+                if prior.command_id == cmd_id and prior.tool_name in {"run_command", "bash", "shell_command"}:
+                    prior.terminal_interactions = deepcopy(terminal_interactions)
+                    break
     if isinstance(truncated.runtime_metadata.get("image_generation"), dict):
         result_event.data["image_generation"] = deepcopy(truncated.runtime_metadata["image_generation"])
     if committed_record.recipient_id is not None:

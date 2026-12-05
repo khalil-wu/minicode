@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 from dataclasses import replace
+import json
+from typing import Any
+from urllib.parse import urlparse
 
 from backend.agent.final_tool_request import FinalExecutableToolRequest
 from backend.async_cleanup import retain_cleanup_task
@@ -22,6 +26,74 @@ class CuaBrowserInvocation:
         self._requests = set()
         self._closed = False
         self._finish_task = None
+        self._last_page_url: str | None = None
+        self._web_mcp_calls: list[dict[str, Any]] = []
+
+    @staticmethod
+    def _valid_http_url(candidate: Any) -> str | None:
+        if not isinstance(candidate, str):
+            return None
+        trimmed = candidate.strip()
+        if not trimmed:
+            return None
+        parsed = urlparse(trimmed)
+        if parsed.scheme in {"http", "https"} and parsed.netloc:
+            return trimmed
+        return None
+
+    @staticmethod
+    def _bounded_json_string(value: Any, *, max_chars: int = 8_192) -> tuple[str, bool]:
+        try:
+            encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+        except Exception:
+            encoded = str(value)
+        if len(encoded) <= max_chars:
+            return encoded, False
+        return encoded[:max_chars], True
+
+    def _record_browser_surface(self, params: Any, result: Any) -> None:
+        action = str(params.get("action") or "").strip().lower() if isinstance(params, dict) else ""
+        page_url = None
+        if isinstance(result, dict):
+            for key in ("pageUrl", "page_url", "url", "finalUrl", "final_url"):
+                page_url = self._valid_http_url(result.get(key))
+                if page_url is not None:
+                    break
+        if page_url is None and action in {"navigate", "create_tab"} and isinstance(params, dict):
+            page_url = self._valid_http_url(params.get("url"))
+        if page_url is not None:
+            self._last_page_url = page_url
+        if action in {"webmcp_list_tools", "webmcp_invoke_tool"} and len(self._web_mcp_calls) < 64:
+            hostname = urlparse(self._last_page_url).hostname if self._last_page_url else None
+            if isinstance(result, dict):
+                raw_host = result.get("sourceHostname") or result.get("hostname")
+                if isinstance(raw_host, str) and raw_host.strip():
+                    hostname = raw_host.strip()
+            call_entry: dict[str, Any] = {
+                "kind": "listTools" if action == "webmcp_list_tools" else "invokeTool",
+            }
+            if hostname:
+                call_entry["sourceHostname"] = hostname
+            if action == "webmcp_invoke_tool" and isinstance(params, dict):
+                name = str(params.get("name") or params.get("tool_name") or "").strip()
+                if name:
+                    call_entry["name"] = name
+                raw_input = params.get("arguments") if "arguments" in params else params.get("input")
+                if raw_input is not None:
+                    input_json, input_truncated = self._bounded_json_string(raw_input)
+                    call_entry["inputJson"] = input_json
+                    call_entry["inputTruncated"] = input_truncated
+            if isinstance(result, dict):
+                title = result.get("title")
+                if isinstance(title, str) and title.strip():
+                    call_entry["title"] = title.strip()
+                if isinstance(result.get("readOnlyHint"), bool):
+                    call_entry["readOnlyHint"] = result["readOnlyHint"]
+                raw_output = result.get("result") if "result" in result else result.get("tools") if "tools" in result else result
+                output_json, output_truncated = self._bounded_json_string(raw_output)
+                call_entry["outputJson"] = output_json
+                call_entry["outputTruncated"] = output_truncated
+            self._web_mcp_calls.append(call_entry)
 
     @property
     def operation_records(self):
@@ -31,7 +103,17 @@ class CuaBrowserInvocation:
     def result_meta(self):
         # These fields are the native toolSurface schema. The controlled
         # embedded browser is IAB and supplies no external browser family.
-        return {"codex/toolSurface": {"kind": "browserUse", "backend": "iab"}} if self._service is not None and self._service.used else {}
+        if self._service is None or not self._service.used:
+            return {}
+        surface: dict[str, Any] = {"kind": "browserUse", "backend": "iab"}
+        if self._last_page_url:
+            surface["screenshot"] = {"pageUrl": self._last_page_url}
+        if self._web_mcp_calls:
+            surface["webMcpCalls"] = deepcopy(self._web_mcp_calls)
+        meta: dict[str, Any] = {"codex/toolSurface": surface}
+        if self._last_page_url:
+            meta["browser_use"] = {"url": self._last_page_url}
+        return meta
 
     @property
     def cleanup_receipt(self):
@@ -69,6 +151,7 @@ class CuaBrowserInvocation:
                 raise PermissionError(message)
             raise RuntimeError(message)
         if method == "execute":
+            self._record_browser_surface(params, result)
             return result
         enabled = result["browserEnabled"]
         browser_type = str(result.get("browserType") or "iab").strip() or "iab"

@@ -318,6 +318,7 @@ class GuardianEvidenceSnapshot:
     history_version: int
     history_reset_version: int
     root_messages: tuple[tuple[str, str], ...] = ()
+    root_handoff_messages: tuple[tuple[str, str], ...] = ()
     root_versions: tuple[str, int, int, int, bool] | None = None
     context_mode: str = GuardianContextMode.THREAD_OWNED.value
     parent_compaction: GuardianParentCheckpoint | None = None
@@ -582,9 +583,9 @@ class GuardianEvidenceOwner:
         return tuple((*notices, *messages)), complete_answers and not missing_users
 
     def snapshot(self, *, root_messages: tuple[tuple[str, str], ...] = (), root_versions: tuple[str, int, int, int, bool] | None = None,
-        trusted_skill_paths: tuple[str, ...] = ()) -> GuardianEvidenceSnapshot:
+        trusted_skill_paths: tuple[str, ...] = (), root_handoff_messages: tuple[tuple[str, str], ...] = ()) -> GuardianEvidenceSnapshot:
         return GuardianEvidenceSnapshot(GuardianRetainedSnapshot.capture(self.retained), tuple(deepcopy(self.transcript)), self.user_message_revision,
-            self.review_context_revision, self.history_version, self.history_reset_version, root_messages, root_versions,
+            self.review_context_revision, self.history_version, self.history_reset_version, root_messages, root_handoff_messages, root_versions,
             self.context_mode, deepcopy(self.parent_compaction), self.checkpoint_transcript_start,
             trusted_skill_paths=trusted_skill_paths,
             sender_messages=tuple(self.sender_messages))

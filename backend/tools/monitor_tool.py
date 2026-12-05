@@ -245,6 +245,28 @@ class MonitorTool(BaseTool):
             return self._error_result(str(exc))
         result = self._command_snapshot(manager, command_id, approval_args, conversation_id=conversation_id)
         result.runtime_metadata.update(stdin_bytes_written=written, stdin_closed=close_stdin)
+        if chars or close_stdin:
+            import time as _time
+            interaction = {
+                "stdin": chars if chars else "[EOF]",
+                "process_id": command_id,
+                "timestamp": int(_time.time() * 1000),
+            }
+            command = manager.get_status(command_id, conversation_id=conversation_id)
+            if command is not None:
+                history = getattr(command, "terminal_interactions", None)
+                if not isinstance(history, list):
+                    history = []
+                    try:
+                        setattr(command, "terminal_interactions", history)
+                    except Exception:
+                        history = []
+                history.append(interaction)
+                if len(history) > 128:
+                    del history[:-128]
+                result.runtime_metadata["terminal_interactions"] = list(history)
+            else:
+                result.runtime_metadata["terminal_interactions"] = [interaction]
         return result
 
     async def _approve_terminal_input(self, action: TerminalInputApproval, context: ToolExecutionContext, args: dict[str, Any]) -> None:

@@ -65,6 +65,7 @@ class ToolCallRecord:
     result_payload: dict[str, Any] = field(default_factory=dict, repr=False)
     delegations: list[dict[str, Any]] = field(default_factory=list)
     command_actions: list[dict[str, str]] = field(default_factory=list)
+    terminal_interactions: list[dict[str, Any]] = field(default_factory=list)
     stdout_preview: str | None = None
     stderr_preview: str | None = None
     exit_code: int | None = None
@@ -295,6 +296,7 @@ class AgentState:
         call_source: dict[str, str] | None = None,
         tool_call_id: str = "",
         command_actions: list[dict[str, str]] | None = None,
+        terminal_interactions: list[dict[str, Any]] | None = None,
         stdout_preview: str | None = None,
         stderr_preview: str | None = None,
         exit_code: int | None = None,
@@ -339,6 +341,7 @@ class AgentState:
                 call_source=dict(call_source or {}),
                 tool_call_id=tool_call_id,
                 command_actions=deepcopy(command_actions or []),
+                terminal_interactions=deepcopy(terminal_interactions or []),
                 stdout_preview=stdout_preview,
                 stderr_preview=stderr_preview,
                 exit_code=exit_code,

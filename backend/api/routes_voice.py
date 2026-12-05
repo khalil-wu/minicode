@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
+from collections.abc import Sequence
 from typing import Any, Literal
 
 import httpx
@@ -147,11 +149,105 @@ def delete_voice_recording(recording_id: str):
     return {"deleted": recording_id}
 
 
+MAX_DICTATION_DICTIONARY_ENTRIES = 200
+MAX_DICTATION_ENTRY_CHARS = 120
+MAX_DICTATION_PROMPT_CHARS = 800
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_TOKEN_SPLIT_RE = re.compile(r"[\s_\-]+")
+
+
+def _normalize_dictation_dictionary(entries: Sequence[str]) -> list[str]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in entries:
+        if not isinstance(raw, str):
+            continue
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        if len(cleaned) > MAX_DICTATION_ENTRY_CHARS:
+            cleaned = cleaned[:MAX_DICTATION_ENTRY_CHARS].strip()
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append(cleaned)
+        if len(normalized) >= MAX_DICTATION_DICTIONARY_ENTRIES:
+            break
+    return normalized
+
+
+def _build_dictation_prompt(entries: Sequence[str], *, max_chars: int = MAX_DICTATION_PROMPT_CHARS) -> str:
+    kept: list[str] = []
+    used = 0
+    for entry in entries:
+        extra = len(entry) + (1 if kept else 0)
+        if used + extra > max_chars:
+            break
+        kept.append(entry)
+        used += extra
+    return "\n".join(kept)
+
+
+def _dictation_entry_pattern(entry: str) -> str:
+    variants: list[str] = [re.escape(entry)]
+    # Support spoken spacing/casing for camelCase, kebab-case, snake_case, and dotted code tokens.
+    parts: list[str] = []
+    for chunk in _TOKEN_SPLIT_RE.split(entry):
+        if not chunk:
+            continue
+        subparts = [p for p in _CAMEL_BOUNDARY_RE.split(chunk) if p]
+        parts.extend(subparts or [chunk])
+    if len(parts) > 1:
+        relaxed = r"[\s_\-]*".join(re.escape(part) for part in parts)
+        if relaxed not in variants:
+            variants.append(relaxed)
+    if "." in entry:
+        dot_parts = [p for p in entry.split(".") if p]
+        if len(dot_parts) > 1:
+            dot_segments: list[str] = []
+            for seg in dot_parts:
+                seg_parts: list[str] = []
+                for chunk in _TOKEN_SPLIT_RE.split(seg):
+                    if not chunk:
+                        continue
+                    seg_parts.extend([s for s in _CAMEL_BOUNDARY_RE.split(chunk) if s] or [chunk])
+                dot_segments.append(r"[\s_\-]*".join(re.escape(sub) for sub in (seg_parts or [seg])))
+            dot_relaxed = r"\s*\.\s*".join(dot_segments)
+            if dot_relaxed not in variants:
+                variants.append(dot_relaxed)
+    body = "|".join(variants)
+    prefix = r"(?<![A-Za-z0-9_])" if entry[0].isascii() and (entry[0].isalnum() or entry[0] == "_") else ""
+    suffix = r"(?![A-Za-z0-9_])" if entry[-1].isascii() and (entry[-1].isalnum() or entry[-1] == "_") else ""
+    return f"{prefix}(?:{body}){suffix}"
+
+
+def apply_dictation_dictionary(text: str, entries: Sequence[str]) -> str:
+    if not text or not entries:
+        return text
+    ordered = sorted(entries, key=len, reverse=True)
+    groups: list[str] = []
+    replacements: dict[str, str] = {}
+    for index, entry in enumerate(ordered):
+        group_name = f"d{index}"
+        groups.append(f"(?P<{group_name}>{_dictation_entry_pattern(entry)})")
+        replacements[group_name] = entry
+    pattern = re.compile("|".join(groups), re.IGNORECASE)
+
+    def _replace(match: re.Match[str]) -> str:
+        group = match.lastgroup
+        return replacements[group] if group is not None else match.group(0)
+
+    return pattern.sub(_replace, text)
+
+
 class RecordingTranscriptionRequest(BaseModel):
     provider: Literal["", "openai", "anthropic", "custom"] = ""
     model: str = Field(min_length=1, max_length=200)
     expected_endpoint: str
-    dictionary: list[str] = Field(default_factory=list)
+    dictionary: list[str] = Field(default_factory=list, max_length=MAX_DICTATION_DICTIONARY_ENTRIES)
 
 
 @router.post("/api/voice/recordings/{recording_id}/transcribe")
@@ -172,8 +268,15 @@ async def transcribe_voice_recording(recording_id: str, request: RecordingTransc
         adapter = build_provider_adapter(service["provider"], model_override=request.model, settings_snapshot=settings_data)
         _transcribing_recordings.add(recording_id)
         try:
-            text = await adapter.transcribe_audio(audio, filename="recording." + extension, model=request.model,
-                language=record["language"], prompt="\n".join(word.strip() for word in request.dictionary if word.strip()))
+            normalized_dictionary = _normalize_dictation_dictionary(request.dictionary)
+            text = await adapter.transcribe_audio(
+                audio,
+                filename="recording." + extension,
+                model=request.model,
+                language=record["language"],
+                prompt=_build_dictation_prompt(normalized_dictionary),
+            )
+            text = apply_dictation_dictionary(text, normalized_dictionary)
             dictation_history.update(recording_id, text=text, status="completed", error="")
             _checks[(service["provider"], service["endpoint"], request.model)] = {"ok": True, "at": time.time(), "error": ""}
             yield json.dumps({"text": text}, ensure_ascii=False)

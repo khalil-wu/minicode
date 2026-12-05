@@ -2135,8 +2135,9 @@ class WebSocketSession(
                 },
             }
             for key in ("conversation_id", "turn_id", "message_id", "workspace_root", "permission_mode", "workspace_scope"):
-                if key in event.data:
-                    payload[key] = event.data[key]
+                value = event.data.get(key)
+                if value not in (None, ""):
+                    payload[key] = value
             return payload
 
         if event.type == "ask_user":

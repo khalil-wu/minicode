@@ -386,7 +386,11 @@ async def _handle_turn_patch_command(
             )
         async with _git_execution(session, scope, data, identity) as service:
             outcome = await apply_turn_patch_with_diagnostics(
-                scope.workspace_root, patch, reverse=reverse, service=service
+                scope.workspace_root,
+                patch,
+                reverse=reverse,
+                allow_partial=bool(data.get("allow_partial", False)),
+                service=service,
             )
     except Exception as exc:
         await _emit_git_error(session, command, exc, scope=scope, identity=identity)
@@ -397,6 +401,8 @@ async def _handle_turn_patch_command(
             "status": outcome.get("status", "conflict"),
             "ok": False,
             "applied": outcome.get("applied", []),
+            "applicable": outcome.get("applicable", []),
+            "partial_available": bool(outcome.get("partial_available", False)),
             "skipped": outcome.get("skipped", []),
             "conflicts": outcome.get("conflicts", []),
         }

@@ -187,6 +187,8 @@ def _tool_record(
         ("result_kind", "resultKind"),
         ("activity_kind", "activityKind"),
         ("command_actions", "commandActions"),
+        ("command_id", "commandId"),
+        ("terminal_interactions", "terminalInteractions"),
         ("streaming_announcement", "streamingAnnouncement"),
         ("command_presentation", "commandPresentation"),
         ("execution_started_at", "executionStartedAt"),
@@ -204,7 +206,11 @@ def _tool_record(
         ("stderr_preview", "stderrPreview"),
     ):
         if source_key in payload and payload.get(source_key) is not None:
-            record[target_key] = copy.deepcopy(payload[source_key]) if source_key in {"mcp_source", "mcp_result"} else payload[source_key]
+            record[target_key] = (
+                copy.deepcopy(payload[source_key])
+                if source_key in {"mcp_source", "mcp_result", "terminal_interactions"}
+                else payload[source_key]
+            )
     if record["transition"] not in {"waiting", "waiting_approval"}:
         if not payload.get("waiting_on"):
             record.pop("waitingOn", None)
@@ -604,6 +610,18 @@ def apply_stream_event(
         if record is not None:
             record["finishedAt"] = int(time.time() * 1000)
             _replace_tool_block(state, record)
+            interactions = payload.get("terminal_interactions") or payload.get("terminalInteractions")
+            cmd_id = str(payload.get("command_id") or payload.get("commandId") or "").strip()
+            if isinstance(interactions, list) and interactions and cmd_id and str(record.get("name") or "") == "monitor":
+                for existing_record in state["tool_calls"].values():
+                    if (
+                        existing_record is not record
+                        and str(existing_record.get("commandId") or "") == cmd_id
+                        and str(existing_record.get("name") or "") in {"run_command", "bash", "shell_command"}
+                    ):
+                        existing_record["terminalInteractions"] = copy.deepcopy(interactions)
+                        _replace_tool_block(state, existing_record)
+                        break
     elif event_type in {"subagent.start", "subagent.done"} and payload.get("parent_message_id") == state_message_id:
         parent_call_id = payload.get("parent_tool_call_id")
         delegation = payload.get("delegation")

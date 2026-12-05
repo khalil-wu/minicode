@@ -35,6 +35,104 @@ from backend.tools.monitor_tool import MonitorTool
 from backend.tools.registry import ToolRegistry
 
 REVIEWER_TOOLS = frozenset({"run_command", "monitor", "view_image", "tool_exec", "tool_wait"})
+CONVERSATION_HISTORY_REVIEWER_TOOLS = frozenset({"user_message.search_messages", "user_message.read_messages"})
+
+
+def conversation_history_tools_enabled(config: Any) -> bool:
+    flags = getattr(config, "feature_flags", None)
+    if flags is None:
+        return False
+    return bool(
+        flags.enabled("guardian_conversation_history_tools", False)
+        and flags.enabled("apps", False)
+    )
+
+
+class GuardianConversationHistoryTool(BaseTool):
+    """Read-only owner conversation history lookup gated by GuardianConversationHistoryTools + Apps."""
+
+    permission = PermissionLevel.AUTO
+    read_only = True
+
+    def __init__(self, tool_name: str, config: Any) -> None:
+        self.name = tool_name
+        self._config = config
+        if tool_name == "user_message.search_messages":
+            self.description = "Search the owner's local conversation history for prior user messages."
+        else:
+            self.description = "Read bounded user messages from a conversation in the owner's local history."
+
+    def get_schema(self) -> ToolSchema:
+        if self.name == "user_message.search_messages":
+            return ToolSchema(
+                self.name,
+                self.description,
+                {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "query": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                    },
+                    "required": ["query"],
+                },
+            )
+        return ToolSchema(
+            self.name,
+            self.description,
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "conversation_id": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                },
+                "required": ["conversation_id"],
+            },
+        )
+
+    async def execute(self, args: dict[str, Any], context=None) -> ToolResult:
+        if not conversation_history_tools_enabled(self._config):
+            return ToolResult("Conversation history is disabled on the parent", is_error=True)
+        from backend.async_cleanup import to_thread_cancel_safe
+        from backend.conversations.repository import get_conversation_repository
+
+        repo = get_conversation_repository()
+        if self.name == "user_message.search_messages":
+            query = str(args.get("query") or "").strip()
+            limit = max(1, min(20, int(args.get("limit") or 10)))
+            if not query:
+                return ToolResult("Missing query argument", is_error=True)
+            matches = await to_thread_cancel_safe(repo.directory.search_threads_fts, query)
+            rows = []
+            for entry in (matches or [])[:limit]:
+                summary = entry.get("summary")
+                rows.append({
+                    "conversation_id": str(getattr(summary, "id", "") or ""),
+                    "title": str(getattr(summary, "title", "") or ""),
+                    "snippet": str(entry.get("snippet") or entry.get("preview") or "")[:500],
+                })
+            return ToolResult(json.dumps({"results": rows}, ensure_ascii=False))
+        conversation_id = str(args.get("conversation_id") or "").strip()
+        limit = max(1, min(50, int(args.get("limit") or 20)))
+        if not conversation_id:
+            return ToolResult("Missing conversation_id argument", is_error=True)
+        try:
+            detail = await to_thread_cancel_safe(repo.get, conversation_id)
+        except Exception as exc:
+            return ToolResult(f"Failed to read conversation history: {exc}", is_error=True)
+        if detail is None:
+            return ToolResult(f"Conversation '{conversation_id}' not found", is_error=True)
+        messages = [
+            {
+                "id": str(getattr(msg, "id", "") or ""),
+                "role": str(getattr(msg, "role", "") or ""),
+                "content": str(getattr(msg, "content", "") or "")[:2_000],
+            }
+            for msg in list(getattr(detail, "messages", ()) or ())
+            if getattr(msg, "role", None) == "user"
+        ][-limit:]
+        return ToolResult(json.dumps({"conversation_id": conversation_id, "messages": messages}, ensure_ascii=False))
 
 
 @dataclass
@@ -188,11 +286,15 @@ class GuardianContextBuilder(ContextBuilder):
 
 
 class GuardianPermissionChecker(PermissionChecker):
+    def __init__(self, settings, workspace_root=None, *, allowed_tools=REVIEWER_TOOLS):
+        super().__init__(settings, workspace_root)
+        self._allowed_tools = frozenset(allowed_tools)
+
     def with_workspace_root(self, workspace_root):
-        return type(self)(self._settings, workspace_root)
+        return type(self)(self._settings, workspace_root, allowed_tools=self._allowed_tools)
 
     def capability_available(self, tool_name, *, context=None, tool=None):
-        allowed = tool_name in REVIEWER_TOOLS
+        allowed = tool_name in self._allowed_tools
         return allowed, "" if allowed else "Tool is outside Source Guardian's reviewer tool policy"
 
     def evaluate(self, tool_name, args=None, *, context=None, tool=None):
@@ -443,11 +545,16 @@ class GuardianRuntime:
         registry.register(GuardianViewImageTool(sandbox_policy))
         registry.register(ToolExecTool())
         registry.register(ToolWaitTool())
+        allowed_tools = set(REVIEWER_TOOLS)
+        if conversation_history_tools_enabled(config):
+            for history_tool_name in sorted(CONVERSATION_HISTORY_REVIEWER_TOOLS):
+                registry.register(GuardianConversationHistoryTool(history_tool_name, config))
+                allowed_tools.add(history_tool_name)
         self.context_builder.reviewer_tool_schemas = registry.get_schemas()
-        checker = GuardianPermissionChecker(config.permissions, self.workspace_root)
+        checker = GuardianPermissionChecker(config.permissions, self.workspace_root, allowed_tools=allowed_tools)
         self.session = AgentSession(llm=self.llm, tool_registry=registry, artifact_store=artifacts,
             permission_checker=checker, agent_settings=config.agent, token_budget=config.token_budget,
-            context_builder=self.context_builder, active_tool_names=tuple(sorted(REVIEWER_TOOLS)))
+            context_builder=self.context_builder, active_tool_names=tuple(sorted(allowed_tools)))
         self.completed_reviews = 0
         self.closed = False
 

@@ -323,6 +323,37 @@ class GuardianHostState:
             self.builder.append_guardian_approval(receipt)
             record["manually_approved"] = True
 
+    @staticmethod
+    def _root_handoff_enabled(context) -> bool:
+        execution = getattr(context, "model_execution", None) if context is not None else None
+        config = getattr(execution, "config", None) if execution is not None else None
+        flags = getattr(config, "feature_flags", None) if config is not None else None
+        if flags is None:
+            return False
+        return bool(flags.enabled("guardian_root_handoff_context", False))
+
+    @staticmethod
+    def _extract_root_handoff_messages(owner: GuardianEvidenceOwner, builder: ContextBuilder | None) -> tuple[tuple[str, str], ...]:
+        """Extract bounded root-to-worker handoff boundaries from the root transcript."""
+        handoff_tools = frozenset({
+            "tool spawn_agent call",
+            "tool send_input call",
+            "tool send_message call",
+            "tool followup_task call",
+            "tool delegate_task call",
+            "tool task call",
+        })
+        source_entries = parent_window_transcript(builder) if builder is not None else tuple(owner.transcript)
+        collected: list[tuple[str, str]] = []
+        for entry in source_entries:
+            if entry.kind in handoff_tools or (entry.kind == "assistant" and entry.input_origin == "agent"):
+                body = truncate_guardian_text(entry.text, MAX_RENDER_TOKENS)
+                if body.strip():
+                    collected.append((entry.kind, body))
+        if len(collected) > 8:
+            collected = collected[-8:]
+        return tuple(collected)
+
     def snapshot(self) -> GuardianEvidenceSnapshot:
         owner = self.evidence
         root = self.root_source() if self.root_source is not None else None
@@ -330,8 +361,15 @@ class GuardianHostState:
         current_turn_id = (context.turn_id if context is not None else self.builder.latest_admitted_turn_id()
             if self.builder is not None else owner.reconciled_context().latest_user_turn_id)
         skills = bounded_skill_paths((*owner.skills_for_turn(current_turn_id), *(root.trusted_skill_paths if root is not None else ())))
+        root_handoff = (
+            root.root_handoff_messages
+            if root is not None and self._root_handoff_enabled(context)
+            else ()
+        )
         snapshot = owner.snapshot(root_versions=root.root_versions if root is not None else None,
-            root_messages=root.root_messages if root is not None else (), trusted_skill_paths=skills)
+            root_messages=root.root_messages if root is not None else (),
+            root_handoff_messages=root_handoff,
+            trusted_skill_paths=skills)
         snapshot = replace(snapshot, node_repl=self.node_repl_review_evidence.snapshot_since(0))
         return replace(snapshot, parent_window_transcript=parent_window_transcript(self.builder)) if self.builder is not None else snapshot
 
@@ -345,7 +383,9 @@ class GuardianHostState:
             self.root_thread_id, owner.history_reset_version, owner.user_message_revision,
             owner.review_context_revision, complete,
         )
+        handoff_messages = self._extract_root_handoff_messages(owner, self.builder)
         return owner.snapshot(root_versions=root_versions, root_messages=messages,
+            root_handoff_messages=handoff_messages,
             trusted_skill_paths=owner.skills_for_turn(reconciled.latest_user_turn_id))
 
     async def aclose(self) -> None:

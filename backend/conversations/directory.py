@@ -648,4 +648,6 @@ class ConversationDirectory:
         if order["sort_mode"] == "manual":
             query.update(sort_key="sidebar_position", _sidebar_order_ids=(order["recent_thread_ids"]
                 if project_key is None else order["project_thread_orders"].get(project_key, [])))
+        elif order["sort_mode"] == "created_at":
+            query["sort_key"] = "created_at"
         return self.page(query)

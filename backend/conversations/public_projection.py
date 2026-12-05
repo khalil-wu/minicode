@@ -406,6 +406,26 @@ def project_public_tool_call(value: Any) -> dict[str, Any]:
              for key, value in action.items() if key in {"type", "command", "name", "path", "query"}}
             for action in command_actions
         ]
+    raw_interactions = source.get("terminalInteractions", source.get("terminal_interactions"))
+    if isinstance(raw_interactions, list):
+        interactions: list[dict[str, Any]] = []
+        for entry in raw_interactions[:256]:
+            if not isinstance(entry, Mapping):
+                continue
+            stdin_val = entry.get("stdin")
+            if not isinstance(stdin_val, str) or not stdin_val:
+                continue
+            item: dict[str, Any] = {"stdin": public_text(stdin_val, max_chars=12_000)}
+            pid = public_text(entry.get("processId", entry.get("process_id")), max_chars=1_024, single_line=True)
+            if pid:
+                item["processId"] = pid
+                item["process_id"] = pid
+            ts = _nonnegative_int(entry.get("timestamp"))
+            if ts is not None:
+                item["timestamp"] = ts
+            interactions.append(item)
+        if interactions:
+            projected["terminalInteractions"] = interactions
     if isinstance(source.get("delegations"), list):
         projected["delegations"] = [
             _project_delegation_item(item)
@@ -439,7 +459,7 @@ def project_public_tool_call(value: Any) -> dict[str, Any]:
         projected["mcpSource"] = {
             "server": mcp_source["server"], "tool": mcp_source["tool"],
             "result_meta": {key: deepcopy(mcp_source["result_meta"][key]) for key in
-                ("openai/resourceActivities", "openai/toolSource", "codex/toolSurface") if key in mcp_source["result_meta"]},
+                ("openai/resourceActivities", "openai/toolSource", "codex/toolSurface", "browser_use") if key in mcp_source["result_meta"]},
         }
         if isinstance(mcp_source.get("plugin_id"), str):
             projected["mcpSource"]["plugin_id"] = mcp_source["plugin_id"]

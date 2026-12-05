@@ -327,10 +327,22 @@ def get_agent_config_settings_api(response: Response, workspace_root: str | None
 async def update_agent_config_settings_api(request: AgentConfigUpdate) -> dict[str, Any]:
     from backend.config_requirements import RequirementViolation
     from backend.hooks.runtime import ConfigChangeHookBlocked
-    from backend.services.agent_config_settings_service import update_agent_config_settings
+    from backend.services.agent_config_settings_service import (
+        AgentConfigWriteError,
+        update_agent_config_settings,
+    )
     try:
         return await update_agent_config_settings(request.model_dump(exclude_unset=True, exclude={"workspace_root", "scope_id", "expected_version"}), request.workspace_root,
                                                    scope_id=request.scope_id, expected_version=request.expected_version)
+    except AgentConfigWriteError as exc:
+        detail: dict[str, Any] = {"message": str(exc), "code": exc.code}
+        if exc.path:
+            detail["path"] = exc.path
+        raise HTTPException(
+            status_code=409,
+            detail=detail,
+            headers={"X-MiniCode-Error-Code": exc.code},
+        ) from exc
     except (ValueError, RequirementViolation, ConfigChangeHookBlocked) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OSError as exc:

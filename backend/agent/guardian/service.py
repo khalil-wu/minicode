@@ -20,6 +20,7 @@ from backend.agent.guardian.contract import (
 )
 from backend.agent.guardian.pool import GuardianReviewerPool
 from backend.agent.guardian.prompt import (
+    DEFAULT_CONVERSATION_HISTORY_TOOLS_PROMPT,
     GuardianPermissionEvidence,
     build_guardian_node_repl_policy,
     build_guardian_policy,
@@ -303,7 +304,23 @@ class GuardianReviewService:
                 reuse_parent_compaction=parent.config.feature_flags.enabled("guardian_reuse_parent_compaction", True))
             parent_checkpoint = context_policy.parent_compaction(evidence.parent_compaction)
             config = build_reviewer_config(parent.config, review_model)
-            policy = build_guardian_policy(settings, review_model.model_info)
+            history_tools_enabled = bool(
+                config.feature_flags.enabled("guardian_conversation_history_tools", False)
+                and config.feature_flags.enabled("apps", False)
+            )
+            history_prompt = (
+                (
+                    settings.get("guardian_conversation_history_prompt")
+                    or DEFAULT_CONVERSATION_HISTORY_TOOLS_PROMPT
+                )
+                if history_tools_enabled
+                else None
+            )
+            policy = build_guardian_policy(
+                settings,
+                review_model.model_info,
+                conversation_history_prompt=history_prompt,
+            )
             node_repl_policy_eligible = bool(
                 node_repl_auto_review_required(parent.model_info)
                 and is_computer_use_action(action)
