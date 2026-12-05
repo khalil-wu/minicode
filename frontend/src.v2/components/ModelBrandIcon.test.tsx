@@ -63,4 +63,12 @@ describe("ModelBrandIcon", () => {
     expect(container.querySelector('.brand-icon-remote')).toBeNull();
     expect(container.querySelector('[data-model-brand="custom"] svg')).toBeTruthy();
   });
+
+  it("W6FE2-11: prioritizes model family over router prefix for models and avoids classifying generic google as gemini", () => {
+    expect(resolveModelBrand("openrouter/anthropic/claude-sonnet-4", "model")?.id).toBe("claude");
+    expect(resolveModelBrand("bedrock/anthropic.claude-3-5-sonnet", "model")?.id).toBe("claude");
+    expect(resolveModelBrand("OpenRouter", "provider")?.id).toBe("openrouter");
+    expect(resolveModelBrand("google/gemma-2", "model")).toBeNull();
+    expect(resolveModelBrand("google-ai/gemini-2.5", "model")?.id).toBe("gemini");
+  });
 });

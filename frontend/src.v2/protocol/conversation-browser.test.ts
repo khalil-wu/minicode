@@ -64,4 +64,12 @@ describe("conversation browser ownership", () => {
     await expect(fetchConversationBrowserTree(owner)).rejects.toThrow("connected session");
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
   });
+
+  it("W6FE2-10: forwards optional browserRoot and explicit sessionId when building browser-raw URLs", () => {
+    mocks.sessionId = null;
+    const url = new URL(conversationBrowserRawUrl({ ...owner, sessionId: "explicit-session", browserRoot: "C:/browser-root" }, "a.png"));
+    expect(url.searchParams.get("session_id")).toBe("explicit-session");
+    expect(url.searchParams.get("browser_root")).toBe("C:/browser-root");
+    expect(url.searchParams.get("raw_token")).toBeTruthy();
+  });
 });

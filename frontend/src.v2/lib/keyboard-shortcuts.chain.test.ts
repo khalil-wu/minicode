@@ -162,4 +162,17 @@ describe("Source shortcut settings and native accelerator contract", () => {
     expect(canShortcutsCoexist("composer.toggleDictation", "globalDictationSingleTap")).toBe(true);
     expect(canShortcutsCoexist("globalDictationHold", "globalDictationSingleTap")).toBe(false);
   });
+
+  it("W6FE2-09: displaces multi-chord prefix conflicts and never resurrects explicitly cleared shortcuts", () => {
+    const multi = updateShortcutKeymap([], "modelMenu", { type: "set", accelerator: "Alt+K Alt+S" });
+    const prefixDisplaced = updateShortcutKeymap(multi, "permissionMenu", { type: "set", accelerator: "Alt+K" });
+    expect(resolveShortcutKeymap(prefixDisplaced).permissionMenu).toEqual(["Alt+K"]);
+    expect(resolveShortcutKeymap(prefixDisplaced).modelMenu).toEqual(DEFAULT_SHORTCUT_BINDINGS.modelMenu);
+
+    const cleared = updateShortcutKeymap([], "settings", { type: "clear" });
+    expect(resolveShortcutKeymap(cleared).settings).toEqual([]);
+    const assignedElsewhere = updateShortcutKeymap(cleared, "modelMenu", { type: "set", accelerator: "Mod+Comma" });
+    const releasedElsewhere = updateShortcutKeymap(assignedElsewhere, "modelMenu", { type: "set", accelerator: "Alt+H" });
+    expect(resolveShortcutKeymap(releasedElsewhere).settings).toEqual([]);
+  });
 });

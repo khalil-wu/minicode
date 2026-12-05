@@ -58,12 +58,13 @@ describe("Source Diff file context menu", () => {
   });
 
   it("keeps the Source item order and the captured real line for primary opening without persisting a target", () => {
+    const Listener = listener(vi.fn());
     render(<DiffFileContextMenu path="src/app.ts" workspaceRoot="C:/work" firstChangedLine={11} preferences={prefs} githubUrl="https://github.com/example/repo/blob/main/src/app.ts">
-      <span data-diff-line-number="73" data-diff-line-side="left">Real code row</span>
+      <Listener />
     </DiffFileContextMenu>);
     openMenu();
     expect(screen.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
-      "请求更改", "在“Cursor”中打开", "打开方式", "在 GitHub 中打开", "复制所选内容", "复制路径", "复制相对路径", "切换自动换行",
+      "请求更改", "新标签页", "在“Cursor”中打开", "打开方式", "在 GitHub 中打开", "复制所选内容", "复制路径", "复制相对路径", "切换自动换行",
     ]);
     expect((screen.getByRole("menuitem", { name: "复制所选内容" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole("menuitem", { name: /折叠|展开文件/ })).toBeNull();
@@ -72,7 +73,7 @@ describe("Source Diff file context menu", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("registers the real annotation action, passes the picked side/line, and releases the old callback", () => {
+  it("registers the real annotation action, passes the picked side/line, and hides it after release", () => {
     const old = vi.fn(), next = vi.fn(), Old = listener(old), Next = listener(next);
     const view = render(<DiffFileContextMenu path="a.ts" workspaceRoot="C:/work" preferences={null}><Old /></DiffFileContextMenu>);
     openMenu(); fireEvent.click(screen.getByRole("menuitem", { name: "请求更改" }));
@@ -81,29 +82,30 @@ describe("Source Diff file context menu", () => {
     openMenu(); fireEvent.click(screen.getByRole("menuitem", { name: "请求更改" }));
     expect(next).toHaveBeenCalledWith({ side: "left", line: 73 }); expect(old).toHaveBeenCalledOnce();
     view.rerender(<DiffFileContextMenu path="a.ts" workspaceRoot="C:/work" preferences={null}><span>Real code row</span></DiffFileContextMenu>);
-    openMenu(); fireEvent.click(screen.getByRole("menuitem", { name: "请求更改" }));
+    openMenu();
+    expect(screen.queryByRole("menuitem", { name: "请求更改" })).toBeNull();
     expect(next).toHaveBeenCalledOnce();
   });
 
-  it("keeps no-line request changes unlocated while opening a new tab at the actual first changed line", () => {
+  it("keeps no-line request changes unlocated while opening a top-level new tab at the actual first changed line", () => {
     const request = vi.fn();
     function Plain() { useDiffRequestChanges(request); return <span>Real code row</span>; }
     render(<DiffFileContextMenu path="a.ts" workspaceRoot="C:/work" firstChangedLine={19} preferences={null}><Plain /></DiffFileContextMenu>);
     openMenu(); fireEvent.click(screen.getByRole("menuitem", { name: "请求更改" }));
     expect(request).toHaveBeenCalledWith(undefined);
-    openMenu(); openSubmenu("打开方式");
+    openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "新标签页" }));
     expect(opens.internal).toHaveBeenCalledWith("a.ts", "C:/work", 19);
   });
 
-  it("keeps hidden catalog targets in Open with, persists only editor choices and adds no preferred checkmarks", () => {
+  it("keeps external catalog targets in Open with without duplicating built-in MiniCode, persists only editor choices and adds no preferred checkmarks", () => {
     render(<DiffFileContextMenu path="src/a.ts" workspaceRoot="C:/work" preferences={prefs}><span>Real code row</span></DiffFileContextMenu>);
     openMenu(); openSubmenu("打开方式");
-    const submenu = screen.getAllByRole("menu").find(menu => within(menu).queryByRole("menuitem", { name: "新标签页" }))!;
-    expect(within(submenu).getAllByRole("menuitem").map(item => item.textContent)).toEqual(["新标签页", "MiniCode", "Cursor", "Default application", "Terminal"]);
+    const submenu = screen.getAllByRole("menu").find(menu => within(menu).queryByRole("menuitem", { name: "Cursor", exact: true }))!;
+    expect(within(submenu).getAllByRole("menuitem").map(item => item.textContent)).toEqual(["Cursor", "Default application", "Terminal"]);
     expect(screen.queryByRole("menuitemradio")).toBeNull();
-    fireEvent.click(screen.getByRole("menuitem", { name: "MiniCode", exact: true }));
-    expect(opens.preferred).toHaveBeenLastCalledWith("src/a.ts", "C:/work", 1, undefined, { targetId: "minicode", persistPreferredTargetPath: "C:/work" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Cursor", exact: true }));
+    expect(opens.preferred).toHaveBeenLastCalledWith("src/a.ts", "C:/work", 1, undefined, { targetId: "cursor", persistPreferredTargetPath: "C:/work" });
     openMenu(); openSubmenu("打开方式");
     fireEvent.click(screen.getByRole("menuitem", { name: "Terminal", exact: true }));
     expect(opens.preferred).toHaveBeenLastCalledWith("src/a.ts", "C:/work", 1, undefined, { targetId: "terminal" });
@@ -127,16 +129,20 @@ describe("Source Diff file context menu", () => {
     expect(clipboard).toHaveBeenLastCalledWith("src/你好 file.ts");
   });
 
-  it("retains only actual internal capabilities on a remote host and does not create a new tab for a deleted file", () => {
+  it("retains only actual internal capabilities on a remote host and hides disk open targets for deleted files", () => {
     window.__MINICODE_RUNTIME__ = { ...window.__MINICODE_RUNTIME__, remoteHost: { id: "remote", displayName: "Remote", kind: "ssh", platform: "linux", home: "/home/user", generation: "remote-one" } };
     const view = render(<DiffFileContextMenu path="a.ts" workspaceRoot="/repo" preferences={prefs}><span>Real code row</span></DiffFileContextMenu>);
-    openMenu(); expect(screen.queryByRole("menuitem", { name: "在“Cursor”中打开" })).toBeNull();
-    openSubmenu("打开方式");
-    expect(screen.queryByRole("menuitem", { name: "Cursor", exact: true })).toBeNull();
+    openMenu();
+    expect(screen.queryByRole("menuitem", { name: "在“Cursor”中打开" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "打开方式" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "新标签页" }));
     expect(opens.internal).toHaveBeenCalledWith("a.ts", "/repo", 1);
+    window.__MINICODE_RUNTIME__ = { desktop: { platformInfo: { isDesktop: true } } as any };
     view.rerender(<DiffFileContextMenu path="a.ts" workspaceRoot="/repo" deleted preferences={prefs}><span>Real code row</span></DiffFileContextMenu>);
-    openMenu(); expect(screen.queryByRole("menuitem", { name: "打开方式" })).toBeNull();
+    openMenu();
+    expect(screen.queryByRole("menuitem", { name: "新标签页" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "在“Cursor”中打开" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "打开方式" })).toBeNull();
   });
 
   it("gates file opening without fabricating unavailable targets and uses only the supplied real GitHub URL", () => {

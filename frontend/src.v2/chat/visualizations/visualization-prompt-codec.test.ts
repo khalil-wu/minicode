@@ -174,14 +174,19 @@ describe("native editable link popup", () => {
     expect(f.codec.serializeDocument(f.view.state.doc)).toBe(`[网页](${nativeTextLinkPrefix}https://example.com/path)`);
     fireEvent.keyDown(input, { key: "Escape" });
     expect(popup.dataset.mode).toBe("actions");
-    expect(getByRole(popup, "button", { name: "编辑文本" })).toBe(document.activeElement);
+    expect(getByRole(popup, "button", { name: "打开链接" })).toBe(document.activeElement);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(document.body.contains(popup)).toBe(false);
     expect(f.view.dom.contains(document.activeElement)).toBe(true);
   });
-  it("uses the native editable mailto branch without an HTTP open-link action", () => {
+  it("W6FE1-12: exposes open-link for mailto links, does not spin rAF loop, and avoids NaN on invalid <ol start>", () => {
     const f = editor(`[邮箱](${nativeTextLinkPrefix}mailto:fixture@example.com)`), popup = openLink(f.view);
-    expect([...popup.querySelectorAll("button")].map(button => button.textContent)).toEqual(["编辑文本", "编辑链接"]);
+    expect([...popup.querySelectorAll("button")].map(button => button.textContent)).toEqual(["打开链接", "编辑文本", "编辑链接"]);
+    expect(window.requestAnimationFrame).not.toHaveBeenCalled();
+    const listEditor = editor("");
+    expect(paste(listEditor.view, "1. item", '<ol start="abc"><li>item</li></ol>')).toBe(true);
+    expect(listEditor.codec.serializeDocument(listEditor.view.state.doc)).toBe("1. item");
+    expect(listEditor.codec.serializeDocument(listEditor.view.state.doc)).not.toContain("NaN");
   });
 });
 

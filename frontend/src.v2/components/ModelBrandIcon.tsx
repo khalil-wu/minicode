@@ -55,13 +55,16 @@ const BRAND_DEFINITIONS: BrandDefinition[] = [
   { id: "openai", label: "OpenAI", icon: openaiIcon, color: false },
 ];
 
-const aliases: Array<[RegExp, string]> = [
+const ROUTER_ALIASES: Array<[RegExp, string]> = [
   [/bedrock/, "bedrock"],
   [/openrouter/, "openrouter"],
+];
+
+const MODEL_FAMILY_ALIASES: Array<[RegExp, string]> = [
   [/deepseek/, "deepseek"],
   [/claude/, "claude"],
   [/anthropic/, "anthropic"],
-  [/gemini|google\/?(?:ai)?/, "gemini"],
+  [/\bgemini\b|google[-_/\s]?ai\b|generativelanguage\.googleapis/, "gemini"],
   [/qwen|tongyi|alibaba/, "qwen"],
   [/mistral|mixtral/, "mistral"],
   [/kimi/, "kimi"],
@@ -79,9 +82,15 @@ const aliases: Array<[RegExp, string]> = [
   [/openai|chatgpt|\bgpt[-_\d]|\bcodex\b|\bo[134](?:[-_\d]|$)/, "openai"],
 ];
 
-export const resolveModelBrand = (value: string): BrandDefinition | null => {
+export const resolveModelBrand = (
+  value: string,
+  entity: "model" | "provider" = "model",
+): BrandDefinition | null => {
   const normalized = value.trim().toLowerCase();
   if (!normalized) return null;
+  const aliases = entity === "provider"
+    ? [...ROUTER_ALIASES, ...MODEL_FAMILY_ALIASES]
+    : [...MODEL_FAMILY_ALIASES, ...ROUTER_ALIASES];
   const id = aliases.find(([pattern]) => pattern.test(normalized))?.[1];
   return id ? BRAND_DEFINITIONS.find((brand) => brand.id === id) ?? null : null;
 };
@@ -104,8 +113,8 @@ export const ModelBrandIcon = ({
   websiteUrl?: string;
 }) => {
   const brand = entity === "provider"
-    ? resolveModelBrand(provider ?? "")
-    : resolveModelBrand(model ?? "") ?? resolveModelBrand(provider ?? "");
+    ? resolveModelBrand(provider ?? "", "provider")
+    : resolveModelBrand(model ?? "", "model") ?? resolveModelBrand(provider ?? "", "provider");
   const iconSize = framed ? Math.max(13, Math.round(size * 0.72)) : size;
   const wrapperStyle: CSSProperties = {
     width: size,

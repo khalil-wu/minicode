@@ -148,19 +148,21 @@ export function FileChangeEvidenceCard({ path, patch, stats, workspaceRoot, conv
     return () => window.clearTimeout(timeout);
   }, [copiedPatch]);
   const filename = <span className="activity-cell-change-card-path" title={path}>{fileLabel(path)}</span>;
+  const canOpenTarget = Boolean(path.trim());
+  const openLocation = !createdHtml && openLine !== null ? { line: openLine } : undefined;
   return <div className="activity-cell-change-card" data-file-path={path}>
     <div className="activity-cell-change-card-header">
       <div className="activity-cell-change-card-title">
-        {path && openLine !== null ? <button type="button" className="activity-cell-change-file-link"
+        {canOpenTarget ? <button type="button" className="activity-cell-change-file-link"
           aria-label={t("打开 {path}", { path })} onClick={(event) => {
             event.stopPropagation();
             protectDetailReading?.();
             const target = { path, name: fileLabel(path), workspaceRoot, conversationId,
-              ...(createdHtml ? {} : { line: openLine }) };
+              ...(openLocation ?? {}) };
             openWorkspaceFileLink(target, undefined, () => {
               const store = useAppStore.getState();
               if (workspaceRootsEqual(workspaceRoot, store.workingDirectory)) {
-                store.openEditorFile(path, fileLabel(path), { line: openLine });
+                store.openEditorFile(path, fileLabel(path), openLocation);
               } else openWorkspaceFilePreview(target);
             }, { browserEnabled: createdHtml, openInSidePanel: createdHtml });
           }}>{filename}</button> : filename}

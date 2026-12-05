@@ -46,4 +46,9 @@ describe("Diff comment file coordinates", () => {
     expect(bareBlank.find((line) => line.kind === "del")?.oldLine).toBe(12);
     expect(bareBlank.find((line) => line.kind === "add")?.newLine).toBe(22);
   });
+  it("W6FE1-05: normalizes reversed cross-side selections into document order when diff lines are supplied", () => {
+    const lines = parsePositionedDiff("@@ -100,2 +200,2 @@\n-old one\n-old two\n+new one\n+new two");
+    expect(diffCommentPosition("a.ts", { start: { side: "right", line: 201 }, end: { side: "left", line: 100 } }, lines))
+      .toEqual({ path: "a.ts", side: "right", line: 201, start_side: "left", start_line: 100 });
+  });
 });

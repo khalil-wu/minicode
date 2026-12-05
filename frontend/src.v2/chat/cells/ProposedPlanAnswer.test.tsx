@@ -35,7 +35,7 @@ afterEach(() => {
 
 describe("source proposed-plan answer projection", () => {
   it("renders the complete plan, surrounding text, and the 3 completed plan actions", () => {
-    render(
+    const { container } = render(
       <ProposedPlanAnswer
         content={content}
         conversationId="plan-owner"
@@ -49,12 +49,18 @@ describe("source proposed-plan answer projection", () => {
     expect(screen.getByText(/修正调用链/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "执行计划" })).toBeNull();
 
-    const buttons = screen.getAllByRole("button");
-    expect(buttons.map((btn) => btn.getAttribute("aria-label"))).toEqual([
+    const actionButtons = Array.from(container.querySelectorAll(".assistant-proposed-plan-actions button"));
+    expect(actionButtons.map((btn) => btn.getAttribute("aria-label"))).toEqual([
       "下载方案",
       "复制方案",
       "在侧栏中打开方案",
     ]);
+    expect(container.querySelector("button.assistant-proposed-plan-title")?.textContent).toBe("方案");
+    const previewOverlay = container.querySelector("button.assistant-proposed-plan-preview-overlay") as HTMLButtonElement | null;
+    expect(previewOverlay).not.toBeNull();
+    fireEvent.click(previewOverlay!);
+    expect(useAppStore.getState().rightPanelOpen).toBe(true);
+    expect(useAppStore.getState().rightStackTab).toBe("plan:turn-1");
   });
 
   it("downloads PLAN.md and copies only the plan markdown between tags", async () => {

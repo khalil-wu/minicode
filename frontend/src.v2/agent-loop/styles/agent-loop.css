@@ -62,8 +62,13 @@
 }
 
 .assistant-proposed-plan-title {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
   font-weight: 600;
   color: var(--text-primary);
+  text-align: left;
 }
 
 .assistant-proposed-plan-title.is-clickable {
@@ -72,6 +77,25 @@
 
 .assistant-proposed-plan-title.is-clickable:hover {
   text-decoration: underline;
+}
+
+.assistant-proposed-plan-preview {
+  position: relative;
+}
+
+.assistant-proposed-plan-preview.is-previewable {
+  max-height: 200px;
+  overflow: hidden;
+}
+
+.assistant-proposed-plan-preview-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
 }
 
 .assistant-proposed-plan-actions {

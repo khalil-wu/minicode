@@ -168,3 +168,26 @@ it.each(["running", "completed", "interrupted"] as const)("retains the actual %s
   const text = renderConversationMarkdown("Compaction", [notice], "C:/A");
   expect(text).toContain("Context compaction"); expect(text).toContain("Source: manual"); expect(text).toContain(`Status: ${status}`);
 });
+
+it("W6FE1-09: handles undefined tool args without throwing and escapes </details> inside disclosed process cells", () => {
+  const assistant: ChatMessage = {
+    ...message("a1", "assistant", "Done"),
+    blocks: [
+      {
+        type: "tool_call",
+        record: {
+          id: "call-undef",
+          name: "read_file",
+          args: undefined as unknown as Record<string, unknown>,
+          status: "success",
+          stdoutPreview: "raw </details> injection",
+          startedAt: 1,
+        },
+      },
+      { type: "text", itemId: "final", source: "model_final", content: "Done", status: "completed" },
+    ],
+  };
+  const text = renderConversationMarkdown("SafeExport", [assistant], "C:/A");
+  expect(text).toContain("&lt;/details&gt;");
+  expect(text.match(/<\/details>/g)).toHaveLength(1);
+});

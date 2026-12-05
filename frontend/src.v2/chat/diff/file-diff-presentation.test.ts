@@ -6,7 +6,7 @@ import { parser as go } from "@lezer/go";
 import { parser as java } from "@lezer/java";
 import { describe, expect, it } from "vitest";
 import { buildFullDiffContext } from "./full-content-metadata";
-import { diffPresentationLanguage, filterImportOnlyDiffHunks } from "./file-diff-presentation";
+import { diffPresentationLanguage, expandStructuralDiffContext, filterImportOnlyDiffHunks } from "./file-diff-presentation";
 
 const js = javascript.configure({ dialect: "jsx" });
 const lines = (value: string) => value.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -85,5 +85,20 @@ describe("frozen Source top-level import-only hunk presentation", () => {
     expect(filterImportOnlyDiffHunks(partial, "a.js", js)).toBe(partial);
     expect(filterImportOnlyDiffHunks(original, "a.rb", js)).toBe(original);
     expect(filterImportOnlyDiffHunks(original, "a.js", undefined)).toBe(original);
+  });
+
+  it("W6FE1-16: computes independent oldGap/newGap after asymmetric import hunk filtering and expands AST structural context", () => {
+    const asymBefore = "import A from 'a';\nimport B from 'b';\nimport C from 'c';\n\nconst keep = 1;\nconst value = 1;\n";
+    const asymAfter = "import D from 'd';\n\nconst keep = 1;\nconst value = 2;\n";
+    const asymFiltered = filterImportOnlyDiffHunks(context(asymBefore, asymAfter), "a.js", js);
+    expect(asymFiltered.hunks).toHaveLength(1);
+    expect(asymFiltered.hunks[0].header.oldGap).toBe(5);
+    expect(asymFiltered.hunks[0].header.newGap).toBe(3);
+
+    const fnBefore = "function outer() {\n  const a = 1;\n  const b = 2;\n  const c = 3;\n  const d = 4;\n  return d;\n}\n";
+    const fnAfter = "function outer() {\n  const a = 1;\n  const b = 2;\n  const c = 3;\n  const d = 99;\n  return d;\n}\n";
+    const expanded = expandStructuralDiffContext(context(fnBefore, fnAfter), js);
+    expect(expanded.hunks.length).toBeGreaterThan(1);
+    expect(expanded.hunks[0].body.some(line => line.text.includes("function outer()"))).toBe(true);
   });
 });

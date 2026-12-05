@@ -38,18 +38,24 @@ async function readStoredFormat(hostId: string, clientUserMessageId: string): Pr
   return value === "plain" || value === "markdown" ? value : null;
 }
 
+const MAX_FORMAT_QUERIES = 500;
+
 class LocalUserMessageFormatQuery {
   private snapshot: LocalUserMessageFormatSnapshot = { data: undefined, isPending: true, error: null };
   private inFlight: Promise<LocalUserMessageFormatSnapshot> | null = null;
   private listeners = new Set<() => void>();
 
-  constructor(private hostId: string, private clientUserMessageId: string) {}
+  constructor(private hostId: string, private clientUserMessageId: string, private onIdle?: () => void) {}
 
+  get hasListeners() { return this.listeners.size > 0; }
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     void this.load();
-    return () => { this.listeners.delete(listener); };
+    return () => {
+      this.listeners.delete(listener);
+      if (this.listeners.size === 0) this.onIdle?.();
+    };
   };
 
   private publish(snapshot: LocalUserMessageFormatSnapshot) {
@@ -71,8 +77,20 @@ class LocalUserMessageFormatQuery {
     if (this.inFlight === reading) {
       this.inFlight = null;
       this.publish(snapshot);
+      if (snapshot.error !== null && this.listeners.size === 0) {
+        this.onIdle?.();
+      }
     }
     return this.snapshot;
+  }
+
+  get hasError() { return this.snapshot.error !== null; }
+
+  retry(): Promise<LocalUserMessageFormatSnapshot> {
+    if (this.snapshot.error !== null) {
+      this.snapshot = { data: undefined, isPending: true, error: null };
+    }
+    return this.load();
   }
 
   async read(): Promise<LocalUserMessageFormat | null> {
@@ -90,14 +108,32 @@ class LocalUserMessageFormatQuery {
 
 const queries = new Map<string, LocalUserMessageFormatQuery>();
 
+function evictIdleQueries() {
+  if (queries.size <= MAX_FORMAT_QUERIES) return;
+  for (const [key, entry] of queries) {
+    if (queries.size <= MAX_FORMAT_QUERIES) break;
+    if (!entry.hasListeners) queries.delete(key);
+  }
+}
+
 function formatQuery(hostId: string, clientUserMessageId: string): LocalUserMessageFormatQuery {
   const key = JSON.stringify([hostId, clientUserMessageId]);
   let query = queries.get(key);
-  if (!query) {
-    query = new LocalUserMessageFormatQuery(hostId, clientUserMessageId);
+  if (query) {
+    queries.delete(key);
     queries.set(key, query);
+    return query;
   }
+  query = new LocalUserMessageFormatQuery(hostId, clientUserMessageId, () => {
+    if (query!.hasError || queries.size > MAX_FORMAT_QUERIES) queries.delete(key);
+  });
+  queries.set(key, query);
+  evictIdleQueries();
   return query;
+}
+
+export function retryLocalUserMessageFormat(hostId: string, clientUserMessageId: string): Promise<LocalUserMessageFormatSnapshot> {
+  return formatQuery(hostId, clientUserMessageId).retry();
 }
 
 export function readLocalUserMessageFormat(hostId: string, clientUserMessageId: string): Promise<LocalUserMessageFormat | null> {

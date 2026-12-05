@@ -192,6 +192,7 @@ export const AgentTurn = memo(function AgentTurn({
       hasTimelineItems={canShowProcessDisclosure && hasTimelineItems}
       durationMs={turn.durationMs}
       startedAt={turn.startedAt}
+      failureMessage={turn.failureMessage}
       position="top"
       onToggle={() => {
         userToggled.current = true;

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 export interface ReviewViewedFile {
   path: string;
@@ -9,6 +9,52 @@ export interface ReviewViewedFile {
 }
 
 const MAX_VIEWED_SCOPES = 20;
+const STORAGE_KEY = "minicode.review-viewed-files.v1";
+
+type PersistedScopes = Array<[string, Array<[string, string]>]>;
+
+function readPersistedScopes(): Map<string, Map<string, string>> {
+  const scopes = new Map<string, Map<string, string>>();
+  if (typeof localStorage === "undefined") return scopes;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return scopes;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return scopes;
+    for (const entry of parsed) {
+      if (!Array.isArray(entry) || typeof entry[0] !== "string" || !Array.isArray(entry[1])) continue;
+      const files = new Map<string, string>();
+      for (const pair of entry[1]) {
+        if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "string") {
+          files.set(pair[0], pair[1]);
+        }
+      }
+      if (files.size > 0) scopes.set(entry[0], files);
+    }
+    while (scopes.size > MAX_VIEWED_SCOPES) {
+      const oldest = scopes.keys().next().value;
+      if (oldest === undefined) break;
+      scopes.delete(oldest);
+    }
+  } catch {
+    // Ignore storage read / JSON corruption errors.
+  }
+  return scopes;
+}
+
+function persistScopes(scopes: ReadonlyMap<string, ReadonlyMap<string, string>>): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    const serialized: PersistedScopes = [];
+    for (const [scopeKey, files] of scopes) {
+      if (files.size > 0) serialized.push([scopeKey, Array.from(files.entries())]);
+    }
+    if (serialized.length === 0) localStorage.removeItem(STORAGE_KEY);
+    else localStorage.setItem(STORAGE_KEY, JSON.stringify(serialized));
+  } catch {
+    // Ignore quota / privacy mode storage errors.
+  }
+}
 
 const fnv1aHash = (input: string): number => {
   let hash = 0x811c9dc5;
@@ -56,7 +102,21 @@ export function countViewedFiles(
 }
 
 export function useReviewViewed(scopeKey: string, files: ReadonlyArray<ReviewViewedFile>) {
-  const [scopes, setScopes] = useState<Record<string, Map<string, string>>>({});
+  const [scopes, setScopes] = useState<Map<string, Map<string, string>>>(() => readPersistedScopes());
+
+  useEffect(() => {
+    setScopes((previous) => {
+      const existing = previous.get(scopeKey);
+      if (!existing) return previous;
+      const keys = Array.from(previous.keys());
+      if (keys[keys.length - 1] === scopeKey) return previous;
+      const reordered = new Map(previous);
+      reordered.delete(scopeKey);
+      reordered.set(scopeKey, existing);
+      persistScopes(reordered);
+      return reordered;
+    });
+  }, [scopeKey]);
 
   const signatureByPath = useMemo(() => {
     const map = new Map<string, string>();
@@ -67,27 +127,34 @@ export function useReviewViewed(scopeKey: string, files: ReadonlyArray<ReviewVie
   }, [files]);
 
   const activeMap = useMemo(
-    () => pruneViewedMap(scopes[scopeKey] ?? new Map(), files),
+    () => pruneViewedMap(scopes.get(scopeKey) ?? new Map(), files),
     [scopes, scopeKey, files],
   );
 
   const isViewed = useCallback((path: string) => activeMap.has(path), [activeMap]);
 
   const toggleViewed = useCallback((path: string): boolean => {
-    const nextViewed = !activeMap.has(path);
     const signature = signatureByPath.get(path);
+    if (signature === undefined) return false;
+    const nextViewed = !activeMap.has(path);
     setScopes((previous) => {
-      const nextMap = pruneViewedMap(previous[scopeKey] ?? new Map(), files);
-      if (nextViewed && signature !== undefined) {
+      const nextMap = pruneViewedMap(previous.get(scopeKey) ?? new Map(), files);
+      if (nextViewed) {
         nextMap.set(path, signature);
       } else {
         nextMap.delete(path);
       }
-      const nextScopes: Record<string, Map<string, string>> = { ...previous, [scopeKey]: nextMap };
-      const keys = Object.keys(nextScopes);
-      if (keys.length > MAX_VIEWED_SCOPES) {
-        delete nextScopes[keys[0]];
+      const nextScopes = new Map(previous);
+      nextScopes.delete(scopeKey);
+      if (nextMap.size > 0) {
+        nextScopes.set(scopeKey, nextMap);
       }
+      while (nextScopes.size > MAX_VIEWED_SCOPES) {
+        const oldest = nextScopes.keys().next().value;
+        if (oldest === undefined) break;
+        nextScopes.delete(oldest);
+      }
+      persistScopes(nextScopes);
       return nextScopes;
     });
     return nextViewed;
@@ -95,9 +162,11 @@ export function useReviewViewed(scopeKey: string, files: ReadonlyArray<ReviewVie
 
   const clearViewed = useCallback(() => {
     setScopes((previous) => {
-      if (!previous[scopeKey] || previous[scopeKey].size === 0) return previous;
-      const nextScopes = { ...previous };
-      delete nextScopes[scopeKey];
+      const existing = previous.get(scopeKey);
+      if (!existing || existing.size === 0) return previous;
+      const nextScopes = new Map(previous);
+      nextScopes.delete(scopeKey);
+      persistScopes(nextScopes);
       return nextScopes;
     });
   }, [scopeKey]);

@@ -4,6 +4,14 @@ import {
   workspaceRawResourceUrlWithToken,
 } from "../protocol/api";
 import { conversationBrowserRawUrl } from "../protocol/conversation-browser";
+import { safeURL } from "./safe-parse";
+
+function currentUrlBase(): string {
+  if (typeof window !== "undefined" && /^https?:/i.test(window.location?.origin || "")) {
+    return window.location.origin;
+  }
+  return "http://127.0.0.1";
+}
 
 /** Sources whose bytes are protected by the session/conversation owner scope. */
 export type ScopedArtifactSource = "artifact" | "attachment";
@@ -60,23 +68,56 @@ export const artifactResourceUrl = ({
 }: ArtifactResourceInput): string => {
   const inlineUrl = inlineImageResourceUrl(originalUrl);
   if (inlineUrl) return inlineUrl;
+  const session = String(sessionId || "").trim();
   if (source === "workspace") {
-    const resource = new URL(originalUrl!);
-    const owner = resource.searchParams.get("conversation_id");
-    return workspaceRawResourceUrlWithToken(resource.searchParams.get("path")!, resource.searchParams.get("workspace_root")!, undefined,
-      owner ? { session_id: sessionId || resource.searchParams.get("session_id")!, conversation_id: owner,
-        environment_id: resource.searchParams.get("environment_id") || undefined } : undefined);
+    const rawOriginal = String(originalUrl || "").trim();
+    const resource = rawOriginal ? safeURL(rawOriginal, currentUrlBase()) : null;
+    if (!resource) return "";
+    const path = resource.searchParams.get("path")?.trim() || "";
+    const workspaceRoot = resource.searchParams.get("workspace_root")?.trim() || "";
+    if (!path || !workspaceRoot) return "";
+    const owner = resource.searchParams.get("conversation_id")?.trim() || "";
+    if (owner && (!isConnected || !session)) return "";
+    return workspaceRawResourceUrlWithToken(
+      path,
+      workspaceRoot,
+      undefined,
+      owner
+        ? {
+            session_id: session,
+            conversation_id: owner,
+            environment_id: resource.searchParams.get("environment_id")?.trim() || undefined,
+          }
+        : undefined,
+    );
   }
   if (source === "browser") {
-    if (!isConnected) return "";
-    const resource = new URL(originalUrl!);
-    return conversationBrowserRawUrl({ conversationId: resource.searchParams.get("conversation_id")!,
-      executionCwd: resource.searchParams.get("execution_cwd")!, environmentId: resource.searchParams.get("environment_id") || undefined }, resource.searchParams.get("path")!);
+    if (!isConnected || !session) return "";
+    const rawOriginal = String(originalUrl || "").trim();
+    const resource = rawOriginal ? safeURL(rawOriginal, currentUrlBase()) : null;
+    if (!resource) return "";
+    const browserConversationId = resource.searchParams.get("conversation_id")?.trim() || "";
+    const executionCwd = resource.searchParams.get("execution_cwd")?.trim() || "";
+    const path = resource.searchParams.get("path")?.trim() || "";
+    if (!browserConversationId || !executionCwd || !path) return "";
+    try {
+      return conversationBrowserRawUrl(
+        {
+          conversationId: browserConversationId,
+          executionCwd,
+          environmentId: resource.searchParams.get("environment_id")?.trim() || undefined,
+          browserRoot: resource.searchParams.get("browser_root")?.trim() || undefined,
+          sessionId: session,
+        },
+        path,
+      );
+    } catch {
+      return "";
+    }
   }
 
   const id = String(artifactId || "").trim();
   const owner = String(conversationId || "").trim();
-  const session = String(sessionId || "").trim();
   if (source === "artifact") {
     return isConnected && id && owner && session
       ? artifactRawResourceUrlWithToken(id, session, owner)

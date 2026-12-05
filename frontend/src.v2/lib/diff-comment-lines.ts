@@ -54,9 +54,31 @@ export function parsePositionedDiff(raw: string): DiffLine[] {
   });
 }
 
-export function diffCommentPosition(path: string, selection: DiffLineSelection): DiffCommentPosition {
-  const { start, end } = selection;
+function diffLineDocumentIndex(lines: readonly DiffLine[], location: DiffLineLocation): number | undefined {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if ((line.unifiedIndex === undefined && line.lineIndex === undefined)) continue;
+    if ((location.side === "left" ? line.oldLine : line.newLine) === location.line) {
+      return line.unifiedIndex ?? line.lineIndex ?? i;
+    }
+  }
+  return undefined;
+}
+
+export function diffCommentPosition(
+  path: string,
+  selection: DiffLineSelection,
+  lines?: readonly DiffLine[],
+): DiffCommentPosition {
+  let { start, end } = selection;
   const sameSide = start.side === end.side;
+  if (!sameSide && lines && lines.length > 0) {
+    const startIdx = diffLineDocumentIndex(lines, start);
+    const endIdx = diffLineDocumentIndex(lines, end);
+    if (startIdx !== undefined && endIdx !== undefined && startIdx > endIdx) {
+      [start, end] = [end, start];
+    }
+  }
   const first = sameSide ? Math.min(start.line, end.line) : start.line;
   const last = sameSide ? Math.max(start.line, end.line) : end.line;
   return { path, side: end.side, line: last,
