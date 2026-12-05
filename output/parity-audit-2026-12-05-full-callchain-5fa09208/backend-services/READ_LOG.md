@@ -98,3 +98,10 @@
 - SVC013以已保存widget state为前提，完整真实sendChatMessage运行至内存发送边界，无passive_context；普通WS闭包不读保存记录，真实inject helper返回空。queued/显式context对照能提交2项。现装原版普通ea完整producer、D6SK完整模块及真实注入消费块执行验证，首次注入、重复key不再注入。普通调度与随后turn请求源码也已读，范围见根REVIEW_LOG。不是上批variants未保存的重复问题。
 - 根复核FE027/028、DESK015/016、旧LLM01、CORE016及两个Guardian旧子项；大文件仅实际片段记在根REVIEW_LOG，没有虚增全文。新增探针只写本审计目录；有些内存fixture使用生产QueryEngine，仍未执行外部模型、真实用户会话或UI，不把它写成端到端。
 - 可视化probe首次用系统Python3.9触发datetime.UTC导入错误，改项目.venv后通过；WS取消probe早期清理竞态由责任agent修probe后根复跑通过。两者均是探针运行边界，不新增产品问题。继续主清单服务与集成文件、真实参考反向调用链。
+
+## 批次 13：跨会话工具真实执行与第九批复核
+
+- 补记上一上下文完整逐段读完的routes_app_tools136、turn_notifications131、codex_app_tools_service1434、mcp/codex_app_tools142、bundled/codex-app-tools/server530行。server首次截断后已补读145–535；service至1434 EOF。desktop/codex-app-pipe本轮1–214及215–245补读只作partial引用，不计整文件。
+- SVC014：HTTP/MCP生产handler和真实隔离repository执行3个场景，只写公开历史而无运行时调用、异步任务或队列；source self-send负控正确。现装完整QhQG/whfw/KBsB和follow-up准备函数动态执行到内存协调器边界，两组都有结构化toolOutput提交，拒绝正确向上传播。两端创建消费者及Rust动态工具TurnStart实际链已读，具体范围见问题报告。
+- 本地probe首次负控写错ERR_SELF_SEND名称，参考probe首次disposal fixture未抛栈中error；分别修正探针后通过，不计产品问题。无真实用户消息、网络模型、UI或产品文件写入。
+- 根独立复核FE029/030和旧PAC/GCP消费者子项，具体两端范围与受控验证写根REVIEW_LOG；全文阅读状态仍read-not-compared，等待/交接/其他app tools行为继续逐支核对。

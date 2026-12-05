@@ -262,3 +262,19 @@
 - browser-lifecycle-audit.test641–2081已连续分段全文显示，与批次29合并为2081行全文；embedded-browser-manager.test续读251–460，仍partial（1–460、1810–1860、2260–2380）。所有本域SHA与清单一致，无执行真实HTTP/WS、native child/音频/权限/下载、进程终止或文件fixture测试。
 - 主分配335 read-not-compared、46 resource-reviewed、2 partial、0未记录。全文显示文本366（335源码/文档+31文本资源），另3大型文本结构检查及12二进制检查；仍不等价于功能与原版全量对齐。其余partial为embedded-browser-manager.test及canonical_unicode.rs，中间表仍未逐行显示。
 - DESK016主审已独立读两探针、完整原版class和实际生产事件链并复跑，确认success后端已close但桌面报timeout、error原因丢失、HTTP与旧wrapper正控一致；issue状态已更新。按主审要求完成本批记录后冻结desktop审计文件/probe结果供第八批提交，期间继续只读后续。
+
+## 批次 31：冻结后续读补记与远程文件夹计数触发排除
+
+- 第八批5017c39169effdfe3a0409e1fcb4905985aef0b2提交后主审解冻；已核目录、任务分支、HEAD和空暂存区。embedded-browser-manager.test从461连续补读至3952 EOF，结合原1–460现完整全文，SHA与原清单一致。仅读mock/fixture及断言，未运行其窗口、代理、临时数据、权限、网络或输入测试。主分配336 read-not-compared、46 resource-reviewed、1 partial、0未记录；文本全文367，另3大型文本结构审查和12二进制检查。
+- 实读后半测试覆盖browser-use光标到达/viewport、扩展加载与恢复、拖图取消与超时、WebMCP变更、native代理重启/加载顺序、跨窗受管页handoff与归属、21类站点策略及inline permission。旧fixture没有替代真实参考逐分支验证，既有issue未据测试名自动核销。
+- 协助frontend排除folderFileCount重试切host候选：实读frontend query及runtime、desktop preload、IPC withMainSender、RemoteDesktop.invoke/open/reconnect、window创建绑定。请求每次按sender所属window record路由；打开其他host创建新窗口，同窗口reattach仅同host，未发现候选所需原地换host生产入口，因此不登记。SHA和实际范围见coverage。
+- SVC013跨域总账去重已反馈主审与frontend：实际复读旧23 W4FE1-09、30 W5FE1-07、14/总账WSSTREAM06及11/25 queue-steer应用上下文条目，分别为缓存生命周期、旧sender、rewind去重与已传入队列字段；均未覆盖普通发送采集已保存widget state。也与SVC011 variants从未保存区分，不在desktop重复立项。
+- 当前仍需补canonical_unicode中间表和所有read-not-compared的实际参考分支；全量对齐审计未完成。
+
+## 批次 32：Unicode表续齐与浏览器有限时间清理旧存储子项重开
+
+- canonical_unicode.rs中间171–3819在压缩前已连续完整显示，合并原1–170、3820–3997现全文3997；当前SHA仍与清单一致。算法与表全部阅读，但只实际比对原Rust rule1–75调用nfd/casefold/nfd，依赖版本仅检索，没有证明自带Unicode表与原库所有字符等价，不登记推测缺陷。主分配337 read-not-compared、46 resource-reviewed、0partial、0未记录；全文显示文本368（337+31），另3大型文本结构检查及12二进制检查。所有文件有记录仍不等于全量原版行为比较完成。
+- DESK017确认W5FE2-01 / W10DW2-04非Cookie存储与缓存时间子项部分重开：近期访问origin筛选后整站clearData/clearStorageData，没有存储写入时间边界。明确不重开已修cookie sidecar、联系人/站点设置和摘要恢复。当前UI全文、runtime/preload/IPC真实消费、manager实际两路径、Electron实际类型合同均已显示；旧31、76相关全项与76b全文用于去重，frontend确认无重复。
+- 当前原版UI24737745500–48500实际submit带timeRange；main完整Pl1178912–1182554和lD489834–490274，以及browsingHistory实际注册3691594–3692804已显示，不把browserPreferences另一个alltime入口混用。上述显示范围以PythonUnicode codepoint计，探针另记录JS UTF16offset；本次关键Pl/lD两者数值相同，仍保留单位。
+- references/desk017-memory-probe.cjs及result.json执行本地完整manager与原版完整Pl/lD，原生/fallback最近范围、allTime正控均通过参数断言。依赖与session为内存fixture，无真实Chromium、窗口、数据清理、网络、音频、输入或产品文件写入。动态证据限真实方法调用参数，旧存储被删为API合同与源码推导，未用模拟存储删除冒充原生验证；待主审独立复核。
+- 跨域辅助：FE029 queue-sidechat旧W10FW3-06漏子场景已反馈；frontend hooks审批跨workspace候选与音色oscillator试听候选仅协助旧账检索，未确认为desktop新问题。旧W11UI-29明确含音色试听、170/170b闭合仅验证voice payload/Appshots，建议peer完成原版实际消费者后按部分重开处理。

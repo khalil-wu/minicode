@@ -25,6 +25,10 @@
 
 ## 旧项重开（不计入净新项）
 
+- [ ] `[AUDIT261204-W8RS1-03]` [P2] 仅补GCP credentialFile运行时消费者：所选文件已存入配置但认证命令未收到GOOGLE_APPLICATION_CREDENTIALS覆盖，真实主/侧请求仍使用环境凭据或默认ADC；其他云向导/恢复通知不重开。
+
+- [ ] `[AUDIT261204-W4LM-07]` [P2] 仅补PAC按目标URL执行子项：当前正则抓取脚本首个PROXY字面量，对应另一代理和DIRECT的合法分支仍发往首个代理；静态PAC等已修子项不重开。
+
 - [ ] `[AUDIT261204-W10APP-02]` [P3] 仅补sender证据预算子项：900字节预算误按字符计算，中文/emoji及配对助手上下文超预算仍完整进入真实reviewer输入；不重开来源认证P1。
 
 - [ ] `[AUDIT261204-W8RS1-16]` [P2] 仅补circuit_break_action消费者：省略/default仍写strict专属too_many_denials结构错误并进入父代理错误通知；其余5项不据此重开。
@@ -628,3 +632,35 @@ Reviewer回答由ControlledRuntime注入固定deny，父子harness、service、�
 **去重**：旧W10APP-02包含GuardianSenderMessages预算与render，因此继续原ID；Gate127:17和Gate128的来源保护修复没有覆盖UTF-8预算。只补这一P3子项，不把原P1认证/非人类消息过滤整体重开；TOOLS-11的总输入/图像预算不重复本次单exchange900字节约束。
 
 **验收**：用户和配对助手都按渲染后UTF-8字节计数，边界900保留、901省略；中文/emoji与ASCII在真实reviewer输入上的遗漏提示应遵循相同预算，同时保留用户优先和来源隔离。
+
+## AUDIT261204-W4LM-07 — PAC程序分支仍未按请求URL执行
+
+**状态：旧ID特定PAC子项续证，P2；生产client、真实PAC文件和本地TCP四例完成。**
+
+**触发与影响**：系统只配置PAC，脚本按目标URL把`/via-a`交给代理A、`/via-b`交给代理B、其余交给DIRECT。当前三个目标全部走代理A；企业按目的地址分流的模型连接可能走错代理或无法连接。未实测外部敏感流量，不扩大为凭据泄露结论。
+
+**参考**：`http-client/src/outbound_proxy.rs:281–293,347–378`将目标URL送入系统解析；`:685–691`缓存键保留每个完整目标URL的独立决策。`outbound_proxy/macos.rs:221–245,276–284`把`target_url`交给`CFNetworkExecuteProxyAutoConfigurationURL/Script`执行PAC，`:169–176`才取执行结果的首个代理或DIRECT。此处仍只支持首个结果路由，不把后续failover缺失报为差异。
+
+**当前真实消费**：`OpenAIAdapter.__init__` (`backend/llm/openai_adapter.py:2566–2568`)用`application_http_client`构造实际HTTP通道；`backend/application_network.py:404–414`取得`provider_httpx_proxy_kwargs`。`backend/llm/proxy_policy.py:306–346`既不接收目标URL也不执行脚本，仅`re.search`首段PROXY/HTTP等字符串并以PAC文件地址缓存；`:376–378`调用时丢弃已有`base_url`。即使为每个目标重新创建真实client，仍取同一个脚本文字路由。
+
+**动态证据**：`probe_proxy_pac_routing.py/.json`运行4/4。静态PAC→A、匹配第一分支→A两正控符合；第二分支期望B却由真实A端口收到HTTP请求；DIRECT分支期望直连origin也由A端口收到。只有`_read_os_system_proxy_snapshot`是明确fixture，文件读取/缓存/解析/client构造/HTTP发送为生产代码，三台TCP端点都在loopback。受控PAC用Node实际执行获取期望；没有运行CFNetwork、外部provider、完整LLM/UI，也未改用户系统代理配置。临时PAC全部自动清理。
+
+**去重/边界**：旧报告21把动态系统/PAC能力纳入W4LM-07；Gate137:16仅验证“静态PAC发现”后把整项标PASS。这里仅重开目标URL条件执行缺口，不重开wss回退、CIDR/通配符、URL规范化或静态PAC对照。系统代理和环境代理优先级也存在源码差异，本条未据此另开未经真实入口验证的子项。
+
+**验收**：相同PAC文件对不同URL正确执行各分支，DIRECT也保留；按完整目标URL缓存，已修静态代理及无PAC场景继续工作。
+
+## AUDIT261204-W8RS1-03 — GCP所选credentialFile未进入真实认证命令
+
+**状态：旧ID具体credentialFile消费者续证，P2；生产设置解析→ModelRuntime→factory→真实子进程→主/侧HTTP请求三例通过。**
+
+**触发与影响**：配置合法绝对`model_providers.gcp.credential_file`并使用默认或自定义命令认证。当前运行时owner完整保留路径，但命令没有收到对应环境覆盖；有环境`GOOGLE_APPLICATION_CREDENTIALS`时继续用环境文件，否则落到命令默认ADC行为。用户选择的服务账号文件因此不参与实际认证，可能请求失败或仍使用另一个已配置身份。实测仅合成令牌，未访问真实Google账号，不声称已实证越权。
+
+**参考契约**：`model-provider-info/src/lib.rs:190–192`明确credential_file仅进入认证命令环境；`model-provider/src/auth.rs:316–331`在GCP的每个command auth owner上注入`GOOGLE_APPLICATION_CREDENTIALS`。`login/src/auth/external_bearer.rs:117–127`将该env送入真实子进程。`model-provider/src/gcp/mod.rs:43–55,123–132`把owner的认证用于请求。AppServer `gcp_setup.rs:51–58,153–183`保存/验证同一个credential_file，入口与运行时衔接。
+
+**当前真实调用链**：`backend/app_server/extended_handlers.py:2155–2181`解析credentialFile并交给setup；`backend/llm/gcp.py:302–319`落盘到两个配置表。`:274–280`仅在可选setup校验时临时注入所选文件，`gcp_command_config:105–111`和`GcpAuth:137–149`正常推理构造从不读credential_file。`model_runtime.py:225–232`把完整配置捕获给GcpAuth但无消费；`command_auth.py:156–169`因此只继承原环境/显式auth.env。`llm_adapter_factory.py:587`保留该request_auth进入OpenAIAdapter，真实HTTP使用错误来源的token。
+
+**动态证据**：`probe_gcp_credential_file.py/.json`三例：未显式选择文件、仅ambient的正控使用ambient；显式selected+ambient仍由真实命令读ambient，两个实际HTTP请求都是合成`ambient-file-token`；显式selected且无ambient时命令没看到文件、两个请求都是合成默认ADC token。每例含`simple_chat`侧请求和`stream_chat`主请求，两者均完成合法Responses解析。认证命令/凭据JSON/Responses服务器是明确fixture；解析、runtime owner、factory、子进程runner、adapter和loopback TCP为生产路径。无setup RPC、Google SDK/服务、真实凭据或UI，临时目录自动清理。
+
+**去重**：旧报告48 W8RS1-03纳入account/gcp/setup的credentialFile配置；Gate168:13仅验证相对路径拒绝及通知listener后把整项核销。本次仅续证已存配置到推理消费者断链，不重新声称RPC不存在、不重开Bedrock向导或恢复通知。该子项未见本轮services账重复。
+
+**验收**：显式credential_file在新建和刷新认证命令时覆盖ambient变量，省略时保持ambient/default行为；真实主/侧请求使用同一所选凭据owner，setup验证与后续推理保持一致。

@@ -275,3 +275,29 @@
 - reference guardian-v3/lib62全文、housekeeper1–200局部；检索两侧实际生产调用都只找到app-server删除清理，未把闲置housekeeper启动/路由helper差异报为本地实际缺陷。node_repl/AWS其余完整reference仍未覆盖，status保持read-not-compared。
 - 三份资源policy/node-repl-policy/async-classifier与当前reference文件SHA完全相同；policy-template只有post-denial user approval那一行措辞更明确，未推断实际审批错误或据此新开issue。资源出处文本也已读；不把文件自称1:1当作证明。
 - 当前仍16净新CORE+12旧子项=28unchecked；314条coverage、236最新路径、212全文，其中assigned210/545。全责任域与reference逐分支比较仍未完成。
+
+
+## 批次 33：AWS认证、代理解析与PAC真实HTTP分流
+
+- 第八批5017c39169effdfe3a0409e1fcb4905985aef0b2后解冻；cwd/分支/HEAD/空暂存已核对。冻结期间只读新增全文bedrock313、command_auth226、provider_auth206、proxy_policy492；command_auth100–226独立补首轮合并输出截断，未计未见内容。bedrock_credentials178全文复读，application_network315–430、openai_adapter2350–2435/2510–2588、config_layers1200–1245为精确局部，并累计同SHA旧范围。
+- reference全文AWS lib319/discovery69/signing76，Bedrock auth619/region35/catalog443/mantle150/runtime_catalog52/credential_export180/auth_refresh90，external_bearer184/bearer_auth_provider55，以及http-client/outbound_proxy904；macos140–330仅局部。本地基础model_catalog.py的6.1-terra已按旧SKL06补齐；本批云目录遗漏仍是待核验候选，不能据该旧ID视为已覆盖/闭合；profile仅凭据隔离与发现排序已有修复，不凭旧报告重复登记。Bedrock command bearer覆盖和region规则目前只是待追实际入口候选。
+- 旧W4LM-07仅PAC目标URL执行子项完成4例生产HTTP+loopback探针：正控静态/首分支均A；期望代理B和DIRECT仍发到A。真实文件、parser/cache/client/TCP参与，OS快照fixture，Node执行受控PAC作为程序语义期望，未运行原生CFNetwork或外部LLM/系统代理修改。Gate137只静态PAC通过不能覆盖动态分支。静态环境/系统优先级差异暂未扩大为正式子项。
+- 当前16净新CORE+13旧子项=29unchecked；322条coverage、241最新路径、216全文，其中assigned214/545。只写本域审计和probe，产品未改；全责任域与reference逐分支仍未完成。
+
+
+## 批次 34：提供商配置、元数据及GCP凭据实际身份选择
+
+- 新全文12：provider_contracts361、oss_providers1258、model_registry127、provider_models144、source_context_metadata22、model_selection190、json_repair134、cost_tracker391、capabilities433、gcp424、SOURCE_MODEL_METADATA_NOTICE14、__init__1。gcp295–345独立补输出截断；provider_contracts前半在初次合并输出中完整可见，后半190–361单独读齐。factory、config_helpers、model_runtime、extended_handlers只登记实际局部，未把完整文件算覆盖。
+- reference全文gcp/mod252；model-provider/auth1–150/310–365、model-provider-info/lib328–450/790–875、config_toml948–1026、config_tests1210–1268、Bedrock/mod1–255/465–560与AppServer/gcp_setup1–205仅局部。旧SKL06具体范围仅本地model_catalog.py；Bedrock/GCP静态目录与source metadata的6.1-terra缺口仍须分别追实际消费者与去重，未登记正式issue。
+- Bedrock command_auth覆盖候选排除：普通配置两端都拒绝aws+auth（reference validate381–383及config_toml1015）。reference Bedrock/mod504的“profile不加载”单测直接构造provider，不能证明该组合可从常规配置进入。本地custom分层load_llm_settings可暂存两个字段，但真实ModelRuntime.resolve_adapter_spec合并校验同样拒绝；未跑错误请求、不登记误选凭据问题。早前给主审的通用validate判断已明确纠正。
+- 旧W8RS1-03仅GCP credentialFile消费者：3例真实设置→runtime/factory→command子进程→loopback主/侧HTTP探针完成。explicit selected路径保存在owner，却不进入command env；ambient存在时使用ambient、没有时使用fixture默认ADC，省略显式路径正控正确。无setup RPC/Google SDK/外部凭据/UI；Gate168相对路径拒绝不足覆盖推理身份选择。
+- 当前16净新CORE+14旧子项=30unchecked；338条coverage、256最新路径、228全文，其中assigned226/545。状态仍read-not-compared，不把全文等同全部reference分支通过。仅本域output变更。
+
+
+## 批次 35：响应诊断、模型目录与配置归属续审
+
+- 补记压缩前已实际读完的response_debug_context161、model_catalog318、openai_trace642（1–230/231–460/461–642）、source-model-admission-metadata125及source-model-request-capabilities203五个分配路径；本轮跨域辅助draft_model_selection_service82全文。config/config_helpers/model_runtime/factory/config_layers仅登记实际局部，保留相同SHA旧范围，不将搜索结果算全文。
+- reference response-debug-context/src/lib.rs全文实际199行（压缩摘要估数已纠正）；core/thread_manager/model_catalog.rs189全文，core/config2300–2360/4380–4415、thread_manager1100–1145、models-manager/manager475–525为局部。每个本地全文仍read-not-compared。
+- 纠正批33/34对旧SKL06范围的笼统描述：其已修本地model_catalog.py，并不等于Bedrock/GCP/source metadata目录所有6.1-terra遗漏均已归入旧项。该云目录候选尚未完成真实消费者核验，不开新项。
+- model_catalog_json全局残留候选：真实本域临时settings.json→load_config→ModelRuntime，冷启无目录272000，配置目录120000，移除目录配置后AppConfig.custom_model_catalog为空但llm/runtime仍120000；无mock、临时文件自动清理。参考显示目录跟随config/owner，尚待后批细化真实消费者、正式探针与旧W11RPC-11去重，不计issue；未写新探针文件。response debug容错及非HTTP诊断等差异同样不先立项。
+- 本批新增11条coverage，共349条、263最新路径、234全文，其中assigned231/545；仍16净新CORE+14旧子项=30unchecked。按主审第九批要求，完成登记及校验后冻结本域输出写入；冻结期只读，产品始终未改。

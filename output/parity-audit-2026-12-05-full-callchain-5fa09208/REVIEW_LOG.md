@@ -169,3 +169,24 @@
 - 总清单4921仍未核尽。责任域主分配未记录分别frontend1964、core324、services1726、desktop0；跨域覆盖与上述类别不可简单相加成全局剩余。尤其文本已读的其他行为仍需真实参考逐分支对照。
 - 所有最新coverage的SHA-256、状态/必填字段/行范围通过；当前55份JSON可解析（含下一批未登记候选），228个真实Markdown本地链接存在，git diff --check通过。新probe均先阅读/核源码再运行；根本轮复跑FE028、Guardian7+4、DESK016，前一上下文已复跑FE027、DESK015、旧LLM01，其余根新probe真实执行有记录，不做无依据重复测试。纯审计不以产品构建代替行为核验。
 - 精确提交本审计目录14个既有文件及19个新增已确认probe/结果，共33文件；不纳入已有产品WIP、旧总账、其他任务测试/运行数据或未确认队列候选。开工与提交前cwd/branch/HEAD/工作树/暂存区已核，三域冻结期间继续只读后续，提交后解冻继续。不推送、不创建PR。
+
+## 第九批根独立复核：执行消费者、转移上下文与设置行为
+
+- 开工cwd/branch/HEAD/工作树/暂存区核对为项目目录、任务分支、5017c391、暂存区空；已有产品WIP/旧账本不动。三个agent各域写入明确；本批7处新证据全经根复核，未把候选model_catalog、书签或Hooks混入。
+- SVC014：真实内部HTTP/MCP→service两分支→repository append/commit及插件server路由已核。service/mcp/routes/server/turn_notifications已全文，仓储既有全文本轮复读209–425、1234–1280、3162–3320；公开存储不调度。Rust dynamic_tools477–606/692–747/1240–1270；现装400187完整QhQG2298820–2302878、whfw2632622–2633627、KBsB4981841–4982504、follow-up1385886–1388468与协调器1268436–1269580均读；337991工具分发101200–103800/114100附近、创建10300–11800及worktree准备17950–21000已读。真实隔离repo与handlers三例返回成功但0运行时入口/异步task/queue文件，self-send正确拒绝。参考完整生产模块到协调器边界两例验证接受/拒绝，真实用户聊天/外部网络均未运行。首次探针负控code笔误及disposal fixture吞错已修，不记产品问题。
+- FE029：完整probe读后复跑，根读Queued451–482、openSide423–508、SidePanel326–451、contextPayload1–185及sendChatMessage结构context消费；原版852088493500–495200完整transfer与645596seW7 2815–8815/10500–13300消费已核。file选段/diff comment两例转移后contextRefs空、backend仅正文，附件正控仍保留；原版完整context+restoreMessage交给真实消费者。未将quotedMessage线索或真实队列删除fixture算作已验证结果。
+- FE030：完整probe与Composer869–896/2899–2936、Textarea223–324、RichEditor563–586已读，现装SIrR123723–128205整模块、editor55578–55876方法、852088418550–419450挂载已核。两端原样键盘链复跑：三种非空草稿本地被历史替换，原版保留；空/修饰/本地IME正控有效。原draft可恢复，未声称永久丢失或React/PM界面端到端。
+- 旧W4LM-07：完整PAC probe读后复跑4/4，本地proxy295–393/application_network390–430及参考outbound263–302/340–382/675–699、macOS156–179/218–290均核。真实loopback分别应B/DIRECT仍由A收到；静态和首分支正控正确。OS snapshot fixture、Node执行受控脚本期望；无CFNetwork动态执行/外部provider/OS设置修改。
+- 旧W8RS1-03：完整GCP probe读后复跑3/3，每例真实simple/stream请求均用ambient/default而不读显式selected。根读gcp80–166/260–325、runtime210–245、command_auth130–181、factory550–600、setup RPC2145–2188；参考model-provider-info189–194、auth300–337、external_bearer105–136、gcp33–64/115–138、account_processor/gcp_setup51–59/153–184；loopback endpoint24–88也独立读取。合成credential JSON/command/响应fixture，不接触Google或真实凭据。
+- DESK017：完整probe读后复跑，根读ClearBrowsingDataDialog1–245、runtime接线位置、preload830–843、IPC1694–1717、manager4360–4565及真实Electron clearData/clearStorageData类型13100–13131/20890–20952。现装Pl/lD完整、真实注册3691594–3692804及UI24737745500–48500均读。动态只验证lastHour被换成origin整站调用；旧数据影响明确是原生API合同推导，无Chromium清理或用户数据操作。参考保留timeRange至custom session，不能简单把此字段加到本地不支持的Electron API冒充修复。
+- FE031：完整probe与本地RealtimeVoiceOnboardingModal293行全文、Actions185–207/245–264已读，现装6796320–15000真实B/H→两种consumer、i66325254–28625全文、RJ8K28625–33000实际audio分支、673030138600–142550 query/selector/CZ9G已核。复跑Alloy/Coral为200ms三角波，原版对应preview_url进入audio.play，拒绝控制正确。没有真实播放或质量评价，语音设置成功与试听实现分别验证。
+
+源码完整阅读不等于行为全部核尽；所有大文件局部复核保持上述范围，未虚增为整文件全文。没有与本轮具体状态相符的真实UI截图，不创建伪参考图。
+
+## 第九批提交前校验
+
+- 主表92处：29旧遗漏、2漏子场景、61旧项部分重开；6 P1、83 P2、3 P3。四域FE31、CORE16+14旧子项、DESK17、SVC14合计92，本批净增7处证据。旧账本状态没有改写。
+- 冻结后coverage：frontend222最新路径（196 read-not-compared、1 compared、25partial；197单区间全文），core263（242 read-not-compared、21partial；234单区间全文），services148（136 read-not-compared、12partial），desktop471（364 read-not-compared、61partial、46resource-reviewed）。跨域去重1041，包含参考、跨域与局部文件，不称1041文件已对齐。
+- 主分配未记录：frontend1944/2166、core302/545、services1723/1827、desktop0/383。desktop主分配337 read-not-compared+46resource，文本实际全文368，3大文本只结构检查、12binary资源检查；0未记录仍不代表所有行为/参考分支核完。
+- 所有最新coverage SHA、必填字段及已登记范围通过；62份JSON有效，258个真实Markdown本地链接存在，git diff --check通过。第三方公告存在form-feed，行范围按既有Unicode splitlines口径校验，不把bytes.splitlines计数差异误报为越界；正则示例中的括号不是Markdown链接。只读审计不运行无关产品构建。
+- 只精确暂存本审计目录14个既有文档/coverage与16个新增已确认probe/结果，共30文件。开工与提交前核对目录/分支/HEAD/工作树/暂存区，保留产品WIP、旧账修改、其他测试/数据与诊断包。三agent冻结写入期间继续只读下一组，提交后解冻；不推送、不创建PR。

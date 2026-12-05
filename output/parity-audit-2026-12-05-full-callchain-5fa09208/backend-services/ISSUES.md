@@ -137,6 +137,19 @@
 - 验证边界：两端UI/store/权限/附件依赖为内存fixture；本地builder和repository的I/O为替身，真实context builder只做源码核对，没有完整模型回合。无网络、真实用户文件、React/Electron或界面截图。初次误用系统Python3.9无法导入datetime.UTC，切到项目`.venv`后全部断言通过，环境错误不记产品问题。
 - 去重/验收：两旧账本未覆盖普通发送读取链；W4GD-13只涵盖存储损坏和路径，W11UI-05是可视化操作界面，SVC011是内置variants从未保存。本条以已成功保存的widget state为前提，是独立的净新遗漏。验收应从真实widget保存→空闲普通提交→模型历史贯通，并保留host/thread所有权、队列最新重读、相同key去重及状态更新后重新注入。
 
+## AUDIT261205-SVC-014 — 跨会话创建和发消息只写历史记录，返回成功却没有启动或提交回合
+
+- **优先级 / 状态**：P1；旧 `AUDIT261204-W10APP-01` 的实际执行子项部分重开。当前插件、接口、祖先防护和仓储调用确实存在；本项只重开已接受消息到真实回合调度的缺口，不计净新功能。
+- **触发 / 影响**：通过已安装的 `codex_app` 工具创建聊天并给出初始任务，或向已有空闲聊天发送后续任务。接口返回新 threadId/directive 或 `delivered: true`，公开历史出现用户消息，但接收方没有回合准入、执行任务或队列命令，因而不会按工具结果所称开始工作。忙会话同样没有向运行时传递 steer/queue；本次动态用空闲隔离会话，忙态仅源码结论。
+- **MiniCode 真实入口**：`backend/plugins/bundled/codex-app-tools/server.mjs:217–245,434–454` 把这两个工具交 `callBackendTool`，不在 `DESKTOP_PIPE_TOOLS` 中。`backend/api/routes_app_tools.py:41–68,105–130` 的内部HTTP与Streamable HTTP MCP都直接调用同一service。`backend/mcp/codex_app_tools.py:57–74` 的TUI适配器也直接转发；本项不假定该适配器已经注册到真实TUI。
+- **根因 / 存储边界**：`codex_app_tools_service.py:783–881` 仅 `create_conversation` / `append_transcript_message`，之后直接返回成功及 `turnToolOutput`，没有调度、任务创建、运行时或IPC调用。仓储 `repository.py:1234–1277` 只投影、提交、缓存；`:3162–3181` 明确公开transcript不是执行恢复日志。`turn_tool_output`被公开投影过滤，仅返回给工具调用者，不能作为已经送入接收方admission的证明。正常WS队列位于 `run_manager.py:263–285` / `DurableUserMessageQueue`，这条工具链不经过它，也不存在从公开transcript自动唤醒模型的消费链。
+- **Codex Desktop 实际行为**：现装 `webview.asar:webview/assets/async/337991.769b9ee7ca.js` 字符114100附近工具分支调用 `QhQG.d`。`400187.2ef54b8a93.js` 完整QhQG（2298820–2302878）调用whfw（2632622–2633627），后者实际 `sendFollowUpMessage`；该方法内部完整函数1385886–1388468先resume，再把 `toolOutput` 放入start/steer请求并调用 `turnCoordinator.sendPreparedMessage`。1268436–1269580的协调器继续 `submission.submitPrepared`，只有sent才返回turnId。创建分支337991字符101200–103800调用实际Nw；10300–11800的创建消费者执行 `manager.startConversation`，结果有firstTurn接受状态，不把新增历史记录当作任务已启动。以上字符偏移按UTF-16 code units、end exclusive。
+- **codex-src 实际行为**：`.tmp/codex-src/codex-rs/tui/src/dynamic_tools.rs:477–606` 创建/注册背景线程后调用start_turn；`:692–741`发送先resume/注册再start_turn；`:1240–1269`实际发送 `ClientRequest::TurnStart`，`TurnToolOutput`作为请求字段送入接收方，而非只存一份公开用户消息。
+- **动态证据**：[本地探针](probe_cross_thread_dispatch.py)及[结果](probe_cross_thread_dispatch.json)执行真实HTTP handlers/service/仓储，在本审计目录创建后自动删除隔离库；HTTP send、MCP create、直接TUI adapter send三例都报告成功、真实append被调用，但调用追踪中运行时入口为0、新异步task为0、持久队列文件为0、context_snapshot为空。保存后的消息不含turn_tool_output。self-send负控正确拒绝，说明不是把全部工具当作无实现。
+- **参考受控对照**：[参考探针](probe_cross_thread_reference.cjs)及[结果](probe_cross_thread_reference.json)加载现装完整QhQG/whfw/KBsB模块并执行真实follow-up准备函数，两个场景均把同一结构化toolOutput送到协调器边界；接受返回threadId，准入拒绝向上传递错误。host/history/telemetry/disposal和最后协调器接收器为内存fixture，未启动真实聊天或外部模型；创建和协调器下游只作源码核对。没有发送任何用户真实消息，也没有Electron端到端或UI截图。
+- **去重 / 旧闭合不足**：报告61对W10APP-01明确要求创建异步启动与turnToolOutput真实投递；Gate131:13只验证真实repo签名调用零异常，却在15行宣称全栈闭环，没有验证接收方实际运行。此次按原项执行子场景重开，不与FE027引用提交时序、Guardian sender预算或原生多agent mailbox混为一项。
+- **验收**：真实工具入口调用已有回合准入/启动/steer或队列消费者；空闲聊天收到任务后执行，忙聊天按规范接收；结构化授权来源随实际admission进入接收方，失败/取消/未知结果有准确回执和恢复语义。仅检查threadId、历史记录或函数无异常不足以关闭本项。
+
 ## 继续核对的范围
 
 - 文档解析与附件存储全文已读，上传入口、资源访问、原文重取、provider 原生附件及 Desktop UI 的参考链仍在比对，不能据此宣称这部分全对齐。

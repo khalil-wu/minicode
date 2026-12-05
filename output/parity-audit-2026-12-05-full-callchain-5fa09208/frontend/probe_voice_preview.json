@@ -1,0 +1,201 @@
+{
+  "hashes": {
+    "frontend/src.v2/composer/RealtimeVoiceOnboardingModal.tsx": "6096813ea6aec25bc576812f668261babaddb1dc15da812e1004af2c6a1a98c9",
+    "webview/assets/async/679632.f6d5fe92d5.js": "a2bd377e5923d2d138c94347d091eb6630886c000a7359dbd51560ec727df399",
+    "webview/assets/async/673030.d024a103d0.js": "fd2b78d4cb5c7f8980dafe41bc47dda262cbfe20d18a53a63fcdf995fb805bc5"
+  },
+  "extracted": {
+    "local-voices": {
+      "file": "frontend/src.v2/composer/RealtimeVoiceOnboardingModal.tsx",
+      "startCharacter": 385,
+      "endCharacterExclusive": 789,
+      "startLine": 9,
+      "endLine": 18
+    },
+    "local-preview-function": {
+      "file": "frontend/src.v2/composer/RealtimeVoiceOnboardingModal.tsx",
+      "startCharacter": 1142,
+      "endCharacterExclusive": 2009,
+      "startLine": 36,
+      "endLine": 60
+    },
+    "local-option-click": {
+      "file": "frontend/src.v2/composer/RealtimeVoiceOnboardingModal.tsx",
+      "startCharacter": 6357,
+      "endCharacterExclusive": 6487,
+      "startLine": 184,
+      "endLine": 187
+    },
+    "referenceListModule": {
+      "startCharacter": 25254,
+      "endCharacterExclusive": 28624
+    },
+    "reference-catalog-selector": {
+      "file": "673030.d024a103d0.js",
+      "startCharacter": 139524,
+      "endCharacterExclusive": 139713,
+      "startLine": 15,
+      "endLine": 15
+    }
+  },
+  "catalog": {
+    "selected": "alloy",
+    "voices": [
+      {
+        "description": "",
+        "name": "Alloy",
+        "orbTreatment": "advanced-blue",
+        "previewUrl": "https://fixture.invalid/alloy.mp3",
+        "slug": "alloy"
+      },
+      {
+        "description": "",
+        "name": "Coral",
+        "orbTreatment": "advanced-blue",
+        "previewUrl": "https://fixture.invalid/coral.mp3",
+        "slug": "coral"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "local": {
+        "slug": "alloy",
+        "selected": [
+          "alloy"
+        ],
+        "calls": [
+          [
+            "waveform",
+            "triangle"
+          ],
+          [
+            "frequency",
+            440,
+            10
+          ],
+          [
+            "ramp",
+            519.1999999999999,
+            10.14
+          ],
+          [
+            "start",
+            10
+          ],
+          [
+            "stop",
+            10.2
+          ],
+          [
+            "cleanupDelay",
+            250
+          ],
+          [
+            "close"
+          ]
+        ],
+        "mediaResource": null
+      },
+      "reference": {
+        "slug": "alloy",
+        "selected": [
+          "alloy"
+        ],
+        "calls": [
+          [
+            "pause"
+          ],
+          [
+            "play",
+            "https://fixture.invalid/alloy.mp3"
+          ]
+        ],
+        "errors": [
+          false
+        ],
+        "mediaResource": "https://fixture.invalid/alloy.mp3"
+      }
+    },
+    {
+      "local": {
+        "slug": "coral",
+        "selected": [
+          "coral"
+        ],
+        "calls": [
+          [
+            "waveform",
+            "triangle"
+          ],
+          [
+            "frequency",
+            540,
+            10
+          ],
+          [
+            "ramp",
+            637.1999999999999,
+            10.14
+          ],
+          [
+            "start",
+            10
+          ],
+          [
+            "stop",
+            10.2
+          ],
+          [
+            "cleanupDelay",
+            250
+          ],
+          [
+            "close"
+          ]
+        ],
+        "mediaResource": null
+      },
+      "reference": {
+        "slug": "coral",
+        "selected": [
+          "coral"
+        ],
+        "calls": [
+          [
+            "pause"
+          ],
+          [
+            "play",
+            "https://fixture.invalid/coral.mp3"
+          ]
+        ],
+        "errors": [
+          false
+        ],
+        "mediaResource": "https://fixture.invalid/coral.mp3"
+      }
+    }
+  ],
+  "referencePlaybackFailure": {
+    "slug": "coral",
+    "selected": [
+      "coral"
+    ],
+    "calls": [
+      [
+        "pause"
+      ],
+      [
+        "play",
+        "https://fixture.invalid/coral.mp3"
+      ]
+    ],
+    "errors": [
+      false,
+      true
+    ],
+    "mediaResource": "https://fixture.invalid/coral.mp3"
+  },
+  "limitations": "Exact local option click + tone function; exact original catalog selector + full i663 list component, with React/memo/JSX/audio fixtures. Original B/H onboarding and RJ8K alternate consumer read, not mounted or executed. No real sound, microphone, DOM, application state, network, audio samples or speech-quality evaluation. fixture.invalid URLs are synthetic samples solely to prove selected preview resource propagation."
+}

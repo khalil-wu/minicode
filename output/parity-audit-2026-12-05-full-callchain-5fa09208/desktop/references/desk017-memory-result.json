@@ -1,0 +1,125 @@
+{
+  "scope": "Unchanged full MiniCode manager and original Pl/lD methods; dependency/session fixtures. Only call options are dynamically verified. Native clear semantics are a separate API-contract inference.",
+  "hashes": {
+    "manager": "c4b06e7eecc64835d37e21b39ed72edb4735c5772132ac3d5c553cac8d0590b1",
+    "originalMain": "8cf69aecc1b09a8796ae3608ae5843594b2cce7bf2e3a9682527273f20774520"
+  },
+  "originalOffsetsUtf16": {
+    "helper": [
+      489834,
+      490274
+    ],
+    "serviceClass": [
+      1178912,
+      1182554
+    ]
+  },
+  "local": [
+    {
+      "timeRange": "lastHour",
+      "nativeClear": true,
+      "result": true,
+      "calls": [
+        {
+          "method": "clearData",
+          "options": {
+            "dataTypes": [
+              "fileSystems",
+              "indexedDB",
+              "localStorage",
+              "webSQL",
+              "serviceWorkers",
+              "cache"
+            ],
+            "origins": [
+              "https://recent-visit.example"
+            ]
+          }
+        },
+        {
+          "method": "clearStorageData",
+          "options": {
+            "origin": "https://recent-visit.example",
+            "storages": [
+              "cachestorage"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "timeRange": "lastHour",
+      "nativeClear": false,
+      "result": true,
+      "calls": [
+        {
+          "method": "clearStorageData",
+          "options": {
+            "origin": "https://recent-visit.example",
+            "storages": [
+              "filesystem",
+              "indexdb",
+              "localstorage",
+              "serviceworkers",
+              "cachestorage"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "timeRange": "allTime",
+      "nativeClear": true,
+      "result": true,
+      "calls": [
+        {
+          "method": "clearData",
+          "options": {
+            "dataTypes": [
+              "fileSystems",
+              "indexedDB",
+              "localStorage",
+              "webSQL",
+              "serviceWorkers",
+              "cache"
+            ]
+          }
+        },
+        {
+          "method": "clearStorageData",
+          "options": {
+            "storages": [
+              "cachestorage"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "reference": [
+    {
+      "timeRange": "lastHour",
+      "calls": [
+        {
+          "dataTypes": [
+            "siteData",
+            "cache"
+          ],
+          "timeRange": "lastHour"
+        }
+      ]
+    },
+    {
+      "timeRange": "allTime",
+      "calls": [
+        {
+          "dataTypes": [
+            "siteData",
+            "cache"
+          ],
+          "timeRange": "allTime"
+        }
+      ]
+    }
+  ]
+}

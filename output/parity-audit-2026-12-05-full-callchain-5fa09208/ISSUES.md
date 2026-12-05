@@ -6,7 +6,7 @@
 
 ## 已确认问题
 
-当前汇总 85 处已确认差距：28 项旧账本遗漏、2 项已登记功能漏掉的子场景、55 项旧 issue 的部分验收未闭合。后 57 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 85 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 4 项，P2 共 78 项，P3 共 3 项；尚待对应验收闭合。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
+当前汇总 92 处已确认差距：29 项旧账本遗漏、2 项已登记功能漏掉的子场景、61 项旧 issue 的部分验收未闭合。后 63 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 92 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 6 项，P2 共 83 项，P3 共 3 项；尚待对应验收闭合。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
 
 | ID | 优先级 | 问题 | 证据报告 | 关联旧 issue | 状态 |
 | --- | --- | --- | --- | --- | --- |
@@ -95,6 +95,13 @@
 | AUDIT261204-W8RS1-16（熔断模式） | P2 | 默认Guardian熔断也写strict结构错误，并触发父代理错误通知 | [后端核心](backend-core/ISSUES.md) | W8RS1-16：circuit_break_action实际消费者子项重开 | 真实V2子代理至terminal/outbox，deny回答为fixture |
 | AUDIT261204-W10APP-02（UTF-8预算） | P3 | 发送者证据900字节预算按字符计算，中文/emoji超预算仍完整传入 | [后端核心](backend-core/ISSUES.md) | W10APP-02：仅字节预算子项，来源认证修复不重开 | 真实capture/retained/service至reviewer模型输入，Rust源码对照 |
 | AUDIT261205-DESK-016 | P2 | 语音停止WS回退误读真实回执，成功和拒绝都报等待超时 | [桌面](desktop/ISSUES.md) | W10DW3-02 / DTX-08：回退回执消费子项重开 | 实际后端producer/serializer和完整桌面模块内存复现 |
+| AUDIT261205-FE-029 | P2 | 排队消息移到侧聊后丢失所选代码与Diff评论上下文 | [前端](frontend/ISSUES.md) | W10FW3-06：完整上下文转移子项重开 | 两端原样转移回调，本地实际侧聊提交与附件保留正控 |
+| AUDIT261205-FE-030 | P2 | 非空草稿按ArrowUp被替换为旧消息，缺少历史召回入口门控 | [前端](frontend/ISSUES.md) | 原账本遗漏；草稿可用ArrowDown恢复，不声称永久丢失 | 两端实际键盘/历史回调及原版光标末尾方法内存对照 |
+| AUDIT261204-W4LM-07（PAC分支） | P2 | PAC只提取首个代理字面量，未按目标URL执行脚本分流 | [后端核心](backend-core/ISSUES.md) | W4LM-07：PAC目标URL执行子项重开 | 实际client/文件/parser/cache与本地TCP四例；参考原生API为源码 |
+| AUDIT261204-W8RS1-03（GCP凭据文件） | P2 | 已选credential_file没有传给真实认证命令，仍用环境或默认凭据 | [后端核心](backend-core/ISSUES.md) | W8RS1-03：配置到推理认证消费者子项重开 | 生产配置/runtime/factory/子进程与主辅HTTP请求；合成凭据 |
+| AUDIT261205-SVC-014 | P1 | create_thread和send_message_to_thread只写历史，返回成功却未提交回合 | [后端服务](backend-services/ISSUES.md) | W10APP-01：实际回合执行子项重开 | 真实HTTP/MCP入口与隔离仓储，原版真实准备函数到协调器边界 |
+| AUDIT261205-DESK-017 | P1 | 有限时间清理按近期访问origin整站删除，旧非Cookie数据和缓存也在范围内 | [桌面](desktop/ISSUES.md) | W5FE2-01 / W10DW2-04：非Cookie存储时间语义子项重开 | 两端生产方法参数探针；原生删除影响为API合同/源码推导 |
+| AUDIT261205-FE-031 | P2 | 音色试听只播放0.2秒三角波提示音，未播放所选语音样本 | [前端](frontend/ISSUES.md) | W11UI-29：真实试听内容子项重开 | 两端实际选择/播放回调与catalog selector；未播放真实音频 |
 
 旧总账仍保留原状态；本表记录新证据与需要重新验收的具体范围，没有批量改写旧 `[x]` 或其他任务的修改。每项触发条件、影响、根因、参考版本/偏移、去重及验收边界见对应域报告。
 

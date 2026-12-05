@@ -241,3 +241,28 @@
 - 根已独立复核FE028并复跑6个场景通过。另只读交叉核对根SVC013：readVisualizationPassiveContext完整18行只有定义零调用；普通Composer987–1011/1737–1770无passive context参数，完整已读sendChatMessage的options/dispatch只透传显式untrusted/mcp attachment而无passive context。根探针普通命令未附状态与本地真实消费者一致；旧W4FE1-09为缓存/注册表/iframe，W5FE1-07为陈旧sender，W3STRE10为rewind去重键，未将这些并成新问题。root域issue与探针由root持有。
 - 新增1完整阅读记录后238 records/202 unique，178 read-not-compared、1 compared、23 partial，即179完整阅读；2166中1964无记录。冻结前202份最新SHA全部一致、ranges有效，git diff --check通过。前端28 issue均未修复，产品源码未改。
 - 第八批冻结：此后只读，不写任何本域审计/探针结果直至根解冻。后续候选probe_queue_sidechat_context.cjs/.json首次通过但未编issue，不纳本批；history键盘门控尚无探针。保留probe_cross_workspace_reference.cjs/.json更早候选身份。FE028 probe_official_effort_failure.cjs/.json属于已确认本批，可纳入。
+
+
+## 批次 FE-25 · 队列转侧聊上下文与输入历史键盘门控
+
+- 根第八批提交5017c391解冻后核目录/分支/HEAD、工作树与暂存区，只写本域审计。冻结期间完整阅读6份：retainedComposerInputs268、FolderFileCountTip31、folderFileCount115、ComposerTextarea.test307、FolderFileCountTip.test151、folderFileCount.test161；截断缺口分别补读retained125–215、Tip test100–151/count test1–45，6份SHA采集且入账复核一致。仅阅读测试，无测试套件执行。
+- FE029按W10FW3-06部分重开：实际主Composer生成contextRefs/backendContent→队列菜单→新侧聊store→自动提交全链已读，精确callback探针确认所选文件内容/Diff评论丢失、附件与无context正控保留。原版真实菜单v3/transfer→seW7保存完整原context/restoreMessage已追实。修正探针最初comment/quote fixture为真实类型结构并使用实际diff-comments格式化，复跑通过；探针只捕获最终sendChatMessage参数，未运行真实队列/React/模型。sendChatMessage父边界仅工具引用说明，已反查不是上下文恢复。
+- FE030按净新入口缺口：实际rich editor委派父键盘→Textarea首行条件→Composer recall；对原版SIrR整模块+isCursorAtEnd实际方法的隔离探针通过6类场景，本地非空草稿被旧消息替换、原版保留。空输入正控都召回，modifier/localIME正常。记录可ArrowDown恢复，不夸大永久丢失；plain string历史与hook/DOM/keymap fixture边界明确，未声称挂载UI。
+- ledger域实际读旧83/83b及W10FW3-05/W9FDR-04确认FE029范围未覆盖；旧41报告/132/ W6FE1-06确认FE030不是存储或弹层问题。两个issue和probe均归第九批；此前候选工件不计第八批。原版新读范围详ISSUES，巨型bundle未全读。
+- 排除folder count跨host重试候选：虽然query只捕获path、重试再次读当前bridge，ledger实读preload633→ipc1835/581–596→remote-desktop497–504，host绑定window，open另一host创建新窗口、reconnect只同host，当前无同renderer A→B入口；不以mock任意变host制造生产问题。其余retained恢复分支仍未完全原版比较。
+- 本批追加16条coverage，共254 records/209 unique：184 read-not-compared、1 compared、24 partial，即185完整阅读，2166中1957项无记录。前端登记30处未修复，根尚需独立复核FE029/030。产品未改，无Git写/构建/测试套件；不声称全部覆盖。
+
+## 批次 FE-26 · Composer 辅助入口和实时语音控制生命周期
+
+- 继续第九批，核对目录、分支、HEAD5017c391与空暂存区。补录11个已完整阅读文件：CodeReviewMenu111、GuardianApprovalMenu58、DiffCommentAttachments62、GoalBar95、GoalLoadingIndicator9、fullAccessSafety24、ComposerHooksReviewBanner396、RealtimeComposerActions266、realtime-audio116、realtime-capture.worklet22、realtime-controller395。前10份读取过程跨压缩保存，controller本批续读211–395并重读1–210；哈希在本批完成后采集，不冒称先前读取当时字节证明。
+- 全部保持read-not-compared；hooks批准异步owner、realtime入口上下文与失败回执仅待核，尚未对上原版真实消费者，不新增确认问题。不触发麦克风/原生语音/真实会话；无UI测试、构建或测试套件。
+- FE25最新209唯一文件SHA及阅读范围复核全通过。本批追加11个全读后265条记录/220唯一：195 read-not-compared、1 compared、24 partial，即196完整阅读；2166份分域清单仍1946项无记录。完整阅读不等于已完整参考对照。前端登记30处未修复，FE029/030独立复核由主审负责。
+- 仅本域审计目录写入；产品源码、既有WIP、Git写操作均未触碰。登记脚本首次因stdin编码识别失败在解析阶段退出，无写入；改为ASCII脚本及结构化补丁后完成登记。
+
+## 批次 FE-27 · 首次实时语音的音色试听真实消费
+
+- 完整读取RealtimeVoiceOnboardingModal293行并登记SHA；续读realtime-chain测试285–345只标partial、未运行。现有FooterRow与RealtimeComposerActions全读记录补实际挂载和引导分支参考。主审已独立读并重跑FE029/030通过，未将本域探针自验当作主审复验。
+- FE031确认W11UI-29音色试听子项仍未闭合：本地确切按钮→振荡器只有频率不同的0.2秒三角波；实际原版引导B/H→CZ9G/ku2f的voice preview_url→i663列表/RJ8K轮播audio消费者已追通。原样本地click/tone与原版catalog selector/i663完整组件内存探针首轮通过；没有真实音频播放、麦克风、网络、React UI挂载或语音质量测评。旧170b通过的只是voice启动/Appshots参数，不覆盖试听内容。
+- 原版本批已读679632字符0–15000、22000–35000及673030字符132000–145000，新增SHA见ISSUES和probe；不是整包全读。Hooks候选已读原版383534字符0–5000（按host/cwd为key重挂）与154206字符0–10000实际批准mutate、136096字符24000–29000、34597字符40500–43000；本地hook_settings_service完整只读，后端未知key/hash会拒绝，不能夸大为跨工作区信任绕过；此候选尚未登记。
+- 本批新增4记录后269 records/222 unique：196 read-not-compared、1 compared、25 partial，即197完整阅读；2166清单仍1944项无记录。最新222份SHA与read_ranges复核零差异。前端登记31处未修复，FE031待主审独立复核；不宣称全部覆盖或全部消费者执行。
+- 应主审第九批提交要求，本批登记完成后冻结frontend审计目录写入；仅继续只读下一组，待解冻后核SHA再补录。产品、现有WIP和Git写操作保持未触碰。
