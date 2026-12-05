@@ -107,7 +107,7 @@ async def _dispose_unadopted_connection_resources(
 
 
 class WebSocketManager:
-    def __init__(self, *, thread_unload_delay_seconds: float = DEFAULT_THREAD_UNLOAD_DELAY_SECONDS) -> None:
+    def __init__(self, *, thread_unload_delay_seconds: float | None = None) -> None:
         self._sessions: dict[str, WebSocketSession] = {}
         self._connecting_websockets: dict[str, WebSocket] = {}
         self._disconnect_tasks: dict[str, asyncio.Task] = {}
@@ -130,7 +130,12 @@ class WebSocketManager:
         self._attachment_upload_owners: dict[str, str] = {}
         self._conversation_delete_fences: dict[str, str] = {}
         self.execution_contexts = ConversationExecutionRegistry()
-        self._thread_unload_delay_seconds = thread_unload_delay_seconds
+        self._thread_unload_delay_seconds_override = thread_unload_delay_seconds
+        self._thread_unload_delay_seconds = (
+            DEFAULT_THREAD_UNLOAD_DELAY_SECONDS
+            if thread_unload_delay_seconds is None
+            else float(thread_unload_delay_seconds)
+        )
         self._execution_watch_tasks: dict[ConversationExecutionContext, asyncio.Task[None]] = {}
         self._execution_watch_events: dict[ConversationExecutionContext, asyncio.Event] = {}
         self._execution_host_shutdown_tasks: dict[str, asyncio.Task[None]] = {}
@@ -140,6 +145,14 @@ class WebSocketManager:
         self._conversation_stream_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._heartbeat_renderer_states: dict[str, tuple[ReferenceType, int, bool, str | None, float]] = {}
         self._heartbeat_renderer_requests: dict[tuple[str, int], set[str]] = {}
+
+    def _effective_thread_unload_delay_seconds(self, session: Any = None) -> float:
+        if self._thread_unload_delay_seconds_override is not None:
+            return float(self._thread_unload_delay_seconds_override)
+        configured = getattr(getattr(session, "config", None), "thread_unload_delay_secs", None)
+        if isinstance(configured, (int, float)) and not isinstance(configured, bool) and configured >= 0:
+            return float(configured)
+        return self._thread_unload_delay_seconds
 
     def record_heartbeat_renderer_state(self, session: WebSocketSession, generation: int, data: dict[str, Any]) -> bool:
         if (self._shutting_down or self._sessions.get(session.session_id) is not session
@@ -217,7 +230,8 @@ class WebSocketManager:
         context = self.execution_contexts.load(
             conversation_id, session, has_subscribers=self._has_conversation_subscribers(conversation_id),
             is_active=self._execution_is_active(current) if current is not None else session.run_manager.running_task_for(conversation_id) is not None,
-            now=asyncio.get_running_loop().time(), unload_delay=self._thread_unload_delay_seconds,
+            now=asyncio.get_running_loop().time(),
+            unload_delay=self._effective_thread_unload_delay_seconds(session),
         )
         self.note_execution_activity(conversation_id)
         return context
@@ -301,7 +315,7 @@ class WebSocketManager:
             context.unloading = ThreadUnloadingState.create(
                 has_subscribers=self._has_conversation_subscribers(conversation_id),
                 is_active=self._execution_is_active(context), now=asyncio.get_running_loop().time(),
-                delay=self._thread_unload_delay_seconds,
+                delay=self._effective_thread_unload_delay_seconds(context.host),
             )
         task = asyncio.create_task(self._watch_execution_context(context, event), name=f"thread-unload-watch:{conversation_id}")
         self._execution_watch_tasks[context] = task

@@ -22,6 +22,24 @@ _MAX_UNTRACKED_FILE_BYTES = 512 * 1024
 _MAX_REVIEW_DIFF_BYTES = 4 * 1024 * 1024
 
 
+def resolve_review_model(config: Any = None, *, fallback_model: str | None = None) -> str | None:
+    """Resolve dedicated `review_model` override from effective config / active profile."""
+    configured = getattr(config, "review_model", None) if config is not None else None
+    if configured is None and isinstance(config, dict):
+        configured = config.get("review_model")
+    if configured is None and config is None:
+        try:
+            from backend.config import load_config_layer_stack
+
+            effective = load_config_layer_stack(cwd=None).effective_config()
+            configured = effective.get("review_model") if isinstance(effective, dict) else None
+        except Exception:
+            configured = None
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip()
+    return fallback_model
+
+
 def review_template_prompt() -> str:
     return "\n".join(["## Code review guidelines:", _GUIDELINES.read_text(encoding="utf-8").strip(), _UNCOMMITTED,
                       "## My request:", "Please review my uncommitted changes"])

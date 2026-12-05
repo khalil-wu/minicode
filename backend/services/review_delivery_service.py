@@ -29,12 +29,18 @@ async def create_review_context(session, owner: CommandScope, data, *, delivery:
             data.get("base_branch", ""), data.get("merge_base_sha", ""), data.get("request_message", ""))
         review = source
         if selected_delivery == "detached":
+            from backend.services.code_review_service import resolve_review_model
+
+            review_model_selection = dict(source.model_selection)
+            configured_review_model = resolve_review_model(getattr(session, "config", None))
+            if configured_review_model and not data.get("model"):
+                review_model_selection["model"] = configured_review_model
             review = await to_thread_cancel_safe(
                 session.conversation_repo.create_conversation,
                 title=f"Review: {source.title}", thread_source="review", conversation_type="main",
                 permission_mode=source.permission_mode, agent_mode=source.agent_mode,
                 permission_deny_rules=list(source.permission_deny_rules), permission_overrides=dict(source.permission_overrides),
-                model_selection=dict(source.model_selection), memory_mode=source.memory_mode,
+                model_selection=review_model_selection, memory_mode=source.memory_mode,
                 workspace_root=source.workspace_root, execution_cwd=prepared["scope"]["cwd"],
                 git_branch=source.git_branch, git_isolated=False, worktree_path="",
                 parent_conversation_id=source.id, branch_kind="review", initial_prompt=prepared["requestMessage"],

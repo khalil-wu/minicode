@@ -2583,9 +2583,9 @@ def store_result(
     if isinstance(terminal_interactions, list) and terminal_interactions:
         result_event.data["terminal_interactions"] = deepcopy(terminal_interactions)
         cmd_id = str(truncated.runtime_metadata.get("command_id") or "").strip()
-        if cmd_id and tc.name == "monitor":
+        if cmd_id and tc.name in {"monitor", "write_stdin"}:
             for prior in reversed(state.tool_calls[:-1]):
-                if prior.command_id == cmd_id and prior.tool_name in {"run_command", "bash", "shell_command"}:
+                if prior.command_id == cmd_id and prior.tool_name in {"run_command", "exec_command", "bash", "shell_command"}:
                     prior.terminal_interactions = deepcopy(terminal_interactions)
                     break
     if isinstance(truncated.runtime_metadata.get("image_generation"), dict):
@@ -2788,8 +2788,8 @@ def generate_diff(
             if payload is not None:
                 args["_expected_hashes"] = expected_hashes
             return payload
-    elif tool_name == "run_command":
-        command = str(args.get("command") or "")
+    elif tool_name in {"run_command", "exec_command"}:
+        command = str(args.get("command") if "command" in args else args.get("cmd") or "")
         if command:
             from backend.tools.apply_patch import build_apply_patch_diff_payload
             from backend.tools.apply_patch_parser import ApplyPatchError, extract_intercepted_apply_patch
@@ -2805,7 +2805,7 @@ def generate_diff(
                 effective_cwd = str(
                     native.command.cwd
                     if native is not None
-                    else (args.get("cwd") or workspace_root or ".")
+                    else (args.get("cwd") or args.get("workdir") or workspace_root or ".")
                 )
                 try:
                     rebased = _rebase_intercepted_patch_for_context(

@@ -204,6 +204,27 @@ def append_callback_id_to_redirect_uri(redirect_uri: str, callback_id: str) -> s
     return urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, parsed.fragment))
 
 
+def _configured_mcp_oauth_callback_defaults() -> tuple[int | None, str]:
+    """Read top-level `mcp_oauth_callback_port` & `mcp_oauth_callback_url` from non-project config."""
+    try:
+        from backend.config import load_config_layer_stack
+
+        effective = load_config_layer_stack(cwd=None).effective_non_project_config()
+    except Exception:
+        return None, ""
+    if not isinstance(effective, Mapping):
+        return None, ""
+    raw_port = effective.get("mcp_oauth_callback_port")
+    port = (
+        int(raw_port)
+        if isinstance(raw_port, int) and not isinstance(raw_port, bool) and 1 <= raw_port <= 65535
+        else None
+    )
+    raw_url = effective.get("mcp_oauth_callback_url")
+    url = raw_url.strip() if isinstance(raw_url, str) and raw_url.strip() else ""
+    return port, url
+
+
 def resolve_mcp_oauth_callback_url(
     server_url: str,
     callback_url: str | None = None,
@@ -211,7 +232,15 @@ def resolve_mcp_oauth_callback_url(
     issuer_bound: bool = False,
 ) -> str:
     """Resolve the registered callback URL matching Codex `resolve_mcp_oauth_callback_url`."""
-    effective = str(callback_url or "").strip() or "http://127.0.0.1/callback"
+    effective = str(callback_url or "").strip()
+    if not effective:
+        cfg_port, cfg_url = _configured_mcp_oauth_callback_defaults()
+        if cfg_url:
+            effective = cfg_url
+        elif cfg_port is not None:
+            effective = f"http://127.0.0.1:{cfg_port}/callback"
+        else:
+            effective = "http://127.0.0.1/callback"
     parsed = urlsplit(effective)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
         raise ValueError(f"invalid redirect URI {effective!r}")
@@ -1277,6 +1306,16 @@ async def create_loopback_callback(
     callback_url: str = "",
     server_url: str = "",
 ) -> LoopbackOAuthCallback:
+    if port is None and not str(callback_url or "").strip():
+        cfg_port, cfg_url = _configured_mcp_oauth_callback_defaults()
+        port = cfg_port
+        callback_url = cfg_url
+    elif port is None:
+        cfg_port, _ = _configured_mcp_oauth_callback_defaults()
+        if cfg_port is not None:
+            parsed_explicit = urlsplit(str(callback_url).strip())
+            if parsed_explicit.port is None:
+                port = cfg_port
     if port is not None and not 1 <= int(port) <= 65535:
         raise ValueError(f"invalid MCP OAuth callback port {port!r}: expected 1..65535")
     bind_host = "127.0.0.1"

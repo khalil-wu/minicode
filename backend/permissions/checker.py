@@ -1516,7 +1516,7 @@ class PermissionChecker:
         explicit_static_floor: list[tuple[PermissionLevel, str, str]] = []
         granted_tool_auto = (
             context is not None
-            and tool_name in {"run_command", "apply_patch"}
+            and tool_name in {"run_command", "exec_command", "apply_patch"}
             and context.additional_permissions is not None
             and not context.additional_permissions.is_empty
             and tool_decision_is_explicit and tool_level == PermissionLevel.AUTO

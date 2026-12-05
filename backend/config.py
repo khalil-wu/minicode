@@ -398,10 +398,40 @@ class AppConfig:
     include_environment_context_time: bool = True
     include_permissions_instructions: bool = True
     include_collaboration_mode_instructions: bool = True
+    include_apps_instructions: bool = True
     update_plan_enabled: bool = True
     base_instructions: str | None = None
     developer_instructions: str | None = None
     notify: tuple[str, ...] = ()
+    # W8RS1-14: 9 core model/reasoning/compaction/tool-budget keys (+ profile overrides)
+    review_model: str | None = None
+    plan_mode_reasoning_effort: str | None = None
+    model_post_turn_compact_threshold_percent: int | None = None
+    tool_output_token_limit: int | None = None
+    thread_unload_delay_secs: int = 60
+    responses_api_metadata: dict[str, str] = field(default_factory=dict)
+    oss_provider: str | None = None
+    client_search_provider: str | None = None
+    # W8RS1-15: MCP OAuth callback/credentials & storage path policies
+    mcp_oauth_credentials_store: str = "auto"
+    mcp_oauth_callback_port: int | None = None
+    mcp_oauth_callback_url: str | None = None
+    sqlite_home: Path | None = None
+    log_dir: Path | None = None
+    allow_symlinked_codex_home: bool = False
+    # W8RS1-16: Guardian / Browser Use / Computer Use fine-grained security policies
+    auto_review: Any = None
+    browser_use: Any = None
+    computer_use: Any = None
+    # W8RS1-17: Full [otel] configuration (11 fields)
+    otel: Any = None
+    # W8RS1-18: Plugin/marketplace metadata & 4 minor top-level config keys
+    file_opener: str = "vscode"
+    hide_agent_reasoning: bool = False
+    show_raw_agent_reasoning: bool = False
+    suppress_unstable_features_warning: bool = False
+    plugin_configs: dict[str, Any] = field(default_factory=dict)
+    marketplace_configs: dict[str, Any] = field(default_factory=dict)
 
 
 def _configured_base_instructions(
@@ -436,6 +466,146 @@ def _configured_developer_instructions(settings_data: dict[str, Any]) -> str | N
     if not isinstance(raw, str) or not raw.strip():
         return None
     return raw
+
+
+_VALID_PLAN_MODE_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
+_VALID_FILE_OPENERS = frozenset({"vscode", "vscode-insiders", "windsurf", "cursor", "none"})
+_VALID_MCP_OAUTH_STORES = frozenset({"auto", "file", "keyring", "ephemeral"})
+
+
+def _configured_optional_nonempty_str(settings_data: Mapping[str, Any], key: str) -> str | None:
+    raw = settings_data.get(key)
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise SettingsError(f"{key} must be a string")
+    cleaned = raw.strip()
+    return cleaned or None
+
+
+def _configured_plan_mode_reasoning_effort(settings_data: Mapping[str, Any]) -> str | None:
+    raw = settings_data.get("plan_mode_reasoning_effort")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or raw.strip().lower() not in _VALID_PLAN_MODE_REASONING_EFFORTS:
+        raise SettingsError(
+            "plan_mode_reasoning_effort must be one of: none, minimal, low, medium, high, xhigh"
+        )
+    return raw.strip().lower()
+
+
+def _configured_optional_positive_int(settings_data: Mapping[str, Any], key: str) -> int | None:
+    raw = settings_data.get(key)
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise SettingsError(f"{key} must be a positive integer")
+    return raw
+
+
+def _configured_post_turn_compact_percent(settings_data: Mapping[str, Any]) -> int | None:
+    raw = settings_data.get("model_post_turn_compact_threshold_percent")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or not (0 <= raw <= 100):
+        raise SettingsError("model_post_turn_compact_threshold_percent must be an integer between 0 and 100")
+    return raw
+
+
+def _configured_thread_unload_delay_secs(settings_data: Mapping[str, Any]) -> int:
+    raw = settings_data.get("thread_unload_delay_secs", 60)
+    if raw is None:
+        return 60
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise SettingsError("thread_unload_delay_secs must be a non-negative integer")
+    return raw
+
+
+def _configured_responses_api_metadata(settings_data: Mapping[str, Any]) -> dict[str, str]:
+    raw = settings_data.get("responses_api_metadata")
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise SettingsError("responses_api_metadata must be a table/object of string values")
+    result: dict[str, str] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not k.strip() or not isinstance(v, str):
+            raise SettingsError("responses_api_metadata entries must map non-empty strings to strings")
+        result[k.strip()] = v
+    return result
+
+
+def _configured_client_search_provider(settings_data: Mapping[str, Any]) -> str | None:
+    tools_cfg = settings_data.get("tools")
+    if not isinstance(tools_cfg, Mapping):
+        return None
+    raw = tools_cfg.get("client_search_provider")
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise SettingsError("tools.client_search_provider must be a string")
+    cleaned = raw.strip()
+    return cleaned or None
+
+
+def _configured_mcp_oauth_settings(
+    settings_data: Mapping[str, Any],
+) -> tuple[str, int | None, str | None]:
+    raw_store = settings_data.get("mcp_oauth_credentials_store")
+    if raw_store is None:
+        store = "auto"
+    elif isinstance(raw_store, str) and raw_store.strip().lower() in _VALID_MCP_OAUTH_STORES:
+        store = raw_store.strip().lower()
+    else:
+        raise SettingsError(
+            "mcp_oauth_credentials_store must be one of: auto, file, keyring, ephemeral"
+        )
+    raw_port = settings_data.get("mcp_oauth_callback_port")
+    callback_port: int | None = None
+    if raw_port is not None:
+        if isinstance(raw_port, bool) or not isinstance(raw_port, int) or not (1 <= raw_port <= 65535):
+            raise SettingsError("mcp_oauth_callback_port must be an integer between 1 and 65535")
+        callback_port = raw_port
+    raw_url = settings_data.get("mcp_oauth_callback_url")
+    callback_url: str | None = None
+    if raw_url is not None:
+        if not isinstance(raw_url, str) or "\x00" in raw_url:
+            raise SettingsError("mcp_oauth_callback_url must be a valid HTTP(S) URL string")
+        cleaned = raw_url.strip()
+        if cleaned:
+            parsed = urlsplit(cleaned)
+            if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+                raise SettingsError("mcp_oauth_callback_url must be a valid HTTP(S) URL")
+            try:
+                url_port = parsed.port
+            except ValueError as exc:
+                raise SettingsError(f"mcp_oauth_callback_url has invalid port: {exc}") from exc
+            if url_port is not None and callback_port is not None and int(url_port) != callback_port:
+                raise SettingsError(
+                    f"mcp_oauth_callback_url port {url_port} conflicts with mcp_oauth_callback_port {callback_port}"
+                )
+            callback_url = cleaned
+    return store, callback_port, callback_url
+
+
+def _configured_optional_path(settings_data: Mapping[str, Any], key: str) -> Path | None:
+    raw = settings_data.get(key)
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise SettingsError(f"{key} must be a non-empty path string")
+    return Path(raw.strip()).expanduser().resolve()
+
+
+def _configured_file_opener(settings_data: Mapping[str, Any]) -> str:
+    raw = settings_data.get("file_opener")
+    if raw is None:
+        return "vscode"
+    if not isinstance(raw, str) or raw.strip().lower() not in _VALID_FILE_OPENERS:
+        raise SettingsError(
+            "file_opener must be one of: vscode, vscode-insiders, windsurf, cursor, none"
+        )
+    return raw.strip().lower()
 
 
 def _configured_notify(settings_data: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1007,12 +1177,71 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
         "MINICODE_INCLUDE_COLLABORATION_MODE_INSTRUCTIONS",
         default=True,
     )
+    include_apps_instructions = _resolve_bool_setting(
+        settings_data,
+        "include_apps_instructions",
+        "MINICODE_INCLUDE_APPS_INSTRUCTIONS",
+        default=True,
+    )
     update_plan_enabled = _resolve_bool_setting(
         settings_data,
         "update_plan_enabled",
         "MINICODE_UPDATE_PLAN_ENABLED",
         default=True,
     )
+    review_model = _configured_optional_nonempty_str(settings_data, "review_model")
+    plan_mode_reasoning_effort = _configured_plan_mode_reasoning_effort(settings_data)
+    model_post_turn_compact_threshold_percent = _configured_post_turn_compact_percent(settings_data)
+    tool_output_token_limit = _configured_optional_positive_int(settings_data, "tool_output_token_limit")
+    thread_unload_delay_secs = _configured_thread_unload_delay_secs(settings_data)
+    responses_api_metadata = _configured_responses_api_metadata(settings_data)
+    oss_provider = _configured_optional_nonempty_str(settings_data, "oss_provider")
+    client_search_provider = _configured_client_search_provider(settings_data)
+    mcp_oauth_credentials_store, mcp_oauth_callback_port, mcp_oauth_callback_url = _configured_mcp_oauth_settings(
+        settings_data
+    )
+    sqlite_home = _configured_optional_path(settings_data, "sqlite_home")
+    log_dir = _configured_optional_path(settings_data, "log_dir")
+    allow_symlinked_codex_home = _resolve_bool_setting(
+        settings_data,
+        "allow_symlinked_codex_home",
+        "MINICODE_ALLOW_SYMLINKED_CODEX_HOME",
+        default=False,
+    )
+    file_opener = _configured_file_opener(settings_data)
+    hide_agent_reasoning = _resolve_bool_setting(
+        settings_data, "hide_agent_reasoning", "MINICODE_HIDE_AGENT_REASONING", default=False
+    )
+    show_raw_agent_reasoning = _resolve_bool_setting(
+        settings_data, "show_raw_agent_reasoning", "MINICODE_SHOW_RAW_AGENT_REASONING", default=False
+    )
+    suppress_unstable_features_warning = _resolve_bool_setting(
+        settings_data,
+        "suppress_unstable_features_warning",
+        "MINICODE_SUPPRESS_UNSTABLE_FEATURES_WARNING",
+        default=False,
+    )
+    from backend.agent.guardian.config import AutoReviewConfig
+    from backend.agent.otlp_exporter import parse_otel_config
+    from backend.plugins.policy import parse_marketplace_configs, parse_plugin_configs
+    from backend.services.computer_use_settings import resolve_computer_use_policy
+    from backend.tools.browser_approval import BrowserUsePolicyConfig, _merge_browser_policy
+
+    try:
+        auto_review_cfg = AutoReviewConfig.from_mapping(settings_data.get("auto_review"))
+        browser_use_cfg = BrowserUsePolicyConfig.from_mapping(settings_data.get("browser_use"))
+        req_raw = getattr(getattr(config_layer_stack, "requirements", None), "raw", None)
+        if isinstance(req_raw, Mapping) and req_raw.get("browser_use") is not None:
+            browser_use_cfg = _merge_browser_policy(
+                browser_use_cfg,
+                BrowserUsePolicyConfig.from_mapping(req_raw.get("browser_use")),
+            )
+        computer_use_cfg = resolve_computer_use_policy(config_layer_stack)
+        otel_cfg = parse_otel_config(settings_data.get("otel"))
+        plugin_configs = parse_plugin_configs(settings_data.get("plugins"))
+        marketplace_configs = parse_marketplace_configs(settings_data.get("marketplaces"))
+    except ValueError as exc:
+        raise SettingsError(str(exc)) from exc
     feature_flags = load_feature_flags(
         settings_data,
         managed_requirements=config_layer_stack.requirements.feature_requirements,
@@ -1025,6 +1254,10 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
     llm_settings_data = settings_data
     resolve_provider = getattr(config_layer_stack, "resolve_configured_provider", None)
     layer_provider = resolve_provider() if callable(resolve_provider) else None
+    if not layer_provider and oss_provider:
+        raw_llm_tbl = settings_data.get("llm") if isinstance(settings_data.get("llm"), Mapping) else {}
+        if not str(raw_llm_tbl.get("provider") or "").strip() and not str(settings_data.get("model_provider") or "").strip():
+            layer_provider = oss_provider
     if layer_provider:
         raw_llm_tbl = settings_data.get("llm") if isinstance(settings_data.get("llm"), Mapping) else {}
         if str(raw_llm_tbl.get("provider") or "").strip() != layer_provider:
@@ -1041,6 +1274,8 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
                else load_llm_settings(llm_settings_data, resolve_credentials=False))
     if llm.enable_request_compression != enable_req_compression:
         llm = replace(llm, enable_request_compression=enable_req_compression)
+    if responses_api_metadata:
+        llm = replace(llm, responses_api_metadata=tuple(responses_api_metadata.items()))
 
     permissions = permission_settings_from_config(settings_data)
     if permissions.approval_policy is not None:
@@ -1196,10 +1431,35 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
         include_environment_context_time=include_environment_context_time,
         include_permissions_instructions=include_permissions_instructions,
         include_collaboration_mode_instructions=include_collaboration_mode_instructions,
+        include_apps_instructions=include_apps_instructions,
         update_plan_enabled=update_plan_enabled,
         base_instructions=_configured_base_instructions(settings_data, cwd=cwd),
         developer_instructions=_configured_developer_instructions(settings_data),
         notify=_configured_notify(settings_data),
+        review_model=review_model,
+        plan_mode_reasoning_effort=plan_mode_reasoning_effort,
+        model_post_turn_compact_threshold_percent=model_post_turn_compact_threshold_percent,
+        tool_output_token_limit=tool_output_token_limit,
+        thread_unload_delay_secs=thread_unload_delay_secs,
+        responses_api_metadata=responses_api_metadata,
+        oss_provider=oss_provider,
+        client_search_provider=client_search_provider,
+        mcp_oauth_credentials_store=mcp_oauth_credentials_store,
+        mcp_oauth_callback_port=mcp_oauth_callback_port,
+        mcp_oauth_callback_url=mcp_oauth_callback_url,
+        sqlite_home=sqlite_home,
+        log_dir=log_dir,
+        allow_symlinked_codex_home=allow_symlinked_codex_home,
+        auto_review=auto_review_cfg,
+        browser_use=browser_use_cfg,
+        computer_use=computer_use_cfg,
+        otel=otel_cfg,
+        file_opener=file_opener,
+        hide_agent_reasoning=hide_agent_reasoning,
+        show_raw_agent_reasoning=show_raw_agent_reasoning,
+        suppress_unstable_features_warning=suppress_unstable_features_warning,
+        plugin_configs=plugin_configs,
+        marketplace_configs=marketplace_configs,
     )
 
 

@@ -1038,6 +1038,13 @@ class WebSearchTool(BaseTool):
         search_mode = resolve_web_search_mode(snapshot.config, permission_mode=context.permission.mode) if snapshot is not None else "live"
         if search_mode == "disabled":
             return self._error_result("Web search is disabled by the active configuration.")
+        client_search_provider = (
+            str(getattr(snapshot.config, "client_search_provider", "") or "").strip()
+            if snapshot is not None
+            else ""
+        )
+        if client_search_provider.lower() in {"disabled", "none"}:
+            return self._error_result("Client web search provider is disabled by tools.client_search_provider.")
         search_config = resolve_web_search_config(snapshot.config) if snapshot is not None else None
         allowed_domains = _normalize_domain_list(args.get("allowed_domains"))
         blocked_domains = _normalize_domain_list(args.get("blocked_domains"))

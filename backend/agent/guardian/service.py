@@ -327,9 +327,13 @@ class GuardianReviewService:
                 config.feature_flags.enabled("guardian_conversation_history_tools", False)
                 and config.feature_flags.enabled("apps", False)
             )
+            from backend.agent.guardian.config import resolve_auto_review_config
+
+            auto_review_cfg = resolve_auto_review_config(settings)
             history_prompt = (
                 (
-                    settings.get("guardian_conversation_history_prompt")
+                    auto_review_cfg.experimental_conversation_history_prompt
+                    or settings.get("guardian_conversation_history_prompt")
                     or DEFAULT_CONVERSATION_HISTORY_TOOLS_PROMPT
                 )
                 if history_tools_enabled

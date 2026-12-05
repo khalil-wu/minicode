@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Literal, Mapping
 
 from backend.agent.guardian.contract import GUARDIAN_OUTPUT_SCHEMA
 from backend.config import AppConfig, PermissionSettings
@@ -15,6 +15,107 @@ from backend.sandbox.policy import (
     FileSystemSandboxKind, FileSystemSpecialPath, NetworkSandboxPolicy, PermissionProfile,
     SandboxEnforcement, SandboxPolicy,
 )
+
+
+DEFAULT_CONVERSATION_HISTORY_MAX_OUTPUT_TOKENS = 4_000
+VALID_CIRCUIT_BREAK_ACTIONS = frozenset({"default", "strict"})
+
+
+@dataclass(frozen=True)
+class AutoReviewConfig:
+    """1:1 Codex `AutoReviewToml` (codex-rs/config/src/config_toml.rs:583-614)."""
+
+    timeout_ms: int | None = None
+    circuit_break_action: Literal["default", "strict"] = "default"
+    policy: str | None = None
+    extra_policy: str | None = None
+    experimental_policy_template: str | None = None
+    experimental_conversation_history_prompt: str | None = None
+    conversation_history_max_output_tokens: int = DEFAULT_CONVERSATION_HISTORY_MAX_OUTPUT_TOKENS
+
+    @classmethod
+    def from_mapping(cls, raw: Any) -> "AutoReviewConfig":
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError("auto_review must be a table/object")
+        timeout_ms = raw.get("timeout_ms")
+        if timeout_ms is not None:
+            if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or timeout_ms < 0:
+                raise ValueError("auto_review.timeout_ms must be a non-negative integer")
+        raw_action = raw.get("circuit_break_action", "default")
+        if raw_action is None:
+            action: Literal["default", "strict"] = "default"
+        elif isinstance(raw_action, str) and raw_action.strip().lower() in VALID_CIRCUIT_BREAK_ACTIONS:
+            action = raw_action.strip().lower()  # type: ignore[assignment]
+        else:
+            raise ValueError("auto_review.circuit_break_action must be 'default' or 'strict'")
+
+        def _opt_str(key: str) -> str | None:
+            val = raw.get(key)
+            if val is None:
+                return None
+            if not isinstance(val, str):
+                raise ValueError(f"auto_review.{key} must be a string")
+            cleaned = val.strip()
+            return cleaned or None
+
+        max_tokens = raw.get("conversation_history_max_output_tokens")
+        if max_tokens is None:
+            resolved_max_tokens = DEFAULT_CONVERSATION_HISTORY_MAX_OUTPUT_TOKENS
+        elif isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+            raise ValueError("auto_review.conversation_history_max_output_tokens must be a positive integer")
+        else:
+            resolved_max_tokens = max_tokens
+
+        return cls(
+            timeout_ms=timeout_ms,
+            circuit_break_action=action,
+            policy=_opt_str("policy"),
+            extra_policy=_opt_str("extra_policy"),
+            experimental_policy_template=_opt_str("experimental_policy_template"),
+            experimental_conversation_history_prompt=_opt_str("experimental_conversation_history_prompt"),
+            conversation_history_max_output_tokens=resolved_max_tokens,
+        )
+
+
+def resolve_auto_review_config(settings_or_config: Any) -> AutoReviewConfig:
+    """Resolve `AutoReviewConfig` from AppConfig, ConfigLayerStack, or settings dict."""
+    if isinstance(settings_or_config, AutoReviewConfig):
+        return settings_or_config
+    direct = getattr(settings_or_config, "auto_review", None)
+    if isinstance(direct, AutoReviewConfig):
+        return direct
+    if isinstance(settings_or_config, Mapping):
+        raw = settings_or_config.get("auto_review")
+        return AutoReviewConfig.from_mapping(raw)
+    stack = getattr(settings_or_config, "config_layer_stack", None)
+    if stack is not None and callable(getattr(stack, "effective_config", None)):
+        effective = stack.effective_config()
+        if isinstance(effective, Mapping):
+            return AutoReviewConfig.from_mapping(effective.get("auto_review"))
+    return AutoReviewConfig()
+
+
+def format_circuit_break_interruption(
+    reason: str,
+    *,
+    config: AutoReviewConfig | None = None,
+) -> dict[str, Any]:
+    """Build circuit-breaker interruption payload honoring `auto_review.circuit_break_action`."""
+    resolved = config or AutoReviewConfig()
+    payload: dict[str, Any] = {
+        "warning": reason,
+        "interrupted": True,
+        "circuit_break_action": resolved.circuit_break_action,
+    }
+    if resolved.circuit_break_action == "strict":
+        payload["structured_error"] = {
+            "code": "guardian_circuit_break",
+            "message": reason,
+            "recoverable": False,
+        }
+    return payload
 
 
 @dataclass(frozen=True)

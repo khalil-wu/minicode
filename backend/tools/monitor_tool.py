@@ -653,10 +653,20 @@ class WriteStdinTool(MonitorTool):
             return self._error_result(f"Unified exec session '{raw_sid}' was not found.")
         chars = str(args.get("chars") or "")
         try:
+            cfg = (
+                getattr(getattr(context, "model_execution", None), "config", None)
+                or getattr(getattr(getattr(context, "run_context", None), "model_execution", None), "config", None)
+            )
+            cfg_limit = getattr(cfg, "tool_output_token_limit", None)
+            effective_cap = (
+                cfg_limit if isinstance(cfg_limit, int) and not isinstance(cfg_limit, bool) and cfg_limit >= 1 else 200_000
+            )
+            effective_default = min(DEFAULT_MAX_OUTPUT_TOKENS, effective_cap)
             wait_ms = stdin_wait_ms(args.get("yield_time_ms"), chars=chars, context=context)
             max_output_tokens = parse_max_output_tokens(
                 args.get("max_output_tokens"),
-                default=DEFAULT_MAX_OUTPUT_TOKENS,
+                default=effective_default,
+                cap=effective_cap,
             )
         except ValueError as exc:
             return self._error_result(str(exc))

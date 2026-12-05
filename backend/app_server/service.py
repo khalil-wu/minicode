@@ -5291,8 +5291,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
                             "details": notice.get("details"),
                         },
                     )
+        effective_cfg = dict(stack.effective_config())
+        effective_cfg.setdefault("file_opener", "vscode")
+        effective_cfg.setdefault("hide_agent_reasoning", False)
+        effective_cfg.setdefault("show_raw_agent_reasoning", False)
+        effective_cfg.setdefault("suppress_unstable_features_warning", False)
         return {
-            "config": dict(stack.effective_config()),
+            "config": effective_cfg,
             "origins": origins_map,
             "layers": layers_payload,
         }

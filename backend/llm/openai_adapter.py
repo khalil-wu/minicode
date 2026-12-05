@@ -3929,6 +3929,12 @@ class OpenAIAdapter(LLMAdapter):
             kwargs["instructions"] = instructions
         if client_metadata:
             kwargs["client_metadata"] = client_metadata
+        configured_responses_metadata = getattr(self._settings, "responses_api_metadata", ())
+        if configured_responses_metadata:
+            merged_metadata = dict(configured_responses_metadata)
+            if isinstance(kwargs.get("metadata"), Mapping):
+                merged_metadata.update({str(k): str(v) for k, v in kwargs["metadata"].items()})
+            kwargs["metadata"] = merged_metadata
         if prompt_cache_key:
             kwargs["prompt_cache_key"] = prompt_cache_key
         # GPT-5.6's default implicit breakpoint is the latest user/tool

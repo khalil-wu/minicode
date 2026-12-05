@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass, field
 import hashlib
 import logging
 import math
@@ -155,6 +156,152 @@ def parse_otlp_headers(raw: str | None) -> dict[str, str]:
 _EPOCH_MS_THRESHOLD = 1_000_000_000_000.0  # 2001-09-09T01:46:40Z
 _OTEL_SETTINGS_TTL_SECONDS = 2.0
 _OTEL_SETTINGS_CACHE: tuple[float, tuple[str, str], Mapping[str, Any], Mapping[str, Any]] | None = None
+DEFAULT_OTEL_ENVIRONMENT = "dev"
+MAX_OTEL_LOG_BODY_BYTES = 64 * 1024
+
+
+@dataclass(frozen=True)
+class OtelConfig:
+    """1:1 Codex `OtelConfig` (codex-rs/config/src/types.rs:639-715)."""
+
+    tool_result: dict[str, Any] = field(default_factory=dict)
+    log_sse_deltas: bool = True
+    log_user_prompt: bool = False
+    log_agent_responses: bool = False
+    log_guardian_assessments: bool = False
+    environment: str = DEFAULT_OTEL_ENVIRONMENT
+    exporter: Any = "none"
+    trace_exporter: Any = "none"
+    metrics_exporter: Any = "statsig"
+    span_attributes: dict[str, str] = field(default_factory=dict)
+    tracestate: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def has_otlp_log_exporter(self) -> bool:
+        disabled, endpoint, _ = _parse_exporter_entry(self.exporter)
+        return not disabled and bool(endpoint)
+
+    def agent_response_logging_enabled(self) -> bool:
+        return self.log_agent_responses and self.has_otlp_log_exporter()
+
+    def guardian_assessment_logging_enabled(self) -> bool:
+        return self.log_guardian_assessments and self.has_otlp_log_exporter()
+
+
+def _validate_otel_exporter_kind(value: Any, *, field_name: str) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"otel.{field_name} must be 'none', 'statsig', a URL string, or an exporter table")
+    if isinstance(value, str):
+        clean = value.strip()
+        if clean.lower() in {"none", "statsig", "disabled", "off"} or clean.startswith(("http://", "https://")):
+            return clean
+        raise ValueError(f"otel.{field_name} has invalid exporter string: {value!r}")
+    if isinstance(value, Mapping):
+        if not value:
+            raise ValueError(f"otel.{field_name} exporter table cannot be empty")
+        return dict(value)
+    raise ValueError(f"otel.{field_name} must be 'none', 'statsig', a URL string, or an exporter table")
+
+
+def parse_otel_config(raw: Any) -> OtelConfig:
+    """Parse & validate all 11 standard Codex `[otel]` fields."""
+    if raw is None:
+        return OtelConfig()
+    if not isinstance(raw, Mapping):
+        raise ValueError("otel must be a table/object")
+
+    def _opt_bool(key: str, default: bool) -> bool:
+        if key not in raw or raw[key] is None:
+            return default
+        val = raw[key]
+        if type(val) is not bool:
+            raise ValueError(f"otel.{key} must be a boolean")
+        return val
+
+    tool_result_raw = raw.get("tool_result")
+    if tool_result_raw is not None and not isinstance(tool_result_raw, Mapping):
+        raise ValueError("otel.tool_result must be a table/object")
+    tool_result = dict(tool_result_raw) if isinstance(tool_result_raw, Mapping) else {}
+
+    env_raw = raw.get("environment")
+    if env_raw is not None and (not isinstance(env_raw, str) or not env_raw.strip()):
+        raise ValueError("otel.environment must be a non-empty string")
+    environment = env_raw.strip() if isinstance(env_raw, str) and env_raw.strip() else DEFAULT_OTEL_ENVIRONMENT
+
+    exporter = _validate_otel_exporter_kind(raw.get("exporter"), field_name="exporter")
+    trace_exporter = _validate_otel_exporter_kind(
+        raw.get("trace_exporter") if "trace_exporter" in raw else raw.get("traces_exporter"),
+        field_name="trace_exporter",
+    )
+    metrics_exporter = _validate_otel_exporter_kind(raw.get("metrics_exporter"), field_name="metrics_exporter")
+
+    span_attrs_raw = raw.get("span_attributes")
+    span_attributes: dict[str, str] = {}
+    if span_attrs_raw is not None:
+        if not isinstance(span_attrs_raw, Mapping):
+            raise ValueError("otel.span_attributes must be a table/object of string values")
+        for k, v in span_attrs_raw.items():
+            if not isinstance(k, str) or not k.strip() or not isinstance(v, str):
+                raise ValueError("otel.span_attributes entries must map non-empty strings to strings")
+            span_attributes[k.strip()] = v
+
+    tracestate_raw = raw.get("tracestate")
+    tracestate: dict[str, dict[str, str]] = {}
+    if tracestate_raw is not None:
+        if not isinstance(tracestate_raw, Mapping):
+            raise ValueError("otel.tracestate must be a nested table of string values")
+        for vendor, entries in tracestate_raw.items():
+            if not isinstance(vendor, str) or not vendor.strip() or not isinstance(entries, Mapping):
+                raise ValueError("otel.tracestate entries must map vendor strings to string tables")
+            tracestate[vendor.strip()] = {str(k): str(v) for k, v in entries.items()}
+
+    return OtelConfig(
+        tool_result=tool_result,
+        log_sse_deltas=_opt_bool("log_sse_deltas", True),
+        log_user_prompt=_opt_bool("log_user_prompt", False),
+        log_agent_responses=_opt_bool("log_agent_responses", False),
+        log_guardian_assessments=_opt_bool("log_guardian_assessments", False),
+        environment=environment,
+        exporter="none" if exporter is None else exporter,
+        trace_exporter="none" if trace_exporter is None else trace_exporter,
+        metrics_exporter="statsig" if metrics_exporter is None else metrics_exporter,
+        span_attributes=span_attributes,
+        tracestate=tracestate,
+    )
+
+
+def get_effective_otel_config() -> OtelConfig:
+    """Return effective parsed `OtelConfig` from non-project user & managed config layers."""
+    otel_cfg, req_otel = _load_otel_settings()
+    merged: dict[str, Any] = dict(otel_cfg)
+    for k, v in req_otel.items():
+        if k == "span_attributes" and isinstance(v, Mapping) and isinstance(merged.get(k), Mapping):
+            merged[k] = {**merged[k], **v}
+        else:
+            merged[k] = v
+    try:
+        return parse_otel_config(merged)
+    except ValueError:
+        return OtelConfig()
+
+
+def should_log_sse_deltas(config: OtelConfig | None = None) -> bool:
+    return (config or get_effective_otel_config()).log_sse_deltas
+
+
+def should_log_user_prompt(config: OtelConfig | None = None) -> bool:
+    return (config or get_effective_otel_config()).log_user_prompt
+
+
+def should_log_agent_responses(config: OtelConfig | None = None) -> bool:
+    cfg = config or get_effective_otel_config()
+    return cfg.log_agent_responses and bool(resolve_otlp_endpoint("logs"))
+
+
+def should_log_guardian_assessments(config: OtelConfig | None = None) -> bool:
+    cfg = config or get_effective_otel_config()
+    return cfg.log_guardian_assessments and bool(resolve_otlp_endpoint("logs"))
 
 
 def reset_otel_settings_cache() -> None:
@@ -228,22 +375,23 @@ def _parse_exporter_entry(raw: Any) -> tuple[bool, str, dict[str, str]]:
     return False, "", {}
 
 
-def _append_signal_suffix(endpoint: str, signal: Literal["traces", "metrics"]) -> str:
-    suffix = "/v1/traces" if signal == "traces" else "/v1/metrics"
+def _append_signal_suffix(endpoint: str, signal: Literal["traces", "metrics", "logs"]) -> str:
+    suffix = "/v1/traces" if signal == "traces" else "/v1/metrics" if signal == "metrics" else "/v1/logs"
     norm = endpoint.rstrip("/")
     return norm if norm.endswith(suffix) else f"{norm}{suffix}"
 
 
 def _resolve_config_otel(
-    signal: Literal["traces", "metrics"],
+    signal: Literal["traces", "metrics", "logs"],
 ) -> tuple[bool, str, bool, str, dict[str, str]]:
     """Return `(managed_disabled, managed_endpoint, config_disabled, endpoint, headers)`."""
     otel_cfg, req_otel = _load_otel_settings()
-    signal_keys = (
-        ("trace_exporter", "traces_exporter", "exporter")
-        if signal == "traces"
-        else ("metrics_exporter", "exporter")
-    )
+    if signal == "traces":
+        signal_keys: tuple[str, ...] = ("trace_exporter", "traces_exporter", "exporter")
+    elif signal == "metrics":
+        signal_keys = ("metrics_exporter", "exporter")
+    else:
+        signal_keys = ("exporter", "log_exporter")
 
     if req_otel.get("enabled") is False:
         return True, "", True, "", {}
@@ -296,8 +444,8 @@ def _resolve_config_otel(
     return False, "", False, "", merged_headers
 
 
-def resolve_otlp_endpoint(signal: Literal["traces", "metrics"]) -> str:
-    """Resolve explicit or base OTLP/HTTP endpoint for traces or metrics.
+def resolve_otlp_endpoint(signal: Literal["traces", "metrics", "logs"]) -> str:
+    """Resolve explicit or base OTLP/HTTP endpoint for traces, metrics, or logs.
 
     Precedence: managed requirements > user `[otel]` disable > env overrides > user `[otel]` endpoint.
     """
@@ -312,6 +460,8 @@ def resolve_otlp_endpoint(signal: Literal["traces", "metrics"]) -> str:
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
         if signal == "traces"
         else "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
+        if signal == "metrics"
+        else "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"
     )
     explicit = str(os.environ.get(signal_var) or "").strip()
     if explicit:
@@ -322,7 +472,7 @@ def resolve_otlp_endpoint(signal: Literal["traces", "metrics"]) -> str:
     return cfg_endpoint
 
 
-def resolve_otlp_headers(signal: Literal["traces", "metrics"]) -> dict[str, str]:
+def resolve_otlp_headers(signal: Literal["traces", "metrics", "logs"]) -> dict[str, str]:
     """Merge `[otel]` config headers with general and signal-specific OTLP env overrides."""
     managed_disabled, _managed_ep, config_disabled, _cfg_endpoint, cfg_headers = _resolve_config_otel(signal)
     if managed_disabled or config_disabled:
@@ -333,6 +483,8 @@ def resolve_otlp_headers(signal: Literal["traces", "metrics"]) -> dict[str, str]
         "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
         if signal == "traces"
         else "OTEL_EXPORTER_OTLP_METRICS_HEADERS"
+        if signal == "metrics"
+        else "OTEL_EXPORTER_OTLP_LOGS_HEADERS"
     )
     merged.update(parse_otlp_headers(os.environ.get(signal_var)))
     return merged
@@ -383,8 +535,11 @@ def build_otlp_traces_payload(
     trace_id: str | None = None,
     attributes: Mapping[str, Any] | None = None,
     base_epoch_ns: int | None = None,
+    otel_config: OtelConfig | None = None,
 ) -> dict[str, Any]:
     """Build standard OTLP/HTTP v1 JSON `resourceSpans` payload with Unix epoch timestamps and parent links."""
+    effective_otel = otel_config or get_effective_otel_config()
+    configured_span_attrs = effective_otel.span_attributes
     clean_trace_id = _normalize_hex_id(
         trace_id if isinstance(trace_id, str) and trace_id else f"trace-{time.time_ns()}",
         length=32,
@@ -413,6 +568,8 @@ def build_otlp_traces_payload(
             end_ns = anchor_epoch_ns + int(max(0.0, end_ms) * 1_000_000)
 
         span_attrs = [_otlp_attr("span.kind", _span_field(span, "kind", "runtime") or "runtime")]
+        for attr_key, attr_val in configured_span_attrs.items():
+            span_attrs.append(_otlp_attr(attr_key, attr_val))
         depends_on = tuple(str(x) for x in (_span_field(span, "depends_on", ()) or ()) if str(x))
         if depends_on:
             span_attrs.append(_otlp_attr("span.depends_on", ",".join(depends_on)))
@@ -431,7 +588,10 @@ def build_otlp_traces_payload(
         if parent_seed:
             span_payload["parentSpanId"] = _normalize_hex_id(parent_seed, length=16)
         otlp_spans.append(span_payload)
-    resource_attrs = [_otlp_attr("service.name", service_name)]
+    resource_attrs = [
+        _otlp_attr("service.name", service_name),
+        _otlp_attr("deployment.environment", effective_otel.environment),
+    ]
     if attributes:
         for k, v in attributes.items():
             resource_attrs.append(_otlp_attr(k, v))
@@ -645,6 +805,114 @@ def schedule_otlp_metrics_export(metrics: Sequence[Mapping[str, Any]]) -> bool:
     return _schedule_otlp_coroutine(
         lambda: export_otlp_metrics(snapshot),
         name="otlp-metrics-export",
+    )
+
+
+def _truncate_otel_log_body(text: str, max_bytes: int = MAX_OTEL_LOG_BODY_BYTES) -> str:
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def build_otlp_logs_payload(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    service_name: str = "minicode",
+    otel_config: OtelConfig | None = None,
+) -> dict[str, Any]:
+    """Build privacy-filtered OTLP/HTTP v1 JSON `resourceLogs` payload."""
+    cfg = otel_config or get_effective_otel_config()
+    log_records: list[dict[str, Any]] = []
+    for record in records:
+        event_kind = str(
+            record.get("event_kind")
+            or record.get("event_name")
+            or record.get("event")
+            or record.get("name")
+            or ""
+        ).strip().lower()
+        canonical_kind = event_kind[6:] if event_kind.startswith("codex.") else event_kind
+        if canonical_kind.endswith(".delta") and not cfg.log_sse_deltas:
+            continue
+        raw_body = str(record.get("body") or "")
+        redact_prompt_attrs = False
+        if canonical_kind == "user_prompt" and not cfg.log_user_prompt:
+            raw_body = "[REDACTED]"
+            redact_prompt_attrs = True
+        elif canonical_kind == "agent_response":
+            if not cfg.log_agent_responses:
+                continue
+            raw_body = _truncate_otel_log_body(raw_body)
+        elif canonical_kind == "guardian_assessment":
+            if not cfg.log_guardian_assessments:
+                continue
+            raw_body = _truncate_otel_log_body(raw_body)
+        ts_ns = str(int(record.get("time_unix_nano") or time.time_ns()))
+        attrs = [_otlp_attr("event.name", event_kind or "log")]
+        extra_attrs = record.get("attributes")
+        if isinstance(extra_attrs, Mapping):
+            for k, v in extra_attrs.items():
+                key_str = str(k)
+                if redact_prompt_attrs and key_str.lower() in {"prompt", "user_prompt", "text", "body"}:
+                    attrs.append(_otlp_attr(key_str, "[REDACTED]"))
+                else:
+                    attrs.append(_otlp_attr(key_str, v))
+        log_records.append(
+            {
+                "timeUnixNano": ts_ns,
+                "severityText": str(record.get("severity") or "INFO"),
+                "body": {"stringValue": raw_body},
+                "attributes": attrs,
+            }
+        )
+    return {
+        "resourceLogs": [
+            {
+                "resource": {
+                    "attributes": [
+                        _otlp_attr("service.name", service_name),
+                        _otlp_attr("deployment.environment", cfg.environment),
+                    ]
+                },
+                "scopeLogs": [
+                    {
+                        "scope": {"name": "backend.agent.otlp_exporter"},
+                        "logRecords": log_records,
+                    }
+                ],
+            }
+        ]
+    }
+
+
+async def export_otlp_logs(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    service_name: str = "minicode",
+    endpoint: str | None = None,
+    headers: Mapping[str, str] | None = None,
+    otel_config: OtelConfig | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    timeout_seconds: float = 3.0,
+) -> bool:
+    """Export privacy-filtered log records to the OTLP log pipeline when configured."""
+    url = str(endpoint).strip() if endpoint is not None else resolve_otlp_endpoint("logs")
+    if not url or not records:
+        return False
+    payload = build_otlp_logs_payload(records, service_name=service_name, otel_config=otel_config)
+    log_records = payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+    if not log_records:
+        return False
+    resolved_headers = dict(resolve_otlp_headers("logs"))
+    if headers:
+        resolved_headers.update(headers)
+    return await _post_otlp_json(
+        url,
+        payload,
+        headers=resolved_headers,
+        transport=transport,
+        timeout_seconds=timeout_seconds,
     )
 
 

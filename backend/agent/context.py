@@ -3693,12 +3693,12 @@ class ContextBuilder:
         non_env = self._build_non_env_runtime_context_blocks(state)
         return "\n\n".join(block for block in (env_xml, non_env) if block.strip())
 
-    @staticmethod
-    def _build_plugin_instructions(state: AgentState) -> str:
+    def _build_plugin_instructions(self, state: AgentState) -> str:
         prompt_context = ContextBuilder._prompt_context(state)
         plugins = prompt_context.get("plugin_injections")
         if not isinstance(plugins, list):
             return ""
+        include_apps = self._prompt_config_flag("include_apps_instructions", state, default=True)
         rendered: list[str] = []
         for plugin in plugins:
             if not isinstance(plugin, dict):
@@ -3727,13 +3727,17 @@ class ContextBuilder:
                     + ", ".join(f"`{name}`" for name in servers)
                     + "."
                 )
-            apps = sorted(
-                {
-                    str(name).strip()
-                    for name in (plugin.get("available_apps") or [])
-                    if str(name).strip()
-                },
-                key=str.casefold,
+            apps = (
+                sorted(
+                    {
+                        str(name).strip()
+                        for name in (plugin.get("available_apps") or [])
+                        if str(name).strip()
+                    },
+                    key=str.casefold,
+                )
+                if include_apps
+                else []
             )
             if apps:
                 lines.append(

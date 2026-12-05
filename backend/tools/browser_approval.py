@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from contextlib import nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
+from typing import Any
 from uuid import uuid4
 
 import anyio
@@ -39,6 +41,170 @@ def browser_permission_metadata(subject, command):
 
 
 _AUTO_APPROVABLE_BROWSER_RESOURCES = frozenset({"origin", "fullCdp"})
+_VALID_BROWSER_POLICY_ACTIONS = frozenset({"allow", "deny", "ask", "prompt"})
+_RESOURCE_TO_ORIGIN_POLICY_FIELD = {
+    "origin": "access",
+    "download": "downloads",
+    "upload": "uploads",
+    "fullCdp": "full_cdp_access",
+}
+
+
+def _normalize_allow_deny_action(raw: Any, *, field_name: str) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or raw.strip().lower() not in _VALID_BROWSER_POLICY_ACTIONS:
+        raise ValueError(f"{field_name} must be one of: allow, deny, ask, prompt")
+    normalized = raw.strip().lower()
+    return "ask" if normalized == "prompt" else normalized
+
+
+@dataclass(frozen=True)
+class BrowserUseOriginPolicyConfig:
+    """1:1 Codex `BrowserUseOriginPolicyConfigToml` (codex-rs/config/src/browser_use.rs:15-22)."""
+
+    access: str | None = None
+    downloads: str | None = None
+    uploads: str | None = None
+    full_cdp_access: str | None = None
+
+    @classmethod
+    def from_mapping(cls, raw: Any, *, prefix: str = "browser_use.default_origin_policy") -> "BrowserUseOriginPolicyConfig":
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"{prefix} must be a table/object")
+        allowed = {"access", "downloads", "uploads", "full_cdp_access"}
+        unknown = sorted(str(k) for k in raw if k not in allowed)
+        if unknown:
+            raise ValueError(f"{prefix} has unknown field(s): {', '.join(unknown)}")
+        return cls(
+            access=_normalize_allow_deny_action(raw.get("access"), field_name=f"{prefix}.access"),
+            downloads=_normalize_allow_deny_action(raw.get("downloads"), field_name=f"{prefix}.downloads"),
+            uploads=_normalize_allow_deny_action(raw.get("uploads"), field_name=f"{prefix}.uploads"),
+            full_cdp_access=_normalize_allow_deny_action(raw.get("full_cdp_access"), field_name=f"{prefix}.full_cdp_access"),
+        )
+
+
+@dataclass(frozen=True)
+class BrowserUsePolicyConfig:
+    """1:1 Codex `BrowserUseConfigToml` (codex-rs/config/src/browser_use.rs:7-13)."""
+
+    allow_history_access: bool | None = None
+    default_origin_policy: BrowserUseOriginPolicyConfig = field(default_factory=BrowserUseOriginPolicyConfig)
+    origins: dict[str, BrowserUseOriginPolicyConfig] = field(default_factory=dict)
+
+    @classmethod
+    def from_mapping(cls, raw: Any) -> "BrowserUsePolicyConfig":
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError("browser_use must be a table/object")
+        allowed = {"allow_history_access", "default_origin_policy", "origins"}
+        unknown = sorted(str(k) for k in raw if k not in allowed)
+        if unknown:
+            raise ValueError(f"browser_use has unknown field(s): {', '.join(unknown)}")
+        allow_history = raw.get("allow_history_access")
+        if allow_history is not None and type(allow_history) is not bool:
+            raise ValueError("browser_use.allow_history_access must be a boolean")
+        default_policy = BrowserUseOriginPolicyConfig.from_mapping(
+            raw.get("default_origin_policy"),
+            prefix="browser_use.default_origin_policy",
+        )
+        origins_raw = raw.get("origins")
+        origins: dict[str, BrowserUseOriginPolicyConfig] = {}
+        if origins_raw is not None:
+            if not isinstance(origins_raw, Mapping):
+                raise ValueError("browser_use.origins must be a table/object")
+            for origin_key, entry in origins_raw.items():
+                if not isinstance(origin_key, str) or not origin_key.strip():
+                    raise ValueError("browser_use.origins keys must be non-empty origin strings")
+                origins[origin_key.strip().lower()] = BrowserUseOriginPolicyConfig.from_mapping(
+                    entry,
+                    prefix=f"browser_use.origins.{origin_key}",
+                )
+        return cls(
+            allow_history_access=allow_history,
+            default_origin_policy=default_policy,
+            origins=origins,
+        )
+
+
+def _merge_browser_policy(base: BrowserUsePolicyConfig, managed: BrowserUsePolicyConfig) -> BrowserUsePolicyConfig:
+    """Apply managed requirements with deny-wins tightening over user browser_use policy."""
+    allow_history = base.allow_history_access
+    if managed.allow_history_access is False:
+        allow_history = False
+    elif allow_history is None:
+        allow_history = managed.allow_history_access
+
+    def _merge_action(user_val: str | None, req_val: str | None) -> str | None:
+        if req_val == "deny" or user_val == "deny":
+            return "deny"
+        if req_val == "ask":
+            return "ask"
+        return user_val if user_val is not None else req_val
+
+    def _merge_origin(u: BrowserUseOriginPolicyConfig, m: BrowserUseOriginPolicyConfig) -> BrowserUseOriginPolicyConfig:
+        return BrowserUseOriginPolicyConfig(
+            access=_merge_action(u.access, m.access),
+            downloads=_merge_action(u.downloads, m.downloads),
+            uploads=_merge_action(u.uploads, m.uploads),
+            full_cdp_access=_merge_action(u.full_cdp_access, m.full_cdp_access),
+        )
+
+    origins = dict(base.origins)
+    for k, m_entry in managed.origins.items():
+        origins[k] = _merge_origin(origins.get(k, BrowserUseOriginPolicyConfig()), m_entry)
+    return BrowserUsePolicyConfig(
+        allow_history_access=allow_history,
+        default_origin_policy=_merge_origin(base.default_origin_policy, managed.default_origin_policy),
+        origins=origins,
+    )
+
+
+def resolve_browser_use_policy(context_or_config: Any) -> BrowserUsePolicyConfig:
+    """Resolve effective `BrowserUsePolicyConfig` (including managed requirements)."""
+    if isinstance(context_or_config, BrowserUsePolicyConfig):
+        return context_or_config
+    if isinstance(context_or_config, Mapping):
+        return BrowserUsePolicyConfig.from_mapping(context_or_config.get("browser_use"))
+    cfg = getattr(getattr(context_or_config, "model_execution", None), "config", None) or context_or_config
+    base = getattr(cfg, "browser_use", None)
+    if not isinstance(base, BrowserUsePolicyConfig):
+        stack = getattr(cfg, "config_layer_stack", None)
+        if stack is not None and callable(getattr(stack, "effective_config", None)):
+            effective = stack.effective_config()
+            base = BrowserUsePolicyConfig.from_mapping(effective.get("browser_use") if isinstance(effective, Mapping) else None)
+            req_raw = getattr(getattr(stack, "requirements", None), "raw", None)
+            if isinstance(req_raw, Mapping) and req_raw.get("browser_use") is not None:
+                managed = BrowserUsePolicyConfig.from_mapping(req_raw.get("browser_use"))
+                return _merge_browser_policy(base, managed)
+        else:
+            base = BrowserUsePolicyConfig()
+    return base
+
+
+def evaluate_browser_use_policy(
+    subject: Mapping[str, Any],
+    policy: BrowserUsePolicyConfig,
+) -> str | None:
+    """Evaluate configured `[browser_use]` policy for a permission subject -> 'allow' | 'deny' | 'ask' | None."""
+    resource = str(subject.get("resource") or "").strip()
+    if resource == "history":
+        if policy.allow_history_access is False:
+            return "deny"
+        return None
+    field_name = _RESOURCE_TO_ORIGIN_POLICY_FIELD.get(resource)
+    if not field_name:
+        return None
+    origin = str(subject.get("origin") or subject.get("url") or "").strip().lower()
+    per_origin = policy.origins.get(origin)
+    if per_origin is not None:
+        decision = getattr(per_origin, field_name, None)
+        if decision is not None:
+            return decision
+    return getattr(policy.default_origin_policy, field_name, None)
 
 
 def browser_permission_prompt_auto_approved(context, *, resource: str | None = None):
@@ -72,6 +238,14 @@ async def _approve_browser_permission(context, subject, command, *, request_id, 
     from backend.agent.tool_batch_execution import _await_approval_within_turn_deadline
     from backend.llm.base import ToolCallEvent
 
+    policy_decision = evaluate_browser_use_policy(subject, resolve_browser_use_policy(context))
+    if policy_decision == "deny":
+        resource = str(subject.get("resource") or "resource")
+        if resource == "history":
+            raise PermissionError("Browser history access is disabled by browser_use.allow_history_access policy.")
+        raise PermissionError(f"Browser Use {resource} access is denied by browser_use origin policy.")
+    if policy_decision == "allow":
+        return True
     if browser_permission_prompt_auto_approved(context, resource=subject.get("resource") or ""):
         return True
     if not ApprovalPolicy.from_context(context.permission).permits("mcp_elicitations"):

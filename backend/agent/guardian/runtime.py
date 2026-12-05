@@ -112,27 +112,38 @@ class GuardianConversationHistoryTool(BaseTool):
                     "title": str(getattr(summary, "title", "") or ""),
                     "snippet": str(entry.get("snippet") or entry.get("preview") or "")[:500],
                 })
-            return ToolResult(json.dumps({"results": rows}, ensure_ascii=False))
-        conversation_id = str(args.get("conversation_id") or "").strip()
-        limit = max(1, min(50, int(args.get("limit") or 20)))
-        if not conversation_id:
-            return ToolResult("Missing conversation_id argument", is_error=True)
-        try:
-            detail = await to_thread_cancel_safe(repo.get, conversation_id)
-        except Exception as exc:
-            return ToolResult(f"Failed to read conversation history: {exc}", is_error=True)
-        if detail is None:
-            return ToolResult(f"Conversation '{conversation_id}' not found", is_error=True)
-        messages = [
-            {
-                "id": str(getattr(msg, "id", "") or ""),
-                "role": str(getattr(msg, "role", "") or ""),
-                "content": str(getattr(msg, "content", "") or "")[:2_000],
-            }
-            for msg in list(getattr(detail, "messages", ()) or ())
-            if getattr(msg, "role", None) == "user"
-        ][-limit:]
-        return ToolResult(json.dumps({"conversation_id": conversation_id, "messages": messages}, ensure_ascii=False))
+            payload_str = json.dumps({"results": rows}, ensure_ascii=False)
+        else:
+            conversation_id = str(args.get("conversation_id") or "").strip()
+            limit = max(1, min(50, int(args.get("limit") or 20)))
+            if not conversation_id:
+                return ToolResult("Missing conversation_id argument", is_error=True)
+            try:
+                detail = await to_thread_cancel_safe(repo.get, conversation_id)
+            except Exception as exc:
+                return ToolResult(f"Failed to read conversation history: {exc}", is_error=True)
+            if detail is None:
+                return ToolResult(f"Conversation '{conversation_id}' not found", is_error=True)
+            messages = [
+                {
+                    "id": str(getattr(msg, "id", "") or ""),
+                    "role": str(getattr(msg, "role", "") or ""),
+                    "content": str(getattr(msg, "content", "") or "")[:2_000],
+                }
+                for msg in list(getattr(detail, "messages", ()) or ())
+                if getattr(msg, "role", None) == "user"
+            ][-limit:]
+            payload_str = json.dumps({"conversation_id": conversation_id, "messages": messages}, ensure_ascii=False)
+        from backend.agent.guardian.config import resolve_auto_review_config
+        from backend.tools.command_support import truncate_output_to_token_budget
+
+        auto_review_cfg = resolve_auto_review_config(self._config)
+        max_tokens = auto_review_cfg.conversation_history_max_output_tokens
+        parent_limit = getattr(self._config, "tool_output_token_limit", None)
+        if isinstance(parent_limit, int) and not isinstance(parent_limit, bool) and parent_limit > 0:
+            max_tokens = min(max_tokens, parent_limit)
+        bounded, _orig, _truncated = truncate_output_to_token_budget(payload_str, max_tokens)
+        return ToolResult(bounded)
 
 
 @dataclass

@@ -120,6 +120,7 @@ class LLMSettings:
     supports_standalone_web_search: bool = False
     env_key: str = ""
     env_key_instructions: str = ""
+    responses_api_metadata: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)

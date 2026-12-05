@@ -103,9 +103,11 @@ class StoredPlugin:
     path: Path
     source: Mapping[str, Any]
     active: bool = False
+    release_id: str | None = None
+    auto_provision: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "schema_version": STORE_METADATA_SCHEMA_VERSION,
             "id": self.plugin_id,
             "name": self.name,
@@ -115,6 +117,11 @@ class StoredPlugin:
             "source": dict(self.source),
             "active": self.active,
         }
+        if self.release_id is not None:
+            payload["release_id"] = self.release_id
+        if self.auto_provision is not None:
+            payload["auto_provision"] = self.auto_provision
+        return payload
 
 
 @dataclass(frozen=True)

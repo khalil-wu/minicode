@@ -358,7 +358,7 @@ class ConversationExecutionRegistry:
     def load(
         self, conversation_id: str, session: WebSocketSession, *,
         has_subscribers: bool, is_active: bool, now: float,
-        unload_delay: float = DEFAULT_THREAD_UNLOAD_DELAY_SECONDS,
+        unload_delay: float | None = None,
     ) -> ConversationExecutionContext:
         current = self._conversations.get(conversation_id)
         if current is not None:
@@ -369,6 +369,14 @@ class ConversationExecutionRegistry:
             current.owner.origin.require_same_window(window_instance_id=session.window_instance_id, window_owner_id=session.window_owner_id)
             current.unloading.sync(has_subscribers=has_subscribers, is_active=is_active, now=now)
             return current
+        effective_delay = unload_delay
+        if effective_delay is None:
+            configured = getattr(getattr(session, "config", None), "thread_unload_delay_secs", None)
+            effective_delay = (
+                float(configured)
+                if isinstance(configured, (int, float)) and not isinstance(configured, bool) and configured >= 0
+                else DEFAULT_THREAD_UNLOAD_DELAY_SECONDS
+            )
         runtime = self.thread_runtime(session.conversation_repo.store_instance_id(), conversation_id)
         if runtime.model_config is None:
             from backend.agent.model_execution import capture_model_config
@@ -377,7 +385,7 @@ class ConversationExecutionRegistry:
         if record is not None and session.config.feature_flags.enabled("goals"):
             runtime.goal_wall_clock.restore(record.goal)
         context = ConversationExecutionContext(conversation_id, self.retain_host(session), ThreadUnloadingState.create(
-            has_subscribers=has_subscribers, is_active=is_active, now=now, delay=unload_delay), runtime)
+            has_subscribers=has_subscribers, is_active=is_active, now=now, delay=effective_delay), runtime)
         self._conversations[conversation_id] = context
         return context
 

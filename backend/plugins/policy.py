@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from collections.abc import Mapping
@@ -22,6 +22,155 @@ class PluginSettingsError(ValueError):
     def __init__(self, message: str, *, status_code: int = 400) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+@dataclass(frozen=True)
+class PluginConfig:
+    """1:1 Codex `PluginConfig` metadata (codex-rs/config/src/types.rs:1150-1183)."""
+
+    enabled: bool | None = None
+    remote_plugin_id: str | None = None
+    release_id: str | None = None
+    auto_provision: bool | None = None
+    mcp_servers: dict[str, Any] = field(default_factory=dict)
+    apps: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_mapping(cls, raw: Any, *, key: str = "") -> "PluginConfig":
+        if raw is None:
+            return cls()
+        if isinstance(raw, bool):
+            return cls(enabled=raw)
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"plugins.{key} must be a table/object or boolean")
+        enabled = raw.get("enabled")
+        if enabled is not None and type(enabled) is not bool:
+            raise ValueError(f"plugins.{key}.enabled must be a boolean")
+        remote_plugin_id = raw.get("remote_plugin_id")
+        if remote_plugin_id is not None and not isinstance(remote_plugin_id, str):
+            raise ValueError(f"plugins.{key}.remote_plugin_id must be a string")
+        release_id = raw.get("release_id")
+        if release_id is not None and not isinstance(release_id, str):
+            raise ValueError(f"plugins.{key}.release_id must be a string")
+        auto_provision = raw.get("auto_provision")
+        if auto_provision is not None and type(auto_provision) is not bool:
+            raise ValueError(f"plugins.{key}.auto_provision must be a boolean")
+        mcp_servers = raw.get("mcp_servers")
+        if mcp_servers is not None and not isinstance(mcp_servers, Mapping):
+            raise ValueError(f"plugins.{key}.mcp_servers must be a table/object")
+        apps = raw.get("apps")
+        if apps is not None and not isinstance(apps, Mapping):
+            raise ValueError(f"plugins.{key}.apps must be a table/object")
+        return cls(
+            enabled=enabled,
+            remote_plugin_id=remote_plugin_id.strip() or None if isinstance(remote_plugin_id, str) else None,
+            release_id=release_id.strip() or None if isinstance(release_id, str) else None,
+            auto_provision=auto_provision,
+            mcp_servers=dict(mcp_servers) if isinstance(mcp_servers, Mapping) else {},
+            apps=dict(apps) if isinstance(apps, Mapping) else {},
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if self.enabled is not None:
+            payload["enabled"] = self.enabled
+        if self.remote_plugin_id is not None:
+            payload["remote_plugin_id"] = self.remote_plugin_id
+        if self.release_id is not None:
+            payload["release_id"] = self.release_id
+        if self.auto_provision is not None:
+            payload["auto_provision"] = self.auto_provision
+        if self.mcp_servers:
+            payload["mcp_servers"] = dict(self.mcp_servers)
+        if self.apps:
+            payload["apps"] = dict(self.apps)
+        return payload
+
+
+@dataclass(frozen=True)
+class MarketplaceConfig:
+    """1:1 Codex `MarketplaceConfig` metadata (codex-rs/config/src/types.rs:1245-1264)."""
+
+    last_updated: str | None = None
+    last_revision: str | None = None
+    source_type: str | None = None
+    source: str | None = None
+    ref: str | None = None
+    sparse_paths: tuple[str, ...] | None = None
+
+    @classmethod
+    def from_mapping(cls, raw: Any, *, key: str = "") -> "MarketplaceConfig":
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"marketplaces.{key} must be a table/object")
+
+        def _opt_str(field_name: str) -> str | None:
+            val = raw.get(field_name)
+            if val is None:
+                return None
+            if not isinstance(val, str):
+                raise ValueError(f"marketplaces.{key}.{field_name} must be a string")
+            cleaned = val.strip()
+            return cleaned or None
+
+        sparse = raw.get("sparse_paths")
+        parsed_sparse: tuple[str, ...] | None = None
+        if sparse is not None:
+            if not isinstance(sparse, (list, tuple)) or any(not isinstance(item, str) for item in sparse):
+                raise ValueError(f"marketplaces.{key}.sparse_paths must be an array of strings")
+            parsed_sparse = tuple(item for item in sparse if item.strip())
+
+        return cls(
+            last_updated=_opt_str("last_updated"),
+            last_revision=_opt_str("last_revision"),
+            source_type=_opt_str("source_type"),
+            source=_opt_str("source"),
+            ref=_opt_str("ref"),
+            sparse_paths=parsed_sparse,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if self.last_updated is not None:
+            payload["last_updated"] = self.last_updated
+        if self.last_revision is not None:
+            payload["last_revision"] = self.last_revision
+        if self.source_type is not None:
+            payload["source_type"] = self.source_type
+        if self.source is not None:
+            payload["source"] = self.source
+        if self.ref is not None:
+            payload["ref"] = self.ref
+        if self.sparse_paths is not None:
+            payload["sparse_paths"] = list(self.sparse_paths)
+        return payload
+
+
+def parse_plugin_configs(raw: Any) -> dict[str, PluginConfig]:
+    """Parse `[plugins.<id>]` config table entries."""
+    if not isinstance(raw, Mapping):
+        return {}
+    result: dict[str, PluginConfig] = {}
+    for plugin_id, entry in raw.items():
+        if not isinstance(plugin_id, str) or not plugin_id.strip():
+            continue
+        if isinstance(entry, (Mapping, bool)):
+            result[plugin_id.strip()] = PluginConfig.from_mapping(entry, key=plugin_id.strip())
+    return result
+
+
+def parse_marketplace_configs(raw: Any) -> dict[str, MarketplaceConfig]:
+    """Parse `[marketplaces.<id>]` config table entries."""
+    if not isinstance(raw, Mapping):
+        return {}
+    result: dict[str, MarketplaceConfig] = {}
+    for market_id, entry in raw.items():
+        if not isinstance(market_id, str) or not market_id.strip():
+            continue
+        if isinstance(entry, Mapping):
+            result[market_id.strip()] = MarketplaceConfig.from_mapping(entry, key=market_id.strip())
+    return result
+
 
 @dataclass(frozen=True)
 class ManagedPluginPolicy:

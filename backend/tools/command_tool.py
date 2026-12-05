@@ -69,6 +69,20 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _context_tool_output_token_limit(context: Any) -> int | None:
+    if context is None:
+        return None
+    cfg = (
+        getattr(getattr(context, "model_execution", None), "config", None)
+        or getattr(getattr(getattr(context, "run_context", None), "model_execution", None), "config", None)
+        or getattr(context, "config", None)
+    )
+    limit = getattr(cfg, "tool_output_token_limit", None)
+    if isinstance(limit, int) and not isinstance(limit, bool) and limit >= 1:
+        return limit
+    return None
+
+
 def _command_timeout(args, context):
     if context_unified_exec_enabled(context):
         return _coerce_timeout(args.get("timeout"))
@@ -723,7 +737,12 @@ class RunCommandTool(BaseTool):
         try:
             timeout = _command_timeout(args, context)
             yield_ms = command_wait_ms(args.get("yield_time_ms")) if not one_shot else None
-            max_output_tokens = parse_max_output_tokens(args.get("max_output_tokens"), default=None)
+            configured_token_limit = _context_tool_output_token_limit(context)
+            max_output_tokens = parse_max_output_tokens(
+                args.get("max_output_tokens"),
+                default=configured_token_limit,
+                cap=configured_token_limit if configured_token_limit is not None else 200_000,
+            )
         except ValueError as exc:
             return self._error_result(str(exc))
         if timeout is None and not run_in_background:

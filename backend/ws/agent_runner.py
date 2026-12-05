@@ -4952,6 +4952,13 @@ class SessionAgentRunnerMixin:
                 run_config = replace(run_config, llm=replace(
                     run_config.llm, reasoning_effort=task_selection["reasoning_effort"],
                 ))
+            elif (
+                str(getattr(conversation, "permission_mode", "") or "").strip().lower() == "plan"
+                and getattr(run_config, "plan_mode_reasoning_effort", None)
+            ):
+                run_config = replace(run_config, llm=replace(
+                    run_config.llm, reasoning_effort=str(run_config.plan_mode_reasoning_effort),
+                ))
             has_explicit_service_tier = "service_tier" in task_selection or hasattr(self, "_service_tier_override")
             selected_service_tier = (
                 str(task_selection.get("service_tier") or "").strip().lower()
