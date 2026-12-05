@@ -206,7 +206,7 @@ async def settle_provider_stream(
 
 
 def record_provider_attempt_usage(*, llm, provider_attempt, stream_state, provider_raw_done,
-                                  budget_runtime, turn_usage, chain, raw=None) -> None:
+                                  budget_runtime, turn_usage, chain, raw=None, completed: bool | None = None) -> None:
     """Account for one provider attempt exactly once, including failed attempts."""
     if provider_attempt is None or provider_attempt.usage_settled:
         return
@@ -218,6 +218,7 @@ def record_provider_attempt_usage(*, llm, provider_attempt, stream_state, provid
     capabilities = capabilities_for_adapter(llm)
     model_id = str(summary.get("model") or request_raw.get("model") or provider_raw_done.get("model") or capabilities.model or "")
     request_usage = stream_state.usage
+    is_completed = bool(stream_state.provider_done) if completed is None else bool(completed)
     price_source = CostTracker.get_instance().record_usage_info(
         request_usage,
         model_id=model_id,
@@ -226,6 +227,7 @@ def record_provider_attempt_usage(*, llm, provider_attempt, stream_state, provid
         elapsed_sec=max(0.0, (epoch_ms() - provider_attempt.started_at) / 1000),
         model_cost=getattr(llm, "_request_model_costs", {}).get(model_id),
         usage_reported=provider_attempt.usage_reported,
+        completed=is_completed,
     )
     provider_attempt.usage_settled = True
     request_raw["price_source"] = price_source

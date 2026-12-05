@@ -118,10 +118,19 @@ async def _authorize_viewer_open(
     """Enforce server tool allow/deny lists, managed policies, conversation ownership, and PermissionChecker."""
     from backend.mcp.policy import load_mcp_policy
     from backend.mcp.registry import MCPToolProxy
+    from backend.mcp.viewer_catalog import extract_all_tool_entrypoints, is_tool_viewer_eligible
     from backend.permissions.checker import PermissionChecker, PermissionSettings
     from backend.plugins.app_connectors import AppToolPolicyEvaluator
     from backend.tools.base import PermissionLevel
     from backend.ws.utils import normalize_permission_overrides, normalize_tool_patterns
+
+    extracted_entrypoints = extract_all_tool_entrypoints(getattr(tool_def, "meta", None))
+    if any(extracted_entrypoints.values()) and not is_tool_viewer_eligible(config, tool_def):
+        raise MCPAppError(
+            f"Viewer tool '{body.server}/{body.tool}' is not owned by an eligible plugin or connector",
+            code="viewer_not_eligible",
+            status=403,
+        )
 
     if config is not None:
         enabled_tools = getattr(config, "enabled_tools", None)

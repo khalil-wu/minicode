@@ -879,6 +879,7 @@ class MCPToolDef:
     meta: dict[str, Any] = field(default_factory=dict)
     title: str | None = None
     output_schema: dict[str, Any] | None = None
+    icons: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -2524,6 +2525,17 @@ class MCPClient:
                 ) from exc
             annotations = item.get("annotations") or {}
             meta = item.get("_meta") or {}
+            raw_icons = item.get("icons")
+            icons: list[dict[str, Any]] = []
+            if isinstance(raw_icons, list):
+                for raw_icon in raw_icons:
+                    if isinstance(raw_icon, dict) and isinstance(raw_icon.get("src"), str) and raw_icon["src"].strip():
+                        cleaned_icon: dict[str, Any] = {"src": raw_icon["src"].strip()}
+                        if isinstance(raw_icon.get("mimeType"), str) and raw_icon["mimeType"].strip():
+                            cleaned_icon["mimeType"] = raw_icon["mimeType"].strip()
+                        if isinstance(raw_icon.get("sizes"), list):
+                            cleaned_icon["sizes"] = [str(s) for s in raw_icon["sizes"] if isinstance(s, str)]
+                        icons.append(cleaned_icon)
             tools.append(
                 MCPToolDef(
                     name=name,
@@ -2541,6 +2553,7 @@ class MCPClient:
                         if isinstance(meta, dict)
                         else {}
                     ),
+                    icons=icons,
                 )
             )
         if publish:

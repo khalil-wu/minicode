@@ -2253,6 +2253,7 @@ class ConversationRepository:
         pinned: bool,
         *,
         before_conversation_id: str | None = None,
+        prepend: bool = False,
     ) -> ConversationRecord | None:
         def mutate(record: ConversationRecord) -> bool:
             if pinned:
@@ -2270,6 +2271,7 @@ class ConversationRepository:
                 record.id,
                 pinned,
                 before_conversation_id=before_conversation_id,
+                prepend=prepend,
             )
             record.pinned = pinned
             record.pinned_at = utc_now_iso() if pinned else ""
@@ -2300,6 +2302,7 @@ class ConversationRepository:
         pinned: bool,
         *,
         before_conversation_id: str | None = None,
+        prepend: bool = False,
     ) -> None:
         with file_mutation_locks([self._pinned_order_path]):
             saved = self._read_pinned_order()
@@ -2308,6 +2311,8 @@ class ConversationRepository:
             if pinned:
                 if before_conversation_id and before_conversation_id in identifiers:
                     identifiers.insert(identifiers.index(before_conversation_id), conversation_id)
+                elif prepend:
+                    identifiers.insert(0, conversation_id)
                 else:
                     identifiers.append(conversation_id)
             atomic_write_text(self._pinned_order_path, json.dumps({**saved, "thread_ids": identifiers}, ensure_ascii=False), encoding="utf-8")
@@ -2315,23 +2320,24 @@ class ConversationRepository:
     def reorder_pinned_conversations(self, moved_id: str, before_id: str | None, visible_ids: list[str]) -> list[str]:
         # Source _P / WNi replaces the visible slots; a hidden pinned thread
         # keeps its original place instead of being appended or dropped.
-        with file_mutation_locks([self._pinned_order_path]):
-            saved = self._read_pinned_order()
-            current = self._ordered_pinned_ids(self.list_conversations(), saved["thread_ids"])
-            visible = set(visible_ids)
-            if len(visible) != len(visible_ids) or not visible.issubset(current) or moved_id not in visible or before_id is not None and before_id not in visible:
-                raise ValueError("The pinned threads changed before this reorder")
-            if before_id == moved_id:
-                return current
-            next_visible = [identifier for identifier in visible_ids if identifier != moved_id]
-            position = len(next_visible) if before_id is None else next_visible.index(before_id)
-            next_visible.insert(position, moved_id)
-            replacements = iter(next_visible)
-            ordered = [next(replacements) if identifier in visible else identifier for identifier in current]
-            if ordered != current or saved["sort_mode"] != "manual":
-                atomic_write_text(self._pinned_order_path, json.dumps({"thread_ids": ordered, "sort_mode": "manual"}, ensure_ascii=False), encoding="utf-8")
-                self.directory.reordered(self._advance_store_revision_unlocked())
-            return ordered
+        with self._store_lock():
+            with file_mutation_locks([self._pinned_order_path]):
+                saved = self._read_pinned_order()
+                current = self._ordered_pinned_ids(self.list_conversations(), saved["thread_ids"])
+                visible = set(visible_ids)
+                if len(visible) != len(visible_ids) or not visible.issubset(current) or moved_id not in visible or before_id is not None and before_id not in visible:
+                    raise ValueError("The pinned threads changed before this reorder")
+                if before_id == moved_id:
+                    return current
+                next_visible = [identifier for identifier in visible_ids if identifier != moved_id]
+                position = len(next_visible) if before_id is None else next_visible.index(before_id)
+                next_visible.insert(position, moved_id)
+                replacements = iter(next_visible)
+                ordered = [next(replacements) if identifier in visible else identifier for identifier in current]
+                if ordered != current or saved["sort_mode"] != "manual":
+                    atomic_write_text(self._pinned_order_path, json.dumps({"thread_ids": ordered, "sort_mode": "manual"}, ensure_ascii=False), encoding="utf-8")
+                    self.directory.reordered(self._advance_store_revision_unlocked())
+                return ordered
 
     def _read_sidebar_order(self) -> dict[str, Any]:
         from backend.conversations.sidebar_order import empty_sidebar_order

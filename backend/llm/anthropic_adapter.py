@@ -1810,6 +1810,7 @@ class AnthropicAdapter(LLMAdapter):
                 context=context,
                 raw_usage=reported_raw_usage,
                 model_cost=getattr(self, '_request_model_costs', {}).get(model),
+                completed=bool(saw_done),
             )
 
         raw_text = "".join(text_parts)

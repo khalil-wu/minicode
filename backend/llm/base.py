@@ -1404,6 +1404,7 @@ class LLMAdapter(ABC):
         context: LLMSideCallContext | None = None,
         model_cost: Mapping[str, Any] | None = None,
         raw_usage: Mapping[str, Any] | None = None,
+        completed: bool = True,
     ) -> None:
         """Price the auxiliary request before adding it to its owning turn."""
         from backend.agent.provider_protocol import add_usage
@@ -1432,6 +1433,7 @@ class LLMAdapter(ABC):
             session_id=turn.cost_session_id if turn is not None else "",
             model_cost=model_cost,
             usage_reported=usage_obj is not None,
+            completed=completed,
         )
         if context is not None:
             request_record = {

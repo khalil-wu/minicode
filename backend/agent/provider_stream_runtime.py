@@ -75,9 +75,19 @@ async def stream_provider_response(
     trace = turn_trace_shared(f"turn[{getattr(tool_context, 'conversation_id', '') or ''}]")
     end_llm_span: Callable[[], None] | None = None
 
-    def settle_attempt_usage(raw: dict[str, Any] | None = None) -> None:
-        record_provider_attempt_usage(llm=llm, provider_attempt=provider_attempt, stream_state=stream_state,
-            provider_raw_done=provider_raw_done, budget_runtime=budget_runtime, turn_usage=turn_usage, chain=chain, raw=raw)
+    def settle_attempt_usage(raw: dict[str, Any] | None = None, *, completed: bool | None = None) -> None:
+        is_completed = request_completed if completed is None else bool(completed)
+        record_provider_attempt_usage(
+            llm=llm,
+            provider_attempt=provider_attempt,
+            stream_state=stream_state,
+            provider_raw_done=provider_raw_done,
+            budget_runtime=budget_runtime,
+            turn_usage=turn_usage,
+            chain=chain,
+            raw=raw,
+            completed=is_completed,
+        )
 
     async def _close_stream() -> None:
         nonlocal stream_iter
@@ -191,8 +201,9 @@ async def stream_provider_response(
                     stream_state.usage = usage
                     provider_attempt.usage_reported = True
                 if event.type == StreamEventType.USAGE: provider_raw_done.update(event.raw)
-                if event.type in {StreamEventType.DONE, StreamEventType.ERROR}: settle_attempt_usage(event.raw)
                 if event.type == StreamEventType.DONE: request_completed = True
+                if event.type in {StreamEventType.DONE, StreamEventType.ERROR}:
+                    settle_attempt_usage(event.raw, completed=(event.type == StreamEventType.DONE))
                 auth_retry = provider_auth_refresh_allowed(tool_context, stream_state)
                 first_event = False
                 dispatch_result = None

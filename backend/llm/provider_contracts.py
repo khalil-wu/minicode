@@ -29,9 +29,13 @@ def hosted_web_search_supported(*, wire_api: str, base_url: str, declared: bool 
         return False
     if declared is not None:
         return declared
+    try:
+        hostname = urlparse(base_url or ("https://api.anthropic.com" if wire_api == "anthropic" else "https://api.openai.com/v1")).hostname
+    except ValueError:
+        return False
     if wire_api == "anthropic":
-        return urlparse(base_url or "https://api.anthropic.com").hostname == "api.anthropic.com"
-    return urlparse(base_url or "https://api.openai.com/v1").hostname in {"api.openai.com", "chatgpt.com"}
+        return hostname == "api.anthropic.com"
+    return hostname in {"api.openai.com", "chatgpt.com"}
 
 
 def normalize_model_limit(value: Any) -> int:
@@ -136,6 +140,14 @@ class ModelDefinition:
         object.__setattr__(self, "extra", deepcopy({key: value for key, value in self.extra.items()
             if key not in {"source_model_metadata", "used_fallback_model_metadata"}}))
         if self.truncation_policy is not None:
+            if (
+                not isinstance(self.truncation_policy, Mapping)
+                or "mode" not in self.truncation_policy
+                or "limit" not in self.truncation_policy
+            ):
+                raise ProviderRegistrationError(
+                    "truncation_policy must contain a bytes/tokens mode and a nonnegative integer limit"
+                )
             mode, limit = self.truncation_policy["mode"], self.truncation_policy["limit"]
             if mode not in {"bytes", "tokens"} or type(limit) is not int or limit < 0:
                 raise ProviderRegistrationError("truncation_policy must contain a bytes/tokens mode and a nonnegative integer limit")
@@ -161,6 +173,8 @@ class ModelDefinition:
             "cost": deepcopy(dict(self.cost)), "contextWindow": self.context_window,
             "maxTokens": self.max_tokens,
         }
+        if self.max_context_window:
+            result["maxContextWindow"] = self.max_context_window
         if self.thinking_level_map is not None:
             result["thinkingLevelMap"] = dict(self.thinking_level_map)
         if self.headers:
@@ -190,6 +204,7 @@ class ModelDefinition:
 
     def to_public_dict(self) -> dict[str, Any]:
         result = self.to_dict()
+        result.pop("headers", None)
         for key in self.extra:
             if str(key) not in _MODEL_KNOWN_KEYS:
                 result.pop(str(key), None)
@@ -206,10 +221,22 @@ class ModelDefinition:
             "input": list(self.input),
             "cost": deepcopy(dict(self.cost)),
             "context_window": self.context_window,
+            "context_window_source": self.context_window_source,
+            "context_window_verified": self.context_window_verified,
             "max_context_window": self.max_context_window,
+            "max_context_window_source": self.max_context_window_source,
+            "max_context_window_verified": self.max_context_window_verified,
             "max_tokens": self.max_tokens,
+            "max_output_tokens": self.max_output_tokens,
+            "max_output_tokens_source": self.max_output_tokens_source,
+            "max_output_tokens_verified": self.max_output_tokens_verified,
+            "reasoning_effort_levels": list(self.reasoning_effort_levels),
+            "default_reasoning_effort": self.default_reasoning_effort,
+            "default_reasoning_summary": self.default_reasoning_summary,
             "headers": dict(self.headers),
         }
+        if self.max_context_window:
+            result["maxContextWindow"] = self.max_context_window
         if self.thinking_level_map is not None:
             result["thinking_level_map"] = dict(self.thinking_level_map)
         result["supports_custom_tools"] = self.supports_custom_tools

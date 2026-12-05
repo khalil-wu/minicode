@@ -24,7 +24,7 @@ def validate_resource_identity(attachment_type, identity_key, payload=None):
         raise ValueError("Resource payload must not exceed 65536 bytes")
 
 
-def _is_github_public_host(host):
+def _is_github_public_host(host: str) -> bool:
     return host == "github.com" or host.endswith(".github.com") or host.endswith(".ghe.com")
 
 
@@ -33,6 +33,13 @@ def _has_invalid_project_parts(parts):
         not part or part in {".", ".."} or any(char.isspace() or char in "/\\" for char in part)
         for part in parts
     )
+
+
+def _bound_pull_request_identity(raw_identity: str) -> str:
+    encoded = raw_identity.encode("utf-8")
+    if len(encoded) <= 256:
+        return raw_identity
+    return "pull_request:sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def _parse_gitlab_merge_request(url, parsed, host):
@@ -55,14 +62,16 @@ def _parse_gitlab_merge_request(url, parsed, host):
     number = parts[merge_route + 2] if len(parts) > merge_route + 2 else ""
     if not owner or not repository or not number.isascii() or not number.isdigit() or int(number) < 1:
         raise ValueError("Invalid pull request project identity")
-    return "gitlab", host, owner.lower(), repository.lower(), int(number)
+    return "gitlab", host, owner.lower(), repository.lower(), int(number), "https", None
 
 
-def _parse_github_pull_request(parsed, host):
-    if host == "gitlab.com":
+def _parse_github_pull_request(url, parsed, host):
+    if host == "gitlab.com" or "/-/merge_requests/" in (parsed.path or "").lower():
         return None
-    if parsed.username or parsed.password:
+    if parsed.username or parsed.password or "\\" in url:
         raise ValueError("Invalid pull request project identity")
+    if _is_github_public_host(host) and (parsed.scheme != "https" or parsed.port not in {None, 443}):
+        raise ValueError("A public GitHub pull request requires an HTTPS project URL")
     parts = [unquote(part) for part in parsed.path.strip("/").split("/")]
     if len(parts) < 4 or parts[2] != "pull":
         return None
@@ -76,7 +85,9 @@ def _parse_github_pull_request(parsed, host):
         or _has_invalid_project_parts(parts[:2])
     ):
         raise ValueError("Invalid pull request project identity")
-    return "github", host, owner.lower(), repository.lower(), int(number)
+    default_port = 443 if parsed.scheme == "https" else 80
+    explicit_port = parsed.port if parsed.port not in {None, default_port} else None
+    return "github", host, owner.lower(), repository.lower(), int(number), parsed.scheme, explicit_port
 
 
 def parse_pull_request_url(url):
@@ -89,24 +100,49 @@ def parse_pull_request_url(url):
     if not _is_github_public_host(host):
         gitlab = _parse_gitlab_merge_request(url, parsed, host)
         if gitlab is not None:
+            return gitlab[:5]
+    github = _parse_github_pull_request(url, parsed, host)
+    if github is not None:
+        return github[:5]
+    raise ValueError("A pull request URL must identify its original host, owner, repository and number")
+
+
+def _parse_pull_request_url_with_origin(url):
+    if not isinstance(url, str):
+        raise ValueError("A pull request URL must identify its original host, owner, repository and number")
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("A pull request URL must identify its original host, owner, repository and number")
+    host = parsed.hostname.lower().rstrip(".")
+    if not _is_github_public_host(host):
+        gitlab = _parse_gitlab_merge_request(url, parsed, host)
+        if gitlab is not None:
             return gitlab
-    github = _parse_github_pull_request(parsed, host)
+    github = _parse_github_pull_request(url, parsed, host)
     if github is not None:
         return github
     raise ValueError("A pull request URL must identify its original host, owner, repository and number")
 
 
 def pull_request_identity(url):
-    _provider, host, owner, repository, number = parse_pull_request_url(url)
-    return json.dumps([host, owner, repository, number], separators=(",", ":"))
+    _provider, host, owner, repository, number, scheme, port = _parse_pull_request_url_with_origin(url)
+    host_token = f"{host}:{port}" if port is not None else host
+    if scheme == "http":
+        host_token = f"http://{host_token}"
+    raw = json.dumps([host_token, owner, repository, number], separators=(",", ":"))
+    return _bound_pull_request_identity(raw)
 
 
 def pull_request_resource(url, *, root=None, head_branch=None):
-    provider, host, owner, repository, number = parse_pull_request_url(url)
-    identity = json.dumps([host, owner, repository, number], separators=(",", ":"))
+    provider, host, owner, repository, number, scheme, port = _parse_pull_request_url_with_origin(url)
+    host_token = f"{host}:{port}" if port is not None else host
+    identity_host = f"http://{host_token}" if scheme == "http" else host_token
+    identity = _bound_pull_request_identity(
+        json.dumps([identity_host, owner, repository, number], separators=(",", ":"))
+    )
     project = "/".join(quote(part, safe="") for part in [*owner.split("/"), repository])
     route = f"-/merge_requests/{number}" if provider == "gitlab" else f"pull/{number}"
-    return identity, {"url": f"https://{host}/{project}/{route}", "root": root, "headBranch": head_branch}
+    return identity, {"url": f"{scheme}://{host_token}/{project}/{route}", "root": root, "headBranch": head_branch}
 
 
 def worktree_identity_keys(path):
@@ -254,6 +290,7 @@ class ThreadResourceReferences:
                     else:
                         repaired = True
                     if repaired and isinstance(payload, dict) and isinstance(payload.get("url"), str):
+                        parse_pull_request_url(payload["url"])
                         if not isinstance(existing.get("payload"), dict):
                             existing["payload"] = deepcopy(payload)
                         else:
@@ -328,7 +365,9 @@ class ThreadResourceReferences:
 
     @staticmethod
     def _page(items, after, limit, *, key):
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("Resource pagination limit must be positive")
         remaining = items if after is None else [item for item in items if key(item) > after]
         page = remaining[:limit]
-        next_cursor = key(page[-1]) if len(remaining) > limit else None
+        next_cursor = key(page[-1]) if len(remaining) > limit and page else None
         return {"data": deepcopy(page), "next_cursor": next_cursor}
