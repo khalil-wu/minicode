@@ -17,8 +17,11 @@ from typing import Any
 import yaml
 
 
-PROVIDERS = {"claude": {"name": "Claude Code", "directory": ".claude"},
-             "cursor": {"name": "Cursor", "directory": ".cursor"}}
+PROVIDERS = {
+    "claude": {"name": "Claude Code", "directory": ".claude"},
+    "claude_cowork": {"name": "Claude Cowork", "directory": ".claude-cowork"},
+    "cursor": {"name": "Cursor", "directory": ".cursor"},
+}
 ITEM_TYPES = ("sessions", "projects", "instructions", "settings", "skills", "plugins", "mcp", "agents", "hooks", "commands", "memory")
 CURSOR_HOOK_EVENTS = {"preToolUse": "pre_tool_use", "postToolUse": "post_tool_use", "preCompact": "pre_compact",
                       "postCompact": "post_compact", "sessionStart": "session_start", "subagentStart": "subagent_start",
@@ -769,7 +772,8 @@ def read_session(path: Path, provider: str, fallback_cwd: str = "", *, summary_o
     with path.open(encoding="utf-8-sig") as stream:
         # Source captures the opened transcript's fallback timestamp once.
         # A pathname lookup per message also observes a replacement file.
-        fallback_timestamp_ms = os.fstat(stream.fileno()).st_mtime * 1000 if provider == "cursor" else 0
+        is_claude_family = provider in {"claude", "claude_cowork"}
+        fallback_timestamp_ms = os.fstat(stream.fileno()).st_mtime * 1000 if not is_claude_family else 0
         for line in stream:
             if not line.strip():
                 continue
@@ -790,7 +794,7 @@ def read_session(path: Path, provider: str, fallback_cwd: str = "", *, summary_o
                 custom_title = record.get("customTitle") or custom_title
             if record.get("type") == "ai-title":
                 ai_title = record.get("aiTitle") or ai_title
-            role = record.get("type") if provider == "claude" else record.get("role")
+            role = record.get("type") if is_claude_family else record.get("role")
             if role not in {"user", "assistant"} or record.get("isMeta") or record.get("isSidechain"):
                 continue
             message = record.get("message")
@@ -1247,3 +1251,263 @@ def cursor_cached_marketplace_plugins(external_agent_home: Path) -> list[dict[st
             })
     results.sort(key=lambda item: item["name"])
     return results
+
+
+# ---------------------------------------------------------------------------
+# Claude Cowork local discovery helpers (1:1 with Codex Desktop 26.1123)
+# ---------------------------------------------------------------------------
+
+
+def _cowork_slug(raw: str, fallback: str = "cowork-item") -> str:
+    cleaned = re.sub(r"[^a-z0-9_-]+", "-", str(raw or "").strip().lower()).strip("-")
+    return cleaned or fallback
+
+
+def claude_cowork_user_data_dirs(source_home: Path) -> list[Path]:
+    """Return local Claude Desktop / Cowork user-data roots under ``source_home``."""
+    candidates: list[Path] = []
+    if os.name == "nt":
+        candidates.extend([
+            source_home / "AppData" / "Local" / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming" / "Claude",
+            source_home / "AppData" / "Roaming" / "Claude",
+        ])
+    elif sys.platform == "darwin":
+        candidates.append(source_home / "Library" / "Application Support" / "Claude")
+    else:
+        candidates.append(source_home / ".config" / "Claude")
+    # Also support direct ~/.claude-cowork for cross-platform & portable installs.
+    candidates.append(source_home / ".claude-cowork")
+    deduped: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.expanduser()
+        if resolved not in seen and resolved.is_dir():
+            seen.add(resolved)
+            deduped.append(resolved)
+    return deduped
+
+
+def discover_claude_cowork_roots(source_home: Path) -> tuple[list[Path], list[Path]]:
+    """Return ``(user_data_dirs, account_org_dirs)`` for local Claude Cowork installs."""
+    user_data_dirs = claude_cowork_user_data_dirs(source_home)
+    account_org_dirs: list[Path] = []
+    seen: set[Path] = set()
+    for user_dir in user_data_dirs:
+        sessions_root = user_dir / "local-agent-mode-sessions"
+        if sessions_root.is_dir():
+            for account_dir in sorted(sessions_root.iterdir()):
+                if not account_dir.is_dir() or account_dir.name == "skills-plugin":
+                    continue
+                found_org = False
+                for org_dir in sorted(account_dir.iterdir()):
+                    if org_dir.is_dir():
+                        found_org = True
+                        if org_dir not in seen:
+                            seen.add(org_dir)
+                            account_org_dirs.append(org_dir)
+                if not found_org and account_dir not in seen:
+                    seen.add(account_dir)
+                    account_org_dirs.append(account_dir)
+        # Treat direct ~/.claude-cowork or flat user_dir containing cowork files as an org dir too.
+        has_direct_cowork = any(
+            (user_dir / marker).exists()
+            for marker in (
+                "cowork_settings.json",
+                "cowork_account_settings.json",
+                "spaces.json",
+                "mcp.json",
+                "mcp-servers.json",
+                "skills",
+                "cowork_plugins",
+                "agents",
+                "CLAUDE.md",
+            )
+        )
+        if has_direct_cowork and user_dir not in seen:
+            seen.add(user_dir)
+            account_org_dirs.append(user_dir)
+    return user_data_dirs, account_org_dirs
+
+
+def claude_cowork_settings(account_org_dirs: list[Path]) -> tuple[Path | None, dict[str, Any]]:
+    """Load merged Claude Cowork settings from ``cowork_account_settings.json`` and ``cowork_settings.json``."""
+    merged: dict[str, Any] = {}
+    primary_path: Path | None = None
+    for filename in ("cowork_account_settings.json", "cowork_settings.json", "settings.json"):
+        for org_dir in reversed(account_org_dirs):
+            candidate = org_dir / filename
+            if not candidate.is_file():
+                continue
+            parsed = read_json(candidate)
+            if isinstance(parsed, dict) and parsed:
+                merge_objects(merged, parsed)
+                primary_path = candidate
+    return primary_path, merged
+
+
+def claude_cowork_mcp(
+    user_data_dirs: list[Path],
+    account_org_dirs: list[Path],
+    settings: dict[str, Any],
+) -> list[tuple[Path, str, dict[str, Any]]]:
+    """Discover Claude Cowork MCP servers from mcp.json, mcp-servers.json, and claude_desktop_config.json."""
+    disabled_names: set[str] = set()
+    for field_name in ("disabledMcpjsonServers", "disabledMcpServers"):
+        raw_disabled = settings.get(field_name)
+        if isinstance(raw_disabled, list):
+            disabled_names.update(
+                str(name).strip() for name in raw_disabled if isinstance(name, str) and str(name).strip()
+            )
+    candidates: list[Path] = []
+    for org_dir in account_org_dirs:
+        candidates.extend([org_dir / "mcp.json", org_dir / "mcp-servers.json"])
+    for user_dir in user_data_dirs:
+        candidates.append(user_dir / "claude_desktop_config.json")
+    seen_paths: set[Path] = set()
+    result: dict[str, tuple[Path, str, dict[str, Any]]] = {}
+    for path in candidates:
+        if path in seen_paths or not path.is_file():
+            continue
+        seen_paths.add(path)
+        doc = read_json(path)
+        servers: dict[str, Any] = {}
+        for key in ("mcp_servers", "mcpServers"):
+            raw_map = doc.get(key)
+            if isinstance(raw_map, dict):
+                servers.update(raw_map)
+        for name, raw in servers.items():
+            if not isinstance(raw, dict):
+                raise ValueError(f"{path}: MCP server {name!r} must be an object")
+            if raw.get("disabled") is True or raw.get("enabled") is False or name in disabled_names:
+                continue
+            result[name] = (path, name, mcp_server_value(raw))
+    return list(result.values())
+
+
+def claude_cowork_skills_and_plugins(
+    user_data_dirs: list[Path],
+    account_org_dirs: list[Path],
+) -> tuple[list[tuple[str, Path]], list[dict[str, Any]]]:
+    """Discover loose skills and plugin bundles from Claude Cowork directories."""
+    loose_skills: dict[str, tuple[str, Path]] = {}
+    plugin_bundles: dict[Path, dict[str, Any]] = {}
+
+    def _find_plugin_manifest(skill_dir: Path, stop_root: Path) -> tuple[Path, Path] | None:
+        current = skill_dir
+        while True:
+            for rel in (".codex-plugin/plugin.json", ".claude-plugin/plugin.json"):
+                manifest = current / rel
+                if manifest.is_file():
+                    return current, manifest
+            if current == stop_root or current.parent == current:
+                break
+            current = current.parent
+        return None
+
+    scan_roots: list[tuple[Path, set[str]]] = []
+    for org_dir in account_org_dirs:
+        for sub in ("rpm", "skills", "cowork_plugins", ".local-plugins", ".remote-plugins"):
+            root = org_dir / sub
+            if root.is_dir():
+                scan_roots.append((root, set()))
+        # Check skills-plugin/<org>/<account> built-in exclusions
+        org_name = org_dir.name
+        acct_name = org_dir.parent.name
+        for user_dir in user_data_dirs:
+            skills_plugin_dir = user_dir / "local-agent-mode-sessions" / "skills-plugin" / org_name / acct_name
+            if skills_plugin_dir.is_dir():
+                skip_ids: set[str] = set()
+                manifest_doc = read_json(skills_plugin_dir / "manifest.json")
+                for entry in manifest_doc.get("skills") or []:
+                    if isinstance(entry, dict) and entry.get("creatorType") == "anthropic":
+                        skill_id = str(entry.get("skillId") or "").strip()
+                        if skill_id:
+                            skip_ids.add(skill_id)
+                scan_roots.append((skills_plugin_dir, skip_ids))
+
+    for scan_root, skip_ids in scan_roots:
+        for skill_md in sorted(scan_root.rglob("SKILL.md")):
+            skill_dir = skill_md.parent
+            if skill_dir.name in skip_ids or skill_dir.name.lower() == ".trash":
+                continue
+            found_plugin = _find_plugin_manifest(skill_dir, scan_root)
+            if found_plugin is not None:
+                plugin_root, manifest_path = found_plugin
+                if plugin_root not in plugin_bundles:
+                    manifest = read_json(manifest_path)
+                    plugin_name = _cowork_slug(
+                        str(manifest.get("name") or plugin_root.name),
+                        fallback="cowork-plugin",
+                    )
+                    plugin_bundles[plugin_root] = {
+                        "name": plugin_name,
+                        "plugin_root": plugin_root,
+                        "manifest_path": manifest_path,
+                        "manifest": manifest,
+                    }
+            else:
+                slug = _cowork_slug(skill_dir.name, fallback="cowork-skill")
+                loose_skills.setdefault(slug, (skill_dir.name, skill_dir))
+
+    # Also detect plugin manifests even if they have commands/hooks/mcp without SKILL.md
+    for org_dir in account_org_dirs:
+        for sub in ("cowork_plugins", ".local-plugins", ".remote-plugins"):
+            sub_root = org_dir / sub
+            if not sub_root.is_dir():
+                continue
+            for rel in (".codex-plugin/plugin.json", ".claude-plugin/plugin.json"):
+                for manifest_path in sorted(sub_root.rglob(rel)):
+                    plugin_root = manifest_path.parent.parent
+                    if plugin_root not in plugin_bundles:
+                        manifest = read_json(manifest_path)
+                        plugin_name = _cowork_slug(
+                            str(manifest.get("name") or plugin_root.name),
+                            fallback="cowork-plugin",
+                        )
+                        plugin_bundles[plugin_root] = {
+                            "name": plugin_name,
+                            "plugin_root": plugin_root,
+                            "manifest_path": manifest_path,
+                            "manifest": manifest,
+                        }
+
+    return list(loose_skills.values()), list(plugin_bundles.values())
+
+
+def claude_cowork_spaces(account_org_dirs: list[Path]) -> list[dict[str, Any]]:
+    """Read Claude Cowork space definitions (folders & project instructions) from ``spaces.json``."""
+    spaces: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for org_dir in account_org_dirs:
+        spaces_path = org_dir / "spaces.json"
+        if not spaces_path.is_file():
+            continue
+        raw = json.loads(spaces_path.read_text(encoding="utf-8-sig"))
+        entries = raw if isinstance(raw, list) else raw.get("spaces", []) if isinstance(raw, dict) else []
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            space_id = str(entry.get("id") or "").strip()
+            if space_id and space_id in seen_ids:
+                continue
+            if space_id:
+                seen_ids.add(space_id)
+            folders: list[str] = []
+            for key in ("folders", "userSelectedFolders"):
+                raw_folders = entry.get(key)
+                if not isinstance(raw_folders, list):
+                    continue
+                for folder in raw_folders:
+                    folder_path = folder if isinstance(folder, str) else folder.get("path") if isinstance(folder, dict) else None
+                    if isinstance(folder_path, str) and folder_path.strip() and folder_path.strip() not in folders:
+                        folders.append(folder_path.strip())
+            spaces.append({
+                "id": space_id,
+                "name": str(entry.get("name") or entry.get("title") or space_id or "Cowork space").strip(),
+                "instructions": str(entry.get("instructions") or "").strip(),
+                "folders": folders,
+                "source_path": spaces_path,
+            })
+    return spaces

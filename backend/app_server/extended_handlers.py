@@ -1363,6 +1363,9 @@ class AppServerExtendedHandlersMixin:
             "claude-code": "claude",
             "claude_code": "claude",
             "claude-code-local-skills": "claude",
+            "claude-cowork": "claude_cowork",
+            "claude_cowork": "claude_cowork",
+            "claudecowork": "claude_cowork",
             "cursor": "cursor",
         }
         mapped = mapping.get(raw)

@@ -407,7 +407,7 @@ async def test_import_settings_and_detection_cross_the_main_runtime_authorizatio
         assert authenticated.status_code == 200
         assert authenticated.headers["cache-control"] == "no-store"
         assert authenticated.json()["history"] == []
-        assert {provider["id"] for provider in authenticated.json()["providers"]} == {"claude", "cursor"}
+        assert {provider["id"] for provider in authenticated.json()["providers"]} == {"claude", "claude_cowork", "cursor"}
         detected = await client.post("/api/settings/import/detect", headers={"X-MiniCode-Token": token},
             json={"workspace_roots": [str(project)], "provider_ids": ["claude", "cursor"]})
         assert detected.status_code == 200 and detected.json()["items"] == []

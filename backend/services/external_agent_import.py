@@ -27,12 +27,17 @@ from backend.services.external_agent_import_sources import (
     PROVIDERS,
     aggregate_detected_connectors,
     claude_connector_metadata_roots,
+    claude_cowork_mcp,
+    claude_cowork_settings,
+    claude_cowork_skills_and_plugins,
+    claude_cowork_spaces,
     claude_marketplace_import_sources,
     command_skill_slug,
     convert_command_markdown_to_skill,
     cursor_cached_marketplace_plugins,
     detect_claude_session_connectors_by_source_path,
     detect_cursor_session_connectors_by_source_path,
+    discover_claude_cowork_roots,
     mcp_server_value,
     migrated_agent,
     migrated_hooks,
@@ -332,7 +337,273 @@ class ExternalAgentImportService:
         ordered = [kind for kind in ITEM_TYPES if kind in present]
         return ordered or list(ITEM_TYPES)
 
-    def state(self) -> dict:
+    @staticmethod
+    def _provider_display_name(provider_id: str) -> str:
+        info = PROVIDERS.get(provider_id)
+        return str(info["name"]) if isinstance(info, dict) and info.get("name") else provider_id
+
+    def _inspect_imported_mcp_auth(
+        self,
+        server_name: str,
+        target_path: str,
+        mcp_statuses: dict[str, dict[str, Any]] | None,
+    ) -> dict[str, Any]:
+        """Determine whether an imported MCP server needs user authentication."""
+        live = mcp_statuses.get(server_name) if isinstance(mcp_statuses, dict) else None
+        transport = ""
+        url = ""
+        has_static_auth = False
+        if target_path:
+            try:
+                doc = read_json(Path(target_path))
+                cfg = (doc.get("servers") or {}).get(server_name)
+                if isinstance(cfg, dict):
+                    transport = str(cfg.get("transport") or "").strip().lower()
+                    url = str(cfg.get("url") or "").strip()
+                    headers = cfg.get("headers") if isinstance(cfg.get("headers"), dict) else {}
+                    env_headers = cfg.get("env_http_headers") if isinstance(cfg.get("env_http_headers"), dict) else {}
+                    has_static_auth = (
+                        bool(str(cfg.get("bearer_token_env_var") or "").strip())
+                        or any(str(k).lower() == "authorization" for k in headers)
+                        or any(str(k).lower() == "authorization" for k in env_headers)
+                    )
+            except (OSError, ValueError):
+                pass
+        if isinstance(live, dict):
+            live_auth = str(live.get("auth_status") or "").strip().lower()
+            live_phase = str(live.get("auth_phase") or live.get("status") or "").strip().lower()
+            transport = str(live.get("transport") or transport).strip().lower()
+            url = str(live.get("url") or url).strip()
+            requires_auth = live_auth == "not_logged_in" or live_phase in {"auth_required", "expired"}
+            return {
+                "transport": transport,
+                "url": url,
+                "auth_status": live_auth or ("not_logged_in" if requires_auth else "unknown"),
+                "requires_auth": requires_auth,
+            }
+        # Offline/cold-boot fallback: remote HTTP/SSE MCP server without static auth credentials.
+        if transport in {"http", "sse"} and url and not has_static_auth:
+            return {
+                "transport": transport,
+                "url": url,
+                "auth_status": "not_logged_in",
+                "requires_auth": True,
+            }
+        return {
+            "transport": transport,
+            "url": url,
+            "auth_status": "unsupported" if transport == "stdio" else "unknown",
+            "requires_auth": False,
+        }
+
+    def _count_untrusted_imported_hooks(
+        self,
+        item_id: str,
+        target_path: str,
+        owned: dict[str, Any],
+        hook_states: dict[str, Any],
+    ) -> int:
+        """Count hook handlers from an imported item that are still disabled and untrusted."""
+        owned_entry = owned.get(item_id) if isinstance(owned, dict) else None
+        hook_groups = owned_entry.get("hook_groups") if isinstance(owned_entry, dict) else None
+        if not target_path:
+            return 0
+        try:
+            resolved_target = str(Path(target_path).resolve())
+        except OSError:
+            resolved_target = target_path
+        prefix = f"{resolved_target}:"
+        untrusted = 0
+        if isinstance(hook_groups, dict) and hook_groups:
+            matched_keys: set[str] = set()
+            for source_key, meta in hook_groups.items():
+                if not isinstance(meta, dict):
+                    continue
+                event = str(source_key).split(":", 1)[0]
+                group_index = meta.get("index")
+                if not event or group_index is None:
+                    continue
+                group_prefix = f"{resolved_target}:{event}:{group_index}:"
+                for state_key, state_val in hook_states.items():
+                    if not str(state_key).startswith(group_prefix) or state_key in matched_keys:
+                        continue
+                    matched_keys.add(str(state_key))
+                    if isinstance(state_val, dict):
+                        is_trusted = bool(str(state_val.get("trusted_hash") or "").strip())
+                        is_enabled = bool(state_val.get("enabled"))
+                        if not is_trusted and not is_enabled:
+                            untrusted += 1
+            return untrusted
+        # Fallback if hook_groups metadata isn't recorded: inspect any hook states referencing target_path.
+        for state_key, state_val in hook_states.items():
+            if not str(state_key).startswith(prefix) or not isinstance(state_val, dict):
+                continue
+            is_trusted = bool(str(state_val.get("trusted_hash") or "").strip())
+            is_enabled = bool(state_val.get("enabled"))
+            if not is_trusted and not is_enabled:
+                untrusted += 1
+        return untrusted
+
+    def needs_attention(
+        self,
+        *,
+        mcp_statuses: dict[str, dict[str, Any]] | None = None,
+        mcp_check_error: str | None = None,
+    ) -> dict[str, Any]:
+        """Aggregate post-import items requiring user follow-up (OAuth MCPs, untrusted hooks, broken plugins)."""
+        ledger = self._ledger()
+        owned = ledger.get("owned") if isinstance(ledger.get("owned"), dict) else {}
+        try:
+            settings_doc = read_json(self.settings_file)
+        except (OSError, ValueError):
+            settings_doc = {}
+        raw_hooks_section = settings_doc.get("hooks") if isinstance(settings_doc.get("hooks"), dict) else {}
+        hook_states = raw_hooks_section.get("state") if isinstance(raw_hooks_section.get("state"), dict) else {}
+
+        seen_mcps: set[str] = set()
+        attention_mcps: list[dict[str, Any]] = []
+        seen_hooks: set[str] = set()
+        attention_hooks: list[dict[str, Any]] = []
+        seen_plugins: set[str] = set()
+        attention_plugins: list[dict[str, Any]] = []
+
+        for entry in ledger.get("history", []):
+            if not isinstance(entry, dict):
+                continue
+            import_id = str(entry.get("id") or "")
+            setup_errors = entry.get("setup_errors") if isinstance(entry.get("setup_errors"), list) else []
+            for row in entry.get("results", []):
+                if not isinstance(row, dict) or row.get("status") != "success":
+                    continue
+                item_type = str(row.get("item_type") or "")
+                item_id = str(row.get("id") or "")
+                provider_id = str(row.get("provider_id") or "")
+                provider_name = self._provider_display_name(provider_id)
+                title = str(row.get("title") or "")
+                workspace_root = str(row.get("workspace_root") or "")
+                target_path = str(row.get("target_path") or "")
+
+                if item_type == "mcp" and title and title not in seen_mcps:
+                    seen_mcps.add(title)
+                    auth_info = self._inspect_imported_mcp_auth(title, target_path, mcp_statuses)
+                    if auth_info["requires_auth"]:
+                        attention_mcps.append({
+                            "name": title,
+                            "item_id": item_id,
+                            "import_id": import_id,
+                            "provider_id": provider_id,
+                            "provider_name": provider_name,
+                            "workspace_root": workspace_root,
+                            "target_path": target_path,
+                            "url": auth_info["url"],
+                            "transport": auth_info["transport"],
+                            "auth_status": auth_info["auth_status"],
+                            "requires_auth": True,
+                        })
+                elif item_type == "hooks" and item_id and item_id not in seen_hooks:
+                    seen_hooks.add(item_id)
+                    untrusted_count = self._count_untrusted_imported_hooks(item_id, target_path, owned, hook_states)
+                    if untrusted_count > 0:
+                        attention_hooks.append({
+                            "item_id": item_id,
+                            "import_id": import_id,
+                            "provider_id": provider_id,
+                            "provider_name": provider_name,
+                            "title": title,
+                            "workspace_root": workspace_root,
+                            "target_path": target_path,
+                            "needs_review": True,
+                            "untrusted_count": untrusted_count,
+                        })
+                elif item_type == "plugins":
+                    plugin_key = str(row.get("plugin_id") or item_id or title)
+                    if plugin_key and plugin_key not in seen_plugins:
+                        seen_plugins.add(plugin_key)
+                        missing_target = bool(target_path) and not Path(target_path).exists()
+                        if missing_target or setup_errors:
+                            attention_plugins.append({
+                                "item_id": item_id,
+                                "import_id": import_id,
+                                "provider_id": provider_id,
+                                "provider_name": provider_name,
+                                "title": title,
+                                "plugin_id": str(row.get("plugin_id") or ""),
+                                "target_path": target_path,
+                                "reason": (
+                                    "Plugin files are missing from the local store."
+                                    if missing_target
+                                    else "; ".join(str(err) for err in setup_errors[:2])
+                                ),
+                            })
+
+        return {
+            "total_count": len(attention_mcps) + len(attention_hooks) + len(attention_plugins),
+            "mcps": attention_mcps,
+            "mcp_check_error": mcp_check_error,
+            "hooks": attention_hooks,
+            "plugins": attention_plugins,
+        }
+
+    def _enrich_history_entries(
+        self,
+        history: list[Any],
+        attention: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        auth_mcp_names = {
+            str(item.get("name") or "")
+            for item in (attention.get("mcps") or [])
+            if isinstance(item, dict) and item.get("name")
+        }
+        untrusted_hooks_by_item = {
+            str(item.get("item_id") or ""): int(item.get("untrusted_count") or 0)
+            for item in (attention.get("hooks") or [])
+            if isinstance(item, dict) and item.get("item_id")
+        }
+        enriched: list[dict[str, Any]] = []
+        for entry in history:
+            if not isinstance(entry, dict):
+                continue
+            copy_entry = dict(entry)
+            results = entry.get("results") if isinstance(entry.get("results"), list) else []
+            provider_ids = list(dict.fromkeys(
+                str(row.get("provider_id") or "")
+                for row in results
+                if isinstance(row, dict) and str(row.get("provider_id") or "")
+            ))
+            if not provider_ids and isinstance(entry.get("provider_ids"), list):
+                provider_ids = [str(pid) for pid in entry["provider_ids"] if str(pid)]
+            copy_entry["provider_ids"] = provider_ids
+            copy_entry["provider_names"] = [self._provider_display_name(pid) for pid in provider_ids]
+            entry_auth_mcps = list(dict.fromkeys(
+                str(row.get("title") or "")
+                for row in results
+                if isinstance(row, dict)
+                and row.get("status") == "success"
+                and row.get("item_type") == "mcp"
+                and str(row.get("title") or "") in auth_mcp_names
+            ))
+            entry_untrusted_hooks = sum(
+                untrusted_hooks_by_item.get(str(row.get("id") or ""), 0)
+                for row in results
+                if isinstance(row, dict)
+                and row.get("status") == "success"
+                and row.get("item_type") == "hooks"
+            )
+            copy_entry["category_attention"] = {
+                "mcp_auth_required_count": len(entry_auth_mcps),
+                "mcp_auth_required_names": entry_auth_mcps,
+                "hooks_needs_review": entry_untrusted_hooks > 0,
+                "hooks_untrusted_count": entry_untrusted_hooks,
+            }
+            enriched.append(copy_entry)
+        return enriched
+
+    def state(
+        self,
+        *,
+        mcp_statuses: dict[str, dict[str, Any]] | None = None,
+        mcp_check_error: str | None = None,
+    ) -> dict:
         ledger = self._ledger()
         connector_records = ledger.get("detected_connector_records")
         aggregated_connectors: list[dict[str, Any]] = []
@@ -347,12 +618,22 @@ class ExternalAgentImportService:
                 if isinstance(rec, dict) and rec.get("source_path")
             }
             aggregated_connectors = aggregate_detected_connectors(by_path)
-        return {"providers": [{"id": key, "name": value["name"]} for key, value in PROVIDERS.items()],
-                "history": ledger.get("history", []), "sync": ledger.get("sync", {"enabled": False, "item_types": list(ITEM_TYPES)}),
-                "connected_provider_ids": list(ledger.get("connections", {})), "item_types": self._visible_item_types(ledger),
-                "connectors": aggregated_connectors,
-                "running_import": self._import_progress if self._import_progress and self._import_progress["status"] == "running" else None,
-                "import_progress": self._import_progress}
+        attention = self.needs_attention(
+            mcp_statuses=mcp_statuses,
+            mcp_check_error=mcp_check_error,
+        )
+        history = self._enrich_history_entries(ledger.get("history", []), attention)
+        return {
+            "providers": [{"id": key, "name": value["name"]} for key, value in PROVIDERS.items()],
+            "history": history,
+            "sync": ledger.get("sync", {"enabled": False, "item_types": list(ITEM_TYPES)}),
+            "connected_provider_ids": list(ledger.get("connections", {})),
+            "item_types": self._visible_item_types(ledger),
+            "connectors": aggregated_connectors,
+            "needs_attention": attention,
+            "running_import": self._import_progress if self._import_progress and self._import_progress["status"] == "running" else None,
+            "import_progress": self._import_progress,
+        }
 
     def _ledger(self) -> dict:
         return read_json(self.ledger_path)
@@ -373,6 +654,8 @@ class ExternalAgentImportService:
             return "claude", True
         if token in {"claude", "claude-code", "claude_code"}:
             return "claude", False
+        if token in {"claude_cowork", "claude-cowork", "claudecowork"}:
+            return "claude_cowork", False
         if token == "cursor":
             return "cursor", False
         return token, False
@@ -392,7 +675,7 @@ class ExternalAgentImportService:
                     normalized_providers.append(canonical)
         providers = normalized_providers
         if any(provider not in PROVIDERS for provider in providers):
-            raise ValueError("Supported local providers are Claude Code and Cursor.")
+            raise ValueError("Supported local providers are Claude Code, Claude Cowork, and Cursor.")
         roots = list(dict.fromkeys(str(Path(root).expanduser().resolve()) for root in workspace_roots or []))
         if any(not Path(root).is_dir() for root in roots):
             raise ValueError("Workspace roots must be existing local folders.")
@@ -403,6 +686,30 @@ class ExternalAgentImportService:
         from backend.workspace.recent_projects import RecentProjectStore
         recent_projects = RecentProjectStore(self.state_dir / "recent_projects.json")
         for provider in providers:
+            if provider == "claude_cowork":
+                cowork_items, cowork_issues, cowork_projects = self._detect_claude_cowork(
+                    roots=roots,
+                    include_home=include_home,
+                    max_session_age_days=max_session_age_days,
+                    max_sessions=max_sessions,
+                    ledger_owned=ledger_owned,
+                )
+                items.extend(cowork_items)
+                issues.extend(cowork_issues)
+                for root in sorted(cowork_projects):
+                    if recent_projects.project_for_root(root) is None:
+                        items.append(
+                            ImportItem(
+                                "claude_cowork",
+                                "projects",
+                                Path(root).name,
+                                Path(root),
+                                self.state_dir / "recent_projects.json",
+                                root,
+                                value={"workspace_root": root},
+                            )
+                        )
+                continue
             directory_name = PROVIDERS[provider]["directory"]
             project_roots: set[str] = set()
             scopes = [(self.source_home / directory_name, "")] if include_home else []
@@ -629,6 +936,7 @@ class ExternalAgentImportService:
             if entry is None:
                 grouped_unsupported[group_key] = {
                     "provider_id": group_key[0],
+                    "provider_name": self._provider_display_name(group_key[0]),
                     "project_name": group_key[1],
                     "code": group_key[2],
                     "error_type": issue.get("error_type", "unsupported_project"),
@@ -650,6 +958,325 @@ class ExternalAgentImportService:
             "workspace_roots": roots,
             "include_home": include_home,
         }
+
+    def _cowork_home_items(self) -> tuple[list[ImportItem], list[dict[str, Any]], set[str], list[Path], list[Path]]:
+        """Discover home-scoped Claude Cowork items (settings, MCP, skills, plugins, agents, spaces)."""
+        user_data_dirs, account_org_dirs = discover_claude_cowork_roots(self.source_home)
+        items: list[ImportItem] = []
+        issues: list[dict[str, Any]] = []
+        project_roots: set[str] = set()
+        if not user_data_dirs and not account_org_dirs:
+            return items, issues, project_roots, user_data_dirs, account_org_dirs
+
+        # 1. Settings (cowork_account_settings.json / cowork_settings.json)
+        settings_doc: dict[str, Any] = {}
+        try:
+            settings_path, settings_doc = claude_cowork_settings(account_org_dirs)
+            config = migrated_settings("claude", settings_doc)
+            if settings_path is not None and config:
+                items.append(
+                    ImportItem(
+                        "claude_cowork",
+                        "settings",
+                        settings_path.name,
+                        settings_path,
+                        self.settings_file,
+                        "",
+                        value=config,
+                    )
+                )
+        except (OSError, ValueError, TypeError) as error:
+            issues.append(_build_detect_issue(
+                provider_id="claude_cowork",
+                source_path=account_org_dirs[0] if account_org_dirs else self.source_home,
+                status="error",
+                message=str(error),
+                code="cowork_settings_invalid",
+                error_type="io_error" if isinstance(error, OSError) else "invalid_source",
+                failure_stage="detect",
+                display_tier="project_blocker",
+                project_name="Claude Cowork",
+            ))
+
+        # 2. MCP servers (mcp.json, mcp-servers.json, claude_desktop_config.json)
+        try:
+            for source, name, config in claude_cowork_mcp(user_data_dirs, account_org_dirs, settings_doc):
+                clean_config = dict(config) if isinstance(config, dict) else config
+                unsupported_reason = str(clean_config.pop("_unsupported_reason", "") or "").strip() if isinstance(clean_config, dict) else ""
+                items.append(
+                    ImportItem(
+                        "claude_cowork",
+                        "mcp",
+                        name,
+                        source,
+                        self.state_dir / ".mcp.json",
+                        "",
+                        name,
+                        clean_config,
+                        supported=not unsupported_reason,
+                        reason=unsupported_reason,
+                    )
+                )
+        except (OSError, ValueError, TypeError) as error:
+            issues.append(_build_detect_issue(
+                provider_id="claude_cowork",
+                source_path=user_data_dirs[0] if user_data_dirs else self.source_home,
+                status="error",
+                message=str(error),
+                code="cowork_mcp_invalid",
+                error_type="io_error" if isinstance(error, OSError) else "invalid_source",
+                failure_stage="detect",
+                display_tier="project_blocker",
+                project_name="Claude Cowork",
+            ))
+
+        # 3. Loose skills and plugin bundles
+        loose_skills, plugin_bundles = claude_cowork_skills_and_plugins(user_data_dirs, account_org_dirs)
+        for skill_name, skill_dir in loose_skills:
+            items.append(
+                ImportItem(
+                    "claude_cowork",
+                    "skills",
+                    skill_name,
+                    skill_dir,
+                    self.config_home / "skills" / skill_name,
+                    "",
+                )
+            )
+        for bundle in plugin_bundles:
+            manifest = bundle["manifest"]
+            plugin_name = str(manifest.get("name") or bundle["name"]).strip()
+            compatible = isinstance(manifest, dict) and bool(plugin_name)
+            version = str(manifest.get("version") or "local")
+            marketplace_name = "claude-cowork"
+            target = self.state_dir.parent / "extensions" / "plugins" / "store" / marketplace_name / plugin_name / version
+            item_payload = {
+                **(manifest if isinstance(manifest, dict) else {}),
+                "_migration_marketplace": marketplace_name,
+                "_migration_upstream_marketplace": None,
+            }
+            items.append(
+                ImportItem(
+                    "claude_cowork",
+                    "plugins",
+                    bundle["name"],
+                    bundle["plugin_root"],
+                    target,
+                    "",
+                    value=item_payload,
+                    supported=compatible,
+                    reason="" if compatible else "Source plugin manifest is missing or lacks a name.",
+                )
+            )
+
+        # 4. Agents & home CLAUDE.md
+        seen_agents: set[str] = set()
+        for org_dir in account_org_dirs:
+            agents_dir = org_dir / "agents"
+            if agents_dir.is_dir():
+                for source in sorted(agents_dir.rglob("*.md")):
+                    rel = source.relative_to(agents_dir)
+                    rel_key = rel.as_posix()
+                    if rel_key in seen_agents:
+                        continue
+                    seen_agents.add(rel_key)
+                    reason = ""
+                    try:
+                        migrated_agent(source, provider="claude_cowork")
+                    except (ValueError, TypeError) as error:
+                        reason = str(error)
+                    items.append(
+                        ImportItem(
+                            "claude_cowork",
+                            "agents",
+                            rel_key,
+                            source,
+                            self.config_home / "agents" / rel,
+                            "",
+                            supported=not reason,
+                            reason=reason,
+                        )
+                    )
+            claude_md = org_dir / "CLAUDE.md"
+            if claude_md.is_file() and claude_md.read_text(encoding="utf-8-sig").strip():
+                canonical = canonical_user_instructions_path(self.config_home)
+                resolved = resolve_user_instructions_path(canonical)
+                target = resolved if resolved.exists() else canonical
+                items.append(ImportItem("claude_cowork", "instructions", claude_md.name, claude_md, target, ""))
+
+        # 5. Spaces (folders -> project roots + space instructions)
+        try:
+            spaces = claude_cowork_spaces(account_org_dirs)
+        except (OSError, ValueError, TypeError) as error:
+            spaces = []
+            issues.append(_build_detect_issue(
+                provider_id="claude_cowork",
+                source_path=account_org_dirs[0] / "spaces.json",
+                status="error",
+                message=str(error),
+                code="cowork_spaces_invalid",
+                error_type="io_error" if isinstance(error, OSError) else "invalid_source",
+                failure_stage="detect",
+                display_tier="project_blocker",
+                project_name="spaces.json",
+            ))
+        for space in spaces:
+            valid_folders: list[str] = []
+            for raw_folder in space["folders"]:
+                folder_path = Path(raw_folder).expanduser()
+                if folder_path.is_dir():
+                    resolved_folder = str(folder_path.resolve())
+                    valid_folders.append(resolved_folder)
+                    project_roots.add(resolved_folder)
+                else:
+                    issues.append(_build_detect_issue(
+                        provider_id="claude_cowork",
+                        source_path=space["source_path"],
+                        status="unsupported",
+                        message="Cowork space folder is unavailable on this machine.",
+                        code="missing_workspace",
+                        error_type="unsupported_project",
+                        failure_stage="detect",
+                        display_tier="project_blocker",
+                        project_name=space["name"] or Path(raw_folder).name,
+                        workspace_root=raw_folder,
+                    ))
+            if space["instructions"]:
+                target_workspaces = valid_folders or [""]
+                for ws in target_workspaces:
+                    if ws:
+                        target_inst = Path(ws) / ".minicode" / "INSTRUCTIONS.md"
+                    else:
+                        canonical = canonical_user_instructions_path(self.config_home)
+                        resolved = resolve_user_instructions_path(canonical)
+                        target_inst = resolved if resolved.exists() else canonical
+                    items.append(
+                        ImportItem(
+                            "claude_cowork",
+                            "instructions",
+                            f"{space['name']} instructions",
+                            space["source_path"],
+                            target_inst,
+                            ws,
+                            key=f"space:{space['id'] or space['name']}",
+                            value={
+                                "inline_header": "## Imported Claude Cowork project instructions\n\n",
+                                "inline_instructions": space["instructions"],
+                            },
+                        )
+                    )
+        return items, issues, project_roots, user_data_dirs, account_org_dirs
+
+    def _detect_claude_cowork(
+        self,
+        *,
+        roots: list[str],
+        include_home: bool,
+        max_session_age_days: int,
+        max_sessions: int,
+        ledger_owned: dict[str, Any],
+    ) -> tuple[list[ImportItem], list[dict[str, Any]], set[str]]:
+        items: list[ImportItem] = []
+        issues: list[dict[str, Any]] = []
+        project_roots: set[str] = set()
+        account_org_dirs: list[Path] = []
+        if include_home:
+            home_items, home_issues, home_projects, _user_dirs, account_org_dirs = self._cowork_home_items()
+            items.extend(home_items)
+            issues.extend(home_issues)
+            project_roots.update(home_projects)
+
+            # Discover local Cowork JSONL transcripts
+            candidates: list[Path] = []
+            for org_dir in account_org_dirs:
+                for path in org_dir.rglob("*.jsonl"):
+                    if "subagents" in path.relative_to(org_dir).parts:
+                        continue
+                    candidates.append(path)
+            eligible: list[tuple[int, Path]] = []
+            for path in candidates:
+                try:
+                    stat_res = path.stat()
+                except OSError:
+                    continue
+                identity = ImportItem("claude_cowork", "sessions", "", path, self.state_dir / "conversations").id
+                if (
+                    stat_res.st_mtime < time.time() - max_session_age_days * 86400
+                    or ledger_owned.get(identity, {}).get("source_modified_at") == stat_res.st_mtime_ns
+                ):
+                    continue
+                eligible.append((stat_res.st_mtime_ns, path))
+            selected_paths = [path for _, path in sorted(eligible, reverse=True)[:max_sessions]]
+            for path in selected_paths:
+                try:
+                    session = read_session(path, "claude_cowork", "", summary_only=True)
+                    cwd = session["workspace_root"]
+                    if cwd and not Path(cwd).is_dir():
+                        issues.append(_build_detect_issue(
+                            provider_id="claude_cowork",
+                            source_path=path,
+                            status="unsupported",
+                            message="Cowork chat workspace is unavailable; the source transcript was left untouched.",
+                            code="missing_workspace",
+                            error_type="unsupported_project",
+                            failure_stage="detect",
+                            display_tier="project_blocker",
+                            project_name=Path(cwd).name,
+                            workspace_root=cwd,
+                        ))
+                        continue
+                    effective_cwd = str(Path(cwd).resolve()) if cwd else str(self.source_home)
+                    is_projectless = not bool(cwd)
+                    if not is_projectless:
+                        project_roots.add(effective_cwd)
+                    items.append(
+                        ImportItem(
+                            "claude_cowork",
+                            "sessions",
+                            session["title"],
+                            path,
+                            self.state_dir / "conversations",
+                            effective_cwd,
+                            value={"projectless": is_projectless},
+                        )
+                    )
+                except (OSError, ValueError, TypeError) as error:
+                    issues.append(_build_detect_issue(
+                        provider_id="claude_cowork",
+                        source_path=path,
+                        status="unsupported",
+                        message=str(error),
+                        code=getattr(error, "code", "") or "transcript_parse_error",
+                        error_type=getattr(error, "error_type", "") or "invalid_source",
+                        sub_error_type=getattr(error, "sub_error_type", ""),
+                        failure_stage="detect",
+                        display_tier="diagnostic",
+                        project_name=path.parent.name,
+                    ))
+
+        # Project-scoped `.claude-cowork` directories when explicitly requested via workspace_roots
+        for root in roots:
+            directory = Path(root) / PROVIDERS["claude_cowork"]["directory"]
+            if not directory.is_dir():
+                continue
+            try:
+                scoped = self._scope_items("claude_cowork", directory, root)
+                items.extend(scoped)
+                if scoped:
+                    project_roots.add(root)
+            except (OSError, ValueError, TypeError) as error:
+                issues.append(_build_detect_issue(
+                    provider_id="claude_cowork",
+                    source_path=directory,
+                    status="error",
+                    message=str(error),
+                    code="scope_detect_failed",
+                    error_type="io_error" if isinstance(error, OSError) else "invalid_source",
+                    failure_stage="detect_project_items",
+                    display_tier="project_blocker",
+                    workspace_root=root,
+                ))
+        return items, issues, project_roots
 
     def _scope_items(
         self,
@@ -928,8 +1555,20 @@ class ExternalAgentImportService:
                         connection["item_types"].append(result["item_type"])
                     if not automatic and not has_explicit_sync and not had_connections and result["item_type"] not in sync["item_types"]:
                         sync["item_types"].append(result["item_type"])
-                history = {"id": progress["id"], "completed_at": datetime.now(timezone.utc).isoformat(), "automatic": automatic, "results": results,
-                           **({"workspace_root": workspace_root} if workspace_root is not None else {})}
+                history_provider_ids = list(dict.fromkeys(
+                    str(row.get("provider_id") or "")
+                    for row in results
+                    if isinstance(row, dict) and str(row.get("provider_id") or "")
+                ))
+                history = {
+                    "id": progress["id"],
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "automatic": automatic,
+                    "provider_ids": history_provider_ids,
+                    "provider_names": [self._provider_display_name(pid) for pid in history_provider_ids],
+                    "results": results,
+                    **({"workspace_root": workspace_root} if workspace_root is not None else {}),
+                }
                 ledger["history"] = [history, *ledger.get("history", [])][:50]
                 _write_json(self.ledger_path, ledger)
                 self._plans.pop(detection_id, None)
@@ -974,8 +1613,12 @@ class ExternalAgentImportService:
             store.add(item.workspace_root, item.title)
             return {"project_roots": [item.workspace_root]}
         if item.item_type in {"settings", "mcp", "hooks", "plugins"}:
-            directory = (Path(item.workspace_root) if item.workspace_root else self.source_home) / PROVIDERS[item.provider_id]["directory"]
-            current = next((candidate for candidate in self._scope_items(item.provider_id, directory, item.workspace_root) if candidate.id == item.id), None)
+            if item.provider_id == "claude_cowork" and not item.workspace_root:
+                cowork_items, _issues, _projects, _u, _o = self._cowork_home_items()
+                current = next((candidate for candidate in cowork_items if candidate.id == item.id), None)
+            else:
+                directory = (Path(item.workspace_root) if item.workspace_root else self.source_home) / PROVIDERS[item.provider_id]["directory"]
+                current = next((candidate for candidate in self._scope_items(item.provider_id, directory, item.workspace_root) if candidate.id == item.id), None)
             if current is None:
                 raise ImportSkipped(
                     "The selected source item changed or was removed; check for imports again.",
@@ -1058,7 +1701,11 @@ class ExternalAgentImportService:
                     atomic_write_text(target, skill_markdown)
                 elif item.item_type == "instructions":
                     profile = rewrite_profile_for_provider(item.provider_id)
-                    rewritten = profile.rewrite(item.source.read_text(encoding="utf-8-sig"))
+                    if isinstance(item.value, dict) and "inline_instructions" in item.value:
+                        header = str(item.value.get("inline_header") or "")
+                        rewritten = header + profile.rewrite(str(item.value["inline_instructions"]))
+                    else:
+                        rewritten = profile.rewrite(item.source.read_text(encoding="utf-8-sig"))
                     atomic_write_text(target, rewritten)
                 else:
                     atomic_write_text(target, item.source.read_text(encoding="utf-8-sig"))
