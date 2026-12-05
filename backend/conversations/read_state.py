@@ -53,7 +53,10 @@ def publish_turn_attention(record, message: dict) -> bool:
     if record.thread_source == "user" and record.conversation_type == "main":
         has_error = status == "failed" or bool(message.get("failure_message"))
         parsed_hb = heartbeat_assistant_message(text, heartbeat=False) if text.strip() else None
-        is_silent_heartbeat = parsed_hb is not None and parsed_hb.get("decision") == "DONT_NOTIFY"
+        is_silent_heartbeat = (
+            (parsed_hb is not None and parsed_hb.get("decision") == "DONT_NOTIFY")
+            or "<decision>DONT_NOTIFY</decision>" in text
+        )
         if not has_error and (
             not notification.get("should_mark_unread", False)
             or not text.strip()

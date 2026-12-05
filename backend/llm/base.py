@@ -451,6 +451,8 @@ class UsageInfo:
     prompt_cache_total_tokens: int = 0
     # A request is priced before aggregation. None remains unknown; zero is free.
     cost_usd: float | None = None
+    # Authoritative server-reported rollout budget units (Codex TokenUsage::codex_rollout_budget_units).
+    codex_rollout_budget_units: float | int | None = None
 
     def __post_init__(self) -> None:
         ordinary = self.normalized_ordinary_input_tokens

@@ -200,6 +200,19 @@ SIDE_CHAT_ALLOWED_SLASH_COMMANDS: frozenset[str] = frozenset({
     "/theme",
     "/personality",
     "/approve",
+    "/agents",
+    "/subagents",
+    "/usage",
+    "/rename",
+    "/pwd",
+    "/cwd",
+    "/raw",
+    "/mention",
+    "/daemon",
+    "/warnings",
+    "/ide",
+    "/hooks",
+    "/debug-config",
 })
 
 

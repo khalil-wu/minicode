@@ -240,9 +240,30 @@ async def _bootstrap_agent_loop_impl(
     settings = request.agent_settings or AgentSettings()
     rollout_budget = resolved_metadata.get("_rollout_budget")
     if not isinstance(rollout_budget, RolloutBudget):
-        rollout_budget = RolloutBudget(
-            token_limit=max(0, int(settings.max_turn_tokens or 0))
-        )
+        from backend.agent.rollout_budget import RolloutBudgetConfig
+
+        raw_rb = resolved_metadata.get("rollout_budget_config")
+        if isinstance(raw_rb, RolloutBudgetConfig):
+            rollout_budget = RolloutBudget(config=raw_rb)
+        elif isinstance(raw_rb, dict):
+            rollout_budget = RolloutBudget(
+                config=RolloutBudgetConfig(
+                    limit_tokens=max(
+                        0,
+                        int(raw_rb.get("limit_tokens", settings.max_turn_tokens or 0) or 0),
+                    ),
+                    enforce_limit=bool(raw_rb.get("enforce_limit", True)),
+                    reminder_at_remaining_tokens=tuple(
+                        int(v) for v in (raw_rb.get("reminder_at_remaining_tokens") or ())
+                    ),
+                    sampling_token_weight=float(raw_rb.get("sampling_token_weight", 1.0)),
+                    prefill_token_weight=float(raw_rb.get("prefill_token_weight", 1.0)),
+                )
+            )
+        else:
+            rollout_budget = RolloutBudget(
+                token_limit=max(0, int(settings.max_turn_tokens or 0))
+            )
     resolved_metadata["_rollout_budget"] = rollout_budget
 
     budget = request.token_budget or TokenBudget()

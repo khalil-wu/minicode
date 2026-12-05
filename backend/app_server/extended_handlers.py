@@ -2848,71 +2848,154 @@ class AppServerExtendedHandlersMixin:
             )
         return {}
 
+    _MAX_THREAD_ATTACHMENT_TYPE_BYTES = 256
+    _MAX_THREAD_ATTACHMENT_IDENTITY_KEY_BYTES = 256
+    _MAX_THREAD_ATTACHMENT_PAYLOAD_BYTES = 64 * 1024
+    _MAX_THREAD_ATTACHMENT_LIST_PAGE_SIZE = 100
+    _MAX_THREAD_ATTACHMENTS_PER_THREAD = 100
+
+    @classmethod
+    def _validate_thread_attachment_identity(
+        cls,
+        attachment_type: str,
+        identity_key: str,
+    ) -> None:
+        if len(attachment_type.encode("utf-8")) > cls._MAX_THREAD_ATTACHMENT_TYPE_BYTES:
+            raise JsonRpcError(
+                INVALID_PARAMS,
+                f"attachmentType must not exceed {cls._MAX_THREAD_ATTACHMENT_TYPE_BYTES} bytes",
+            )
+        if len(identity_key.encode("utf-8")) > cls._MAX_THREAD_ATTACHMENT_IDENTITY_KEY_BYTES:
+            raise JsonRpcError(
+                INVALID_PARAMS,
+                f"identityKey must not exceed {cls._MAX_THREAD_ATTACHMENT_IDENTITY_KEY_BYTES} bytes",
+            )
+
+    @classmethod
+    def _validate_thread_attachment_payload(cls, payload: Any) -> None:
+        import json
+
+        try:
+            encoded = json.dumps(
+                payload,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise JsonRpcError(INVALID_PARAMS, f"invalid attachment payload: {exc}") from exc
+        if len(encoded) > cls._MAX_THREAD_ATTACHMENT_PAYLOAD_BYTES:
+            raise JsonRpcError(
+                INVALID_PARAMS,
+                f"attachment payload must not exceed {cls._MAX_THREAD_ATTACHMENT_PAYLOAD_BYTES} bytes",
+            )
+
+    @staticmethod
+    def _format_api_thread_attachment(
+        raw: Mapping[str, Any],
+        *,
+        thread_id: str,
+        requested_identity_key: str | None = None,
+    ) -> dict[str, Any]:
+        import time
+
+        att_type = str(raw.get("attachmentType") or raw.get("attachment_type") or "")
+        payload = copy.deepcopy(raw.get("payload"))
+        raw_key = str(raw.get("identityKey") or raw.get("identity_key") or "")
+        if (
+            att_type == "worktree"
+            and isinstance(payload, Mapping)
+            and isinstance(payload.get("root"), str)
+            and payload.get("root")
+        ):
+            id_key = str(payload["root"])
+        else:
+            id_key = requested_identity_key or raw_key
+        created_raw = raw.get("createdAt")
+        if created_raw is None:
+            created_raw = raw.get("created_at")
+        if created_raw is None:
+            ms = raw.get("updatedAtMs")
+            created_s = int(ms // 1000) if isinstance(ms, (int, float)) else int(time.time())
+        else:
+            created_s = int(created_raw)
+        return {
+            "id": str(raw.get("id") or new_uuid7()),
+            "threadId": str(raw.get("threadId") or thread_id),
+            "attachmentType": att_type,
+            "identityKey": id_key,
+            "payload": payload,
+            "createdAt": created_s,
+        }
+
     async def handle_thread_attachment_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """List attachments persisted on a thread's unified attachment ledger."""
         from backend.conversations.thread_resources import merged_thread_attachments
 
         tid = await self._require_existing_thread(params)
         start = _parse_offset_cursor(params.get("cursor"))
-        limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
+        limit = _parse_page_limit(
+            params.get("limit"),
+            default=50,
+            maximum=self._MAX_THREAD_ATTACHMENT_LIST_PAGE_SIZE,
+        )
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        items = merged_thread_attachments(record, thread_id=tid)
+        items = [
+            self._format_api_thread_attachment(item, thread_id=tid)
+            for item in merged_thread_attachments(record, thread_id=tid)
+        ]
         page, next_cursor = _paginate_slice(items, start=start, limit=limit)
         return {"data": page, "nextCursor": next_cursor}
 
     async def handle_thread_attachment_add(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        """Idempotently attach a typed keyed item onto a thread without overwriting existing records."""
-        import time
+        """Idempotently attach a typed keyed item onto a thread's unified `thread_resources` store."""
         from backend.conversations.thread_resources import merged_thread_attachments, worktree_identity
 
         tid = await self._require_existing_thread(params)
         attachment_type = _non_empty_str(params.get("attachmentType"), "attachmentType")
         identity_key = _non_empty_str(params.get("identityKey"), "identityKey")
+        self._validate_thread_attachment_identity(attachment_type, identity_key)
         if "payload" not in params:
             raise JsonRpcError(INVALID_PARAMS, "payload is required")
         payload = copy.deepcopy(params.get("payload"))
+        self._validate_thread_attachment_payload(payload)
 
         def _insert_if_absent() -> tuple[str, dict[str, Any]]:
+            storage_key = worktree_identity(identity_key) if attachment_type == "worktree" else identity_key
             rec = self.repository.get_conversation(tid)
             existing = merged_thread_attachments(rec, thread_id=tid)
             for item in existing:
                 if (
                     isinstance(item, Mapping)
                     and item.get("attachmentType") == attachment_type
-                    and item.get("identityKey") == identity_key
+                    and (
+                        item.get("identityKey") == identity_key
+                        or (
+                            attachment_type == "worktree"
+                            and worktree_identity(str(item.get("identityKey") or "")) == storage_key
+                        )
+                    )
                 ):
-                    preserved = copy.deepcopy(dict(item))
-                    if not preserved.get("id"):
-                        preserved["id"] = new_uuid7()
-                    if "createdAt" not in preserved:
-                        ms = preserved.get("updatedAtMs")
-                        preserved["createdAt"] = int(ms // 1000) if isinstance(ms, (int, float)) else int(time.time())
-                    return "existing", preserved
+                    return "existing", self._format_api_thread_attachment(item, thread_id=tid)
 
-            now_s = int(time.time())
-            now_ms = int(now_s * 1000)
-            entry = {
-                "id": new_uuid7(),
-                "threadId": tid,
-                "attachmentType": attachment_type,
-                "identityKey": identity_key,
-                "payload": payload,
-                "createdAt": now_s,
-                "updatedAtMs": now_ms,
-            }
-            snap = getattr(rec, "context_snapshot", None) if rec is not None else None
-            raw_existing = list(snap.get("app_server_attachments") or []) if isinstance(snap, Mapping) else []
-            next_items = [dict(item) for item in raw_existing if isinstance(item, Mapping)]
-            next_items.append(entry)
-            self.repository.patch_context_snapshot(tid, {"app_server_attachments": next_items})
-            try:
-                ref_key = worktree_identity(identity_key) if attachment_type == "worktree" else identity_key
-                self.repository.thread_resources.add(tid, attachment_type, ref_key, payload)
-            except Exception:
-                pass
-            return "created", entry
+            if len(existing) >= self._MAX_THREAD_ATTACHMENTS_PER_THREAD:
+                raise ValueError(
+                    f"thread attachment identity count exceeds {self._MAX_THREAD_ATTACHMENTS_PER_THREAD}"
+                )
+            result = self.repository.thread_resources.add(tid, attachment_type, storage_key, payload)
+            outcome = str(result.get("outcome") or "created")
+            raw_att = result.get("attachment") or {}
+            formatted = self._format_api_thread_attachment(
+                raw_att,
+                thread_id=tid,
+                requested_identity_key=identity_key,
+            )
+            return outcome, formatted
 
-        outcome, attachment = await to_thread_cancel_safe(_insert_if_absent)
+        try:
+            outcome, attachment = await to_thread_cancel_safe(_insert_if_absent)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
         if outcome == "created" and hasattr(self, "_broadcast_notification"):
             await self._broadcast_notification(
                 "thread/attachment/updated",
@@ -2934,37 +3017,44 @@ class AppServerExtendedHandlersMixin:
         tid = await self._require_existing_thread(params)
         attachment_type = _non_empty_str(params.get("attachmentType"), "attachmentType")
         identity_key = _non_empty_str(params.get("identityKey"), "identityKey")
+        self._validate_thread_attachment_identity(attachment_type, identity_key)
 
         def _remove() -> dict[str, Any] | None:
+            removed: dict[str, Any] | None = None
+            ref_key = worktree_identity(identity_key) if attachment_type == "worktree" else identity_key
+            ref_removed = self.repository.thread_resources.remove(tid, attachment_type, ref_key)
+            if ref_removed is None and ref_key != identity_key:
+                ref_removed = self.repository.thread_resources.remove(tid, attachment_type, identity_key)
+            if isinstance(ref_removed, Mapping):
+                removed = dict(ref_removed)
+
+            # Also clear any legacy snapshot duplicate so removed items never reappear.
             rec = self.repository.get_conversation(tid)
             snap = getattr(rec, "context_snapshot", None) if rec is not None else None
             existing = list(snap.get("app_server_attachments") or []) if isinstance(snap, Mapping) else []
-            removed: dict[str, Any] | None = None
-            kept: list[dict[str, Any]] = []
-            for item in existing:
-                if (
-                    isinstance(item, Mapping)
-                    and item.get("attachmentType") == attachment_type
-                    and item.get("identityKey") == identity_key
-                ):
+            if existing:
+                kept: list[dict[str, Any]] = []
+                legacy_removed: dict[str, Any] | None = None
+                for item in existing:
+                    if (
+                        isinstance(item, Mapping)
+                        and item.get("attachmentType") == attachment_type
+                        and item.get("identityKey") in {identity_key, ref_key}
+                    ):
+                        if legacy_removed is None:
+                            legacy_removed = dict(item)
+                    else:
+                        kept.append(dict(item))
+                if legacy_removed is not None:
+                    self.repository.patch_context_snapshot(tid, {"app_server_attachments": kept})
                     if removed is None:
-                        removed = dict(item)
-                else:
-                    kept.append(dict(item))
-            if removed is not None:
-                self.repository.patch_context_snapshot(tid, {"app_server_attachments": kept})
-            try:
-                ref_key = worktree_identity(identity_key) if attachment_type == "worktree" else identity_key
-                ref_removed = self.repository.thread_resources.remove(tid, attachment_type, ref_key)
-                if ref_removed is None and ref_key != identity_key:
-                    ref_removed = self.repository.thread_resources.remove(tid, attachment_type, identity_key)
-                if removed is None and isinstance(ref_removed, Mapping):
-                    removed = dict(ref_removed)
-            except Exception:
-                pass
+                        removed = legacy_removed
             return removed
 
-        removed = await to_thread_cancel_safe(_remove)
+        try:
+            removed = await to_thread_cancel_safe(_remove)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
         if removed is not None and hasattr(self, "_broadcast_notification"):
             await self._broadcast_notification(
                 "thread/attachment/updated",
@@ -2982,44 +3072,58 @@ class AppServerExtendedHandlersMixin:
     async def handle_thread_attachment_owner_list(
         self, params: dict[str, Any], _session: JsonRpcSession
     ) -> dict[str, Any]:
-        """List threads owning a matching (attachmentType, identityKey) attachment."""
-        from backend.conversations.thread_resources import merged_thread_attachments
+        """List threads owning a matching (attachmentType, identityKey) attachment without full snapshot scans."""
+        from backend.conversations.thread_resources import worktree_identity
 
         attachment_type = _non_empty_str(params.get("attachmentType"), "attachmentType")
         identity_key = _non_empty_str(params.get("identityKey"), "identityKey")
+        self._validate_thread_attachment_identity(attachment_type, identity_key)
         archived_filter = params.get("archived")
         if archived_filter is not None and not isinstance(archived_filter, bool):
             raise JsonRpcError(INVALID_PARAMS, "archived must be a boolean")
         start = _parse_offset_cursor(params.get("cursor"))
-        limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
+        limit = _parse_page_limit(
+            params.get("limit"),
+            default=50,
+            maximum=self._MAX_THREAD_ATTACHMENT_LIST_PAGE_SIZE,
+        )
 
         def _scan() -> list[dict[str, Any]]:
+            match_keys = {identity_key}
+            if attachment_type == "worktree":
+                try:
+                    match_keys.add(worktree_identity(identity_key))
+                except Exception:
+                    pass
             owners: list[dict[str, Any]] = []
-            for summary in self.repository.list_conversations():
+            for summary in self.repository.list_conversations(include_attached=True):
                 if archived_filter is not None and bool(getattr(summary, "archived", False)) is not archived_filter:
                     continue
-                rec = self.repository.get_conversation(summary.id)
-                raw_list = merged_thread_attachments(rec, thread_id=str(summary.id))
-                if not raw_list:
-                    continue
-                match = next(
-                    (
-                        copy.deepcopy(dict(item))
-                        for item in raw_list
-                        if isinstance(item, Mapping)
-                        and item.get("attachmentType") == attachment_type
-                        and item.get("identityKey") == identity_key
-                    ),
-                    None,
-                )
-                if match is not None:
+                refs = getattr(summary, "resource_references", None) or []
+                matched = False
+                for ref in refs:
+                    if not isinstance(ref, Mapping):
+                        continue
+                    if ref.get("attachment_type") != attachment_type:
+                        continue
+                    ref_key = str(ref.get("identity_key") or "")
+                    payload = ref.get("payload")
+                    payload_root = (
+                        str(payload.get("root") or "")
+                        if attachment_type == "worktree" and isinstance(payload, Mapping)
+                        else ""
+                    )
+                    if ref_key in match_keys or (payload_root and payload_root in match_keys):
+                        matched = True
+                        break
+                if matched:
                     owners.append(
                         {
                             "threadId": str(summary.id),
                             "archived": bool(getattr(summary, "archived", False)),
-                            "attachment": match,
                         }
                     )
+            owners.sort(key=lambda item: item["threadId"])
             return owners
 
         all_owners = await to_thread_cancel_safe(_scan)

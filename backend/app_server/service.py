@@ -11853,19 +11853,63 @@ class AppServerService(AppServerExtendedHandlersMixin):
             response["failedPlugins"] = failed_plugins
         return response
 
+    @staticmethod
+    def _format_user_shell_command_context(
+        command: str,
+        *,
+        exit_code: int,
+        duration_seconds: float,
+        output: str,
+        max_output_bytes: int = 10_000,
+    ) -> str:
+        """Format `<user_shell_command>` identically to `codex-rs/core/src/context/user_shell_command.rs`."""
+        raw_bytes = output.encode("utf-8", errors="replace")
+        if len(raw_bytes) > max_output_bytes:
+            marker = "\n...[output truncated]...\n"
+            keep = max(0, max_output_bytes - len(marker.encode("utf-8")))
+            head = raw_bytes[: keep // 2].decode("utf-8", errors="ignore")
+            tail = raw_bytes[-(keep - keep // 2) :].decode("utf-8", errors="ignore") if keep > 1 else ""
+            truncated_output = f"{head}{marker}{tail}"
+        else:
+            truncated_output = output
+        return (
+            "<user_shell_command>\n"
+            "<command>\n"
+            f"{command}\n"
+            "</command>\n"
+            "<result>\n"
+            f"Exit code: {exit_code}\n"
+            f"Duration: {duration_seconds:.4f} seconds\n"
+            "Output:\n"
+            f"{truncated_output}\n"
+            "</result>\n"
+            "</user_shell_command>"
+        )
+
     async def handle_thread_shell_command(
         self,
         params: dict[str, Any],
         session: JsonRpcSession,
     ) -> dict[str, Any]:
+        """Submit an async, streaming, interruptible local user shell command (`thread/shellCommand`).
+
+        Mirrors `codex-rs/app-server/src/request_processors/thread_processor.rs:2679-2729`
+        and `codex-rs/core/src/tasks/user_shell.rs`:
+        - Accepts `timeoutMs >= 0` (including `0`, default 3,600,000 ms).
+        - Runs standalone (registered in `_active_turns` for `turn/interrupt`) or attaches
+          as an auxiliary command to an already-active turn without replacing it.
+        - Broadcasts `item/started`, streaming `item/commandExecution/outputDelta`,
+          `item/completed`, and standalone `turn/started`/`turn/completed` to all thread subscribers.
+        - Persists formatted truncated `<user_shell_command>` into `context_snapshot["history"]`
+          (and live `ContextBuilder` when active) so subsequent model turns observe it.
+        - Returns `{}` immediately per `ThreadShellCommandResponse`.
+        """
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        if self._active_turn_ids_for(tid):
-            raise JsonRpcError(INVALID_REQUEST, "Cannot run shell command while a turn is active on this thread")
 
         raw_cmd = params.get("command")
         if isinstance(raw_cmd, str):
@@ -11892,185 +11936,371 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         raw_timeout = params.get("timeoutMs")
         if raw_timeout is None:
-            timeout_ms = 30_000
-        elif isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout <= 0:
-            raise JsonRpcError(INVALID_PARAMS, "timeoutMs must be a positive integer")
+            timeout_ms: int = 60 * 60 * 1000  # USER_SHELL_TIMEOUT_MS (1 hour)
+        elif isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout < 0:
+            raise JsonRpcError(
+                INVALID_PARAMS,
+                f"thread/shellCommand timeoutMs must be non-negative, got {raw_timeout!r}",
+            )
         else:
-            timeout_ms = max(1_000, min(300_000, raw_timeout))
+            timeout_ms = raw_timeout
 
-        turn_id = f"turn-{uuid.uuid4().hex[:12]}"
+        store_id = self._store_id()
+        existing_turns = self._all_active_turns_for(tid)
+        auxiliary_parent: ActiveTurn | None = existing_turns[0] if existing_turns else None
+        standalone = auxiliary_parent is None
+
+        if standalone:
+            turn_id = f"turn-{uuid.uuid4().hex[:12]}"
+            cancel_event = asyncio.Event()
+            active: ActiveTurn | None = ActiveTurn(
+                thread_id=tid,
+                turn_id=turn_id,
+                cancel_event=cancel_event,
+                cwd=str(run_cwd),
+            )
+            active.turn_input_queue.begin_turn(turn_id)
+            conflict = _THREAD_COORDINATOR.try_register_turn(store_id, tid, active)
+            if conflict is not None:
+                # Another turn started racing us — fall back to auxiliary attachment if active,
+                # otherwise fail cleanly if thread is closing.
+                raced_turns = self._all_active_turns_for(tid)
+                if raced_turns:
+                    auxiliary_parent = raced_turns[0]
+                    standalone = False
+                    active = None
+                    turn_id = auxiliary_parent.turn_id
+                    cancel_event = auxiliary_parent.cancel_event
+                else:
+                    raise JsonRpcError(INVALID_REQUEST, f"Thread cannot run shell command ({conflict}): {tid}")
+            else:
+                self._active_turns[(tid, turn_id)] = active
+        else:
+            active = None
+            turn_id = auxiliary_parent.turn_id
+            cancel_event = auxiliary_parent.cancel_event
+
         user_item_id = f"user-{uuid.uuid4().hex[:12]}"
         cmd_item_id = f"cmd-{uuid.uuid4().hex[:12]}"
-        started_ms = int(time.time() * 1000)
-        started_sec = started_ms // 1000
-
-        await self._notify_thread_status_changed(
-            tid,
-            {"type": "active", "activeFlags": []},
-            trigger_session=session,
-        )
-        await session.notify("turn/started", {
-            "threadId": tid,
-            "turn": {
-                "id": turn_id,
-                "rootTurnId": turn_id,
-                "items": [],
-                "itemsView": "full",
-                "status": "inProgress",
-                "error": None,
-                "startedAt": started_sec,
-                "completedAt": None,
-                "durationMs": None,
-            },
-        })
-        started_cmd_item = build_v2_tool_item(
-            cmd_item_id,
-            "run_command",
-            {"command": command, "cwd": str(run_cwd)},
-            status="inProgress",
-            command_source="userShell",
-        )
-        started_cmd_item["startedAtMs"] = started_ms
-        started_cmd_item["completedAtMs"] = None
-        await session.notify("item/started", {
-            "threadId": tid,
-            "turnId": turn_id,
-            "startedAtMs": started_ms,
-            "item": started_cmd_item,
-        })
-
         max_output_bytes = 256 * 1024
-        timed_out = False
-        proc = await asyncio.create_subprocess_shell(
-            command,
-            cwd=str(run_cwd),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            raw_stdout, raw_stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=timeout_ms / 1000.0,
-            )
-            exit_code = proc.returncode if proc.returncode is not None else 0
-        except asyncio.TimeoutError:
-            timed_out = True
-            exit_code = 124
+
+        async def _notify_all(method: str, payload: dict[str, Any]) -> None:
+            await self._notify_thread_subscribers(tid, method, payload, trigger_session=session)
+
+        async def _run_user_shell() -> None:
+            started_ms = int(time.time() * 1000)
+            started_sec = started_ms // 1000
+            timed_out = False
+            aborted = False
+            exit_code = 0
+            stdout_chunks: list[bytes] = []
+            stderr_chunks: list[bytes] = []
+            stdout_bytes_total = 0
+            stderr_bytes_total = 0
+            proc: asyncio.subprocess.Process | None = None
+
+            def _kill_proc() -> None:
+                if proc is None or proc.returncode is not None:
+                    return
+                if os.name == "posix" and getattr(proc, "pid", None):
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        return
+                    except ProcessLookupError:
+                        return
+                    except Exception:
+                        pass
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+
             try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            try:
-                raw_stdout, raw_stderr = await proc.communicate()
-            except Exception:
-                raw_stdout, raw_stderr = b"", b""
+                if standalone:
+                    await self._notify_thread_status_changed(
+                        tid,
+                        {"type": "active", "activeFlags": []},
+                        trigger_session=session,
+                    )
+                    await _notify_all("turn/started", {
+                        "threadId": tid,
+                        "turn": {
+                            "id": turn_id,
+                            "rootTurnId": turn_id,
+                            "items": [],
+                            "itemsView": "full",
+                            "status": "inProgress",
+                            "error": None,
+                            "startedAt": started_sec,
+                            "completedAt": None,
+                            "durationMs": None,
+                        },
+                    })
 
-        completed_ms = int(time.time() * 1000)
-        duration_ms = max(0, completed_ms - started_ms)
-
-        def _decode_truncated(buf: bytes) -> str:
-            if not buf:
-                return ""
-            if len(buf) > max_output_bytes:
-                return buf[:max_output_bytes].decode("utf-8", errors="replace") + "\n...[output truncated]"
-            return buf.decode("utf-8", errors="replace")
-
-        stdout_text = _decode_truncated(raw_stdout)
-        stderr_text = _decode_truncated(raw_stderr)
-        output_parts = [part for part in (stdout_text, stderr_text) if part]
-        if timed_out:
-            output_parts.append(f"[timed out after {timeout_ms}ms]")
-        aggregated_output = "\n".join(output_parts)
-        if len(aggregated_output.encode("utf-8", errors="replace")) > max_output_bytes:
-            aggregated_output = _decode_truncated(aggregated_output.encode("utf-8", errors="replace"))
-
-        is_error = timed_out or exit_code != 0
-        completed_item = build_v2_tool_item(
-            cmd_item_id,
-            "run_command",
-            {"command": command, "cwd": str(run_cwd)},
-            status="failed" if is_error else "completed",
-            output=aggregated_output,
-            is_error=is_error,
-            exit_code=exit_code,
-            command_source="userShell",
-            duration_ms=duration_ms,
-        )
-        completed_item["startedAtMs"] = started_ms
-        completed_item["completedAtMs"] = completed_ms
-
-        latest = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if latest is not None:
-            updated = copy.deepcopy(latest)
-            transcript = list(getattr(updated, "transcript", None) or [])
-            transcript.append({
-                "id": user_item_id,
-                "role": "user",
-                "content": f"!{command}",
-                "turn_id": turn_id,
-                "timestamp": started_ms,
-                "startedAtMs": started_ms,
-                "completedAtMs": started_ms,
-            })
-            transcript.append({
-                "id": f"msg-{uuid.uuid4().hex[:12]}",
-                "role": "assistant",
-                "content": "",
-                "turn_id": turn_id,
-                "timestamp": completed_ms,
-                "startedAtMs": started_ms,
-                "completedAtMs": completed_ms,
-                "tool_calls": [{
-                    "id": cmd_item_id,
-                    "name": "run_command",
-                    "args": {"command": command, "cwd": str(run_cwd)},
-                    "status": "failed" if is_error else "completed",
-                    "output": aggregated_output,
-                    "isError": is_error,
-                    "exitCode": exit_code,
+                started_cmd_item = build_v2_tool_item(
+                    cmd_item_id,
+                    "run_command",
+                    {"command": command, "cwd": str(run_cwd)},
+                    status="inProgress",
+                    command_source="userShell",
+                )
+                started_cmd_item["startedAtMs"] = started_ms
+                started_cmd_item["completedAtMs"] = None
+                await _notify_all("item/started", {
+                    "threadId": tid,
+                    "turnId": turn_id,
                     "startedAtMs": started_ms,
+                    "item": started_cmd_item,
+                })
+
+                if cancel_event.is_set():
+                    aborted = True
+                    exit_code = -1
+                elif timeout_ms == 0:
+                    timed_out = True
+                    exit_code = 124
+                else:
+                    child_env = dict(os.environ)
+                    child_env.pop("CODEX_PROXY_ACTIVE", None)
+                    proc = await asyncio.create_subprocess_shell(
+                        command,
+                        cwd=str(run_cwd),
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        env=child_env,
+                        start_new_session=(os.name == "posix"),
+                    )
+
+                    async def _pump_stream(
+                        stream: asyncio.StreamReader | None,
+                        sink: list[bytes],
+                        is_stderr: bool,
+                    ) -> None:
+                        nonlocal stdout_bytes_total, stderr_bytes_total
+                        if stream is None:
+                            return
+                        while True:
+                            chunk = await stream.read(4096)
+                            if not chunk:
+                                break
+                            if is_stderr:
+                                if stderr_bytes_total < max_output_bytes:
+                                    sink.append(chunk[: max_output_bytes - stderr_bytes_total])
+                                stderr_bytes_total += len(chunk)
+                            else:
+                                if stdout_bytes_total < max_output_bytes:
+                                    sink.append(chunk[: max_output_bytes - stdout_bytes_total])
+                                stdout_bytes_total += len(chunk)
+                            delta_text = chunk.decode("utf-8", errors="replace")
+                            if delta_text:
+                                try:
+                                    await _notify_all("item/commandExecution/outputDelta", {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "itemId": cmd_item_id,
+                                        "delta": delta_text,
+                                    })
+                                except Exception:
+                                    pass
+
+                    pump_out = asyncio.create_task(_pump_stream(proc.stdout, stdout_chunks, False))
+                    pump_err = asyncio.create_task(_pump_stream(proc.stderr, stderr_chunks, True))
+                    wait_proc = asyncio.create_task(proc.wait())
+                    cancel_wait = asyncio.create_task(cancel_event.wait())
+                    timeout_task = asyncio.create_task(asyncio.sleep(timeout_ms / 1000.0))
+
+                    try:
+                        done, _ = await asyncio.wait(
+                            {wait_proc, cancel_wait, timeout_task},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if cancel_wait in done or cancel_event.is_set():
+                            aborted = True
+                            exit_code = -1
+                            _kill_proc()
+                        elif timeout_task in done and wait_proc not in done:
+                            timed_out = True
+                            exit_code = 124
+                            _kill_proc()
+                        else:
+                            exit_code = proc.returncode if proc.returncode is not None else 0
+                    except asyncio.CancelledError:
+                        aborted = True
+                        exit_code = -1
+                        _kill_proc()
+                    finally:
+                        for helper_task in (cancel_wait, timeout_task):
+                            if not helper_task.done():
+                                helper_task.cancel()
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.gather(pump_out, pump_err, wait_proc, return_exceptions=True),
+                                timeout=2.0,
+                            )
+                        except asyncio.TimeoutError:
+                            for t in (pump_out, pump_err, wait_proc):
+                                if not t.done():
+                                    t.cancel()
+                            await asyncio.gather(pump_out, pump_err, wait_proc, return_exceptions=True)
+
+                completed_ms = int(time.time() * 1000)
+                duration_ms = max(0, completed_ms - started_ms)
+                duration_seconds = duration_ms / 1000.0
+
+                def _decode_chunks(chunks: list[bytes], total_seen: int) -> str:
+                    raw = b"".join(chunks)
+                    if not raw:
+                        return ""
+                    text = raw.decode("utf-8", errors="replace")
+                    if total_seen > max_output_bytes:
+                        return text + "\n...[output truncated]"
+                    return text
+
+                stdout_text = _decode_chunks(stdout_chunks, stdout_bytes_total)
+                stderr_text = _decode_chunks(stderr_chunks, stderr_bytes_total)
+                output_parts = [part for part in (stdout_text, stderr_text) if part]
+                if aborted and not output_parts:
+                    output_parts.append("command aborted by user")
+                if timed_out:
+                    output_parts.append(f"[timed out after {timeout_ms}ms]")
+                aggregated_output = "\n".join(output_parts)
+
+                is_error = aborted or timed_out or exit_code != 0
+                item_status = "declined" if aborted else ("failed" if is_error else "completed")
+                completed_item = build_v2_tool_item(
+                    cmd_item_id,
+                    "run_command",
+                    {"command": command, "cwd": str(run_cwd)},
+                    status="failed" if is_error else "completed",
+                    output=aggregated_output,
+                    is_error=is_error,
+                    exit_code=exit_code,
+                    command_source="userShell",
+                    duration_ms=duration_ms,
+                )
+                completed_item["startedAtMs"] = started_ms
+                completed_item["completedAtMs"] = completed_ms
+
+                shell_context_text = self._format_user_shell_command_context(
+                    command,
+                    exit_code=exit_code,
+                    duration_seconds=duration_seconds,
+                    output=aggregated_output,
+                )
+                shell_history_entry: dict[str, Any] = {
+                    "role": "user",
+                    "content": shell_context_text,
+                    "content_kind": "shell.user_command",
+                    "timestamp_ms": completed_ms,
+                }
+
+                # Inject into live ContextBuilder if an active turn owns one.
+                live_owner = auxiliary_parent if not standalone else active
+                live_run_ctx = getattr(live_owner, "run_context", None) if live_owner is not None else None
+                live_cb = getattr(live_run_ctx, "context_builder", None) if live_run_ctx is not None else None
+                if live_cb is not None:
+                    try:
+                        from backend.llm.base import LLMMessage
+
+                        live_cb._history.append(
+                            LLMMessage(
+                                role="user",
+                                content=shell_context_text,
+                                content_kind="shell.user_command",
+                                timestamp_ms=completed_ms,
+                            )
+                        )
+                    except Exception:
+                        pass
+
+                async with self._thread_persistence_lock(tid):
+                    latest = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+                    if latest is not None:
+                        updated = copy.deepcopy(latest)
+                        transcript = list(getattr(updated, "transcript", None) or [])
+                        transcript.append({
+                            "id": user_item_id,
+                            "role": "user",
+                            "content": f"!{command}",
+                            "turn_id": turn_id,
+                            "timestamp": started_ms,
+                            "startedAtMs": started_ms,
+                            "completedAtMs": started_ms,
+                        })
+                        transcript.append({
+                            "id": f"msg-{uuid.uuid4().hex[:12]}",
+                            "role": "assistant",
+                            "content": "",
+                            "turn_id": turn_id,
+                            "timestamp": completed_ms,
+                            "startedAtMs": started_ms,
+                            "completedAtMs": completed_ms,
+                            "tool_calls": [{
+                                "id": cmd_item_id,
+                                "name": "run_command",
+                                "args": {"command": command, "cwd": str(run_cwd)},
+                                "status": "failed" if is_error else "completed",
+                                "output": aggregated_output,
+                                "isError": is_error,
+                                "exitCode": exit_code,
+                                "startedAtMs": started_ms,
+                                "completedAtMs": completed_ms,
+                            }],
+                        })
+                        updated.transcript = transcript
+                        snapshot = copy.deepcopy(dict(getattr(updated, "context_snapshot", None) or {}))
+                        history_list = list(snapshot.get("history") or [])
+                        history_list.append(shell_history_entry)
+                        snapshot["history"] = history_list
+                        updated.context_snapshot = snapshot
+                        await to_thread_cancel_safe(self.repository.save_conversation, updated)
+
+                await _notify_all("item/completed", {
+                    "threadId": tid,
+                    "turnId": turn_id,
                     "completedAtMs": completed_ms,
-                }],
-            })
-            updated.transcript = transcript
-            await to_thread_cancel_safe(self.repository.save_conversation, updated)
+                    "item": completed_item,
+                })
+                if standalone:
+                    turn_status = "interrupted" if aborted else "completed"
+                    await _notify_all("turn/completed", {
+                        "threadId": tid,
+                        "turn": {
+                            "id": turn_id,
+                            "rootTurnId": turn_id,
+                            "items": [completed_item],
+                            "itemsView": "full",
+                            "status": turn_status,
+                            "error": None,
+                            "startedAt": started_sec,
+                            "completedAt": completed_ms // 1000,
+                            "durationMs": duration_ms,
+                        },
+                    })
+                    await self._notify_thread_status_changed(
+                        tid,
+                        {"type": "idle"},
+                        trigger_session=session,
+                    )
+            finally:
+                if standalone and active is not None:
+                    active.finalizing = True
+                    self._active_turns.pop((tid, turn_id), None)
+                    _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
+                    active.completed_event.set()
 
-        await session.notify("item/completed", {
-            "threadId": tid,
-            "turnId": turn_id,
-            "completedAtMs": completed_ms,
-            "item": completed_item,
-        })
-        await session.notify("turn/completed", {
-            "threadId": tid,
-            "turn": {
-                "id": turn_id,
-                "rootTurnId": turn_id,
-                "items": [completed_item],
-                "itemsView": "full",
-                "status": "completed",
-                "error": None,
-                "startedAt": started_sec,
-                "completedAt": completed_ms // 1000,
-                "durationMs": duration_ms,
-            },
-        })
-        await self._notify_thread_status_changed(tid, {"type": "idle"}, trigger_session=session)
+        shell_task = asyncio.create_task(_run_user_shell())
+        if standalone and active is not None:
+            active.task = shell_task
+        else:
+            bg_tasks = getattr(self, "_aux_shell_tasks", None)
+            if bg_tasks is None:
+                bg_tasks = set()
+                self._aux_shell_tasks = bg_tasks
+            bg_tasks.add(shell_task)
+            shell_task.add_done_callback(bg_tasks.discard)
 
-        return {
-            "threadId": tid,
-            "turnId": turn_id,
-            "itemId": cmd_item_id,
-            "command": command,
-            "cwd": str(run_cwd),
-            "exitCode": exit_code,
-            "timedOut": timed_out,
-            "stdout": stdout_text,
-            "stderr": stderr_text,
-            "aggregatedOutput": aggregated_output,
-            "durationMs": duration_ms,
-            "item": completed_item,
-        }
+        return {}
 
     @staticmethod
     def _set_pty_winsize(fd: int, rows: int, cols: int) -> None:

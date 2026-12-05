@@ -6463,6 +6463,95 @@ async def run_thread_turn(
                 error_payload,
                 persist_empty_assistant=(record is not None),
             )
+            # Codex thread_read_state.rs:91-157 parity: publish durable terminal attention
+            # for eligible user-visible local threads after persistence, respecting
+            # DONT_NOTIFY and active-goal suppression, and broadcast thread/readState/changed.
+            if (
+                active_turn.termination_reason not in {"deleted", "archived"}
+                and not (run_context is not None and run_context.is_subagent)
+                and status in {"completed", "failed", "interrupted"}
+            ):
+                try:
+                    before_summary = await to_thread_cancel_safe(repo.get_conversation_summary, thread_id)
+                    if (
+                        before_summary is not None
+                        and not bool(getattr(before_summary, "ephemeral", False))
+                        and str(getattr(before_summary, "conversation_type", "main") or "main") == "main"
+                        and str(getattr(before_summary, "thread_source", "user") or "user") == "user"
+                    ):
+                        before_rs = getattr(before_summary, "read_state", None)
+                        before_rev = (
+                            str(before_rs.get("revision") or "")
+                            if isinstance(before_rs, Mapping)
+                            else ""
+                        )
+                        final_attention_text = ""
+                        for item in reversed(turn_completed_items):
+                            if isinstance(item, Mapping) and item.get("type") == "agentMessage":
+                                candidate = str(item.get("text") or "")
+                                if candidate:
+                                    final_attention_text = candidate
+                                    break
+                        if not final_attention_text and final_chunks:
+                            final_attention_text = "".join(final_chunks)
+                        has_err = status == "failed" or error_payload is not None
+                        should_mark = bool(
+                            has_err
+                            or (status == "completed" and bool(final_attention_text.strip()))
+                            or (status == "interrupted" and (has_err or bool(final_attention_text.strip())))
+                        )
+                        attention_msg = {
+                            "id": assistant_msg_id,
+                            "turn_id": turn_id,
+                            "content": final_attention_text,
+                            "terminal_status": (
+                                "failed"
+                                if has_err
+                                else ("cancelled" if status == "interrupted" else "completed")
+                            ),
+                            "failure_message": (
+                                str(error_payload.get("message") or "")
+                                if isinstance(error_payload, Mapping)
+                                else ""
+                            ),
+                            "metadata": {
+                                "completion_notification": {
+                                    "should_mark_unread": should_mark,
+                                }
+                            },
+                        }
+                        after_summary = await to_thread_cancel_safe(
+                            repo.publish_thread_attention,
+                            thread_id,
+                            attention_msg,
+                        )
+                        after_rs = (
+                            getattr(after_summary, "read_state", None)
+                            if after_summary is not None
+                            else None
+                        )
+                        after_rev = (
+                            str(after_rs.get("revision") or "")
+                            if isinstance(after_rs, Mapping)
+                            else ""
+                        )
+                        if isinstance(after_rs, Mapping) and after_rev and after_rev != before_rev:
+                            await service._notify_thread_subscribers(
+                                thread_id,
+                                "thread/readState/changed",
+                                {
+                                    "threadId": thread_id,
+                                    "readState": copy.deepcopy(dict(after_rs)),
+                                },
+                                trigger_session=session,
+                            )
+                except Exception:
+                    logger.debug(
+                        "AppServer terminal attention publish failed for %s/%s",
+                        thread_id,
+                        turn_id,
+                        exc_info=True,
+                    )
 
             # Codex parity (W11RPC-10): run Interrupt hooks on user-initiated
             # turn/interrupt after transcript/journal persistence, before

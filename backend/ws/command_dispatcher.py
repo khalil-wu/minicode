@@ -2153,6 +2153,7 @@ class SessionCommandDispatcher:
                 registry = self._session.command_registry
                 handler = registry.get_extension_slash(cmd_name, scope_id=target_conversation_id)
                 builtin_review = False
+                entry: dict[str, Any] | None = None
                 if handler is None:
                     from backend.commands.catalog import get_composer_command_catalog
                     from backend.commands.slash_commands import build_slash_command_handler
@@ -2191,8 +2192,8 @@ class SessionCommandDispatcher:
                         command_root = self._session.session_lifecycle.workspace_root_for_conversation(owner) if owner is not None else None
                     catalog = await to_thread_cancel_safe(get_composer_command_catalog,
                         command_root, resolve_active_workspace=False)
-                    entry = next((entry for entry in catalog
-                                  if f"/{entry['command']}".casefold() == cmd_name.casefold()), None)
+                    entry = next((item for item in catalog
+                                  if f"/{item['command']}".casefold() == cmd_name.casefold()), None)
                     builtin_review = entry is not None and cmd_name == "/review" and entry.get("source") == "builtin"
                     handler = build_slash_command_handler(entry) if entry is not None else None
                 if handler is not None:
@@ -2200,7 +2201,9 @@ class SessionCommandDispatcher:
                         is_side_chat_record,
                         is_slash_command_allowed_in_side_chat,
                     )
+                    from backend.commands.catalog import get_slash_command_policy
 
+                    slash_policy = get_slash_command_policy(cmd_name, entry)
                     target_summary = (
                         await to_thread_cancel_safe(
                             self._session.conversation_repo.get_conversation_summary,
@@ -2209,7 +2212,10 @@ class SessionCommandDispatcher:
                         if target_conversation_id
                         else None
                     )
-                    if is_side_chat_record(target_summary) and not is_slash_command_allowed_in_side_chat(cmd_name):
+                    if is_side_chat_record(target_summary) and not (
+                        slash_policy["available_in_side_conversation"]
+                        and is_slash_command_allowed_in_side_chat(cmd_name)
+                    ):
                         await self._session.emit_command_result(
                             cmd_name.lstrip("/"),
                             f"Command '{cmd_name}' is not available in a side conversation.",
@@ -2219,6 +2225,37 @@ class SessionCommandDispatcher:
                         await self._seal_unstarted_user_message(
                             target_conversation_id,
                             reason="side_chat_restricted",
+                            message_id=assistant_message_id,
+                        )
+                        return
+                    task_running = False
+                    if target_conversation_id:
+                        running_fn = getattr(self._session, "running_agent_task_for", None)
+                        if callable(running_fn) and running_fn(target_conversation_id) is not None:
+                            task_running = True
+                        elif getattr(self._session, "run_manager", None) is not None:
+                            active_ctxs = getattr(self._session.run_manager, "active_run_contexts", None)
+                            if callable(active_ctxs):
+                                task_running = any(
+                                    cid == target_conversation_id for cid, _ in active_ctxs()
+                                )
+                    if task_running and not slash_policy["available_during_task"]:
+                        with self._session.event_outbox.capture_command_results(include_data=True) as guard_results:
+                            await self._session.emit_command_result(
+                                cmd_name.lstrip("/"),
+                                f"Command '{cmd_name}' cannot run while a task is in progress.",
+                                level="error",
+                                data={
+                                    "conversation_id": target_conversation_id,
+                                    "reason": "command_unavailable_during_task",
+                                    "available_during_task": False,
+                                    "requires_dispatch_validation": slash_policy["requires_dispatch_validation"],
+                                },
+                            )
+                        await self._emit_native_user_message_completion(command, cmd_name, guard_results.results)
+                        await self._seal_unstarted_user_message(
+                            target_conversation_id,
+                            reason="command_unavailable_during_task",
                             message_id=assistant_message_id,
                         )
                         return

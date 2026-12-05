@@ -806,7 +806,316 @@ _COMPOSER_COMMAND_CATALOG: tuple[dict[str, Any], ...] = (
             {"value": "default", "description": "恢复默认风格"},
         ],
     },
+    {
+        "id": "cmd-recap-local",
+        "name": "recap",
+        "command": "recap",
+        "label": "/recap",
+        "description": "总结当前对话进展与下一步待办（8k 有界上下文）",
+        "template": "/recap",
+        "search_text": "local recap summary catch up next action",
+        "type": "local",
+        "kind": "local",
+        "source": "builtin",
+        "enabled": True,
+        "availability": _availability(scope="conversation"),
+    },
+    {
+        "id": "cmd-btw-local",
+        "name": "btw",
+        "command": "btw",
+        "label": "/btw",
+        "description": "发起临时侧边对话（不打断主线程任务）",
+        "template": "/btw ",
+        "search_text": "local btw side conversation quick question",
+        "type": "local",
+        "kind": "local",
+        "source": "builtin",
+        "enabled": True,
+        "availability": _availability(scope="session"),
+    },
+    {
+        "id": "cmd-stop-local",
+        "name": "stop",
+        "command": "stop",
+        "label": "/stop",
+        "description": "停止当前会话的所有后台终端",
+        "template": "/stop",
+        "search_text": "local stop clean background terminals processes",
+        "type": "local",
+        "kind": "local",
+        "source": "builtin",
+        "enabled": True,
+        "availability": _availability(scope="conversation"),
+    },
+    {
+        "id": "cmd-clean-local",
+        "name": "clean",
+        "command": "clean",
+        "label": "/clean",
+        "description": "清理当前会话的所有后台终端（/stop 别名）",
+        "template": "/clean",
+        "search_text": "local clean stop background terminals processes",
+        "type": "local",
+        "kind": "local",
+        "source": "builtin",
+        "enabled": True,
+        "availability": _availability(scope="conversation"),
+    },
+    {
+        "id": "cmd-ps-local",
+        "name": "ps",
+        "command": "ps",
+        "label": "/ps",
+        "description": "列出当前会话活跃的后台终端进程",
+        "template": "/ps",
+        "search_text": "local ps background terminals processes list",
+        "type": "local",
+        "kind": "local",
+        "source": "builtin",
+        "enabled": True,
+        "availability": _availability(scope="conversation"),
+    },
+    {
+        "id": "cmd-diff-local",
+        "name": "diff",
+        "command": "diff",
+        "label": "/diff",
+        "description": "显示当前工作区 Git 变更（含未跟踪文件）",
+        "template": "/diff",
+        "search_text": "local diff git status changes untracked",
+        "type": "local",
+        "kind": "local",
+        "source": "builtin",
+        "enabled": True,
+        "availability": _availability(scope="session"),
+    },
+    {
+        "id": "cmd-hooks-local",
+        "name": "hooks",
+        "command": "hooks",
+        "label": "/hooks",
+        "description": "查看和管理生命周期 Hook",
+        "template": "/hooks",
+        "search_text": "local hooks lifecycle automation triggers",
+        "type": "local",
+        "kind": "local",
+        "source": "builtin",
+        "enabled": True,
+        "availability": _availability(scope="session"),
+    },
+    {
+        "id": "cmd-debug-config-local",
+        "name": "debug-config",
+        "command": "debug-config",
+        "label": "/debug-config",
+        "description": "查看配置层叠栈与托管约束来源（调试用）",
+        "template": "/debug-config",
+        "search_text": "local debug config layers requirements sources",
+        "type": "local",
+        "kind": "local",
+        "source": "builtin",
+        "enabled": True,
+        "availability": _availability(scope="session"),
+    },
+    {
+        "id": "cmd-worktree-local",
+        "name": "worktree",
+        "command": "worktree",
+        "label": "/worktree",
+        "description": "在新的隔离 Git Worktree 中启动或继续对话",
+        "template": "/worktree",
+        "search_text": "local worktree git branch isolated workspace",
+        "type": "local",
+        "kind": "local",
+        "source": "builtin",
+        "enabled": True,
+        "availability": _availability(scope="session"),
+    },
+    {
+        "id": "cmd-agents-local",
+        "name": "agents",
+        "command": "agents",
+        "label": "/agents",
+        "description": "打开智能体指挥中心，查看活跃子智能体",
+        "template": "/agents",
+        "search_text": "local agents subagents multi-agent command center",
+        "type": "local",
+        "kind": "local",
+        "source": "builtin",
+        "enabled": True,
+        "availability": _availability(scope="session"),
+    },
+    {
+        "id": "cmd-subagents-local",
+        "name": "subagents",
+        "command": "subagents",
+        "label": "/subagents",
+        "description": "在当前会话的子智能体之间切换或查看状态",
+        "template": "/subagents",
+        "search_text": "local subagents agents multi-agent switch",
+        "type": "local",
+        "kind": "local",
+        "source": "builtin",
+        "enabled": True,
+        "availability": _availability(scope="session"),
+    },
 )
+
+
+# Codex `codex-rs/tui/src/slash_command.rs:170-313` execution state-machine metadata.
+_DISALLOWED_DURING_TASK_COMMANDS: frozenset[str] = frozenset({
+    "new",
+    "delete",
+    "fork",
+    "worktree",
+    "init",
+    "compact",
+    "recap",
+    "export",
+    "keymap",
+    "tui",
+    "vim",
+    "setup-default-sandbox",
+    "experimental",
+    "memories",
+    "memory",
+    "import",
+    "review",
+    "plan",
+    "cd",
+    "clear",
+    "logout",
+    "config",
+    "theme",
+    "pet",
+    "pets",
+    "bypass",
+    "agent-editor",
+})
+
+_SIDE_CONVERSATION_ALLOWED_COMMANDS: frozenset[str] = frozenset({
+    "copy",
+    "agents",
+    "subagents",
+    "export",
+    "raw",
+    "diff",
+    "mention",
+    "status",
+    "daemon",
+    "warnings",
+    "pwd",
+    "cwd",
+    "usage",
+    "ide",
+    "rename",
+    "help",
+    "cost",
+    "context",
+    "model",
+    "ps",
+    "btw",
+    "recap",
+    "exit",
+    "close",
+    "theme",
+    "personality",
+    "approve",
+    "clear",
+    "compact",
+    "hooks",
+    "debug-config",
+})
+
+_REQUIRES_DISPATCH_VALIDATION_COMMANDS: frozenset[str] = frozenset({
+    "fork",
+    "review",
+})
+
+_SUPPORTS_INLINE_ARGS_COMMANDS: frozenset[str] = frozenset({
+    "review",
+    "model",
+    "permissions",
+    "title",
+    "statusline",
+    "rename",
+    "new",
+    "clear",
+    "fork",
+    "plan",
+    "goal",
+    "voice",
+    "ide",
+    "keymap",
+    "mcp",
+    "export",
+    "raw",
+    "cd",
+    "pwd",
+    "usage",
+    "pet",
+    "pets",
+    "side",
+    "btw",
+    "resume",
+    "effort",
+    "fast",
+    "pin",
+    "personality",
+    "memory",
+    "skill",
+    "skills",
+    "approve",
+    "worktree",
+    "diff",
+})
+
+
+def get_slash_command_policy(
+    command_name: str,
+    entry: dict[str, Any] | None = None,
+) -> dict[str, bool]:
+    """Return Codex slash-command state-machine flags for a command name or catalog entry."""
+    cmd = str(command_name or "").strip().lstrip("/").lower()
+    if entry is not None:
+        if not cmd:
+            cmd = str(entry.get("command") or entry.get("name") or "").strip().lstrip("/").lower()
+        is_template = str(entry.get("type") or entry.get("kind") or "").strip().lower() == "template"
+    else:
+        is_template = False
+
+    default_during_task = (not is_template) and (cmd not in _DISALLOWED_DURING_TASK_COMMANDS)
+    default_in_side = cmd in _SIDE_CONVERSATION_ALLOWED_COMMANDS
+    default_dispatch_validation = cmd in _REQUIRES_DISPATCH_VALIDATION_COMMANDS
+    default_inline_args = is_template or (cmd in _SUPPORTS_INLINE_ARGS_COMMANDS)
+
+    if isinstance(entry, dict):
+        return {
+            "available_during_task": bool(entry.get("available_during_task", default_during_task)),
+            "available_in_side_conversation": bool(
+                entry.get("available_in_side_conversation", default_in_side)
+            ),
+            "requires_dispatch_validation": bool(
+                entry.get("requires_dispatch_validation", default_dispatch_validation)
+            ),
+            "supports_inline_args": bool(entry.get("supports_inline_args", default_inline_args)),
+        }
+    return {
+        "available_during_task": default_during_task,
+        "available_in_side_conversation": default_in_side,
+        "requires_dispatch_validation": default_dispatch_validation,
+        "supports_inline_args": default_inline_args,
+    }
+
+
+def _annotate_command_policy(entry: dict[str, Any]) -> dict[str, Any]:
+    policy = get_slash_command_policy(str(entry.get("command") or entry.get("name") or ""), entry)
+    entry.setdefault("available_during_task", policy["available_during_task"])
+    entry.setdefault("available_in_side_conversation", policy["available_in_side_conversation"])
+    entry.setdefault("requires_dispatch_validation", policy["requires_dispatch_validation"])
+    entry.setdefault("supports_inline_args", policy["supports_inline_args"])
+    return entry
 
 
 def get_builtin_command_catalog() -> list[dict[str, Any]]:
@@ -1009,7 +1318,7 @@ def get_composer_command_catalog(
         if not name or name in seen:
             continue
         seen.add(name)
-        merged.append(entry)
+        merged.append(_annotate_command_policy(entry))
     return merged
 
 
