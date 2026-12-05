@@ -1011,6 +1011,10 @@ class QueryEngine:
                 user_message=submission.user_message,
                 max_iterations=max_iterations_limit,
             )
+            if isinstance(metadata, Mapping):
+                resume_claims = metadata.get("_resume_mailbox_claims")
+                if isinstance(resume_claims, list) and resume_claims:
+                    state.prompt_context["delivered_swarm_message_claims"] = list(resume_claims)
             if isinstance(metadata, Mapping) and metadata.get("selected_skills"):
                 state.prompt_context["selected_skills"] = [
                     dict(item)

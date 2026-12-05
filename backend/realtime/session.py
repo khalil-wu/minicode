@@ -81,13 +81,17 @@ def _realtime_config(config, llm, *, configured_provider: bool) -> RealtimeConfi
         and (configured_provider or explicit_endpoint))
     if llm.aws is not None and not explicit_endpoint:
         configured = False
+    audio_cfg = getattr(config, "audio", None)
     return RealtimeConfig(base_url=base_url, headers=headers, proxy_mode=llm.proxy_mode,
         version=realtime.get("version", "v2"), model=settings.get("experimental_realtime_ws_model"),
         voice=realtime.get("voice"), session_type=realtime.get("type", "conversational"),
         call_base_url=settings.get("experimental_realtime_webrtc_call_base_url") or llm.base_url, enabled=enabled,
         prompt=settings.get("experimental_realtime_ws_backend_prompt") or "", configured=configured,
         startup_context=settings.get("experimental_realtime_ws_startup_context"),
-        start_instructions=settings.get("experimental_realtime_start_instructions"), network_policy=config.application_network_policy)
+        start_instructions=settings.get("experimental_realtime_start_instructions"), network_policy=config.application_network_policy,
+        audio_microphone=getattr(audio_cfg, "microphone", None),
+        audio_speaker=getattr(audio_cfg, "speaker", None),
+        audio_microphone_channel=getattr(audio_cfg, "microphone_channel", None))
 
 
 def thread_runtime(session, conversation_id: str):

@@ -396,6 +396,7 @@ class AgentRuntime:
         # These are the existing AgentSession services of canonical child
         # threads. A turn worker ending does not end its terminal/VM services.
         self._subagent_sessions: dict[str, Any] = {}
+        self._closed_subagent_sessions: set[str] = set()
         self._subagent_session_lock = asyncio.Lock()
         self._session_shutdown_task: asyncio.Task | None = None
         self._subagent_mailbox_resumers: dict[
@@ -1137,6 +1138,7 @@ class AgentRuntime:
                 expected_owner_token=self._runtime_owner_token,
             )
             self._subagent_completion_events[subagent_id] = asyncio.Event()
+        self._closed_subagent_sessions.discard(subagent_id)
         self._subagents[subagent_id] = record
         self._registry.publish_registration(registration)
         self._register_subagent_names(
@@ -1350,6 +1352,9 @@ class AgentRuntime:
     def subagent_session(self, subagent_id: str) -> Any | None:
         return self._subagent_sessions.get(subagent_id)
 
+    def is_subagent_session_closed(self, subagent_id: str) -> bool:
+        return str(subagent_id or "").strip() in self._closed_subagent_sessions
+
     async def acquire_subagent_session(self, subagent_id: str, create: Callable[[], Any], *, conversation_id: str) -> Any:
         """Load/touch the child thread's own services within Source residency."""
         async with self._subagent_session_lock:
@@ -1357,6 +1362,7 @@ class AgentRuntime:
                 raise RuntimeError("The agent runtime is shutting down")
             existing = self._subagent_sessions.pop(subagent_id, None)
             if existing is not None:
+                self._closed_subagent_sessions.discard(subagent_id)
                 self._subagent_sessions[subagent_id] = existing
                 return existing
             residents = [agent_id for agent_id in self._subagent_sessions
@@ -1374,6 +1380,7 @@ class AgentRuntime:
                 else:
                     raise RuntimeError(f"Loaded agent thread limit reached ({limit}); no idle thread can be evicted")
             session = create()
+            self._closed_subagent_sessions.discard(subagent_id)
             self._subagent_sessions[subagent_id] = session
             return session
 
@@ -1396,6 +1403,7 @@ class AgentRuntime:
                 })
         await await_task_despite_cancellation(asyncio.create_task(close_resources(), name=f"subagent-service-close:{subagent_id}"))
         self._subagent_sessions.pop(subagent_id)
+        self._closed_subagent_sessions.add(subagent_id)
         worker = self._subagent_tasks.get(subagent_id)
         if worker is None or worker.done():
             self._subagent_parent_run_ids.pop(subagent_id, None)
@@ -1417,6 +1425,7 @@ class AgentRuntime:
                 self._retain_subagent_cleanup_owner(subagent_id, task)
                 return False
         async with self._subagent_session_lock:
+            self._closed_subagent_sessions.add(subagent_id)
             if subagent_id in self._subagent_sessions:
                 await self._close_subagent_session_resources(subagent_id)
         return self._reconcile_terminal_subagent_cleanup(subagent_id)
@@ -1482,8 +1491,13 @@ class AgentRuntime:
         self._subagents[subagent_id] = _subagent_from_dict(raw)
         return result
 
-    def start_subagent_mailbox_turn(self, subagent_id: str) -> asyncio.Future[str | None]:
-        """Coalesce trigger mail into real turns after the original owner retires."""
+    def start_subagent_mailbox_turn(
+        self,
+        subagent_id: str,
+        *,
+        wake_on_any_message: bool = False,
+    ) -> asyncio.Future[str | None]:
+        """Coalesce trigger mail (or queue-only mail under WakeOnAgentMessages) into real turns."""
         current = self._subagent_mailbox_turns.get(subagent_id)
         if current is not None and not current[0].done():
             return current[1]
@@ -1509,12 +1523,16 @@ class AgentRuntime:
                 parent = self.get_agent_owner_run(record.parent_run_id)
                 if record.cancel_with_parent and parent is not None and parent.status in {"cancelled", "interrupted", "failed", "partial"}:
                     return
+                allow_queue_only = bool(
+                    wake_on_any_message
+                    or (isinstance(record.resume_config, dict) and record.resume_config.get("wake_on_agent_messages"))
+                )
                 conversation_id = self._conversation_id_for_agent(subagent_id)
                 triggers = self.claim_swarm_messages(
                     participant_id=subagent_id, mailbox_epoch=record.mailbox_epoch + 1,
-                    conversation_id=conversation_id, trigger_turn_only=True,
+                    conversation_id=conversation_id, trigger_turn_only=not allow_queue_only,
                 )
-                if not any(claim.message.delivery_mode == "trigger_turn"
+                if not any((allow_queue_only or claim.message.delivery_mode == "trigger_turn")
                     and not is_structured_protocol_message(claim.message)
                     and claim.message.message_id not in attempted for claim in triggers):
                     self.release_swarm_message_claims(triggers)

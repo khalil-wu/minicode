@@ -926,6 +926,10 @@ class ThreadEnvironments:
             runtime_workspace_roots=self.runtime_workspace_roots,
             unavailable_runtime_workspace_roots=self.unavailable_runtime_workspace_roots)
 
+    def configured_snapshot_now(self) -> TurnEnvironmentSnapshot:
+        """Capture thread-configured environments immediately (`Feature::SubagentThreadEnvironments`)."""
+        return self.snapshot_now()
+
     async def snapshot(self) -> TurnEnvironmentSnapshot:
         captured = self.snapshot_now()
         try:

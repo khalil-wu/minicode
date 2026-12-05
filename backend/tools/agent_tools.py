@@ -1373,6 +1373,10 @@ class TaskTool(BaseTool):
                 token_budget=asdict(prepared_llm_resolution.config.token_budget),
                 source_role_overrides=prepared_llm_resolution.role_overrides,
                 source_role_name=prepared_llm_resolution.source_role_name,
+                wake_on_agent_messages=bool(
+                    getattr(prepared_llm_resolution.config, "feature_flags", None)
+                    and prepared_llm_resolution.config.feature_flags.enabled("wake_on_agent_messages", False)
+                ),
             )
 
         async def _run_background() -> ToolResult:
@@ -2360,6 +2364,11 @@ class TaskTool(BaseTool):
         runtime.register_subagent_execution(subagent_id, retirement.finished, retirement.started)
         self.bind_mailbox_resumer(subagent_id, context)
         mailbox_claims = (subagent_metadata or {}).get("_resume_mailbox_claims")
+        pending_resume_mailbox_claims: list[Any] = (
+            list(mailbox_claims)
+            if isinstance(mailbox_claims, list) and mailbox_claims
+            else []
+        )
         if mailbox_claims:
             sub_state.prompt_context["delivered_swarm_message_claims"] = mailbox_claims
         execution_metadata = {
@@ -3016,6 +3025,22 @@ class TaskTool(BaseTool):
                 or context.workspace_root
             )
             tool_registry = tool_registry.fork()
+            dynamic_tool_names = tuple(
+                name
+                for name in list(tool_registry.list_tools())
+                if tool_registry.get_tool_owner(name) == "app_server_dynamic"
+            )
+            inherit_dynamic_tools = bool(
+                subagent_config.get("source_spawn_version") == "v2"
+                and getattr(llm_resolution.config, "feature_flags", None) is not None
+                and llm_resolution.config.feature_flags.enabled("multi_agent_v2_dynamic_tools", False)
+            )
+            if not inherit_dynamic_tools:
+                for dyn_name in dynamic_tool_names:
+                    tool_registry.unregister(dyn_name)
+                inherited_dynamic_tools: tuple[str, ...] = ()
+            else:
+                inherited_dynamic_tools = dynamic_tool_names
             child_task_tool = tool_registry.get_tool("task")
             if isinstance(child_task_tool, TaskTool):
                 child_task_tool = copy(child_task_tool)
@@ -3049,6 +3074,7 @@ class TaskTool(BaseTool):
                 "_agent_execution_profile": execution_profile,
                 "task_name": child_task_name,
                 "fork_turns": fork_turns,
+                **({"_inherited_dynamic_tools": inherited_dynamic_tools} if inherited_dynamic_tools else {}),
                 **_narrowed_subagent_scope_metadata(
                     inherited_subagent_metadata,
                     _nonempty_subagent_metadata(subagent_config),
@@ -3650,8 +3676,21 @@ class TaskTool(BaseTool):
                     environment_host_mcp_manager=parent_run_context.environment_host_mcp_manager,
                     environment_host_skill_manager=parent_run_context.environment_host_skill_manager,
                     environment_host_captured=parent_run_context.environment_host_captured,
-                    inherited_turn_environments=(parent_run_context.turn_environments.clone()
-                        if child_agent_session.thread_environments is None and parent_run_context.turn_environments is not None else None),
+                    inherited_turn_environments=(
+                        parent_run_context.thread_environments.configured_snapshot_now()
+                        if (
+                            getattr(llm_resolution.config, "feature_flags", None) is not None
+                            and llm_resolution.config.feature_flags.enabled("subagent_thread_environments", False)
+                            and child_agent_session.thread_environments is None
+                            and parent_run_context.thread_environments is not None
+                            and not getattr(parent_run_context.thread_environments, "closed", False)
+                        )
+                        else (
+                            parent_run_context.turn_environments.clone()
+                            if child_agent_session.thread_environments is None and parent_run_context.turn_environments is not None
+                            else None
+                        )
+                    ),
                     user_shell=copy(parent_run_context.user_shell),
                     session_source="subagent",
                     is_subagent=True,
@@ -3705,6 +3744,9 @@ class TaskTool(BaseTool):
                     "assistant_message_id": f"subagent-turn-{turn_run_id}",
                     "parent_run_id": subagent_id if team_mode else parent_run_id,
                 }
+                if pending_resume_mailbox_claims:
+                    current_turn_metadata["_resume_mailbox_claims"] = list(pending_resume_mailbox_claims)
+                    pending_resume_mailbox_claims.clear()
                 turn_started_at = int(time.time() * 1000)
                 assistant_message_started_at: dict[str, int] = {}
                 last_projected_message_id = ""
@@ -4250,6 +4292,10 @@ class TaskTool(BaseTool):
                                 runtime, sender_id, conversation_id,
                             )
 
+                        wake_on_agent_messages = bool(
+                            getattr(llm_resolution.config, "feature_flags", None) is not None
+                            and llm_resolution.config.feature_flags.enabled("wake_on_agent_messages", False)
+                        )
                         while not subagent_cancel_event.is_set():
                             claims = runtime.claim_swarm_messages(
                                 participant_id=subagent_id,
@@ -4259,7 +4305,7 @@ class TaskTool(BaseTool):
                                 conversation_id=conversation_id,
                                 since_seq=0,
                                 limit=100,
-                                trigger_turn_only=True,
+                                trigger_turn_only=not wake_on_agent_messages,
                             )
                             if not claims:
                                 try:
@@ -4427,7 +4473,14 @@ class TaskTool(BaseTool):
                                     runtime.release_swarm_message_claims(remaining)
                                 shutdown_requested = True
                                 break
-                            work_items = [item for item in parsed if item[0].message.delivery_mode == "trigger_turn"]
+                            work_items = [
+                                item
+                                for item in parsed
+                                if (
+                                    item[0].message.delivery_mode == "trigger_turn"
+                                    or (wake_on_agent_messages and not is_structured_protocol_message(item[0].message))
+                                )
+                            ]
                             if not work_items:
                                 runtime.release_swarm_message_claims(claims)
                                 try:

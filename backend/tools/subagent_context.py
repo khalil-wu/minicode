@@ -438,6 +438,7 @@ def subagent_toolset_policy(
     permission_mode: str = "",
     agent_triggers_enabled: bool = False,
     execution_profile: AgentExecutionProfile | None = None,
+    extra_allowed_tools: Iterable[str] = (),
 ) -> ToolsetPolicy:
     profile = execution_profile or build_agent_execution_profile(
         team_mode=team_mode,
@@ -454,6 +455,10 @@ def subagent_toolset_policy(
         return policy
 
     allowed_tools = set(ASYNC_AGENT_ALLOWED_TOOLS)
+    for extra in extra_allowed_tools:
+        clean = str(extra or "").strip()
+        if clean:
+            allowed_tools.add(clean)
     if profile.delegation != "none":
         allowed_tools.update(AGENT_DELEGATION_TOOLS)
     if profile.task_coordination:

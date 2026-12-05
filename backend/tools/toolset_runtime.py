@@ -66,8 +66,11 @@ def resolve_context_toolset_policy(
         return base_policy
 
     profile = resolve_agent_execution_profile(permission_context, raw_metadata)
+    raw_extra = raw_metadata.get("_inherited_dynamic_tools")
+    extra_allowed = tuple(raw_extra) if isinstance(raw_extra, (list, tuple, set, frozenset)) else ()
     child_policy = subagent_toolset_policy(
         permission_mode=str(getattr(permission_context, "mode", "") or ""),
         execution_profile=profile,
+        extra_allowed_tools=extra_allowed,
     )
     return base_policy.restricted_by(child_policy)

@@ -59,6 +59,10 @@ async def apply_provider_chunk_steer(
     if not steer_eligible:
         yield ProviderSteerResult(False)
         return
+    if callable(getattr(turn_kernel, "defer_mailbox_preemption_enabled", None)) and turn_kernel.defer_mailbox_preemption_enabled():
+        if bool(getattr(stream_state, "committed_tool_ids", None)):
+            yield ProviderSteerResult(False)
+            return
     chunk_steer = turn_kernel.pop_turn_steer()
     if chunk_steer is None:
         yield ProviderSteerResult(False)

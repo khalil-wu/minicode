@@ -527,13 +527,19 @@ class AgentControlPlane:
         return self.tree_agents()
 
     def is_resident_agent(self, subagent_id: str) -> bool:
-        """Return True iff the subagent thread is still loaded/resident in runtime."""
+        """Return True iff the subagent thread is still loaded/resident or actively running in runtime."""
         normalized = str(subagent_id or "").strip()
         if not normalized:
             return False
         if self.runtime.subagent_session(normalized) is not None:
             return True
         if self.runtime.has_live_subagent_task(normalized):
+            return True
+        is_closed = getattr(self.runtime, "is_subagent_session_closed", None)
+        if callable(is_closed) and is_closed(normalized):
+            return False
+        record = self.runtime.get_subagent(normalized)
+        if record is not None and str(record.status or "") in {"pending", "running"}:
             return True
         return False
 

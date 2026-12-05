@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import json
+from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -67,6 +68,9 @@ class RealtimeConfig:
     startup_context: str | None = None
     start_instructions: str | None = None
     network_policy: object = field(default_factory=application_network_policy, repr=False, compare=False)
+    audio_microphone: str | None = None
+    audio_speaker: str | None = None
+    audio_microphone_channel: int | tuple[int, ...] | None = None
 
     def __post_init__(self):
         if self.version not in {"v1", "v2", "v3"}:
@@ -81,12 +85,26 @@ class RealtimeConfig:
             if self.session_type == "conversational":
                 transports.append("webrtc")
             transports.append("existingCall")
-        return {"enabled": self.enabled, "configured": configured,
+        payload = {"enabled": self.enabled, "configured": configured,
             "transports": transports if configured and self.enabled else [],
             "version": self.version, "model": self.model or ("gpt-live-1-codex" if self.version == "v3" else "gpt-realtime-1.5"),
             "inputSampleRate": 24000, "inputChannels": 1,
             "transportVersions": {"websocket": ["v1", "v2", "v3"],
                 "webrtc": ["v1", "v3"] if self.session_type == "conversational" else [], "existingCall": ["v1", "v3"]}}
+        audio_info: dict[str, Any] = {}
+        if self.audio_microphone is not None:
+            audio_info["microphone"] = self.audio_microphone
+        if self.audio_speaker is not None:
+            audio_info["speaker"] = self.audio_speaker
+        if self.audio_microphone_channel is not None:
+            audio_info["microphoneChannel"] = (
+                list(self.audio_microphone_channel)
+                if isinstance(self.audio_microphone_channel, tuple)
+                else self.audio_microphone_channel
+            )
+        if audio_info:
+            payload["audio"] = audio_info
+        return payload
 
 
 BACKGROUND_DESCRIPTION = "Send a user request to the background agent. Use this as the default action. Do not rephrase the user's ask or rewrite it in your own words; pass along the user's own words. If the background agent is idle, this starts a new task and returns the final result to the user. If the background agent is already working on a task, this sends the request as guidance to steer that previous task. If the user asks to do something next, later, after this, or once current work finishes, call this tool so the work is actually queued instead of merely promising to do it later."

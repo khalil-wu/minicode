@@ -20,7 +20,11 @@ from backend.atomic_io import atomic_write_text, file_mutation_locks
 from backend.application_network import ApplicationNetworkDenied, ApplicationNetworkPolicy, application_network_policy
 from backend.config_requirements import normalize_string_array
 from backend.feature_flags import FeatureFlags, coerce_feature_bool, load_feature_flags
-from backend.llm.model_catalog import responses_model_catalog_entry
+from backend.llm.model_catalog import (
+    load_custom_model_catalog_json,
+    register_custom_model_catalog,
+    responses_model_catalog_entry,
+)
 from backend.llm.model_request_policy import ModelRequestPolicy
 from backend.permissions.approval_policy import ApprovalPolicy
 from backend.memory.settings import MemorySettings, memory_settings_from_config
@@ -359,6 +363,29 @@ class AgentSettings:
     image_resize_notice: bool = False
 
 @dataclass(frozen=True)
+class RealtimeAudioConfig:
+    """Machine-local realtime audio device preferences (`[audio]` / `RealtimeAudioToml`)."""
+
+    microphone: str | None = None
+    speaker: str | None = None
+    microphone_channel: int | tuple[int, ...] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if self.microphone is not None:
+            payload["microphone"] = self.microphone
+        if self.speaker is not None:
+            payload["speaker"] = self.speaker
+        if self.microphone_channel is not None:
+            payload["microphone_channel"] = (
+                list(self.microphone_channel)
+                if isinstance(self.microphone_channel, tuple)
+                else self.microphone_channel
+            )
+        return payload
+
+
+@dataclass(frozen=True)
 class UISettings:
     """UI appearance and behavior settings."""
 
@@ -432,6 +459,14 @@ class AppConfig:
     suppress_unstable_features_warning: bool = False
     plugin_configs: dict[str, Any] = field(default_factory=dict)
     marketplace_configs: dict[str, Any] = field(default_factory=dict)
+    # W11RPC-11: Remaining ConfigToml top-level keys
+    default_permissions: str | None = None
+    active_permission_profile: dict[str, Any] | None = None
+    model_catalog_json: Path | None = None
+    custom_model_catalog: dict[str, Any] = field(default_factory=dict)
+    openai_base_url: str | None = None
+    audio: RealtimeAudioConfig = field(default_factory=RealtimeAudioConfig)
+    check_for_update_on_startup: bool = True
 
 
 def _configured_base_instructions(
@@ -471,6 +506,77 @@ def _configured_developer_instructions(settings_data: dict[str, Any]) -> str | N
 _VALID_PLAN_MODE_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
 _VALID_FILE_OPENERS = frozenset({"vscode", "vscode-insiders", "windsurf", "cursor", "none"})
 _VALID_MCP_OAUTH_STORES = frozenset({"auto", "file", "keyring", "ephemeral"})
+_AUDIO_TOML_KEYS = frozenset({"microphone", "speaker", "microphone_channel"})
+
+
+def _configured_audio(settings_data: Mapping[str, Any]) -> RealtimeAudioConfig:
+    raw = settings_data.get("audio")
+    if raw is None:
+        return RealtimeAudioConfig()
+    if not isinstance(raw, Mapping):
+        raise SettingsError("audio configuration section must be a table/object")
+    unknown = sorted(set(str(k) for k in raw) - _AUDIO_TOML_KEYS)
+    if unknown:
+        raise SettingsError(f"audio contains unsupported key(s): {', '.join(unknown)}")
+    microphone: str | None = None
+    if "microphone" in raw and raw["microphone"] is not None:
+        if not isinstance(raw["microphone"], str) or not raw["microphone"].strip():
+            raise SettingsError("audio.microphone must be a non-empty string")
+        microphone = raw["microphone"].strip()
+    speaker: str | None = None
+    if "speaker" in raw and raw["speaker"] is not None:
+        if not isinstance(raw["speaker"], str) or not raw["speaker"].strip():
+            raise SettingsError("audio.speaker must be a non-empty string")
+        speaker = raw["speaker"].strip()
+    channel: int | tuple[int, ...] | None = None
+    if "microphone_channel" in raw and raw["microphone_channel"] is not None:
+        raw_ch = raw["microphone_channel"]
+        if isinstance(raw_ch, list):
+            if not raw_ch:
+                raise SettingsError("audio.microphone_channel list cannot be empty")
+            channels: list[int] = []
+            for item in raw_ch:
+                if isinstance(item, bool) or not isinstance(item, int) or item < 1:
+                    raise SettingsError("audio.microphone_channel entries must be positive 1-based integers")
+                if item not in channels:
+                    channels.append(item)
+            channel = tuple(channels)
+        elif isinstance(raw_ch, bool) or not isinstance(raw_ch, int) or raw_ch < 1:
+            raise SettingsError("audio.microphone_channel must be a positive 1-based integer or list")
+        else:
+            channel = raw_ch
+    return RealtimeAudioConfig(microphone=microphone, speaker=speaker, microphone_channel=channel)
+
+
+def _configured_model_catalog_json(
+    settings_data: Mapping[str, Any],
+    *,
+    cwd: Path | None | object = _CONFIG_CWD_UNSET,
+) -> tuple[Path | None, dict[str, Any]]:
+    raw = settings_data.get("model_catalog_json")
+    if raw is None:
+        return None, {}
+    if not isinstance(raw, str) or not raw.strip():
+        raise SettingsError("model_catalog_json must be a non-empty file path string")
+    candidate = Path(raw.strip()).expanduser()
+    if not candidate.is_absolute():
+        base_dir = cwd.expanduser().resolve() if isinstance(cwd, Path) else STATE_ROOT.resolve()
+        candidate = (base_dir / candidate).resolve()
+    try:
+        entries = load_custom_model_catalog_json(candidate)
+    except ValueError as exc:
+        raise SettingsError(str(exc)) from exc
+    register_custom_model_catalog(entries, source_path=str(candidate))
+    return candidate, {slug: entry for slug, entry in entries.items()}
+
+
+def _configured_openai_base_url(settings_data: Mapping[str, Any]) -> str | None:
+    if "openai_base_url" not in settings_data or settings_data.get("openai_base_url") is None:
+        return None
+    raw = settings_data.get("openai_base_url")
+    if not isinstance(raw, str) or not raw.strip():
+        raise SettingsError("openai_base_url must be a non-empty string")
+    return _normalize_openai_base_url(raw.strip())
 
 
 def _configured_optional_nonempty_str(settings_data: Mapping[str, Any], key: str) -> str | None:
@@ -1221,6 +1327,25 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
         "MINICODE_SUPPRESS_UNSTABLE_FEATURES_WARNING",
         default=False,
     )
+    check_for_update_on_startup = _resolve_bool_setting(
+        settings_data,
+        "check_for_update_on_startup",
+        "MINICODE_CHECK_FOR_UPDATE_ON_STARTUP",
+        default=True,
+    )
+    default_permissions = _configured_optional_nonempty_str(settings_data, "default_permissions")
+    active_permission_profile = (
+        dict(settings_data["active_permission_profile"])
+        if isinstance(settings_data.get("active_permission_profile"), Mapping)
+        else None
+    )
+    if default_permissions is not None and active_permission_profile is None:
+        resolved_profile = config_layer_stack.resolve_permission_profile(default_permissions)
+        if isinstance(resolved_profile, Mapping):
+            active_permission_profile = {"id": default_permissions, **resolved_profile}
+    model_catalog_json, custom_model_catalog = _configured_model_catalog_json(settings_data, cwd=cwd)
+    openai_base_url = _configured_openai_base_url(settings_data)
+    audio_cfg = _configured_audio(settings_data)
     from backend.agent.guardian.config import AutoReviewConfig
     from backend.agent.otlp_exporter import parse_otel_config
     from backend.plugins.policy import parse_marketplace_configs, parse_plugin_configs
@@ -1460,6 +1585,13 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
         suppress_unstable_features_warning=suppress_unstable_features_warning,
         plugin_configs=plugin_configs,
         marketplace_configs=marketplace_configs,
+        default_permissions=default_permissions,
+        active_permission_profile=active_permission_profile,
+        model_catalog_json=model_catalog_json,
+        custom_model_catalog=custom_model_catalog,
+        openai_base_url=openai_base_url,
+        audio=audio_cfg,
+        check_for_update_on_startup=check_for_update_on_startup,
     )
 
 

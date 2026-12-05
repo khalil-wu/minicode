@@ -18,7 +18,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import AsyncExitStack, nullcontext
+from contextlib import AsyncExitStack, nullcontext, suppress
 from dataclasses import dataclass, replace
 from copy import deepcopy
 from pathlib import Path

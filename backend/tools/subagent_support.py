@@ -32,6 +32,7 @@ from backend.artifact.store import ArtifactStore
 from backend.config import (
     AppConfig,
     load_config,
+    resolve_context_window,
 )
 from backend.config_requirements import normalize_string_array
 from backend.llm.model_selection import (
@@ -320,11 +321,13 @@ def _clear_inherited_context_window_overrides(
     model_changed: bool,
     role_overrides: Mapping[str, Any] | None = None,
 ) -> AppConfig:
-    """Clear inherited explicit context-window overrides when switching subagent models."""
-    enabled = bool(getattr(child_config, "subagent_clear_inherited_context_window", False))
-    if not enabled and getattr(child_config, "feature_flags", None) is not None:
-        enabled = child_config.feature_flags.enabled("subagent_clear_inherited_context_window")
-    if not enabled or not model_changed:
+    """Clear inherited explicit context-window overrides when switching or under V2 default limits."""
+    flags = getattr(child_config, "feature_flags", None)
+    default_limits_enabled = bool(flags is not None and flags.enabled("subagent_default_context_limits", False))
+    clear_on_model_change = bool(getattr(child_config, "subagent_clear_inherited_context_window", False))
+    if not clear_on_model_change and flags is not None:
+        clear_on_model_change = bool(flags.enabled("subagent_clear_inherited_context_window", False))
+    if not default_limits_enabled and not (clear_on_model_change and model_changed):
         return child_config
 
     overrides = role_overrides if isinstance(role_overrides, Mapping) else {}
@@ -343,19 +346,35 @@ def _clear_inherited_context_window_overrides(
             updates["model_auto_compact_token_limit"] = None
         return replace(cw_cfg, **updates) if updates else cw_cfg
 
-    next_cw = _strip(getattr(child_config, "context_window_config", None))
+    orig_cw = getattr(child_config, "context_window_config", None)
+    orig_override_window = getattr(orig_cw, "model_context_window", None)
+    next_cw = _strip(orig_cw)
     startup = getattr(child_config, "token_budget_startup_config", None)
     next_startup = (
         replace(startup, token_budget=_strip(startup.token_budget))
         if startup is not None and getattr(startup, "token_budget", None) is not None
         else startup
     )
-    if next_cw is getattr(child_config, "context_window_config", None) and next_startup is startup:
+    next_token_budget = getattr(child_config, "token_budget", None)
+    if (
+        clear_window
+        and orig_override_window is not None
+        and next_token_budget is not None
+        and getattr(next_token_budget, "total", None) == orig_override_window
+    ):
+        model_slug = str(getattr(getattr(child_config, "llm", None), "model", "") or "")
+        next_token_budget = replace(next_token_budget, total=resolve_context_window(model_slug))
+    if (
+        next_cw is orig_cw
+        and next_startup is startup
+        and next_token_budget is getattr(child_config, "token_budget", None)
+    ):
         return child_config
     return replace(
         child_config,
         context_window_config=next_cw,
         token_budget_startup_config=next_startup,
+        token_budget=next_token_budget,
     )
 
 

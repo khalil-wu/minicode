@@ -1939,6 +1939,11 @@ def _provider_request_material(
 
 def get_openai_settings(settings_data: dict[str, Any] | None = None, *, resolve_credentials: bool = True) -> dict[str, Any]:
     llm_data = _get_llm_section(settings_data)
+    top_openai_base_url = (
+        str(settings_data.get("openai_base_url") or "").strip()
+        if isinstance(settings_data, Mapping)
+        else ""
+    )
     active_profile_id = str(llm_data.get("active_provider_profile_id") or "").strip().lower()
     raw_profiles = llm_data.get("provider_profiles")
     active_profile_raw = (
@@ -1947,16 +1952,23 @@ def get_openai_settings(settings_data: dict[str, Any] | None = None, *, resolve_
         else None
     )
     if isinstance(active_profile_raw, Mapping) and str(active_profile_raw.get("provider") or "").strip().lower() == "openai":
+        profile_section = dict(active_profile_raw)
+        if top_openai_base_url and not str(profile_section.get("base_url") or "").strip():
+            profile_section["base_url"] = top_openai_base_url
         return _normalize_provider_profile_section(
             "openai",
-            active_profile_raw,
+            profile_section,
             profile_id=active_profile_id,
             resolve_credentials=resolve_credentials,
         )
     raw = llm_data.get("openai", {})
     provider_data = raw if isinstance(raw, dict) else {}
 
-    base_url = str(provider_data.get("base_url") or os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")).strip()
+    base_url = str(
+        provider_data.get("base_url")
+        or top_openai_base_url
+        or os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    ).strip()
     api_key = _provider_api_key_for_base_url("openai", base_url) if resolve_credentials else ""
     model = str(provider_data.get("model") or os.getenv("OPENAI_MODEL", "")).strip()
     small_fast_model = str(

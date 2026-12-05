@@ -1127,8 +1127,6 @@ def _resolve_active_permission_profile_in_config(merged: dict[str, Any]) -> None
         return
     profile_name = raw_default.strip()
     profiles = extract_named_permission_profiles(raw_permissions if isinstance(raw_permissions, Mapping) else None)
-    if not profiles:
-        return
     try:
         resolved = resolve_permission_profile_toml(profiles, profile_name)
     except PermissionProfileResolutionError as exc:
@@ -1142,6 +1140,7 @@ def _resolve_active_permission_profile_in_config(merged: dict[str, Any]) -> None
         "id": profile_name,
         **({"description": resolved["description"]} if isinstance(resolved.get("description"), str) else {}),
         **({"extends": resolved["extends"]} if isinstance(resolved.get("extends"), str) else {}),
+        **({"sandbox_mode": resolved["sandbox_mode"]} if isinstance(resolved.get("sandbox_mode"), str) else {}),
         **({"workspace_roots": resolved["workspace_roots"]} if isinstance(resolved.get("workspace_roots"), Mapping) else {}),
         **({"filesystem": resolved["filesystem"]} if isinstance(resolved.get("filesystem"), Mapping) else {}),
         **({"network": resolved["network"]} if isinstance(resolved.get("network"), Mapping) else {}),

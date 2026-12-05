@@ -310,3 +310,10 @@ def populate_prompt_context(
     ).strip() or "main"
     prompt_context["conversation_type"] = metadata.get("conversation_type", "main")
     prompt_context["parent_conversation_id"] = metadata.get("parent_conversation_id")
+    resume_claims = metadata.get("_resume_mailbox_claims")
+    if (
+        isinstance(resume_claims, list)
+        and resume_claims
+        and not prompt_context.get("delivered_swarm_message_claims")
+    ):
+        prompt_context["delivered_swarm_message_claims"] = list(resume_claims)

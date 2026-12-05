@@ -5626,6 +5626,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         effective_cfg.setdefault("hide_agent_reasoning", False)
         effective_cfg.setdefault("show_raw_agent_reasoning", False)
         effective_cfg.setdefault("suppress_unstable_features_warning", False)
+        effective_cfg.setdefault("check_for_update_on_startup", True)
+        if "audio" in effective_cfg and isinstance(effective_cfg.get("audio"), Mapping):
+            effective_cfg["audio"] = dict(effective_cfg["audio"])
         return {
             "config": effective_cfg,
             "origins": origins_map,

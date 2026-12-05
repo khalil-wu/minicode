@@ -330,6 +330,28 @@ class TurnKernel:
         })
         return self._completion_event
 
+    def defer_mailbox_preemption_enabled(self) -> bool:
+        model_exec = getattr(self.run_context, "model_execution", None)
+        cfg = getattr(model_exec, "config", None)
+        flags = getattr(cfg, "feature_flags", None)
+        if flags is not None and callable(getattr(flags, "enabled", None)):
+            return bool(flags.enabled("defer_mailbox_preemption", False))
+        return False
+
+    def should_preempt_sampling_for_mailbox(self) -> bool:
+        """Return False when Feature::DeferMailboxPreemption defers delivery to the next turn step."""
+        if self.defer_mailbox_preemption_enabled():
+            return False
+        if not self._turn_input_queue.mailbox_deliverable(self.run_record.run_id):
+            return False
+        return bool(
+            self.runtime.has_pending_agent_input(
+                agent_id=coordination_agent_id(self.metadata),
+                conversation_id=self.run_record.conversation_id,
+                trigger_turn_only=False,
+            )
+        )
+
     def defer_mailbox_to_next_turn(self) -> bool:
         pending_trigger = self.runtime.has_pending_agent_input(
             agent_id=coordination_agent_id(self.metadata), conversation_id=self.run_record.conversation_id,
