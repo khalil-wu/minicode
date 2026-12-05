@@ -40,6 +40,18 @@
 - **验收**：真实仓库 true+支持能力返回 true；false/外部 helper 路径/能力缺失返回禁用；配置变更后重新查询，保持只读 probe 与实际 Git 执行参数分开；同步、异步和实际状态/Diff消费者均核验。
 - **验证边界**：运行了生产 Python 与真实 Git；参考 Rust、Desktop依据源码及其 argv 行为核对，没有编译 Rust 或驱动 Electron UI。
 
+## AUDIT261205-SVC-004 — 归档只读预览中的上传附件被后端统一拒绝读取
+
+- **优先级/状态**：P2；两端消费者源码及生产服务函数内存复现确认。旧 `AUDIT261204-UI13-03` 归档只读预览的附件读取子项部分重开，不计净新功能。
+- **触发**：会话中已有上传文档或需从持久存储取回原始字节的图片，将会话归档后进入只读预览，点击文档附件或加载对应图片。附件、归属会话和工作区均仍存在，当前会话连接有效。
+- **参考行为与实际消费者**：现装26.1123 `webview.asar` 的 `548889.fb0b8513ff.js` 字符57500–58700把归档页传为 `isReadOnly:K, shouldResume:!K`，保留 transcript；同包 `400187.2ef54b8a93.js` 字符1063587起 `hydrateArchivedThreadPreview` 读取 turns 且不 resume。`407859.5bc662e7bb.js` 字符404179–406679用户气泡仍渲染GL6x上传图片及附件，507722–511350的完整cA消费者可打开上传文件或调用 `B09n.openWorkspaceFile`。后者在400187字符5258889–5266770实际打开预览/读取metadata或委派本地文件打开，没有将归档作为拒绝读取条件；GL6x字符491000附近图片路径还直接消费 `workspaceFiles.getMetadata/readBinary`。旧26.1120同链已核对，见READ_LOG批05。只读意味着不修改对话，不能据此禁用既有附件读取。
+- **MiniCode真实链**：`archivedPreviewStore.ts:34–117`获取历史而不取消归档；`ChatPane.tsx:159–169,537–544`传预览会话ID；`MessageList.tsx:1596,1622`向ChatTurn传readOnly；`ChatTurn.tsx:100–122`将其传给历史气泡。`UserMessageCell.tsx:153–175,205–235`的附件按钮仍可操作并携带正确owner，实际经 `openAttachmentPreview.ts:165–235` → `protocol/api.ts:654–675` → `routes_chat.py:512–539` → `attachment_preview_payload`。
+- **根因/结果**：`backend/services/chat_api_service.py:918–920`把“会话存在且archived”与不存在等同，直接返回404，尚未调用已具备conversation/workspace复合授权的AttachmentStore。preview与native共用该拒绝条件。`UserImageAttachments.tsx:38–57`使用artifactResourceUrl获取字节；没有内联dataUrl兜底的持久图片同样受raw读取拒绝影响。这里不扩大到所有生成资源或资源列表，它们的UI和参考边界另审。
+- **动态证据**：[archived-attachment-probe.py](archived-attachment-probe.py)调用真实 `attachment_preview_payload` / `attachment_native_payload`，同一内存会话、附件和所有权，只将archived从false改为true。未归档两项均成功且内容一致；归档后两项均404、存储读取次数为0。结构化结果见 [archived-attachment-result.json](archived-attachment-result.json)。没有连接真实会话、启动HTTP/Electron、访问真实附件或网络。
+- **去重依据**：旧总账UI13-03打勾引用77b报告行16，其证据仅证明解除transcript inert、退出预览和归档标题；没有覆盖后端附件读取。历史77报告明确要求只读仍可查看/复制/翻页。本项保留已修的页面和导航，只补其已启用附件消费者仍失败的具体范围。
+- **验收**：归档预览中仍能读取属于该会话/工作区的现有附件文本与原始字节；跨会话/工作区资源依旧拒绝；不需取消归档、不允许通过读取隐式修改历史；同时检查图片加载与文件点击的真实前后端路径。
+- **版本/验证边界**：当前服务文件SHA-256 `196de21aa119ca13d4e6488d42116139c9ce102e70ec17575f8c7dcf79d3072a`。参考548889 / 400187 / 407859 SHA分别为 `ead9971d8068ffd91d6cdc61c40dc6f010402597503287636a4a8f1bebde69d5`、`90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55`、`a2c6c6367ee0f83fb0634b1dae1769feff9693423909a6ae2067522a0163f31d`。参考偏移为Unicode字符；未运行参考UI，不附概念图冒充截图。
+
 ## 继续核对的范围
 
 - 文档解析与附件存储全文已读，上传入口、资源访问、原文重取、provider 原生附件及 Desktop UI 的参考链仍在比对，不能据此宣称这部分全对齐。

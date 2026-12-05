@@ -1,0 +1,17 @@
+{
+  "scope": "Full production sandbox-services module with memory-only session persistence",
+  "clearedPartitions": [
+    "persist:minicode-mcp-apps"
+  ],
+  "retainedOldPartitions": [
+    {
+      "partition": "persist:minicode-mcp-conn-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "savedSiteData": true
+    },
+    {
+      "partition": "persist:minicode-mcp-app-d8165edc868a9bba6ae9fd50e6aba060",
+      "savedSiteData": true
+    }
+  ],
+  "sourceSha256": "41c1544a22202af4aea477de0bf46300019eba4054957996b9e0f662c52e7c85"
+}

@@ -1,6 +1,6 @@
 # Backend core 对齐审计（持续进行）
 
-基线：`5fa092081aec7786d25860deb4340742090954b2`，分支 `codex/wave44-dec1-parity-fixes-20261204`；结论基于当前工作树，逐文件 SHA-256 见 `coverage.jsonl`。此次仅写审计文档，未修改产品。CORE 新问题尚未动态复现；旧 HOOKS-01 cwd 子项完成只读生产辅助函数探针，未运行真实 hook 子进程。下列不能代表整个责任域的未处理总数。
+基线：`5fa092081aec7786d25860deb4340742090954b2`，分支 `codex/wave44-dec1-parity-fixes-20261204`；结论基于当前工作树，逐文件 SHA-256 见 `coverage.jsonl`。此次仅写审计文档，未修改产品。CORE-001..005 尚未完整动态复现；CORE-006、旧 HOOKS-01 cwd 与 TOOLS-10 shell拦截子项完成生产辅助函数探针，未运行真实终端、hook 子进程或文件补丁。下列不能代表整个责任域的未处理总数。
 
 ## 未处理问题
 
@@ -10,6 +10,8 @@
 - [ ] `[AUDIT261205-CORE-003]` [P2] 动态工具漏标第三方，绕过 Code Mode Only 严格延期与命名空间覆盖规则。
 - [ ] `[AUDIT261205-CORE-004]` [P2] 注册动态命名空间时丢弃 description，模型永远收到空的命名空间说明。
 - [ ] `[AUDIT261205-CORE-005]` [P2] 动态工具执行使用正确命名空间，但实时及恢复后的 ThreadItem 丢失工具身份，桌面专属呈现匹配失败。
+- [ ] `[AUDIT261205-CORE-006]` [P2] 规范 write_stdin 重复返回已读终端输出，没有参考的增量消费语义。
+- [ ] `[AUDIT261205-CORE-007]` [P2] 未经常规模型采样的子代理完成/进度通知在前置压缩中被过滤，下一请求仍据旧 delivered ID 确认消费。
 
 ## 旧项重开（不计入净新项）
 
@@ -17,6 +19,11 @@
 - [ ] `[AUDIT261204-W10HRS-02]` [P2] 仅重开规范 exec_command 的同调用沙箱拒绝重试子项：两处调度/重试门控只认 run_command；不据此重开 NeedsHumanApproval 护栏。
 - [ ] `[AUDIT261204-W10HRS-03]` [P2] 仅重开 AppServer 规范 exec_command 的 acceptForSession 缓存子项：核心命令审批键只为 run_command 构造，exec_command 永远跳过缓存读写。
 - [ ] `[AUDIT261204-W11RPC-12]` [P2] 仅重开 SubagentThreadEnvironments 子项：configured_snapshot_now 是活动 snapshot 的别名，线程环境配置更新未发布到独立继承绑定。
+- [ ] `[AUDIT261204-TOOLS-10]` [P2] 仅重开 shell apply_patch 拦截功能子项：exec_command/run_command 都读取 FrozenExecCommand 不存在的 resolved_profile，进入补丁执行前即抛 AttributeError。
+- [ ] `[HARNESS-RETAIN-CLIENT-TOOL-OUTPUTS]` [P2] 重开 AppServer retain=true 到原生压缩保留的字段链：入口未设 client_authored；SDK tool-role 合法无 call_id 输出还会被通用历史修复剔除。
+- [ ] `[HARNESS-RETAIN-CLIENT-DEVELOPER-MESSAGES]` [P2] 重开客户端 developer 保留的入口与持久化子项：注入只标 content_metadata，压缩器检查独立字段；正确 SDK 字段又在 export/load 丢失。
+
+- [ ] `[AUDIT261204-W8RS1-14]` [P2] 仅重开回合末压缩阈值运行时子项：配置与状态计算已有，但完成回复后的调用链不消费该阈值；互参 W6BE1-06，不重复计数。
 
 ## AUDIT261205-CORE-001
 
@@ -203,3 +210,112 @@
 **去重与关闭依据纠正**：报告 70 第 213 行明确将 configured 快照而非瞬时运行态作为 W11RPC-12 子项，Gate 175 第 10 行以函数存在和开关调用宣告支撑该能力；该 Gate 的动态探针并未验证环境继承来源，测试总数不能替代上述触发。复用旧 ID，只重开 SubagentThreadEnvironments，不推翻 WakeOnAgentMessages、DeferMailboxPreemption、默认上下文限制或动态工具继承子项。
 
 **验收**：显式构造 configured B / active A 的并存状态，开启功能的新子代理继承 B，关闭功能继承 A；线程配置更新不可抢改已捕获的父工具请求；Pending/Failed配置、executor同ID替换和被移除配置都保持参考所有权与取消边界。
+
+## AUDIT261204-TOOLS-10 — shell apply_patch 拦截功能子项续审
+
+**状态：生产执行入口辅助探针确认，待修复；不是危险补丁或真实子进程实验。P2。**
+
+**触发条件**：模型使用合法 `exec_command({cmd:"apply_patch <<'PATCH'\n*** Begin Patch\n...\n*** End Patch\nPATCH"})`，或等价 `run_command({command:...})`；命令已拥有匹配的冻结执行策略与授权 digest。无须提权、特殊路径或损坏 patch。
+
+**参考期望**：`core/src/tools/handlers/unified_exec/exec_command.rs:175–208` 先执行 `intercept_apply_patch`，得到补丁输出后构造正常 ExecCommandToolOutput；shell 包装只是转入同一补丁执行契约的入口。
+
+**当前真实调用链**：`backend/tools/command_tool.py:792–827` 已识别 shell patch 并准备 `_execute_intercepted_apply_patch`，但 `:818` 的 `resolved_profile=native.command.resolved_profile` 立即失败。`backend/permissions/exec_policy.py:81–126` 的真实 `FrozenExecCommand` 是 `frozen=True, slots=True` 数据类，既无该字段也无该 property；`capture()` 只把 resolved_profile 写进 identity JSON/衍生布尔值，构造返回值不保存它。`ExecCommandTool` 继承同一 execute 路径，因此两个工具均受影响。错误发生在实际补丁/文件操作前；不能因此声称存在权限绕过。
+
+**可复跑证据**：`probe_shell_patch_interception.py` 和 `probe_shell_patch_interception.json`。真实 FrozenExecCommand、ExecPolicyDecision、参数 digest、shell patch parser、两个生产 execute 入口；只在最后补丁/前台/后台执行边界放置无写入的桩。两种调用都输出 `AttributeError: 'FrozenExecCommand' object has no attribute 'resolved_profile'`，`interception_boundary_reached=false`。脚本最初初始化漏传 artifact_store，修正 fixture 参数后两种入口都执行成功并复现同一产品异常；该 fixture 错误不计产品问题。
+
+**去重**：原报告 02 的 `AUDIT261204-TOOLS-10` 第五子项已包括 shell 拦截缺失，因此重用旧 ID。`W9BDR-02` 和 `W10CHK-01` 涉及权限/路径边界，本证据只重开可用性子项，不推翻它们的安全修复或其他补丁语义验收。
+
+**验收**：真实冻结请求通过生产 shell 拦截后能到达结构化补丁执行；本地与远程权限附件各保留正确策略来源，合法补丁正常完成，拒绝/取消仍有正常结果且不启动未审查 shell。
+
+## AUDIT261205-CORE-006
+
+**状态：源码与生产辅助函数链确认，待修复；未启动真实终端。P2。**
+
+**触发条件**：`exec_command` 已返回仍在运行的 session_id 与输出 A；模型之后用 `write_stdin` 空输入轮询。没有新输出时应返回空内容，再产生 B 时应只返回 B。
+
+**参考期望**：`core/src/unified_exec/process_manager.rs:1059–1060` 由 write_stdin 调 `collect_output_until_deadline`；`:1615–1624` 在锁内用 `std::mem::take(&mut guard.pending)` 取出并清空待消费数据，`:1667` 累积当前交互所消费内容，`:1121–1129` 仅把本次 collected 放进返回值。首次 exec 也通过同一函数消费 pending（`:650–666`）。完整输出可继续独立供桌面 transcript 使用，不等于模型轮询反复收到它。
+
+**MiniCode 真实链**：`backend/tools/monitor_tool.py:681–691` 的规范 `WriteStdinTool._execute` 传 `cursor=None`；`:245–260` 等待后调用 `_command_snapshot`；`:439–441` 因没有 cursor/output_mode 而读取 `manager.get_output_snapshot`。`backend/terminal/manager.py:1101–1128` 每次从完整持久输出文件或完整 in-memory tail 再读，既无消费者游标也不清空。首次 exec 的 `backend/tools/command_tool.py:1185–1191` 读取 head/tail 也不推进模型消费位置。因此已读 A 在后续每次轮询继续出现，A+B 生成后重复给出整个 A+B。
+
+**生产探针**：`probe_stdin_output_consumption.py`、`probe_stdin_output_consumption.json` 使用真实 WriteStdinTool._write_stdin、BackgroundCommandManager 和内存 BackgroundCommand，三次输出为 `A / A / A+B`。参考期望为 `A / 空 / B`。为不等待每次规范最小 5 秒，探针在真实私有 helper 传 wait_ms=0；未修改消费者逻辑，但这不是完整 canonical 入参解析或真实进程的端到端验证。没有启动子进程、发送 stdin 或写入输出文件。
+
+**影响与根因**：通用 monitor 的历史快照语义被直接复用为规范 write_stdin 的模型输出语义；持续任务多次轮询重复消耗上下文，旧错误/进度看起来像新输出。超过输出预算时旧文本还与新内容争用每次输出额度。此处不主张桌面 transcript 同样重复，因为 UI 可以另行去重。
+
+**去重**：旧 `W8RS1-09` 及 Gate 165 核对规范名称、schema、token预算、PTY门控及单次交互；未登记多次输出消费。`W9FDR-14` 是 terminalInteractions 输入回显，H-APP-SHELL-YIELD-PROJECTION 是界面 item/outputDelta 合并；它们与模型每次轮询的 raw output 消费不同。旧报告 02/48/55/165 和两份总账中未找到该触发条件，登记净新 CORE-006。
+
+**验收**：首次 exec 与后续 write_stdin 使用一致的有界待消费缓冲或游标；无新输出不重发旧内容，新输出每字节仅消费一次，并发同终端轮询串行消费；保留独立完整 transcript 供 UI/诊断，覆盖 UTF-8、截断及退出尾部数据。
+
+## HARNESS-RETAIN-CLIENT-TOOL-OUTPUTS — 真实入口、历史规范化续审
+
+**状态：源码与生产辅助函数确认，P2；原 12-01 已核销 ID 续审，不计新 CORE。**
+
+**触发**：AppServer `turn/start` 传 `toolOutput:{name:"calendar_result",output:"client evidence",retain:true}`、无 callId，之后进行 Responses V2 原生压缩。开关 `retain_client_tool_outputs=true`。
+
+**参考**：`core/src/session/turn_input.rs:1110–1147` 把无 call_id 的具名输出保留为 FunctionCallOutput，并在 retain=true 时写 `CodexHarnessMetadata.client_authored=true`。`core/src/compact_retained_tool_outputs.rs:7–20` 检查同一标记和 `call_id:None,name:Some`；`compact_remote_v2.rs:569–570` 在启用开关时选择它。普通孤立工具输出与显式客户端保留是不同契约。
+
+**当前主链**：`backend/app_server/turn_bridge.py:1678–1696` 正确接受无 callId 和 retain=true；`:4071–4105` 实际构建 `role=user,is_user_input=False,content_kind=turn.tool_output` 的 LLMMessage，retain 只进入 `provider_items[0].retain` 和 `content_metadata.retain`，没有设置默认 False 的 `LLMMessage.client_authored`。`backend/llm/compaction_v2.py:133–147` 要求该独立字段为 True 才保留 FunctionCallOutput，`:163–170` 的 user 分支也因 is_user_input=False/非hook/非goal跳过。故该输出不会进入保留窗口，只能依赖模型加密摘要偶然提及，失去 retain 指定的原始内容保真。这里仅指 V2 压缩；当前 `start_new_context_window` 的新改动另行读 content_metadata.retain，不能据此说整个 TokenBudget 分支同样失效。
+
+**SDK 旁路亦有断点**：即使 SDK 已构建 `LLMMessage(role="tool",name=...,client_authored=True,tool_call_id=None)`，`ContextBuilder._render_prompt_messages:2674` → `_get_history_within_budget:6495–6506` → `history_store.py:111–124` 的通用修复仍按孤立输出删掉它；`prepare_turn_context:386` 还会先调用 reconcile 把它从活动历史删除。扩展 context 转换在 `turn_context_runtime.py:233–243` 拒绝同一合法形式。参考 `context_manager/normalize.rs:200–207` 只对 `Some(call_id)` 无匹配的输出做孤儿剔除；None 本身合法。SDK 旁路证据不是 AppServer role=user 路径的动态证明。
+
+**证据**：`probe_retained_client_provenance.py/.json`。AppServer toolOutput 子实验用真实 validator，加与实际入口字段相同的内存 carrier（明确未执行整个 handle_turn）；retained=[]。SDK 子实验真实 ContextBuilder/repair/extension validator；直接 retained_input 可保留，真实投影与reconcile却为0，扩展报 orphan。0网络/0持久化；不把合成carrier称完整RPC动态复现。
+
+**去重与验收**：原 12-01 总账 `[HARNESS-RETAIN-CLIENT-TOOL-OUTPUTS]` 以 `c7049be6` 和直接保留helper测试核销，本次同旧能力的端到端字段/规范化缺口，复用旧ID。验收应覆盖真实AppServer retain开/关、规范无call_id身份、SDK/扩展路径、下一轮模型请求与原生压缩后内容；恢复标记持久化见下一旧条，共享根因不另计新项。
+
+## HARNESS-RETAIN-CLIENT-DEVELOPER-MESSAGES — 注入与恢复标记续审
+
+**状态：源码与生产辅助函数确认，P2；原 12-01 已核销 ID 续审，不计新 CORE。**
+
+**触发**：开启 retain_client_developer_messages；客户端通过 thread/injectItems 注入 developer message 后压缩，或 SDK 正确标记 client_authored 的 developer 消息导出并恢复后再压缩。
+
+**参考**：`core/src/session/inject.rs:128–136` 在开关启用时把注入 developer 的 client_authored 写进统一历史metadata，`compact_remote_v2.rs:543–547,606–609` 据此保留；`history/src/lib.rs:101–104` 该字段可serde序列化；`rollout/src/tests.rs:54–58` 的规范 response_item JSON 带 `metadata.client_authored:true`，恢复不得丢失。
+
+**入口缺口**：`backend/app_server/extended_handlers.py:3190,3211–3235` 使用 `response_item_to_llm_message_and_v2` 并直接把结果加入活动/持久历史。`turn_bridge.py:1833–1840` 只设 `content_metadata={client_authored:True}`，没有设置 `LLMMessage.client_authored`；`compaction_v2.py:133,148–162` 仅检查独立字段，合法注入消息被跳过。没有后续统一映射补救。
+
+**持久化缺口**：SDK正确设置该字段后，`context.py:6656–6658` 的 export布尔字段清单不含client_authored，`:7137–7164` 的load LLMMessage构造也没读它。真实export/load内存往返由True变False；即便content_kind使developer正文正常保留在历史，V2保留选择也从包含该developer变为只剩user。与上条工具输出共享字段生命周期问题，不因此增加净新问题数。
+
+**证据**：共用 `probe_retained_client_provenance.py/.json`；注入部分调用真实 conversion，metadata=True而字段=False、retained=[]；恢复部分调用真实 ContextBuilder.export_snapshot/load_snapshot，JSON显示序列化缺标记、恢复前后保留结果变化。无网络、无磁盘快照写入。
+
+**去重与验收**：原 `[HARNESS-RETAIN-CLIENT-DEVELOPER-MESSAGES]` 以 `5a047a67`/`5b5a7c30` 的config到adapter透传核销，并注明由SDK/上游构造标记；本次补审真实AppServer构造与持久化，并未否认配置接线。验收覆盖injectItems活动/空闲线程、SDK标记、恢复/分叉/压缩后的来源标记与保留；开关关闭时仍不强行保留。
+
+## AUDIT261205-CORE-007
+
+**状态：源码与生产压缩辅助链确认，P2；压缩HTTP使用本地MockTransport，未运行真实模型/持久outbox。**
+
+**触发**：V2子代理的FINAL_ANSWER或子代理向父代理发送的MESSAGE/CHANNEL_POST在一次迭代开头新投递，尚未包含在成功的常规模型请求中；父上下文恰好需要Responses V2前置压缩。
+
+**参考期望**：`core/src/compact_pending_input.rs:10–29` 用历史序列和 `sampled_through` 找到未采样邮件；即使普通已采样完成/进度通常会被摘要吸收，`compact_remote_v2.rs:512–519` 为未采样mail额外保留原始项，`:538–539` 经 `insert_summary` 把摘要放在它及后续caller输入之前。`compact_pending_input.rs:32–49` 明确该顺序；压缩器响应不是常规模型消费证明。该特例受10000-token邮件上限/全局保留预算限制，本触发使用很小的合法通知，不依赖超限。
+
+**MiniCode调用链**：
+
+1. `turn_iteration_admission.py:233–253` 先注入mailbox与parent notifications。`mailbox_delivery.py:800–802,916–938` 把新V2完成包装成FINAL_ANSWER原生agent_message，append至历史，并保存 `delivered_parent_notification_ids`。普通descendant消息由`:439–466,612–637`记录及留下claim。
+2. admission的`:279–298` 才运行 `manage_context_budget`，成功压缩后重建普通请求。`ContextBuilder._compaction_inflight_start:5835–5838` 只保护未完成工具调用，不保护未采样mail。
+3. `compaction_v2.py:86–91` 的 `_retained_agent_item` 无条件剔除FINAL_ANSWER和descendant MESSAGE/CHANNEL_POST；`:130–132` 对全部agent输入套用同一规则，未检查实际采样边界。`compact():291–293` 把摘要固定放在所有保留项之后。压缩后原始新通知不在下一常规模型请求中，只可能作为加密摘要内容的一部分存在。
+4. `state.prompt_context` 的delivered ID/claims不因该过滤失效。`turn_iteration_execution.py:374–375` 在下一普通请求成功时仍调用ACK；`:153–175,177–191` 按全部pending ID/claims直接确认，没有核对它们是否在这次采样请求中。因此小型原始新通知失去首次完整交付机会，并被当作已消费，后续不再按通知重投。
+
+**证据**：`probe_unsampled_mail_compaction.py/.json` 依次执行真实 `_parent_notification_model_input`、`append_agent_input_messages`、`ContextBuilder.compact`（本地合成SSE压缩响应）和下一request输入编码。输出显示compactor收到完整UNIQUE-472通知，而下一普通请求只有user与compaction项，agent_message为0；delivered ID仍存在，真实ACK helper调用内存receiver后记录该ID。此探针未模拟普通推理成功，也未实际写outbox；从成功分支到ACK的调用由源码证明。不把加密摘要不可见内容当作必然丢失全部语义的证据，本条成立于“未采样原始输入/交付证明不再保真”。
+
+**去重**：旧 `W5AG1-01` / 报告25、Gate104修复的是provider失败/terminate时过早ACK与recovery穿透；当前失败分支保护仍存在，不据此重开。新根因是compaction retained selection缺失pending-mail例外，成功请求前已过滤原始输入；旧总账及compaction报告未记录该触发链，登记CORE-007。
+
+**验收**：新未采样通知在前置/手动/异步候选采用后的下一常规模型请求仍保留为原生agent_message，摘要位于pending mail之前；只有包含对应mail的真实采样确认才推进消费证明，已采样旧进度仍按参考过滤，超限消息保留遵守同样预算。
+
+
+## 旧项续审：AUDIT261204-W8RS1-14，仅回合末压缩阈值运行时子项
+
+**状态：真实配置/状态/settlement/admission 辅助函数探针确认；P2，待修复。** 复用旧 ID，不新计 CORE；互参 W6BE1-06 的阈值字段子项，不将两个历史 ID 各计一次相同运行时缺口。
+
+**触发条件**：普通摘要压缩模式（TokenBudget 关闭），配置 `model_post_turn_compact_threshold_percent=50`，有效窗口为 950，完成回复后的使用量 600，未达 900 的常规自动压缩界限；无待续请求、未取消。异步压缩可以关闭，故问题不依赖后台候选生成失败。
+
+**参考期望**：`core/src/session/turn.rs:866–910` 在完成回复后，以 `turn_end_compaction_threshold_reached` 或已就绪候选触发 `run_auto_compact(..., PostTurn)`。普通摘要模式的回合末阈值独立于 TokenBudget 重置，也不要求开启 AsyncCompaction；失败保留已经完成的回答。`session/async_compaction.rs:67–72` 同时避免在这个前台回合末压缩已经到期时另发后台请求。
+
+**当前行为与调用链**：
+
+1. `backend/agent/context_window.py:229–245` 已计算并返回 `turn_end_compaction_threshold_reached`，配置解析也已存在，不能继续说该字段 0-LOC 缺失。
+2. `backend/agent/turn_iteration_execution.py:455–465` 在最终回答后调用 `settle_context(needs_follow_up=False)`；`:84–91` 只进入 TokenBudget settlement 和可选的后台候选启动。
+3. `backend/agent/token_budget_runtime.py:54–55` 对普通摘要模式立即返回。异步关闭时没有任何后续压缩；异步开启时 `async_compaction.py:76–110` 只按硬阈值及自身百分比尝试启动候选，也未消费回合末阈值、未在此采用已有候选。
+4. `backend/agent/loop.py:419–422` 随后退出循环。下次 admission 的 `backend/services/context_budget.py:60–64` 只检查就绪候选或 `token_limit_reached`，使用量 600 仍不会触发本例的回合末压缩。非测试后端精确检索该状态名仅命中定义及返回值，没有消费者。
+
+**探针与边界**：`probe_post_turn_compaction.py/.json` 使用实际 `ContextWindowConfig.from_settings`、`ContextBuilder.context_window_status`、`TurnIterationExecutor.settle_context`、`manage_context_budget`。夹具直接设置合成的已接受 usage=600 和模型容量；结果 `turn_end_compaction_threshold_reached=true`、`token_limit_reached=false`，settlement 与随后 admission 均无事件，压缩次数保持 0。HTTP MockTransport 明确禁止外网；没有运行整个 Agent 回合、真实推理或 AppServer 请求。初版探针误用不存在的公开 `compaction_count`，已修正为实际 `_compaction_count` 后成功，这一夹具错误不算产品缺陷。
+
+**去重与此前核销边界**：旧报告 48/W8RS1-14 明确要求把此配置接到压缩触发器；报告 167 声称所有配置已绑定真实消费者，但当前只计算字段，没有执行它。W6BE1-06/报告 152 的字段、校验、工具 owner 修复不被本条推翻。报告 25 排除的只是 `phase="post_turn"` 与非 pre_turn 共用逻辑的表面差别，不曾核实参考独立的回合末前台压缩，不可作为本条的排除证据。
+
+**验收**：配置非零回合末阈值后，普通摘要模式在最终回答后按该阈值执行/采用压缩，阈值未达、待续输入、取消、关闭设置等分支保持参考行为；异步关闭仍有效，失败保留已完成回答，且不把 TokenBudget 重置改成摘要。

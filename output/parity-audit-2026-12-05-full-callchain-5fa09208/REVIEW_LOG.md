@@ -45,3 +45,23 @@
 - 本次逐条核对JSONL字段/行范围、当前SHA-256、报告ID和真实Markdown本地链接，全部一致。正则示例内的括号不是链接，已排除该假阳性。没有把只读片段或探针成功改为整文件compared。
 - 本批额外保留fsmonitor与Hook cwd生产辅助函数探针及JSON结果；已有编译探针不重复执行。桌面域内存fixture的可运行脚本尚待下一批留存；报告已明确动态证据的边界。
 - 本次只提交审计目录内指定文档/覆盖记录/探针；产品源码和其他任务修改未纳入。无需产品构建来验证纯文档变更，不声称运行了产品构建或端到端UI。
+
+## 第三批独立复核（进行中）
+
+- FE-010：独立读file-viewer-extras400–510的跨文件snippet/分类与参考47609字符12700–14300、18000–19500实际workspaceFiles读取及referenceType筛选；路径字符串确实被当作源码再次分类。
+- FE-011/012：独立读DiffPanel580–640、840–910、实际行data属性，useDesktopEvents945–985及review-viewed-state的scope读取/切换；参考659530字符114800–115450、117000–117350、121500–122350真实viewed revision，400187字符7957400–7960300完整G0GT/yJ85及485661字符1171–2810完整JuDr。确认刷新作用域和PR身份/左右栏定位是不同具体子项。
+- DESK-005/006/007：独立读utils177–188、pty-manager440–500、remote-desktop150–216/288–345、sandbox-services509–520/1141–1144，以及后端setup保存/查询与ConnectorsTab“清除所有”实际消费者。参考main3380200–3381300/3585820–3586400、2877500–2878250/558100–558800和app-server-host1453000–1456350/1470000–1471800/1472900–1475300；均为字符offset。检查探针全文后复跑desk004-006及desk007，结果与留存一致；没有真实窗口、SSH、shell或用户数据清理。
+- CORE-006/TOOLS-10：独立读monitor规范调用与snapshot、terminal manager1101–1128，参考process_manager1600–1678消费pending；读command_tool800–834及FrozenExecCommand75–134，参考exec_command170–212的真实补丁拦截。复跑两个探针，分别观察A/A/A+B与两个生产execute入口的缺字段异常；后者发生在补丁操作前，不作为权限绕过证据。
+- 两个HARNESS-RETAIN旧项：独立读turn_bridge4071–4108/1820–1855、compaction_v2的retained选择、history_store孤儿删除、context导出/恢复字段，参考turn_input1110–1148、normalize188–214、inject115–141及history序列化。复跑来源标记探针，明确区分实际conversion/SDK方法与按入口构造的RPC载体，没有将后者写成完整RPC实测。
+- CORE-007：独立读admission220–303的注入后压缩顺序、compaction_v2过滤及输出顺序、execution143–198/361–381的成功后ACK，完整参考compact_pending_input49行及remote_v2 495–550。复跑production ContextBuilder+MockTransport：原始agent_message在普通请求中缺席而delivery ID仍被helper确认。只能证明原始交付/采样边界失真，不能推断加密摘要必然丢掉所有语义。
+- SVC-004：补读MessageList1588–1630和当前参考cA完整消费者/B09n真实打开链；生产attachment preview/native同所有者内存样本只变archived，200/200变404/404，且未查询存储。旧UI13-03仅页面导航验收，故作子项重开。
+- FE-013：独立读ChangesFileNavigation185–275、workspace normalize350–378及service67–115实际单层目录；参考ieee5270290–5271850、NS0d8124618–8125050和VPAs35000–38000按展开目录读取。旧翻译键推断的模式描述已校正，不要求参考独立Review入口不存在的All按钮。
+- DESK-008：独立完整读本地两个Office serializer926–1108及exportSession1383–1444，原版842271完整8668字符的完整proto→Walnut native exporter；复核实际编辑器导出入口和内存XML探针。它与FE-004 Save及FE-007放映的消费者不同，仍归同旧W11SET-03分项验收。参考WASM与Office应用未运行。
+- W8RS1-14：独立读execution84–91/445–471、token_budget_runtime全文65行、context_budget45–76、context_window219–249及loop410–428；全仓非测试代码仅定义/返回回合末阈值，无消费者。参考turn850–922确实在最终回答后执行前台压缩。复跑探针得到600/950超过50%但settlement/admission皆空、压缩次数0；保留合成usage及未跑完整回合边界。
+
+## 第三批提交前校验
+
+- 主表40处与分域标题40项一一对应：13旧账本遗漏、1旧功能子场景补充、26旧项部分重开；2 P1、38 P2。不把旧项多个验收子范围当作净新功能。
+- 最新coverage：frontend70路径（65 read-not-compared、1 compared、4 partial），backend-core56（42 read-not-compared、14 partial），backend-services54（47 read-not-compared、7 partial），desktop78（63 read-not-compared、15 partial）；跨域去重251路径。包含局部和跨域引用，不能称251个完整对齐；4921项全量审查继续进行。
+- 四域最新源码SHA、JSONL字段/状态/行范围、全部JSON解析与真实Markdown链接均通过。新增探针逐一读后复跑，结果和留存一致；随机chunk_id不作为行为断言。本文源码结论没有代替UI/Office/WASM端到端验证。
+- 三域短暂冻结审计写入用于稳定提交，期间继续只读后续文件；冻结后新增阅读不计入这个快照。仅暂存本审计目录指定文档、覆盖记录和探针；已有产品/旧账本/他人测试保持原状。不推送、不创建PR。

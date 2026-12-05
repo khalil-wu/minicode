@@ -6,7 +6,7 @@
 
 ## 已确认问题
 
-当前汇总 25 处已确认差距：9 项旧账本遗漏、1 项已登记功能漏掉的子场景、15 项旧 issue 的部分验收未闭合。后 16 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 25 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 2 项，P2 共 23 项；全部尚未修复。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
+当前汇总 40 处已确认差距：13 项旧账本遗漏、1 项已登记功能漏掉的子场景、26 项旧 issue 的部分验收未闭合。后 27 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 40 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 2 项，P2 共 38 项；尚待对应验收闭合。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
 
 | ID | 优先级 | 问题 | 证据报告 | 关联旧 issue | 状态 |
 | --- | --- | --- | --- | --- | --- |
@@ -35,6 +35,21 @@
 | AUDIT261205-FE-008 | P2 | TS/JS 语义导航使用同名文本搜索，导入别名、类型定义和实现定位错误 | [前端](frontend/ISSUES.md) | W11UI-23：语义查询来源重开 | 两端 UI → 服务 → 查询消费者源码确认 |
 | AUDIT261205-FE-009 | P2 | 迟到的代码导航结果可重开已关闭面板、覆盖新查询或触发旧文件跳转 | [前端](frontend/ISSUES.md) | W11UI-23：异步请求失效子项重开 | 两端请求标识与 close 消费者源码确认 |
 | AUDIT261204-W11RPC-12（环境继承） | P2 | 配置环境与活动环境共用快照，新子代理无法继承回合中更新的线程配置 | [后端核心](backend-core/ISSUES.md) | W11RPC-12：仅 SubagentThreadEnvironments 子项重开 | settings/update → owner → spawn 与参考双存储源码确认 |
+| AUDIT261205-FE-010 | P2 | 跨文件引用不读取真实代码，并把外部定义/写入/调用归为 Read | [前端](frontend/ISSUES.md) | W11UI-23：跨文件结果预览/类别子项重开 | 两端真实查询结果消费者源码确认 |
+| AUDIT261205-FE-011 | P2 | 独立 Changes 刷新后，未变化文件的已查看进度丢失 | [前端](frontend/ISSUES.md) | W6FE1-11：持久状态作用域子项重开 | 参考revision与当前refresh scope调用链确认 |
+| AUDIT261205-FE-012 | P2 | review深链把左/右栏误当暂存过滤，PR比较身份及行定位断链 | [前端](frontend/ISSUES.md) | W10SF2-04 / W10SELF-10：实际定位子项重开 | 两端PR snapshot、比较、DOM定位消费者确认 |
+| AUDIT261205-DESK-005 | P2 | worktree setup环境增量未进入桌面PTY，终端仍用旧PATH/虚拟环境 | [桌面](desktop/ISSUES.md) | 原账本遗漏；setup捕获已实现，消费断链 | 两端生产方法内存fixture复现；未启动shell |
+| AUDIT261205-DESK-006 | P2 | 自动重连每次清空计数，始终按初始间隔重试且次数上限失效 | [桌面](desktop/ISSUES.md) | REMOTE-01：普通网络失败退避/上限子项重开 | 生产模块与内存timer/transport复现 |
+| AUDIT261205-DESK-007 | P2 | MCP“清除所有应用数据”漏掉重启后尚未重开的持久分区 | [桌面](desktop/ISSUES.md) | 原账本遗漏 | 两次生产服务实例配内存session复现 |
+| AUDIT261205-CORE-006 | P2 | write_stdin没有消费游标，后续轮询反复返回历史输出 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；区别于UI输出去重 | 生产helper/manager内存复现；未启动进程 |
+| AUDIT261204-TOOLS-10（shell拦截） | P2 | shell包装的apply_patch在冻结请求缺失字段处抛异常，未进入补丁执行 | [后端核心](backend-core/ISSUES.md) | TOOLS-10：shell拦截可用性子项重开 | 两个生产execute入口配禁止写入桩复现 |
+| HARNESS-RETAIN-CLIENT-TOOL-OUTPUTS | P2 | retain工具输出的来源标记未进入压缩选择，合法无callId输出被历史修复删除 | [后端核心](backend-core/ISSUES.md) | 同旧ID：真实入口/规范化子项重开 | 生产validator/helper及SDK投影；RPC载体为内存构造 |
+| HARNESS-RETAIN-CLIENT-DEVELOPER-MESSAGES | P2 | 注入developer消息标记写错位置，导出/恢复也丢失来源标记 | [后端核心](backend-core/ISSUES.md) | 同旧ID：注入/持久化子项重开 | 生产conversion与snapshot内存往返复现 |
+| AUDIT261205-CORE-007 | P2 | 前置压缩丢掉尚未常规采样的子代理原始通知，随后仍按已交付确认 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；不同于W5AG1-01失败时误ACK | 生产压缩链+MockTransport；未跑真实推理/outbox |
+| AUDIT261205-SVC-004 | P2 | 归档只读预览中上传附件文本和原始文件被后端直接404拒绝 | [后端服务](backend-services/ISSUES.md) | UI13-03：既有附件读取子项重开 | 生产preview/native函数同owner内存对照复现 |
+| AUDIT261205-FE-013 | P2 | Changes“全部文件”只读取根目录，未变更的嵌套文件无法浏览 | [前端](frontend/ISSUES.md) | W8FE1-21：实际目录读取子项重开 | 两端按层目录协议与树展开消费者源码确认 |
+| AUDIT261205-DESK-008 | P2 | XLSX/PPTX导出仅保留基础值/文字，丢失样式、图片、图表和布局 | [桌面](desktop/ISSUES.md) | W11SET-03：Office导出保真子项重开 | 生产serializer内存XML捕获；参考完整proto导出链 |
+| AUDIT261204-W8RS1-14（回合末压缩） | P2 | 回合末压缩阈值已计算却没有执行消费者，最终回答后不按配置压缩 | [后端核心](backend-core/ISSUES.md) | W8RS1-14：运行时阈值子项重开；W6BE1-06互参不双计 | 真实配置/状态/settlement/admission内存探针 |
 
 旧总账仍保留原状态；本表记录新证据与需要重新验收的具体范围，没有批量改写旧 `[x]` 或其他任务的修改。每项触发条件、影响、根因、参考版本/偏移、去重及验收边界见对应域报告。
 

@@ -56,3 +56,42 @@
 - pty-manager 为新 partial：770–850、930–970；完整读 browser manager 的 releaseWindow 再次核对。未借上述局部读数宣称 PTY 全文件对照完成。
 - 前端责任方已将放映链确认并登记 FE-007：由其统一维护，desktop 不重复建项。其 LSP regex 疑点继续由前端追真实 consumer。
 - 下一队列：完整读 PTY、启动 sidecar/host contract/startup-env、进程资源与 remote-desktop；配置/深链/平台仍要补真实参考各分支。
+
+## 批次 06：终端、进程、远程与打开目标全文阅读；两项生产路径复现
+
+- 新完整显示阅读：pty-manager 1–975、backend-host-contract 1–45、startup-env 1–240、backend-sidecar 1–605、remote-desktop 1–640、remote-host 1–880、utils 1–471、orphan-reaper 1–401、windows-pty 1–135、windows-sandbox-setup 1–95、open-targets 1–654、menu-popup 1–351。主分配全文阅读累计38文件，全面参考对照尚未完成，保持read-not-compared。另有跨域browser-workbench全文，不混入分配文件数。
+- 主审第二批提交暂停写入时继续只读；恢复后核对cwd/分支/HEAD为5d45a99c，已有其他任务产品修改保持不动。此次只在本desktop审计目录补记。
+- 新partial：remote-desktop.test 635–724；backend/services/local_environment_settings.py450–534；backend/workspace/local_environment_lifecycle.py115–165；frontend/panels/TerminalPanel.tsx915–979；frontend/desktop/runtime.ts2215–2255。main2087–2107/preload682–699/ipc2568–2605为此前全文已读文件的复核。
+- 实际阅读参考main Unicode字符范围：3363679–3372679、3366835–3375835、3375800–3384800、3384800–3393300（真实terminal类）；3281000–3284500、3284500–3289000（remote认证重试）；worker420672/429410/569679周边只按实际显示片段审阅，不计完整worker。app-server-host完整显示范围1453000–1456350、1470000–1471800、1472900–1475300。
+- 确认DESK005：setup成功环境写入已有，但桌面原生PTY未消费；完成从前端spawn到main依赖注入/真实utils/PTY的全链和原版实际terminal consumer。确认DESK006：REMOTE01旧退避/上限子项重开，connectHost每次删除计数；普通失败和认证/版本停止条件分开核对。
+- DESK004/005/006的可重复内存探针已落在references/desk004-006-memory-probes.cjs，实际执行成功，输出留存同目录memory-results.json；不启动真实窗口/shell/SSH、不读取个人配置/环境。DESK004、005同时执行实际原版提取方法；DESK006原版以源码路径对照，本地执行完整生产模块，不夸大为E2E。
+- 未确认候选保留：PTY snapshot重放控制查询、sidecar TERM-resistant子孙清理、WebMCP配额gate；没有以疑点建确认issue。前端review深链side/line消费者由frontend责任方核对，本域不重复登记。
+- 下一队列：application-menu、renderer-message-router、notification、IPC依赖/原生FS及剩余desktop与skills；此前全文已读文件继续逐分支真实参考对照，不因全文已显示便报完成。
+
+
+## 批次 07：MCP/visualization sandbox及辅助窗口全文阅读；旧持久分区漏清确认
+
+- 新全文显示阅读12文件：mcp-app-sandbox117、mcp-app-preload72、mcp-annotation-runtime232、notification-sounds103、sandbox-services1174、system-settings167、native-execpolicy454、visualization-preload34、about-preload13、about-window777、startup-error-preload21、startup-error70行。主分配全文累计50文件，仍read-not-compared，不能据此宣布所有参考行为已核完。首次sandbox长输出及about中段截断均已分段补读。
+- 新partial：artifact-session-host1–460，跨域ConnectorsTab1–90。旧mcp-app-sandbox模块虽然全文已读，实际main使用sandbox-services，未拿旧未接线实现冒充生产路径。
+- 追到MCP/visualization权限/URL/partition/guest匹配/生命周期/annotation隔离世界/MessagePort握手、辅助窗口sender验证、启动重试、native execpolicy降级/timeout/协议结果和通知音频处理。
+- DESK007确认：重启后“清除所有MCP应用数据”只覆盖当前实例Map和旧公共partition，漏掉此前持久connector/app分区。参考原版clearData枚举storagePath同级磁盘目录，且有真实设置UI消费。完整生产sandbox模块内存两实例复现已成功，脚本与JSON结果在references/desk007-memory-*，不读取个人数据、不执行真实清除。
+- 新参考实际显示：当前main561000–570000、2875700–2878400、us/ua558302起、ebM2867063起1300字符、mcpAppSandbox实际注册3703025附近；旧main2853161附近clearData完整片段。旧webview623136.6836bc50cb.js28673附近真实设置UI clearData消费者已显示，未把整bundle计为已读。
+- 继续artifact-session-host461起及其主服务消费者，再核其余desktop模块/测试/原生Rust与bundled-skills/skills。当前仍有大量待审范围，发现数不代表完整性。
+
+
+## 批次 08：Artifact host完整阅读与真实Office导出链；辅助窗口
+
+- 新全文显示：artifact-session-host1–1740、popout-window1–91、cua-pip-preload1–23、dictation-setup-window1–84、dictation-setup-preload1–42。主分配全文累计55文件，仍read-not-compared。
+- 跨域partial：artifact-session-client990–1045、WorkbookEditor278–330、PresentationEditor415–464；真实main/IPC接线复核已在全文已读范围内。
+- DESK008确认并归W11SET03导出子项重开，与FE004保存无写回和FE007放映窗口由不同消费者造成。原版UI exportFile→controller→worker→native exporter全链已追，完整读取842271.f42a59b319.js8668字符（包含运行库资源清单，不把资源清单当WASM实现已读）；实际原版exporter接完整proto且等待assets。内存探针运行完整本地模块，ZIP边界捕获真实XML，确认样式/图片/图表/坐标等未序列化；未创建真实Office文件或运行原版WASM。
+- 参考实际显示范围：main3697000–3706500的实际宿主服务注册；webview757458114000–115000、130600–132000以及90629/90974/95399周边；49952251620–53000、67000–68500；47845656591起1600字符；912757382700–384100；26904257365前2000后1500字符。参考SHA和更精确consumer见DESK008。
+- 反向参考服务清单已扩展：primaryRuntime、automations/git、pluginScheduledTasks、chromeNativeHost/chromiumBrowser、chatGptProjectFiles/browserSession、chronicle、pagesRealtime/artifactPageHandoffs、realtime voice/continuity、remoteConnections/login/WSL、terminal、environmentConfigs、cloud portals、MCP sandbox、visualizations、codexMicro、notifications/openIn/windowNavigation/pageWindows。仅作为反向待核队列，未将存在服务名认定所有本地应实现或已确认缺失；需继续按真实gate/平台/消费者核定。
+- 继续CUA PIP、语音/dictation/quick-chat/pet等完整阅读与参考对应，再到worker/native Rust和skills，审计未完成。
+
+
+## 批次 09：CUA、语音、听写、Quick Chat、托盘完整阅读
+
+- 新完整显示阅读：cua-pip-window1–627、realtime-voice-manager1–785、dictation-hotkeys1–774、mini-quick-chat1–529、mini-quick-chat-preload1–48、task-presence1–516、dock-icon1–102。主分配全文累计62文件，全面参考对照仍未完成，保持read-not-compared。
+- 追到PiP frame/state replay和会话切换、voice原始claim/transfer/capture/窗口释放与backend stop HTTP/WS退路、听写native helper handshake与hold/toggle手势/权限/快捷键回滚、Quick Chat外部焦点恢复和草稿提交、托盘多平台菜单/用量/标题更新/电源阻止器。
+- 本批无新增确认问题。PiP跨会话无frame补值、helper异常终止恢复、WS命令receipt关联等只为待核候选，尚未完成原版参考/真实触发链/旧项去重，不据此立项。
+- 主审准备第三批提交，完成本批落档后冻结desktop审计写入；可继续只读并另记范围，等主审通知后补档。未修改产品/测试或Git。

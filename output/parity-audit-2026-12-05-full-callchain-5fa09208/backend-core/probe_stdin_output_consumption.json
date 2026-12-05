@@ -1,0 +1,30 @@
+{
+  "production_helper_outputs": [
+    {
+      "chunk_id": "a575e6",
+      "wall_time_seconds": 0.0,
+      "output": "phase A\n",
+      "session_id": 1001
+    },
+    {
+      "chunk_id": "5881d8",
+      "wall_time_seconds": 0.0,
+      "output": "phase A\n",
+      "session_id": 1001
+    },
+    {
+      "chunk_id": "fde50d",
+      "wall_time_seconds": 0.0,
+      "output": "phase A\nphase B\n",
+      "session_id": 1001
+    }
+  ],
+  "reference_expected_outputs": [
+    "phase A\n",
+    "",
+    "phase B\n"
+  ],
+  "processes_started": 0,
+  "files_written": 0,
+  "scope": "Production _write_stdin and BackgroundCommandManager; in-memory synthetic running command; skip canonical 5s wait"
+}

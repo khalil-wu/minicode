@@ -54,6 +54,57 @@
 - 源码版本：window-manager SHA-256 `21af94693b09e94d4539782a1973ca502009f91c1bb77380cee08f9a48e2f575`，main SHA-256 `826fef9b06eea20cd4d3d7f6579766f9f8ce2474be884e647d8eefa06f38f9df`；参考 main SHA 同 DESK-001。offset 为 Python Unicode 字符位置。
 - 图片：窗口隐藏与销毁生命周期以真实源码和 handler 对照为据，没有生成示意图冒充原版截图。
 
+## AUDIT261205-DESK-005 — worktree setup 捕获的环境未进入桌面集成终端
+
+- 状态：确认；P2；新增未覆盖项。完整生产 PTY / utils 模块及原版真实 `buildTerminalEnv` 方法内存对照；未启动真实 shell。
+- 触发：本地 worktree setup 成功改变 PATH / VIRTUAL_ENV 或 unset 环境变量，捕获的环境增量已成功持久化，然后从该 worktree 或其子目录打开桌面集成终端。
+- 原版实际入口：当前 26.1123 main chunk（SHA 同 DESK-001）offset 3586027 注入 terminal manager，3701625 的宿主服务构造 `terminal:new eRC(...)`；`eRC` / `eRT` 实际类在 3363679 / 3366835。`buildTerminalEnv` 3380392–3381124 对 local terminal 调用 `getWorktreeShellEnvironmentForCwd(cwd)`，对 `exclude` 逐键 delete，再合并 `set`，随后交给真实 PTY 创建路径；保留独立的 locale / TERM 处理。旧 26.1120 的同方法在 3355289，行为一致。
+- 原版写入端：当前 app.asar `.vite/build/worker.js`，SHA-256 `2e0a4facd11b1dfb04e9f34b1d89fcd64bd89ef7a44b62f30be744c28bfc322b`，offset 420586 环境 schema、420672 的 `codex-shell-environment.json` 路径、429410/429496 的 setup 环境持久化、569679 请求 dispatch，构成 setup→持久增量→terminal consumer。offset 为 Python Unicode 字符位置。
+- MiniCode 写入端已存在：`backend/workspace/local_environment_lifecycle.py:127-154` 在成功 setup 后持久化 captured environment；`backend/services/local_environment_settings.py:514-534` 按规范化 worktree 路径保存 `set/exclude`，同文件 `worktree_shell_policy` 可按 cwd/祖先查询，文件名常量为 `local-environment-shell.json`。本条不是说环境捕获整体未实现。
+- MiniCode 实际终端调用链：`frontend/src.v2/panels/TerminalPanel.tsx:966` → `frontend/src.v2/desktop/runtime.ts:2236-2243` → `desktop/preload.js:688-691` → `desktop/ipc-handlers.js:2578-2579` → `desktop/pty-manager.js:440-485`，最终 `pty.spawn` 的 env 仅为 `sanitizedPtyEnv()`。`desktop/main.js:2094-2101` 注入 `desktop/utils.js:177-188` 的真实函数，函数仅复制进程环境/设置TERM/删除敏感变量，无 cwd 参数、setup 增量或对应读取端。完整桌面生产源码检索未发现另一条实际增量注入路径。
+- 最小复现：fixture 继承 PATH=`/base/bin`、VIRTUAL_ENV=`/previous/venv`、REMOVE_AFTER_SETUP=`old`；setup delta 把前两项改为 worktree venv 并 exclude 第三项。本地真实 utils+pty-manager 生产模块经 fake `pty.spawn` 捕获的 env 仍是旧值；原版真实方法得到 venv PATH/VIRTUAL_ENV 且删除第三项。fixture 不读个人环境或用户配置，不创建 shell、不写持久数据，不能代替 Electron 端到端测试。
+- 影响与根因：setup 显示成功，但随后桌面终端仍以应用启动环境运行，可能调用错误依赖/解释器；现有 backend 环境持久层与桌面原生 PTY 消费者断开。本条限定本地桌面 PTY，不推断其他 agent/backend 工具均受影响。
+- 去重：12/01、12/04 主账及全部 issue 命名历史 Markdown 检索 `worktree shell environment|shell-environment|worktree_shell_policy|persist_worktree_shell_environment` 与 setup 环境/增量同义语义。12/04 报告03第348行将 setup capture 列为已对齐，但未覆盖 terminal consumer；W5EX-12 shell snapshot、TERMINAL-08 shell profile、NAT-09 Windows helper env、W8DT1-02 login shell 都不包含这条增量消费链。
+- 可复现证据：`references/desk004-006-memory-probes.cjs`，从项目根运行 `node output/parity-audit-2026-12-05-full-callchain-5fa09208/desktop/references/desk004-006-memory-probes.cjs`；结果留存 `references/desk004-006-memory-results.json`。其中 DESK004 同时补存原版和本地 close handler 的可复现证据。模块 SHA 由探针和 coverage.jsonl 记录。
+- 图片：环境注入属于进程启动行为，以真实源码和内存捕获值为证，无伪造参考截图。
+
+## AUDIT261205-DESK-006 — 旧 REMOTE-01 部分重开：自动重连开始时清空计数，退避和次数上限失效
+
+- 状态：确认；P2；旧 `AUDIT261204-REMOTE-01` 的指数退避/重试上限子项重开；不重复登记新远程功能。
+- 触发：已登记远程连接断开后进入自动重连，连续出现普通可重试连接错误，例如 ECONNREFUSED；不是 SSH 认证失败、远程需登录或版本不兼容。
+- 原版实际消费者：当前 app.asar `.vite/build/app-server-host.js`，SHA-256 `5e72246c660bd415d03d105e8e6c72e7e405ae0fca670e3446e09aa04b7b1018`。offset 1470269 的 `scheduleReconnect` 递增 delay，至20秒上限；1473070 附近 `startScheduledReconnect` 在开始前递增 `reconnectAttempt`，失败保留并再次调度；14534xx `shouldStopRetryingRemoteConnection` 检查配置的重试次数，14555xx `completeInitialization` 仅在初始化成功后重置。已显示阅读 1453000–1456350、1470000–1471800、1472900–1475300，未把另一个 remote-control websocket 的固定间隔重连类当作本链。
+- MiniCode 实际链：`desktop/remote-desktop.js:163-211` 的 `scheduleReconnect` 名义上按之前 attempts 计算 `initial * 2^(attempts-1)`，并检查 maxReconnectAttempts；timer 的真实回调188行进入 `connectHost(id,{isReconnect:true})`。`:298-309` 的 connectHost 在 transport 连接之前无条件 `clearReconnect(id)`，删除整个状态；失败返回 timer catch 后再次 schedule 时只读到 attempts=0。因此每轮重新从 attempt1 / initial delay 开始，永远到不了 nominal max。缺省 initial=1000ms、max=30000ms、maxAttempts=10。
+- 生产模块动态复现：完整未改动的 remote-desktop 模块，RemoteHosts.connect 内存替身每次只抛 ECONNREFUSED，timer 以数组手动触发，不产生网络或系统 timer。设置 maxReconnectAttempts=3，连续触发5次仍得到 transportFailures=5，6个已安排 delay 全为1000，nextAttempt=1，stillScheduled=true。探针及输出见上述 `references/desk004-006-memory-*`。
+- 用户影响：不可达远程连接持续按初始间隔重试，配置次数上限和退避不起作用，断线提示/连接负载不符合已登记语义。认证与版本错误的停止分支仍工作，本项不重开它们。
+- 去重与旧验证：报告04 的 REMOTE-01 明确包括 exponential backoff 与 max retry，旧报告63/69闭合；报告105 / W10DW7-03 的近期测试只核版本/登录终止条件。实际 `desktop/remote-desktop.test.js:635-724` 尤其678行后的 fixture 未覆盖普通连续失败计数，因此不能证明本状态循环正确。
+- 图片：重试状态机以真实消费者和生产模块内存探针为证，没有运行真实 SSH 或改变用户远程连接。
+
+## AUDIT261205-DESK-007 — MCP“清除所有应用数据”漏掉重启前的持久分区
+
+- 状态：确认；P2；新增未覆盖项。真实UI→IPC→生产清理模块追踪及两次服务实例的内存session复现。
+- 触发：此前打开过MCP应用并保存站点数据/缓存，退出并重新启动MiniCode；尚未在本次进程重新打开该应用时，设置→MCP应用→“清除所有应用数据”。
+- 原版期望与真实入口：26.1120 webview `async/623136.6836bc50cb.js` offset28673附近的eB组件，从 `appServices.mcpAppSandbox` 调用 `x.clearData()`，说明为“Clear site data and cache from all MCP apps”。当前26.1123 main chunk offset3703025实际注册 `mcpAppSandbox:new ebM(...)`，ebM类从2867063开始，`clearData`实际方法2877579–2878114读取持久session的storagePath，readdir其父目录，对同前缀目录用us判定合法connection/connector分区，再构建session并全部clearData(cache,siteData)。因此未在当前进程加载的旧持久分区也覆盖。us实际过滤558302，ua session构造558430；旧26.1120对应clearData片段在2853161前后，语义相同。main版本/SHA同DESK001。
+- MiniCode实际链：`frontend/src.v2/overlays/ConnectorsTab.tsx:37-59`使用同样“清除所有”语义，成功后显示“MCP应用数据已清除”；`desktop/preload.js:365`→`desktop/ipc-handlers.js:1678`→`desktop/sandbox-services.js:1141-1144`。函数仅遍历当前服务实例的 `mcpSessions.values()`，再加旧公共 `persist:minicode-mcp-apps`，没有枚举此前持久分区。`:509-512`实际创建的partition是 `persist:minicode-mcp-conn-${connectorHash}` 或 `persist:minicode-mcp-app-${hash}`；重新启动后Map为空，旧站点数据未被清理。
+- 最小生产模块复现：Node vm加载完整未改动sandbox-services，Electron session依赖全为内存Map；第一次服务实例分别prepare connector/app两种持久partition并模拟保存数据，第二次实例代表新进程空mcpSessions，直接执行clearData。输出clear调用仅含旧公共partition，两个旧partition的savedSiteData均仍为true。未读取真实Electron storage目录、未建立真实窗口/连接、未清除用户数据。脚本 `references/desk007-memory-probe.cjs`，结果 `references/desk007-memory-result.json`；sandbox-services SHA-256 `41c1544a22202af4aea477de0bf46300019eba4054957996b9e0f662c52e7c85`。
+- 根因与影响：将“当前已实例化session集合”误当“全部持久MCP分区集合”；用户得到全部清理成功反馈，但此前应用的站点数据和缓存仍在。重新打开应用可能继续复用这些数据。
+- 去重：12/01、12/04所有报告及全部历史issue命名Markdown检索 `clearMcpAppData|clearAllAppData|clearAllMcp|清除所有.*应用|MCP.*持久.*分区|MCP.*清.*重启` 等。06a第292行仅称“MCP应用数据清除均已对齐”，无已登记同义issue；BROWSER数据清理、MCP连接租约/目录缓存不是本项。按新遗漏登记，不重复计旧已登记功能。
+- 边界与图片：只断言旧持久分区被漏清，不断言每种应用都必然写入敏感数据。后台存储覆盖差异以实际源码与内存执行结果为证，没有伪造参考截图；未进行真实应用重启/E2E。
+
+## AUDIT261205-DESK-008 — W11SET-03 导出子项重开：XLSX/PPTX 导出成功但丢失富内容
+
+- 状态：确认；P2；旧 `AUDIT261204-W11SET-03` 的 Office 导出保真子项部分重开，不作为新增功能重复计数。与FE004“保存无写回”、FE007“放映窗口仅文字”属于不同实际消费者。
+- 触发：在富工作簿中设置单元格格式并添加图表/图片/对象，点击Export XLSX；或在演示稿添加图片、形状、图表并调整位置/背景，点击Export PPTX。导出后打开文件。
+- 本地实际链：`frontend/src.v2/editors/WorkbookEditor.tsx:308-318` / `PresentationEditor.tsx:442-453` → `artifact-session-client.ts:1006-1012` → desktop preload artifactSession.export → `desktop/ipc-handlers.js:2774-2775` → `desktop/artifact-session-host.js:1383-1440` exportSession。返回的bytes随后真实进入 `saveBlobFile`，UI显示导出成功；不是仅未使用的备用serializer。
+- 本地实际根因：`buildXlsxExportBuffer`从926行开始，仅序列化sheet cells的值/公式，styles.xml固定为一个空font/fill/border/xf，没有使用cell.style，也完全没有sheet.charts/objects的drawing/chart/media part及relationship。`buildPptxExportBuffer`从1025行开始，对每个element只取 `text||title||alt||[kind]`生成p:sp文字，丢弃图片数据、图表/形状类型、x/y/width/height、背景等；speakerNotes虽有notes关系，不能弥补可见内容。HTML导出同样仅文字div，但本条主要验收Office格式。
+- 原版真实导出消费（现装26.1123 webview.asar）：`757458.8aed42493d.js` offset90629/90974将文件动作注册到实际编辑器 `exportFile({format:office?pptx/xlsx:...})`；不是Save的markSaved。`499522.7153631695.js:51641`实际presentation controller等待export-file响应，先hydrate images/HTML资产并复核generation，未就绪时报错；`912757.f94870c2f3.js:382700-384100`的worker从真实presentation对象export。Workbook controller为 `478456.d5900736ad.js:56591`，同样等待image hydration；worker `26904.23b3d2e7e1.js:257365`附近调用真实workbook.export。
+- 原版实际serializer安装：`842271.f42a59b319.js`完整8668字符已读，`installPopcornArtifactNativeExport`注册presentation/workbook exporter。Presentation对完整toProto（含slides/elements/layouts/threads和connector references）只做溢出ID重映射后 `Presentation.encode(...).finish()`→`PptxExport.ExportProtoToPptx`；Workbook将完整toProto编码交给 `XlsxExport.ExportProtoToXlsx`。无本地这种把所有element压成文字的分支。原版底层WASM未在本轮执行，不宣称跨Office应用实际渲染测试。
+- 参考SHA-256：757458 `53fa6d32452a44797af3721a14f7f2544340c4a5bd3682f8bb5e14bf855e060c`；478456 `3391d26994697754c9574d9857702dca98e98d41e522398945aa75728608b302`；499522 `b8b13126de3d31615622b3c22c99a650cb3bd457f781b587c6757e4fc0a5e053`；912757 `622a1e8c02d830296a11713cf25a6881d7056aeecb48c7cf8f22c285709eced9`；842271 `48d670a31879862f0362907ed8de0c02c56b01649c092a5684597520c640201c`；26904 `4e9c0801789085c5544b55c6cfb5f77d218293ba2ac6744e81855a45f742d5d6`。offset为Unicode字符，非行号。
+- 最小生产模块复现：完整artifact-session-host在Node vm运行，filesystem/net替换为空对象，未启动host socket；实际createSession→exportSession，ZIP builder替换为只捕获传入XML entries的内存函数。含加粗/红填充/图表/图片的工作簿仅输出6个基础part，cell文字存在，但bold/fill/chart/drawing/media均不存在；含图片/椭圆/图表的PPTX只有slide/notes基础part，image/chart media、p:pic、a:xfrm、p:bg均不存在，图片alt和`[shape]`变成文字。脚本 `references/desk008-memory-probe.cjs` 和结果 `references/desk008-memory-result.json`。此探针证明真实serializer遗漏，不声称生成真实ZIP后完成Office往返。
+- 源码SHA：artifact-session-host `03016890b7298ed7c63af0ea8e103371045448e0aa70061d193bfee1baaa74a2`。该文件1740行已全文显示阅读；其他CRDT/公式等分支仍待全面参考对照。
+- 用户影响：界面提供的富对象/样式在导出文件中无可恢复表示，成功反馈不能代表编辑结果已完整导出。仅能保留单元格基础值/公式和演示文字等子集。
+- 去重与验证缺口：报告68 W11SET-03明确要求xlsx/pptx读写/导出；110b只核XLSX公式仍可导出及PPTX ZIP/XML可解析/notes关系，并未验证图片/图表/样式/几何。前端责任方确认现有FE004/007未登记该导出serializer；两个历史审计目录相关关键词检索无同义条目，按旧W11SET03独立未闭合子项归档。
+- 图片：此轮没有真实Office渲染截图；以两端真实export入口、原版完整proto consumer和本地XML捕获为依据，不生成假参考图。
+
 ## 待核对队列
 
-继续完整阅读 browser manager、bridge 及 native browser 依赖，再扩展窗口、权限、代理、MCP、技能。尚未完成文件不得因本项确认而标记全量已审。
+主分配已全文读取62文件，仍需逐分支对照真实参考；继续其余 desktop 文件、测试与 bundled-skills/skills。尚未完成文件不得因本项确认而标记全量已审。

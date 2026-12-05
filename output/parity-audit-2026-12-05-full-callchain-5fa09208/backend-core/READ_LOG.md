@@ -55,3 +55,38 @@
 - 确认旧W11RPC-12仅SubagentThreadEnvironments子项重开：configured_snapshot_now名义接线已存在，但数据源仍是唯一活动_bindings，thread/settings/update未发布新configured绑定。触发/期望/实际/去重/验收已写ISSUES；未经端到端复现。
 - 未将turn/start全部环境覆写是否应持久化单独报错：其参考持久语义还需完整AppServer请求到SessionSettings链确认，不凭temporary注释推断。未把环境manager.environment_ids误报为忽略默认选择：已确认它先检查default_environment_id。
 - 当前已确认5个净新CORE问题、4个旧ID的特定子项重开；这些是持续审计的局部产物，全责任域仍未完成。
+
+## 批次 7：规范 Shell/Unified Exec 输出消费与补丁拦截
+
+- 第二批提交等待期只读完成的内容，在主审解冻后补记；写入前确认 HEAD `5d45a99c5eec69426a2e455350382c5063c546a2`、原分支、暂存为空。产品文件未修改。
+- MiniCode全文补齐 `tools/command_tool.py` 1832行、`command_support.py` 815行、`monitor_tool.py` 700行；另初读完整 `agent/async_compaction.py`、`compaction.py`、`context_window.py`。保持 read-not-compared，不用全文阅读冒充全分支对齐。manager局部范围见coverage，未升级为全文。
+- reference新增全文 `handlers/unified_exec/exec_command.rs` 403行、`preparation.rs` 318行、`write_stdin.rs` 157行、`handlers/unified_exec.rs` 182行；process_manager只读590–715、880–1150、1570–1845等局部，mod.rs只读208–218。
+- TOOLS-10只重开shell apply_patch拦截功能子项：生产FrozenExecCommand不存在resolved_profile；两个真实execute入口无执行边界探针确认AttributeError，未应用补丁/运行shell。脚本和JSON保存。
+- 新CORE-006：规范write_stdin复用monitor历史snapshot，三次真实helper输出A/A/A+B；reference消费pending应A/空/B。脚本和JSON明确说明内存合成command、wait_ms=0跳过规范5秒等待，不冒充真实终端端到端。
+- 仍未正式计数的候选：exec等待0..60000与reference250..30000不符；one-shot output_schema仍含session_id；max_output_tokens=0边界。需要继续审查旧ID归属和实际影响。
+- 截断检索输出不当作全文阅读；reference与产品引用行号已用nl复核。当前本域6净新CORE问题、5个旧ID特定子项重开，远未完成assigned inventory。
+
+## 批次 8：压缩候选、客户端来源与恢复保留
+
+- 全文读MiniCode compaction_v2.py/native_compaction.py/history_store.py/turn_context_runtime.py/token_budget_runtime.py/extension_history.py/model_metadata.py；context与AppServer仍按实际范围记录，不能因调用链跨到大文件就标完整。
+- reference全文读session/async_compaction.rs233行、session/context_window.rs130行、compact_remote_v2_attempt.rs368行、compact_remote_v2_installation.rs308行、compact_remote_v2_media.rs107行、compact_retained_tool_outputs.rs20行、compact_pending_input.rs49行、compact_token_budget.rs69行。remote_v2仅490–844及1190–1242局部；history/rollout/inject/turn_input的补证均局部。
+- 两个旧12-01 ID续审：HARNESS-RETAIN-CLIENT-TOOL-OUTPUTS 的AppServer retain字段未转成压缩器读取的client_authored（SDK tool-role还被历史repair丢弃）；HARNESS-RETAIN-CLIENT-DEVELOPER-MESSAGES 的inject转换只写content_metadata，SDK正确字段在export/load丢失。可复跑probe和JSON明确区分真实helper与合成AppServer toolOutput carrier，0网络。
+- 已排除候选：history append只改revision不改generation，因此不是“每次追加就使异步candidate失效”；纯文本保留从前向后截断与reference一致，不能把媒体newest-first规则套在普通文本上。
+- 仍待核验：异步压缩post-turn门控由前后调用者决定；pending unsampled mail的保留/summary插入需继续追入投递和实际采样边界；音频file budget需确认MiniCode实际支持范围。都没有先报issue。
+- 当前本域6个净新CORE、7个旧ID特定子项续审；产品文件未改。新增helper只放本域output。
+
+## 批次 9：未采样邮件的压缩交付边界
+
+- MiniCode mailbox_delivery.py973行全文；admission/execution/context真实采样边界只读局部并落精确范围。reference compact_remote_v2.rs1534行含内联测试已完整读完，pending_input49行复核。
+- 新CORE-007：原生完成/子代理进度在注入后、首次普通采样前被V2压缩过滤；pending notification IDs继续被后续成功请求ACK。reference保留未采样mail且将summary放在其前。探针用真实ContextBuilder.compact+本地MockTransport，捕获compactor与下一模型输入；ACK仅调用内存receiver，未执行真实普通推理/outbox/database，边界已写issue。
+- 旧W5AG1-01是provider失败时过早ACK，本轮成功前压缩过滤根因不同，不据此推翻旧失败分支修复。
+- 主审提醒其他任务可能改context/turn_bridge/compaction_v2，本批已复核sha：context b4f51d9d23ba8ef3cf95887dd6b3effdb2cb329167140023c0251022564d5483，turn_bridge e0477a2ec08ab9744736b8385223d295496474ad2cc98b559be530cd532197b4，compaction_v2 77cea8825924fe1df569a60fab032a1edcfcd8ec878c5d1e7a66f5d5ab5d8d5d。批8/9所指字段/路径当前仍在；产品只读。
+- 当前本域7净新CORE、7旧ID续审；全库存覆盖仍未完成。接着继续大文件admission/execution和token-budget/compaction参考及provider链。
+
+
+## 批次 10：回合末压缩阈值的实际消费者
+
+- 全文补齐 admission421行、execution509行、token_budget_activation217行；新增 services/context_budget251行全文。参考 session/token_budget.rs247行全文，session/turn.rs仅局部640–715、830–930、1680–1775，明确不计全文。token_budget_activation首轮截断的65–135已补读。
+- 旧W8RS1-14仅回合末压缩阈值运行时子项续审；与W6BE1-06交叉引用不重复计数。参数解析和status已经完成，但最终回答后的settle只处理TokenBudget/可选后台启动，普通摘要阈值无人消费。实际配置+ContextBuilder+两个生产helper探针证实600/950达到50%回合末阈值却无压缩，已记录明确模拟边界。
+- 纠正首版探针fixture的公开compaction_count字段误用后通过；未把这个夹具错误当产品问题。未扩大成“所有异步compaction必错”，也未推翻旧字段/校验/owner已修项目。
+- 当前本域7净新CORE、8个旧ID特定子项续审。context/turn_bridge/compaction_v2 SHA再次核对与批9一致。主审准备第三批提交，本批落盘校验后暂停本域写入，只读继续；没有暂存、提交或改产品。

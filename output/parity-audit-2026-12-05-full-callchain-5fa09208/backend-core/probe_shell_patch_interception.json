@@ -1,0 +1,18 @@
+[
+  {
+    "tool": "exec_command",
+    "exception": "AttributeError",
+    "message": "'FrozenExecCommand' object has no attribute 'resolved_profile'",
+    "frozen_command_has_resolved_profile": false,
+    "interception_boundary_reached": false,
+    "shell_or_patch_execution": false
+  },
+  {
+    "tool": "run_command",
+    "exception": "AttributeError",
+    "message": "'FrozenExecCommand' object has no attribute 'resolved_profile'",
+    "frozen_command_has_resolved_profile": false,
+    "interception_boundary_reached": false,
+    "shell_or_patch_execution": false
+  }
+]

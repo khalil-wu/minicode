@@ -67,3 +67,36 @@
 - FE-009：原版 NE0d 为请求创建 Symbol、每次 await 后校验，关闭清空标识；本地 runLspNavigation 无 signal/请求序号/文件身份检查，关闭只清列表，晚到结果仍可重开/覆盖/跳转。登记为 W11UI-23 的独立异步子场景；两个 FE 编号均是同一旧项重开证据，不重复算新功能。
 - 已确认但尚未单独登记的后续线索：后端 LSP 的跨文件结果只生成 path:line 假 snippet，再以它推断引用类别；Unix 路径无条件大小写折叠；“在聊天中修复”直接覆盖 draft。需再核消费者与旧账范围。DiffPanel 实际位于 panels/DiffPanel.tsx，旧报告中的 chat/diff 路径已过时，后续以当前调用链核实，不沿用旧行号。
 - 本批只写本域审计，测试未运行；其他页面、编辑器和大部分前端文件仍待完整阅读及参考反查。
+
+## 批次 FE-07 · Diff 全入口与跨文件导航结果
+
+- 已完整分段读取 DiffPanel.tsx 2705、DiffPanel.test.tsx 2142、ChangesFileNavigation.tsx 467、review-viewed-state.ts 181、changes-panel.ts 123、openWorkspaceFolder.ts 99 行，共新增 6 个全读文件。DiffPanel.test.tsx 的 181–380 首次输出与报告拼接后截断，已单独重新读取该完整区间。测试均只读未运行。
+- hooks/useDesktopEvents.ts 只读取 715–765、930–973，为 partial，不冒领全读。当前累计 61 个完整读取文件，EditorPanel 与 useDesktopEvents 两个 partial；完整阅读仍不表示全部参考已比较。
+- Diff 当前/历史/审批/独立文件工作区入口、文件展开/跳转/已查看、快照与暂存/放弃确认、全文上下文、批注、富媒体路由都已读。追加 FE008/009 同根因在 Diff 的实际消费位置；FE010 记录跨文件片段不读取及错误 read 分类，归旧 W11UI-23 子场景。
+- 原版 47609 的 J → workspaceFiles.read → code preview/range highlight、referenceType 动态过滤已追实。该原版筛选仅对 references 且实际存在多类时启用；旧报告单凭 i18n 列出五类不能证明每种语言都应有五个固定按钮。
+- 仍待核实：Diff 左侧旧版本行被送当前磁盘全文；review 深链 side 被映射为 staged/unstaged，查找 data-line/data-diff-side 与实际 data-diff-line-number/data-diff-line-side 不一致；standalone viewed scope 含 refresh/version 导致刷新丢已查看；ChangedFilesTree 全部文件只做一次根树读取及缓存失效。需要真实参考消费者与旧账去重后才登记，当前不计新确认。
+- 已在现装 659530 字符114100–117000 读到持久化 viewed key 基于 hostConfig.id/path，未含刷新序号；旧 W6FE1-11 标为完成，下一步继续实际 revision 比较及 UI 消费。只读取该片段，不将整个原版 bundle 计完整。
+- 主审第二批提交期间本域保持只读；收到 HEAD 5d45a99c 解冻后才开始写本批 output。无产品修改、测试/构建、暂存/提交或分支操作。
+
+## 批次 FE-08 · 已查看状态身份与 PR 深链真实定位
+
+- 新增5个全读：changes-file-matcher.ts24、其测试62、changed-files-tree.ts54、ChangesFileNavigation.css174、ChangesFileNavigation.test.tsx236。全部参考比较未完成；测试只读未运行。累计66个完整阅读文件，新增的protocol/workspace.ts与hooks/useDesktopEvents.test.tsx仍为partial，不计全文。
+- FE011确认原版branch viewed的持久身份与revision消费者；独立Changes把refresh/version当存储身份，补W6FE1-11未验收调用方。原版只branch显示Viewed，因此确认触发场景限定此分支，不凭泛化UI名称扩大结论。
+- FE012追实原版Markdown解析yJ85→点击L→G0GT打开对应PR快照→JuDr按side定位/高亮。旧main路由片段只找到code-review，不能把未命中当成review不存在；最终在实际webview消费者定位。跨域desktop/deep-link710–740只读；useDesktopEvents.test仅880–916。
+- 本地protocol/workspace.ts实际读取285–395；后端service.py60–102、api.py340–388、executor_editor.py280–335只读跟踪tree生产，不冒领其他域全量覆盖。确认/tree只返回单层条目，前端normalize给子目录children=[]，ChangedFilesTree再将无children目录丢弃，全部文件树只剩根层及changed项。尚待原版实际全树目录加载消费者和旧W8FE1-21去重，暂不登记确认issue。
+- 原版386666的yQ1y字符28900–35100已见Changed/All是同树分区及展开回调，不能仅凭旧报告称“两个标签切换”等同1:1。继续追传入treeProps.paths及onExpandedPathsChange的实际入口，避免重复旧报告仅靠i18n的推断。
+- 本批仅本域output，记录读取时SHA。未改产品、未构建/测试或操作Git；当前仍有绝大多数前端文件和参考反向功能待核。
+
+### FE-08 覆盖记录补齐
+
+- 承接后补齐上述 5 个全读与 2 个局部文件的 JSONL，共 71 条记录、70 个唯一文件：65 read-not-compared、1 compared、4 partial，即 66 个完整阅读文件；2166 项清单仍有 2096 项无阅读记录。
+- FE-08 的读取范围沿用上批真实日志，补录哈希采集于本次承接，未保留上批即时哈希，不将本次哈希冒充原读取时字节证明。补录前核对既有 63 个唯一文件当前哈希均与已记录值相同。
+- 继续仅修改本域审计目录；产品源码、测试与 Git 操作保持只读。
+
+
+## 批次 FE-09 · “全部文件”目录展开实际消费者
+
+- 从原版47028的WorkspaceFileTreeContent追到VPAs目录状态、ieee根/展开目录query与NS0d.listDirectory，核对yQ1y的Changed/All树分区；原版独立ReviewFileTree明确showAllFiles=false，纠正旧报告仅凭i18n称顶部模式切换的描述。
+- FE013登记W8FE1-21部分重开：本地All只读根层/tree，目录children=[]被flatten丢弃，未变更嵌套文件不可达；会话/独立两个当前入口均受影响。测试未传workspaceRoot，不覆盖这个生产请求分支；全部只读未运行。
+- 本批主要是参考消费者与已读调用链复核，没有新增全读文件。局部跨域backend/service.py67–108、api.py340–389、executor_editor.py280–338只读。本批追加3条既有文件的新对照记录；覆盖统计为74记录/70唯一、66完整、4 partial，前端2166项中2096尚无记录。
+- 待核队列仍包括PDF长文档/缩略图、选区回跳owner、左侧旧版本LSP导航、制品图库重连分页与正文之外其余前端文件。主审另在复核FE010–012；本域只新增本域审计，不修改产品或运行Git写操作。

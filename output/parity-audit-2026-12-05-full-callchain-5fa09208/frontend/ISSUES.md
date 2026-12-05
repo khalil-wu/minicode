@@ -113,6 +113,7 @@
 - **参考实际调用链**：现装 Codex Desktop 26.1123 `webview.asar:webview/assets/async/47609.716a57a44b.js`（SHA-256 `55574a7124d07603d05bd49bc23a5bd3f1dc78d857a44203fbe1134c01f34476`）字符 `8960–10300` 的 YgOT 菜单按服务 capabilities 提供四类动作，调用 NE0d.NR；`58752–63800` 把文件内容、host/project/workspace、位置和独立 kind 交 `appServices.lsp.locations`。`app.asar:.vite/build/early-bootstrap-916-a10132c76362bf99.js`（SHA-256 `8cf69aecc1b09a8796ae3608ae5843594b2cce7bf2e3a9682527273f20774520`）字符 `2795859` 的服务解析执行 host 后转 `languageServers.locations`；`2762776` 的 ey_ 将 definition/implementation/typeDefinition 分别映射真实 LSP 请求；`2768135–2769100` 获取对应语言 session、检查能力并 `requestForDocument`。`2793422–2794200` 实际注册 TypeScript provider eyV；`2786600–2791800` eyV 根据平台调用真实 TypeScript LS/tsserver，references 通过 `typescript.tsserverRequest` 返回准确符号位置及 declaration/read/write。暂停、未配置、不支持、超时分别返回真实状态。
 - **当前根因**：[file-viewer-extras.ts](/Volumes/D/MiniCode/frontend/src.v2/panels/file-viewer-extras.ts:269) 把全部 TS/JS 文件送 frontend_ts，633–655 直接进入 `queryLocalTsJsNavigation`。该实现 538–557 只从点击位置提取名字，576–591 扫所有含同名字符串的行，594–628 再用 workspace text search；不会使用位置绑定的符号作用域、导入或类型信息。typeDefinition 只找与变量同名的 interface/type/enum/class，因而 user 不会解析到 User；implementation 和 definition 共用 defRe，接口不会解析到实现类。references 会混入注释、字符串、不同作用域的同名标识符，且每行只返回第一个位置。工作区搜索失败也吞错后返回 ok=true。
 - **当前可见状态**：[FileViewerPanel.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/FileViewerPanel.tsx:693) 根据静态文件语言显示“TS/JS 就绪”，与语义服务实际是否存在无关；四个菜单动作依然可选，结果会被当作真实代码位置使用。
+- **Diff 入口续核（FE-07）**：已完整阅读当前 [DiffPanel.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/DiffPanel.tsx:1398) 2705 行；runDiffLspNavigation 在 1434–1443 同样调用 queryFileViewerLsp，因此 TS/JS 进入同一正则/文本搜索分支。四类动作在 1520–1537 实际挂到行右键菜单；并非只影响独立文件预览。原版 Diff/文件 reader 共用 47609 中语言 surface 和 NE0d consumer。
 - **影响**：用户点击“转到类型定义/实现”得到空结果或错误声明；同名变量的引用混杂，别名导入无法回到真正定义。错误结果不是语言服务暂时未安装，而是现有实现根本未发起语义查询。
 - **旧结论与测试复核**：Gate103 原 W10FW7-05 要求复用 TS 语言服务或明确提示不支持；Gate103b 第24行以“本地 + searchWorkspaceText，避免后端422”核销。现有 [FileViewerPanel.test.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/FileViewerPanel.test.tsx:1195) 用两行无别名/遮蔽的代码，仅断言 Calls 标签存在且没有后端请求（1211–1213），没有语义结果断言。完整读取该1349行测试，未执行。两个旧审计目录没有同名搜索冒充语义导航的后续纠正登记。
 - **验收边界**：接入实际 TS/JS 语言服务，按位置解析定义/类型/实现/引用；导入别名、作用域遮蔽、同一行多次使用和注释字符串排除；服务不可用时真实反馈，不能以同名字符串结果标为成功；保留原版能力/暂停/未配置边界。
@@ -124,7 +125,57 @@
 - **触发**：发起较慢的引用/定义查询 A，结果返回前关闭结果面板，或发起查询 B（B先完成）；也可在同一预览 tab 更换文件/owner 后等 A 返回。
 - **参考实际 consumer**：现装 26.1123 `47609.716a57a44b.js` 字符 `58752–61150` 的 NE0d 每次查询创建 Symbol 并保存 locationRequest；close/dispose 用 p 清理计时器并置 locationRequest=null、locationList=null。`61800–63650` 每个 await 后检查请求标识，一旦后续请求或关闭使标识失效立即 return；结果应用 h 也再次核验，不会在过时响应中执行 onOpenLocation。
 - **当前根因**：[FileViewerPanel.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/FileViewerPanel.tsx:634) 的 runLspNavigation 设置 loading 后直接 await queryFileViewerLsp，没有传该 helper 已支持的 AbortSignal，也没有 request id/fileKey/active 校验。652–673 无条件写回结果，唯一目标时立即 setJumpLine 或 openWorkspaceSourceFile。1036 的关闭只 setLspPanel(null)，330–338 的换文件重置也只清 state，均不使在途请求失效。
+- **Diff 同根因续核（FE-07）**：[DiffPanel.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/DiffPanel.tsx:1398) 先 await readFileWorkspacePreview 再 await queryFileViewerLsp，两次等待均无失效检查或 signal；1454–1460 单目标直接打开文件或写回列表。1510 关闭只清 lspPanel；1301–1308 的 filePath/rawPatch 重置没有作废请求。完整读取的 DiffPanel.test.tsx 中，1883–1936 的 LSP 用例只有同文件立即响应及 Calls 标签/绑定头断言，未验证关闭、替换查询或文件切换时序。此处补充同一问题受影响范围，不另计重复 issue。
 - **影响**：关闭后列表重新出现；A晚到覆盖B结果；在旧请求只有一个定义时，即使用户已关闭面板或换了阅读目标，仍能发生跳行或打开旧文件。该动作不符合用户最近一次导航意图，也会让错误/就绪状态倒退。
 - **去重**：两个旧审计目录未找到 FileViewer LSP 的请求竞争/关闭失效登记。旧 W10FW7-05/06 是绑定头、点击列、TS422、筛选和Diff入口。已有测试的 preview/raw-media 分支验证了取消与版本隔离，但 LSP 测试只用立即 resolve mock，未覆盖本分支；不能借其他文件读取链已防竞态推断这里也安全。
 - **验收边界**：关闭、新请求、换文件/owner及生命周期退场均使旧查询不可消费；晚到成功或错误不得复活面板、覆盖新结果或触发跳转；正确查询仍按原版单结果自动定位。至少验证 A慢/B快、查询后关闭、原tab换文件三种顺序。
 - **图片**：属于时序行为，当前仅有两端源码证据，未附静态图片替代时序验证。
+
+## AUDIT261205-FE-010 · P2 · W11UI-23 重开子场景：跨文件导航没有代码预览，并把外部定义/写入/调用错误归为读取
+
+- **分类 / 状态**：既有 `AUDIT261204-W11UI-23` 引用结果消费者未闭环；源码确认，未动态复现。与 FE-008 的 TS/JS 非语义查询分开：本项即使非 TS/JS 语言服务器返回正确跨文件位置仍存在。
+- **触发**：在 Python/Rust/Go 等使用 backend_lsp 的文件中查找符号引用，结果含另一个文件中的声明、赋值或调用；例如外部文件行 `compute_total(items)`。结果列表显示两次 `other.py:12`，分类固定为 Read；切到 Calls、Write 或 Definition 时对应外部结果被隐藏。
+- **原版实际调用链**：现装 Codex Desktop 26.1123 `webview.asar:webview/assets/async/47609.716a57a44b.js`（SHA-256 `55574a7124d07603d05bd49bc23a5bd3f1dc78d857a44203fbe1134c01f34476`）字符 `18000–20700` 将可见的跨文件位置交给 J；J 在 `12700–14300` 按 hostId/path 分组调用 `appServices.workspaceFiles.read({hostId,path,representation:"text",maxBytes:...})`，结合取消信号并发四个文件，按实际 range 生成文本/高亮。`14500–16000` 的行消费者展示真实代码及文件位置，读失败显示 Preview unavailable。引用类型来自位置的 referenceType；`18000–19000,23400–25200,29800–30400` 仅在 references 查询且实际存在多类时提供对应类别，未知类别不被伪造为 read。原版不是根据路径或任意文本正则猜测语义分类。
+- **当前根因**：[file-viewer-extras.ts](/Volumes/D/MiniCode/frontend/src.v2/panels/file-viewer-extras.ts:453) 的 normalizeLspLocations 只在结果路径等于当前文件时从 currentLines 提取片段；484–486 对跨文件结果直接拼 `${relativePath}:${line}`，从未加载目标文件。494 的 kind 又把这个路径字符串交给 classifyReferenceKind，普通路径最后落到 439 的 read。它也没有保留返回记录中的 referenceType。[FileViewerLspReferences.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/FileViewerLspReferences.tsx:49) 用该 kind 统计并过滤，再在 148–149 同时显示 path:line 与假 snippet。
+- **实际入口**：queryFileViewerLsp 的 backend_lsp 成功分支 716–726 调用上述 normalizer；FileViewerPanel 和 DiffPanel 共用查询及结果组件。现有 FileViewerPanel.test.tsx 的分类断言只传入人工代码字符串，DiffPanel.test.tsx 的实际导航用例只返回当前文件，均未覆盖外部位置。测试只读未运行。
+- **影响**：用户不能在引用列表判断外部代码上下文；外部声明、写入和调用被当成读取，分类计数与结果筛选误导审查。没有元数据的语言服务应保留未知边界，不能把未获得的分类假定为读取。
+- **去重**：两个历史审计根目录全体 Markdown 检索 referenceType/classifyReferenceKind、跨文件引用分类及预览消费者，无对应登记。报告69 W11UI-23 和 Gate103 W10FW7-06 只规定入口及五类标签；Gate103b 验收没有读取跨文件片段。归原项补充验收，不新增“LSP 功能缺失”总项。
+- **验收边界**：对实际可见结果按正确 host/path 获取片段并高亮准确 range，失败与取消状态真实；采用语言服务实际分类，没有分类信息时不伪造；覆盖跨文件声明/写入/调用、同一行多个位置、读取失败与切换查询，两个入口结果一致。
+- **图片**：行为来自实际两端 consumer；本批没有动态截图，不以静态说明图替代证据。
+
+## AUDIT261205-FE-011 · P2 · W6FE1-11 重开子场景：独立工作区审查刷新后丢失未变化文件的已查看状态
+
+- **分类 / 状态**：既有 `AUDIT261204-W6FE1-11` 已查看持久化修复的调用方作用域缺口；关联旧 `FE-DIFF-VIEWED-AND-WHITESPACE-TOGGLE` 双入口验收。源码确认，未动态复现；不重复登记“没有持久化”。
+- **触发**：在项目草稿或独立 Files 工作区打开 Changes，选“此分支”，将一个文件标为已查看；文件内容与比较分支均未变化时点击刷新，或收到 fileTreeVersion 更新。
+- **原版实际 consumer**：现装 Codex Desktop26.1123 `webview.asar:webview/assets/async/659530.d01ef2d93d.js`（SHA-256 `78ca2707ebec8d5ee73a5a0e7bb6b8fa2edee49dad8bbf59533715861df56bc7`）字符 `113423` 定义持久化 tS atom；`114100–117000` 的真实文件组件构造 `review-viewed-file-v1:JSON.stringify([hostConfig.id,path])`。`117000–117300` 以 `diffRevision ?? summary.revision` 与已保存 revision 相等判断 viewed；`120300–122500` 的实际 checkbox 仅在 branch 分支开放，checked=eM、onCheckedChange 写入该 revision/null。刷新请求或新快照 generation 不是 viewed 的身份，文件 revision 未变化时仍保留。
+- **当前根因**：[DiffPanel.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/DiffPanel.tsx:855) 独立入口 comparisonKey 同时含 route、selection、refresh、fileTreeVersion、hideWhitespace；900 把整个 comparisonKey 作为 useReviewViewed 的 scopeKey。1035 左右刷新按钮 setRefresh(value+1) 后进入从未存在的新 scope，因此已有 viewed map 不再被读。相邻 854 的 comparisonScopeKey 已排除 refresh/version，但未用于 viewed。
+- **实际存储消费者**：[review-viewed-state.ts](/Volumes/D/MiniCode/frontend/src.v2/chat/diff/review-viewed-state.ts:134) 只读取 scopes.get(scopeKey)，即使文件内容签名完全相同也无法跨两个刷新 scope 找回状态。原持久化、内容签名和 LRU 实现本身存在，问题来自入口身份；会话入口575使用相对稳定scopeKey，故必须覆盖独立入口才能发现。
+- **影响**：长时间分支审查只要手动刷新就显示已查看0项，已折叠文件却仍可保持折叠，阅读进度和展开状态不一致；新刷新scope还消耗20项存储配额。用户无法可靠延续同一份比较的审阅。
+- **去重 / 旧验收**：报告35 W6FE1-11与Gate139修复了localStorage/LRU/未知路径，账本已标完成；历史FE-DIFF-VIEWED-AND-WHITESPACE-TOGGLE明确覆盖会话/独立双入口。两个历史根Markdown没有refresh/version纳入viewed作用域的后续记录。本项是旧验收范围新发现子场景。
+- **验收边界**：同一host/文件/实际比较内容刷新或收到无关目录事件仍保留viewed；内容revision真正变化时失效；独立工作区与会话入口均核验。不要以请求递增值代替内容版本。
+- **图片**：未动态复现，仅保留实际源码证据。
+
+## AUDIT261205-FE-012 · P2 · review 深链消费者把左/右栏当作暂存过滤，PR 身份与目标行未到达实际差异
+
+- **分类 / 状态**：既有 `AUDIT261204-W10SF2-04` / `AUDIT261204-W10SELF-10` review深链验收续证；源码确认，未动态复现。不是重复报告“没有事件监听器”，而是已添加监听器仍消费错误语义。
+- **触发**：打开带 PR URL、path、正整数line、side=left/right 的 `minicode://review?...` 链接；例如PR指定文件左侧42行，当前本地工作区还有自己的已暂存/未暂存修改。
+- **原版真实入口**：现装Codex Desktop26.1123 `400187.2ef54b8a93.js`（SHA-256 `90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55`）字符 `5850950–5851800` 的Markdown链接consumer用yJ85识别review链接；`5846300–5848380` 点击L组件调用G0GT.openReviewLink。`7957400–7960300`：yJ85要求有效PR/path/line，side默认right；G0GT解析正确host/account/PR，读取PR review snapshot并以mergeBaseRevision/headRevision构造比较身份，把完整location交给JuDr。异步阶段检查请求身份，失败显示错误。
+- **原版真实定位**：`webview.asar:webview/assets/async/485661.55e77508c6.js`（SHA-256 `65052d796f8a381b0812da2b9bf949c015e71f34d362d4082a64cf60336ebd0d`）字符 `1171–2810` 的完整JuDr模块按PR/account/比较版本/文件组成DOM身份；left映射deletions、right映射additions，左侧重命名匹配oldPath。等待目标文件和行挂载后将对应滚动容器居中并高亮目标行，必要时每50ms重试至200次。它不把左右栏转换为staged/unstaged。
+- **当前真实链与根因**：跨域desktop/deep-link.js710–735可保留pullRequest/path/line/side；[useDesktopEvents.ts](/Volumes/D/MiniCode/frontend/src.v2/hooks/useDesktopEvents.ts:945) 的review分支仅用PR URL打开PullRequestsModal，然后953–965另发全局review意图，按当前会话/工作区调用openGitReview，并把left写成section=staged。唯一生产事件consumer [DiffPanel.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/DiffPanel.tsx:600) 再把side映射为staged/unstaged，完全不使用intent.pullRequest。615–620只在一个rAF里查`data-diff-side`/`data-line`，实际Unified/Split行在1568与1875附近使用`data-diff-line-side`/`data-diff-line-number`，因此没有对应行可滚动；查询也未限定文件section，且未等待异步比较/虚拟行挂载。
+- **影响**：PR面板和本地Changes会被分别打开，但目标PR比较中的左右侧行没有被选中；left可能把用户带到无关的本地已暂存比较。即使本地比较恰有同名文件，目标行也不能由该选择器定位。无side时当前hook直接打开普通编辑器，亦未沿用原版默认right的PR定位语义；本项确认主场景为显式side，避免混淆缺省协议支持范围。
+- **旧测试边界**：[useDesktopEvents.test.tsx](/Volumes/D/MiniCode/frontend/src.v2/hooks/useDesktopEvents.test.tsx:880) 的W10SF2-04用例没有PR URL、未挂载DiffPanel，只断言gitReviewRequest.section=staged及pending intent，反而把left→staged作为期望，未检查实际目标文件/行/比较。该测试本轮只读880–916，不声称全文件已审，也未运行。
+- **去重**：Gate69 W10SF2-04原项要求保留side左右栏定位，之后已有生产listener，但两个历史根Markdown没有针对side→暂存语义、PR比较身份与无效行选择器的续证；统一归该旧功能的未闭合验收，不增加深链功能总项。
+- **验收边界**：PR链接完整保留host/account/PR/base/head与path/side/line；目标正确比较加载后定位真实左右栏且高亮；取消或更新请求使旧跳转失效；同时覆盖重命名左侧、延迟加载和虚拟滚动行。
+- **证据边界 / 图片**：跨域desktop文件仅只读710–740；hooks文件仅已记录局部范围。无真实动态截图，不以概念图作定位证据。
+
+
+## AUDIT261205-FE-013 · P2 · W8FE1-21 重开子场景：“全部文件”只读取根目录，未变更的嵌套文件无法浏览
+
+- **分类 / 状态**：既有 `AUDIT261204-W8FE1-21` 文件树范围的消费者未闭环；源码确认，未动态复现。补充原项验收，不再登记“缺少 All files 按钮”。
+- **触发**：工作区有根层 README.md 和未变更的 src/lib/helper.ts；在会话或独立 Changes 侧树选择“全部文件”，尝试浏览 helper.ts。若 src 下有变更文件，其变更路径能出现，但未变更兄弟文件仍缺失。
+- **原版实际 consumer 与旧描述校正**：现装 Codex Desktop 26.1123 `webview.asar:webview/assets/async/47028.27d8ef67fd.js`（SHA-256 `80af01d46c2f74895b8365647d26b9220820d2a092bdd80187bcb14db9f15605`）字符 `56300–65100` 的 WorkspaceFileTreeContent → VPAs 真实传入 renderTree，q 消费比较结果并将同一个 treeProps 交给 yQ1y；`31363–41150` 的 VPAs 按 expandedPaths 调 query.fetch(ieee.p)，onStateChange 更新展开状态，paths 来自目录读取结果。`400187.2ef54b8a93.js`（SHA-256 `90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55`）字符 `5270290–5271850` 的 ieee 同时读取根目录和每个展开目录，把目录保留为带尾斜线的路径；`8124618–8125050` 的 NS0d.h 调真实 appServices.workspaceFiles.listDirectory。yQ1y 在 `386666.c0c74121ce.js`（SHA-256 `90351494d47945f2874b89d53e437ba4f7771226b6d907878e426d173b5ff57a`）字符 `28900–36500` 以 Changed files / All files 两个树分区呈现。原报告51仅凭 i18n 称为两模式顶部切换不精确；独立 ReviewFileTree 在 `38200–40500` 明确 showAllFiles=false，不据此要求该原版入口新增 All files。
+- **当前真实调用链**：[ChangesFileNavigation.tsx](/Volumes/D/MiniCode/frontend/src.v2/chat/diff/ChangesFileNavigation.tsx:231) 仅在 all 模式调用一次 listWorkspaceTree(workspaceRoot, ".")；没有对展开目录追加读取。其 [flattenWorkspaceTreeFiles](/Volumes/D/MiniCode/frontend/src.v2/chat/diff/ChangesFileNavigation.tsx:185) 遇 is_dir 且 children=[] 直接跳过。[protocol/workspace.ts](/Volumes/D/MiniCode/frontend/src.v2/protocol/workspace.ts:348) 把真实 entries 中所有目录初始化为 children=[]，不会递归加载。[workspace/api.py](/Volumes/D/MiniCode/backend/workspace/api.py:348) 路由 /tree 到 service.list_tree；[service.py](/Volumes/D/MiniCode/backend/workspace/service.py:67) 的 os.scandir 只输出当前层；[executor_editor.py](/Volumes/D/MiniCode/backend/workspace/executor_editor.py:285) 同样只输出直接子项并把下一级信息用于 has_children，不返回嵌套 children。后端是正确的按层目录协议，缺口在前端把它当成完整递归树。
+- **入口及影响**：[DiffPanel.tsx](/Volumes/D/MiniCode/frontend/src.v2/panels/DiffPanel.tsx:801) 会话入口与1146独立入口均传 workspaceRoot，实际启用这一 all 分支。最终列表只有根层普通文件加上已有变更路径，目录中未变更文件不可达；用户无法在所谓“全部文件”中查看相关上下文。相同root读取成功后233还直接复用缓存，刷新/文件树变化不使该缓存失效；本项主要确认嵌套不可达，不将缓存线索冒充动态已复现。
+- **去重 / 旧验收**：报告51 W8FE1-21 与 Gate150/150b 已把按钮入口作为完成项，12月4日总账1055标[x]；两个历史审计根 Markdown 中未找到针对 listWorkspaceTree/flattenWorkspaceTreeFiles 的根层与嵌套目录缺口续证。已完整读过 ChangesFileNavigation.test.tsx236行，现有测试均未传 workspaceRoot，也未驱动真实 all 模式和层级目录协议；本轮只读未运行。
+- **验收边界**：复用真实目录协议，保留目录节点并在展开时按目录读取；未变更的深层文件能浏览/打开，已变更路径仍与比较范围一致；加载、权限错误、取消和目录更新状态真实。原版 Changed/All 分区与独立review仅Changed的入口边界需按实际consumer复核，不能继续由翻译键猜界面。
+- **图片 / 动态边界**：当前为两端源码链证据，没有动态运行或配对截图；后端文件只读局部，不冒领其他域完整覆盖。

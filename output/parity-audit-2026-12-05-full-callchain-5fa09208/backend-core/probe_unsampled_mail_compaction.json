@@ -1,0 +1,43 @@
+{
+  "mock_compaction_requests": 1,
+  "compaction_request_agent_messages": [
+    {
+      "type": "agent_message",
+      "author": "/root/child",
+      "recipient": "/root",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/child\nPayload:\nUnsampled child evidence UNIQUE-472"
+        }
+      ]
+    }
+  ],
+  "next_regular_request_agent_messages": [],
+  "next_regular_request_items": [
+    {
+      "type": "message",
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "Parent task"
+        }
+      ]
+    },
+    {
+      "type": "compaction",
+      "id": "cmp-audit",
+      "encrypted_content": "opaque-audit-summary"
+    }
+  ],
+  "delivery_ids_after_compaction": [
+    "audit-notification"
+  ],
+  "ack_helper_recorded": [
+    "audit-notification"
+  ],
+  "external_network_requests": 0,
+  "real_outbox_acknowledgements": 0,
+  "scope": "Real notification conversion and ContextBuilder.compact with MockTransport; production ACK helper with in-memory receiver; no regular inference/database/outbox execution"
+}

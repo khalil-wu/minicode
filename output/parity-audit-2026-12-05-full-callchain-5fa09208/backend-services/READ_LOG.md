@@ -38,3 +38,12 @@
 - 对照当前 webview `400187.2ef54b8a93.js` 字符5346953附近完整rDNP目标附件模块，实际包含物化、解析、4000 codepoint限制、目录/URL及失败清理调用者。完整源码已读不代表跨端全部边界已完成对账。
 - 补读 Rust `git-utils/src/info.rs:712–745` 的真实 diff_against_sha 消费者，确认probe结果进入diff和untracked实际命令；SVC-003证据链补齐。
 - 各域新问题的独立复核片段写在根REVIEW_LOG，不冒充这些跨域大文件已全文阅读。后续继续归档附件实际入口、API装配及主清单待审文件。
+
+## 批次 05：启动装配、存储/维护与归档附件消费者
+
+- 完整阅读 `backend/__main__.py:1–71`、`backend/main.py:1–728`、`backend/services/conversation_goal_service.py:1–146`、`backend/api/routes_storage.py:1–84`、`backend/services/storage_settings_service.py:1–672`、`backend/services/file_disk_usage.py`、`backend/api/routes_general_maintenance.py`、`backend/api/static_files.py`、`backend/api/status_gzip.py`、`backend/services/general_maintenance.py:1–228`、`backend/bootstrap/app.py:1–1356`、`backend/api/routes_health.py:1–396`、`backend/api/_state.py`、`backend/services/health_service.py:1–202`。bootstrap 首段和 general_maintenance 尾段曾截断，已分别补读1–60与210–228，再计全文。
+- 跨域只读全文 `openAttachmentPreview.ts:1–501`、`UserImageAttachments.tsx`、`UserMessageCell.tsx:1–383`、`artifact-resource.ts:1–144`、`previewRequestScope.ts:1–86`。UserMessageCell 尾部及 artifact-resource 已补齐截断。保留 read-not-compared；局部 ChatPane150–225/530–558、ChatTurn1–150、protocol/api654–695 仍为 partial。
+- 启动侧追踪 API 注册、存储迁移、鉴权与 shutdown 装配；维护侧读到统计、保留策略、数据库清理与文件占用统计，尚待参考每一分支对账。不能用入口已读或启动成功代替全功能核对。
+- 归档附件链：归档预览保持 archived 状态，普通用户气泡仍渲染附件；附件按钮实际调用 preview API，图片可走 owner-scoped raw。后端 `_session_attachment_payload` 将 archived 一律拒绝，正在以相同所有者 fixture 作归档前后对照；正式结论另记问题报告。
+- 真实参考26.1120：808229字符32000–33400/46935/69696、49792字符1049593起完整归档hydrate；728869的UVLr/a9/turn消费者；407859字符391866/403258及GL6x494257起，附件cA510520–513887完整读到workspaceFiles/openWorkspaceFile路径。现装26.1123对应548889/MNLB100000–102485、400187/hydrate1063587、407859用户附件404179–406679与cA507722起及FbaP118155–121755、13835/FbaP74356完整模块，均未以只读状态禁用读取。偏移是解码后字符，未运行参考Electron UI。
+- 以上22条coverage的哈希在登记时重新读取，均与开工清单相同；完整阅读由前一上下文的逐段工具输出完成。仅做哈希校验没有被当作新阅读。其他域新增问题仍需独立复核后进入主表。
