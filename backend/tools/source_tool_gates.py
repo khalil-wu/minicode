@@ -17,6 +17,17 @@ def context_unified_exec_enabled(context: Any) -> bool:
     return execution is None or execution.config.feature_flags.enabled("unified_exec", True)
 
 
+def context_unified_exec_tty_enabled(context: Any) -> bool:
+    """Return whether Feature::UnifiedExecTty permits PTY allocation for this step."""
+    from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
+
+    policy = (getattr(context, "metadata", None) or {}).get(ACTIVE_TOOLSET_POLICY_METADATA_KEY)
+    if isinstance(policy, ToolsetPolicy):
+        return policy.unified_exec_tty_enabled
+    execution = getattr(context, "model_execution", None)
+    return execution is None or execution.config.feature_flags.enabled("unified_exec_tty", True)
+
+
 def source_execution_tool_denials(config: Any, registry: Any, *, model: str = "",
                                   definition: Any = None) -> set[str]:
     """Apply source model/config gates to every receiving step's tool surface.

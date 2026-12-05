@@ -14,6 +14,8 @@ from dataclasses import replace
 import os
 import sys
 import tempfile
+import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -42,17 +44,22 @@ from backend.tools.command_support import (
     _validated_env,
     _windows_command_portability_hint,
     _workspace_sandbox_policy,
+    DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_TIMEOUT,
     MAX_TIMEOUT_SECONDS,
+    UNIFIED_EXEC_OUTPUT_SCHEMA,
+    approx_token_count,
     command_wait_ms,
     command_login_allowed,
     command_shell_argv,
     command_sandbox_recovery_hint,
     MAX_COMMAND_YIELD_MS,
+    parse_max_output_tokens,
+    truncate_output_to_token_budget,
 )
 from backend.tools.path_resolution import _is_bypass_mode
 from backend.permissions.grants import current_granted_permissions, sandbox_policy_with_grants, permission_profile_allows_path
-from backend.tools.source_tool_gates import context_unified_exec_enabled
+from backend.tools.source_tool_gates import context_unified_exec_enabled, context_unified_exec_tty_enabled
 
 if TYPE_CHECKING:
     from backend.permissions.context import ToolExecutionContext
@@ -348,6 +355,8 @@ class RunCommandTool(BaseTool):
             properties["command"] = {**properties["command"], "description": "Shell command in the selected execution environment's shell syntax."}
         if policy.environment_login_parameter is False:
             properties.pop("login", None)
+        if not policy.unified_exec_tty_enabled:
+            properties.pop("tty", None)
         if not policy.unified_exec_enabled:
             for name in ("tty", "yield_time_ms", "run_in_background", "timeout", "description"):
                 properties.pop(name, None)
@@ -372,6 +381,10 @@ class RunCommandTool(BaseTool):
                     "max_chars": {
                         "type": "integer", "minimum": 1, "maximum": TASK_OUTPUT_MAX_CHARS,
                         "description": f"Output preview character budget, default {TASK_OUTPUT_DEFAULT_CHARS}. Preserves the beginning and end; full output remains readable with monitor. Use this instead of shell tail/grep filters.",
+                    },
+                    "max_output_tokens": {
+                        "type": "number",
+                        "description": f"Output token budget. Defaults to {DEFAULT_MAX_OUTPUT_TOKENS} tokens; larger requests may be capped by policy.",
                     },
                     "yield_time_ms": {
                         "type": "integer", "minimum": 0, "maximum": MAX_COMMAND_YIELD_MS,
@@ -413,6 +426,7 @@ class RunCommandTool(BaseTool):
                 },
                 "required": ["command"],
             },
+            output_schema=UNIFIED_EXEC_OUTPUT_SCHEMA,
         )
 
     def streamed_input_preview(
@@ -438,7 +452,7 @@ class RunCommandTool(BaseTool):
 
     def check_permission(self, args=None, context=None):
         """The final native requirement owns shell approval routing."""
-        command = str((args or {}).get("command") or "")
+        command = str((args or {}).get("command") or (args or {}).get("cmd") or "")
         if command:
             from backend.tools.apply_patch_parser import ApplyPatchError, extract_intercepted_apply_patch
 
@@ -457,7 +471,7 @@ class RunCommandTool(BaseTool):
                         effective_cwd=str(
                             context.captured_exec_policy.command.cwd
                             if getattr(context, "captured_exec_policy", None) is not None
-                            else ((args or {}).get("cwd") or context.workspace_root or ".")
+                            else ((args or {}).get("cwd") or (args or {}).get("workdir") or context.workspace_root or ".")
                         ),
                         context=context,
                     )
@@ -516,6 +530,10 @@ class RunCommandTool(BaseTool):
                         "type": "integer", "minimum": 1, "maximum": TASK_OUTPUT_MAX_CHARS,
                         "description": f"Output preview character budget, default {TASK_OUTPUT_DEFAULT_CHARS}. Full output is retained; this does not change the command or exit code.",
                     },
+                    "max_output_tokens": {
+                        "type": "number",
+                        "description": f"Output token budget. Defaults to {DEFAULT_MAX_OUTPUT_TOKENS} tokens; larger requests may be capped by policy.",
+                    },
                     "cwd": {
                         "type": "string",
                         "description": "Working directory. Defaults to the active workspace root.",
@@ -554,6 +572,7 @@ class RunCommandTool(BaseTool):
                 },
                 "required": ["command"],
             },
+            output_schema=UNIFIED_EXEC_OUTPUT_SCHEMA,
         )
 
     def get_execution_schema(self) -> ToolSchema:
@@ -576,6 +595,10 @@ class RunCommandTool(BaseTool):
         from backend.permissions.exec_policy import FrozenExecCommand
         from backend.runtime_env import powershell_script
         args = request.argument_values()
+        raw_command = str(args.get("command") if "command" in args else args.get("cmd") or "")
+        raw_cwd = args.get("cwd") if "cwd" in args else args.get("workdir")
+        if bool(args.get("tty", False)) and not context_unified_exec_tty_enabled(context):
+            raise ValueError("TTY execution is disabled by config; omit `tty` or set it to false.")
         captured_context = replace(context, permission=permission)
         env, error = _validated_env(args.get("env"))
         if error:
@@ -591,7 +614,7 @@ class RunCommandTool(BaseTool):
             from backend.workspace.executor_paths import ExecutorPath
 
             scope = permission.environment_scope
-            cwd_path = scope.resolve_path(args.get("cwd") or scope.cwd_uri)
+            cwd_path = scope.resolve_path(raw_cwd or scope.cwd_uri)
             roots = tuple(ExecutorPath.parse(root, platform_os=scope.platform_os) for root in scope.workspace_root_uris)
             from backend.tools.command_support import apply_optional_credential_masking
 
@@ -603,7 +626,7 @@ class RunCommandTool(BaseTool):
             policy = EnvironmentCommandPolicy(replace(scope, cwd_uri=cwd_path.uri), environment,
                 environment.config.shell_environment_policy, masked_env, timeout, permission.allow_unsandboxed_commands)
         else:
-            cwd = self._resolve_cwd(args.get("cwd"), context, allow_workspace_escape=True)
+            cwd = self._resolve_cwd(raw_cwd, context, allow_workspace_escape=True)
             workspace = Path(context.workspace_root).resolve()
             cwd_path, roots = Path(cwd), (workspace,)
             policy = _workspace_sandbox_policy(workspace, captured_context, timeout=timeout, env_overrides=env)
@@ -649,11 +672,11 @@ class RunCommandTool(BaseTool):
         if environment is not None and environment.is_remote:
             from backend.permissions.environment_command import executor_shell_argv
 
-            raw = executor_shell_argv(environment, str(args["command"]), shell=args.get("shell"), login=args.get("login"),
+            raw = executor_shell_argv(environment, raw_command, shell=args.get("shell"), login=args.get("login"),
                 fallback_shell=(context.run_context.capture_user_shell()
                     if environment.shell is None and args.get("shell") is None else context.run_context.user_shell))
         else:
-            raw = command_shell_argv(str(args["command"]), shell=args.get("shell"), login=args.get("login"),
+            raw = command_shell_argv(raw_command, shell=args.get("shell"), login=args.get("login"),
                 allow_login_shell=environment.config.allow_login_shell if environment is not None else context.run_context.exec_policy_owner.allow_login_shell,
                 native_windows_sandbox=sys.platform == "win32" and not policy.disable_os_sandbox,
                 wrap_powershell=False)
@@ -683,11 +706,14 @@ class RunCommandTool(BaseTool):
         args: dict[str, Any],
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
-        command = args.get("command", "")
+        started_monotonic = time.monotonic()
+        command = args.get("command") if "command" in args else args.get("cmd", "")
         one_shot = not context_unified_exec_enabled(context)
         if one_shot and getattr(self, "requires_unified_exec", False):
             return self._error_result("This command tool requires UnifiedExec, which is disabled by managed requirements.")
-        cwd = args.get("cwd")
+        if bool(args.get("tty", False)) and not context_unified_exec_tty_enabled(context):
+            return self._error_result("TTY execution is disabled by config; omit `tty` or set it to false.")
+        cwd = args.get("cwd") if "cwd" in args else args.get("workdir")
         env_overrides, env_error = _validated_env(args.get("env"))
         if not one_shot and not env_error:
             from backend.terminal.manager import apply_unified_exec_env
@@ -697,6 +723,7 @@ class RunCommandTool(BaseTool):
         try:
             timeout = _command_timeout(args, context)
             yield_ms = command_wait_ms(args.get("yield_time_ms")) if not one_shot else None
+            max_output_tokens = parse_max_output_tokens(args.get("max_output_tokens"), default=None)
         except ValueError as exc:
             return self._error_result(str(exc))
         if timeout is None and not run_in_background:
@@ -705,7 +732,7 @@ class RunCommandTool(BaseTool):
         description = args.get("description", "")
         shell = args.get("shell")
         login = args.get("login")
-        tty = args.get("tty", False) if not one_shot else False
+        tty = bool(args.get("tty", False)) if not one_shot else False
 
         if not command:
             return self._error_result("Missing command parameter")
@@ -788,17 +815,28 @@ class RunCommandTool(BaseTool):
                 context,
                 escalated=escalated,
                 env_overrides=env_overrides,
+                max_output_tokens=max_output_tokens,
                 shell=shell, login=login, tty=tty,
                 original_tool_args=deepcopy(args),
+                started_monotonic=started_monotonic,
             )
 
         if not one_shot and background_manager is not None and context is not None and context.command_scope_id:
+            effective_max_chars = args.get("max_chars")
+            if effective_max_chars is None:
+                effective_max_chars = (
+                    min(max_output_tokens * 4, TASK_OUTPUT_MAX_CHARS)
+                    if max_output_tokens is not None
+                    else TASK_OUTPUT_DEFAULT_CHARS
+                )
             return await self._execute_background(
                 command, effective_cwd, timeout if args.get("timeout") is not None else None, description, background_manager, context,
                 escalated=escalated, env_overrides=env_overrides, wait_ms=yield_ms,
-                max_chars=args.get("max_chars", TASK_OUTPUT_DEFAULT_CHARS),
+                max_chars=effective_max_chars,
+                max_output_tokens=max_output_tokens,
                 shell=shell, login=login, tty=tty,
                 original_tool_args=deepcopy(args),
+                started_monotonic=started_monotonic,
             )
         if not one_shot and "yield_time_ms" in args:
             return self._error_result("This session has no command manager for yielding a live process. Use the managed desktop session or omit yield_time_ms for a bounded foreground call.")
@@ -811,8 +849,10 @@ class RunCommandTool(BaseTool):
             escalated=escalated,
             env_overrides=env_overrides,
             max_chars=args.get("max_chars"),
+            max_output_tokens=max_output_tokens,
             shell=shell, login=login, tty=tty,
             original_tool_args=args,
+            started_monotonic=started_monotonic,
         )
 
     async def _execute_intercepted_apply_patch(
@@ -987,10 +1027,12 @@ class RunCommandTool(BaseTool):
         env_overrides: dict[str, str] | None = None,
         wait_ms: int | None = None,
         max_chars: int = TASK_OUTPUT_DEFAULT_CHARS,
+        max_output_tokens: int | None = None,
         shell: str | None = None,
         login: bool | None = None,
         tty: bool = False,
         original_tool_args: dict[str, Any] | None = None,
+        started_monotonic: float | None = None,
     ) -> ToolResult:
         """Start once under the process owner; wait or hand back its live handle."""
         if background_manager is None:
@@ -1121,8 +1163,12 @@ class RunCommandTool(BaseTool):
             except asyncio.CancelledError:
                 await background_manager.detach(bg_cmd.command_id, conversation_id=conversation_id)
                 raise
+            snapshot_args: dict[str, Any] = {"output_mode": "head_tail", "max_chars": max_chars}
+            if max_output_tokens is not None:
+                snapshot_args["max_output_tokens"] = max_output_tokens
             result = MonitorTool()._command_snapshot(
-                background_manager, bg_cmd.command_id, {"output_mode": "head_tail", "max_chars": max_chars}, conversation_id=conversation_id,
+                background_manager, bg_cmd.command_id, snapshot_args, conversation_id=conversation_id,
+                wall_time_seconds=round(max(0.0, time.monotonic() - started_monotonic), 4) if started_monotonic is not None else None,
             )
             result.result_kind = "command"
             if bg_cmd.lifecycle.error.get("kind") == "timeout":
@@ -1133,7 +1179,12 @@ class RunCommandTool(BaseTool):
                 f"Command running: {bg_cmd.command_id}"
                 if bg_cmd.status == "running" else f"Exit code: {bg_cmd.exit_code}"
             )
-            result.runtime_metadata.update(command_id=bg_cmd.command_id, process_status=bg_cmd.status, exit_code=bg_cmd.exit_code)
+            result.runtime_metadata.update(
+                command_id=bg_cmd.command_id,
+                session_id=bg_cmd.unified_session_id or None,
+                process_status=bg_cmd.status,
+                exit_code=bg_cmd.exit_code,
+            )
             if bg_cmd.status == "running":
                 result.content += (
                     f"\nThe process is still running; do not restart it. Continue with monitor(action='status', "
@@ -1173,9 +1224,19 @@ class RunCommandTool(BaseTool):
         if bg_cmd.status != "running":
             from backend.tools.monitor_tool import MonitorTool
 
-            result = MonitorTool()._command_snapshot(background_manager, bg_cmd.command_id,
-                {"output_mode": "head_tail", "max_chars": max_chars}, conversation_id=conversation_id)
-            result.runtime_metadata.update(command_id=bg_cmd.command_id, process_status=bg_cmd.status, exit_code=bg_cmd.exit_code)
+            snapshot_args = {"output_mode": "head_tail", "max_chars": max_chars}
+            if max_output_tokens is not None:
+                snapshot_args["max_output_tokens"] = max_output_tokens
+            result = MonitorTool()._command_snapshot(
+                background_manager, bg_cmd.command_id, snapshot_args, conversation_id=conversation_id,
+                wall_time_seconds=round(max(0.0, time.monotonic() - started_monotonic), 4) if started_monotonic is not None else None,
+            )
+            result.runtime_metadata.update(
+                command_id=bg_cmd.command_id,
+                session_id=bg_cmd.unified_session_id or None,
+                process_status=bg_cmd.status,
+                exit_code=bg_cmd.exit_code,
+            )
             return result
 
         sandbox_label = (
@@ -1183,6 +1244,14 @@ class RunCommandTool(BaseTool):
             if capability.backend == "full-access"
             else "OS sandbox"
         )
+        wall_seconds = round(max(0.0, time.monotonic() - started_monotonic), 4) if started_monotonic is not None else 0.0
+        unified_payload: dict[str, Any] = {
+            "chunk_id": uuid.uuid4().hex[:6],
+            "wall_time_seconds": wall_seconds,
+            "output": "",
+        }
+        if bg_cmd.unified_session_id:
+            unified_payload["session_id"] = bg_cmd.unified_session_id
         return ToolResult(
             content=(
                 f"Background command started (ID: {bg_cmd.command_id})\n"
@@ -1196,7 +1265,9 @@ class RunCommandTool(BaseTool):
             ),
             display_summary=f"Started in background: {self.display_label}",
             status="success",
-            runtime_metadata={"command_id": bg_cmd.command_id, "process_status": bg_cmd.status, "next_cursor": 0, "stdout_preview": "", "stderr_preview": "",
+            runtime_metadata={"command_id": bg_cmd.command_id, "session_id": bg_cmd.unified_session_id or None,
+                              "process_status": bg_cmd.status, "next_cursor": 0, "stdout_preview": "", "stderr_preview": "",
+                              "unified_exec_output": unified_payload,
                               "terminal_hook": {"command_id": bg_cmd.command_id, "ready": False}},
         )
 
@@ -1210,10 +1281,12 @@ class RunCommandTool(BaseTool):
         escalated: bool = False,
         env_overrides: dict[str, str] | None = None,
         max_chars: int | None = None,
+        max_output_tokens: int | None = None,
         shell: str | None = None,
         login: bool | None = None,
         tty: bool = False,
         original_tool_args: dict[str, Any] | None = None,
+        started_monotonic: float | None = None,
     ) -> ToolResult:
         """Execute a foreground shell command via SandboxRunner.
 
@@ -1299,9 +1372,10 @@ class RunCommandTool(BaseTool):
             await context.run_context.elicitations.wait_until_clear(cancel_event)
 
         powershell = Path(argv[0]).stem in {"pwsh", "powershell"}
+        wall_seconds = round(max(0.0, time.monotonic() - started_monotonic), 4) if started_monotonic is not None else 0.0
         tool_result = await to_thread_cancel_safe(
             self._foreground_result, result, command, timeout, context, policy,
-            escalated, cleanup_receipt, max_chars, powershell,
+            escalated, cleanup_receipt, max_chars, powershell, max_output_tokens, wall_seconds,
         )
         return tool_result
 
@@ -1316,6 +1390,8 @@ class RunCommandTool(BaseTool):
         cleanup_receipt: dict[str, Any],
         max_chars: int | None,
         powershell: bool = True,
+        max_output_tokens: int | None = None,
+        wall_time_seconds: float = 0.0,
     ) -> ToolResult:
         """Read, retain and project the completed command's captured output."""
         sandbox_active = not policy.disable_os_sandbox
@@ -1436,17 +1512,31 @@ class RunCommandTool(BaseTool):
             else:
                 status += "\nProcess cleanup is still pending with the execution owner; this command cannot be resumed."
 
+        original_tokens = approx_token_count(output)
+        token_truncated = False
+        token_preview = output
+        if max_output_tokens is not None:
+            token_preview, original_tokens, token_truncated = truncate_output_to_token_budget(output, max_output_tokens)
+
         truncation = truncate_text_tail(output)
-        if not truncation.truncated and (max_chars is None or len(output) <= max_chars):
+        if not truncation.truncated and not token_truncated and (max_chars is None or len(output) <= max_chars):
             cleanup_captured_output(*captured_paths)
+            unified_payload: dict[str, Any] = {
+                "chunk_id": uuid.uuid4().hex[:6],
+                "wall_time_seconds": round(float(wall_time_seconds), 4),
+                "output": token_preview,
+            }
+            if exit_code is not None:
+                unified_payload["exit_code"] = exit_code
             return ToolResult(
-                content=f"{status}\n\n{output}" if output else status,
+                content=f"{status}\n\n{token_preview}" if token_preview else status,
                 is_error=result.cancelled or result.timed_out or bool(result.execution_error),
                 status=result_status,
                 error_kind="execution_error" if result.execution_error else None,
                 runtime_metadata={"stdout_preview": stdout, "stderr_preview": stderr, "exit_code": exit_code, "hook_output": output,
                     "execution_error": result.execution_error, "network_policy_decisions": list(result.network_audit),
                     **({"sandbox_denied": sandbox_denied_meta} if sandbox_denied_meta is not None else {}),
+                    "unified_exec_output": unified_payload,
                     "command_completed": not (result.cancelled or result.timed_out or result.execution_error),
                     "process_status": result_status if result.cancelled or result.timed_out else "failed" if is_failed_exit else "completed"},
                 cleanup_receipt=cleanup_receipt,
@@ -1498,17 +1588,33 @@ class RunCommandTool(BaseTool):
                 f"({MAX_TOOL_RESULT_BYTES} byte limit)."
             )
         preview = truncation.content
-        if max_chars is not None:
+        if token_truncated:
+            preview = token_preview
+            truncation_notice = (
+                f"Output view limited to {max_output_tokens} tokens "
+                f"(original ~{original_tokens} tokens); full output retained."
+            )
+        elif max_chars is not None:
             preview = preview_text_output(output, max_chars)
             truncation_notice = f"Output view limited to {max_chars} characters plus omission marker; full output retained."
         if full_output_reference:
             truncation_notice += f" Full output: {full_output_reference}"
+
+        unified_payload_trunc: dict[str, Any] = {
+            "chunk_id": uuid.uuid4().hex[:6],
+            "wall_time_seconds": round(float(wall_time_seconds), 4),
+            "original_token_count": original_tokens,
+            "output": preview,
+        }
+        if exit_code is not None:
+            unified_payload_trunc["exit_code"] = exit_code
 
         return ToolResult(
             content=f"{status}\n\n[{truncation_notice}]",
             runtime_metadata={"stdout_preview": preview, "stderr_preview": "", "exit_code": exit_code, "hook_output": preview,
                 "execution_error": result.execution_error, "network_policy_decisions": list(result.network_audit),
                 **({"sandbox_denied": sandbox_denied_meta} if sandbox_denied_meta is not None else {}),
+                "unified_exec_output": unified_payload_trunc,
                 "command_completed": not (result.cancelled or result.timed_out or result.execution_error),
                 "process_status": result_status if result.cancelled or result.timed_out else "failed" if is_failed_exit else "completed"},
             artifact_id=artifact_id or None,
@@ -1546,3 +1652,162 @@ class RunCommandTool(BaseTool):
         else:
             receipt["manual_recovery_required"] = True
         return receipt
+
+
+class ExecCommandTool(RunCommandTool):
+    """Codex-canonical `exec_command` tool backed by RunCommandTool's sandbox & unified-exec engine."""
+
+    name = "exec_command"
+    display_label = "Exec command"
+    description = "Runs a command in a PTY or pipes, returning output or a session ID for ongoing interaction."
+    workspace_path_fields = ("workdir",)
+
+    def get_spec(self):
+        from backend.tools.contracts import ToolSpec
+
+        return ToolSpec(
+            name=self.name,
+            capability="shell.execute",
+            toolset="default",
+            exposure="core",
+            required_args=("cmd",),
+        )
+
+    def model_description(self, *, windows: bool | None = None) -> str:
+        base = "Runs a command in a PTY, returning output or a session ID for ongoing interaction."
+        if windows:
+            return base + "\n\n" + _model_shell_description(windows=True)
+        return base
+
+    def model_description_for_policy(self, policy) -> str:
+        if not policy.unified_exec_enabled:
+            return (
+                "Runs a command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed."
+                + ("\n\n" + _model_shell_description(windows=True) if policy.windows_shell_guidance else "")
+            )
+        return self.model_description(windows=policy.windows_shell_guidance)
+
+    def model_schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.model_description(),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "cmd": {"type": "string", "description": "Shell command to execute."},
+                    "workdir": {"type": "string", "description": "Working directory for the command. Defaults to the turn cwd."},
+                    "tty": {"type": "boolean", "description": "True allocates a PTY for the command; false or omitted uses plain pipes."},
+                    "yield_time_ms": {
+                        "type": "number",
+                        "description": "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.",
+                    },
+                    "max_output_tokens": {
+                        "type": "number",
+                        "description": f"Output token budget. Defaults to {DEFAULT_MAX_OUTPUT_TOKENS} tokens; larger requests may be capped by policy.",
+                    },
+                    "shell": {"type": "string", "description": "Shell binary to launch. Defaults to the user's default shell."},
+                    "login": {"type": "boolean", "description": "True runs the shell with -l/-i semantics; false disables them. Defaults to true."},
+                    "sandbox_permissions": {
+                        "type": "string",
+                        "enum": ["use_default", "with_additional_permissions", "require_escalated"],
+                        "description": "Per-command sandbox override. Defaults to `use_default`; use `with_additional_permissions` with `additional_permissions`, or `require_escalated` for unsandboxed execution.",
+                    },
+                    "additional_permissions": {
+                        "type": "object",
+                        "description": "Sandboxed filesystem or network access for this command; only with `sandbox_permissions: \"with_additional_permissions\"`.",
+                    },
+                    "justification": {
+                        "type": "string",
+                        "description": "User-facing approval question for `require_escalated`; omit otherwise.",
+                    },
+                    "prefix_rule": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Reusable approval prefix for `cmd`, only with `sandbox_permissions: \"require_escalated\"`.",
+                    },
+                },
+                "required": ["cmd"],
+                "additionalProperties": False,
+            },
+            output_schema=UNIFIED_EXEC_OUTPUT_SCHEMA,
+        )
+
+    def get_schema(self) -> ToolSchema:
+        return self.model_schema()
+
+    def model_schema_for_policy(self, policy) -> ToolSchema:
+        schema = BaseTool.model_schema_for_policy(self, policy)
+        properties = {**schema.parameters["properties"]}
+        if policy.environment_count is not None:
+            properties["environment_id"] = {
+                "type": "string",
+                "description": "Environment id from <environment_context>. Omit to use the primary environment.",
+            }
+        if policy.environment_login_parameter is False:
+            properties.pop("login", None)
+        if not policy.unified_exec_tty_enabled:
+            properties.pop("tty", None)
+        if not policy.unified_exec_enabled:
+            properties.pop("tty", None)
+            properties.pop("yield_time_ms", None)
+            properties["timeout_ms"] = {
+                "type": "number",
+                "description": "Maximum command runtime. Defaults to 10000 ms.",
+            }
+        return replace(
+            schema,
+            description=self.model_description_for_policy(policy),
+            parameters={**schema.parameters, "properties": properties},
+            output_schema=UNIFIED_EXEC_OUTPUT_SCHEMA,
+        )
+
+    def get_execution_schema(self) -> ToolSchema:
+        schema = self.model_schema()
+        return replace(
+            schema,
+            parameters={
+                **schema.parameters,
+                "properties": {
+                    **schema.parameters["properties"],
+                    "timeout_ms": {"type": "number"},
+                    "environment_id": {"type": "string"},
+                },
+            },
+        )
+
+    def streamed_input_preview(
+        self,
+        args: dict[str, Any],
+        context: Any | None = None,
+        prior: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        preview: dict[str, Any] = {}
+        if isinstance(args.get("cmd"), str):
+            preview["command"] = args["cmd"]
+            preview["cmd"] = args["cmd"]
+        if isinstance(args.get("workdir"), str):
+            preview["cwd"] = args["workdir"]
+            preview["workdir"] = args["workdir"]
+        return preview
+
+    async def execute(
+        self,
+        args: dict[str, Any],
+        context: ToolExecutionContext | None = None,
+    ) -> ToolResult:
+        result = await super().execute(args, context=context)
+        if not result.is_error:
+            unified = result.runtime_metadata.get("unified_exec_output")
+            if isinstance(unified, dict):
+                unified = dict(unified)
+                if args.get("max_output_tokens") is None and isinstance(unified.get("output"), str):
+                    out_text, orig_tokens, truncated = truncate_output_to_token_budget(
+                        unified["output"], DEFAULT_MAX_OUTPUT_TOKENS
+                    )
+                    unified["output"] = out_text
+                    if truncated:
+                        prior = int(unified.get("original_token_count") or 0)
+                        unified["original_token_count"] = max(prior, orig_tokens)
+                result.runtime_metadata["unified_exec_output"] = unified
+                result.runtime_metadata["code_mode_result"] = unified
+        return result

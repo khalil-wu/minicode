@@ -5,6 +5,7 @@ import asyncio
 import json
 import time
 from dataclasses import replace
+from typing import Any
 
 from backend.agents.source_roles import source_agent_options
 from backend.agent.runtime_records import source_agent_status_value
@@ -14,6 +15,131 @@ from backend.tools.agent_control_plane import AgentControlPlane, CHILD_AGENT_OPT
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 from backend.tools.contracts import ToolSpec
 from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY
+
+MULTI_AGENT_V1_NAMESPACE = "multi_agent_v1"
+MULTI_AGENT_V1_NAMESPACE_DESCRIPTION = "Tools for spawning and managing sub-agents."
+
+AGENT_STATUS_OUTPUT_SCHEMA: dict[str, Any] = {
+    "oneOf": [
+        {
+            "type": "string",
+            "enum": ["pending_init", "running", "interrupted", "shutdown", "not_found"],
+        },
+        {
+            "type": "object",
+            "properties": {"completed": {"type": ["string", "null"]}},
+            "required": ["completed"],
+            "additionalProperties": False,
+        },
+        {
+            "type": "object",
+            "properties": {"errored": {"type": "string"}},
+            "required": ["errored"],
+            "additionalProperties": False,
+        },
+    ]
+}
+
+COLLAB_INPUT_ITEMS_SCHEMA: dict[str, Any] = {
+    "type": "array",
+    "description": "Structured input items. Use this to pass explicit mentions (for example app:// connector paths).",
+    "items": {
+        "type": "object",
+        "properties": {
+            "type": {
+                "type": "string",
+                "description": "Input item type: text, image, local_image, audio, local_audio, skill, or mention.",
+            },
+            "text": {"type": "string", "description": "Text content when type is text."},
+            "image_url": {"type": "string", "description": "Image URL when type is image."},
+            "audio_url": {"type": "string", "description": "Audio data URL when type is audio."},
+            "path": {
+                "type": "string",
+                "description": "Path when type is local_image/local_audio/skill, or structured mention target such as app://<connector-id> or plugin://<plugin-name>@<marketplace-name> when type is mention.",
+            },
+            "name": {"type": "string", "description": "Display name when type is skill or mention."},
+        },
+        "additionalProperties": False,
+    },
+}
+
+_ALLOWED_COLLAB_ITEM_TYPES = frozenset(
+    {"text", "image", "local_image", "audio", "local_audio", "skill", "mention"}
+)
+_ENDED_SUBAGENT_STATUSES = frozenset(
+    {"completed", "partial", "failed", "cancelled", "interrupted"}
+)
+
+
+def _parse_collab_input(
+    message: Any,
+    items: Any,
+) -> tuple[str, list[dict[str, Any]] | None]:
+    """Codex parse_collab_input parity: mutually exclusive message vs structured items."""
+    has_message = message is not None
+    has_items = items is not None
+    if has_message and has_items:
+        raise ValueError("Provide either message or items, not both")
+    if not has_message and not has_items:
+        raise ValueError("Provide either message or items")
+    if has_message:
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("message must be a non-empty string")
+        return message, None
+    if not isinstance(items, list) or not items:
+        raise ValueError("items must be a non-empty list")
+    normalized: list[dict[str, Any]] = []
+    preview_parts: list[str] = []
+    for index, raw_item in enumerate(items):
+        if not isinstance(raw_item, dict):
+            raise ValueError(f"items[{index}] must be an object")
+        item_type = str(raw_item.get("type") or "").strip().lower()
+        if item_type not in _ALLOWED_COLLAB_ITEM_TYPES:
+            raise ValueError(
+                f"items[{index}].type must be one of: {', '.join(sorted(_ALLOWED_COLLAB_ITEM_TYPES))}"
+            )
+        normalized.append(dict(raw_item))
+        if item_type == "text":
+            text = str(raw_item.get("text") or "")
+            if not text.strip():
+                raise ValueError(f"items[{index}].text must be a non-empty string")
+            preview_parts.append(text)
+        elif item_type == "image":
+            url = str(raw_item.get("image_url") or "").strip()
+            if not url:
+                raise ValueError(f"items[{index}].image_url is required")
+            preview_parts.append(f"[image: {url}]")
+        elif item_type == "local_image":
+            path = str(raw_item.get("path") or "").strip()
+            if not path:
+                raise ValueError(f"items[{index}].path is required")
+            preview_parts.append(f"[local_image: {path}]")
+        elif item_type == "audio":
+            url = str(raw_item.get("audio_url") or "").strip()
+            if not url:
+                raise ValueError(f"items[{index}].audio_url is required")
+            preview_parts.append("[audio]")
+        elif item_type == "local_audio":
+            path = str(raw_item.get("path") or "").strip()
+            if not path:
+                raise ValueError(f"items[{index}].path is required")
+            preview_parts.append(f"[local_audio: {path}]")
+        elif item_type == "skill":
+            name = str(raw_item.get("name") or "").strip()
+            path = str(raw_item.get("path") or "").strip()
+            if not path and not name:
+                raise ValueError(f"items[{index}] requires name or path")
+            preview_parts.append(f"[skill: {name or path}]")
+        elif item_type == "mention":
+            name = str(raw_item.get("name") or "").strip()
+            path = str(raw_item.get("path") or "").strip()
+            if not path:
+                raise ValueError(f"items[{index}].path is required")
+            preview_parts.append(f"@{name} ({path})" if name else f"@{path}")
+    preview = "\n".join(part for part in preview_parts if part.strip()).strip()
+    if not preview:
+        raise ValueError("items produced empty input")
+    return preview, normalized
 
 
 def source_agent_status(record, control):
@@ -341,10 +467,23 @@ class CloseAgentTool(CollaborationTool):
     )
     display_label = "Close agent"
 
+    def get_spec(self):
+        return ToolSpec(
+            name=self.name,
+            capability="agent.coordinate",
+            toolset="agent",
+            exposure="core",
+            required_args=("target",),
+            namespace=MULTI_AGENT_V1_NAMESPACE,
+        )
+
     def get_schema(self):
         return ToolSchema(
             name=self.name,
             description=self.description,
+            namespace=MULTI_AGENT_V1_NAMESPACE,
+            namespace_description=MULTI_AGENT_V1_NAMESPACE_DESCRIPTION,
+            namespace_tool_name="close_agent",
             parameters={
                 "type": "object",
                 "properties": {
@@ -354,6 +493,17 @@ class CloseAgentTool(CollaborationTool):
                     },
                 },
                 "required": ["target"],
+                "additionalProperties": False,
+            },
+            output_schema={
+                "type": "object",
+                "properties": {
+                    "previous_status": {
+                        "description": "The agent status observed before shutdown was requested.",
+                        "allOf": [AGENT_STATUS_OUTPUT_SCHEMA],
+                    },
+                },
+                "required": ["previous_status"],
                 "additionalProperties": False,
             },
         )
@@ -437,10 +587,23 @@ class ResumeAgentTool(CollaborationTool):
     description = "Resume a previously closed agent by id so it can receive send_input and wait_agent calls."
     display_label = "Resume agent"
 
+    def get_spec(self):
+        return ToolSpec(
+            name=self.name,
+            capability="agent.coordinate",
+            toolset="agent",
+            exposure="core",
+            required_args=("id",),
+            namespace=MULTI_AGENT_V1_NAMESPACE,
+        )
+
     def get_schema(self):
         return ToolSchema(
             name=self.name,
             description=self.description,
+            namespace=MULTI_AGENT_V1_NAMESPACE,
+            namespace_description=MULTI_AGENT_V1_NAMESPACE_DESCRIPTION,
+            namespace_tool_name="resume_agent",
             parameters={
                 "type": "object",
                 "properties": {
@@ -450,6 +613,12 @@ class ResumeAgentTool(CollaborationTool):
                     },
                 },
                 "required": ["id"],
+                "additionalProperties": False,
+            },
+            output_schema={
+                "type": "object",
+                "properties": {"status": AGENT_STATUS_OUTPUT_SCHEMA},
+                "required": ["status"],
                 "additionalProperties": False,
             },
         )
@@ -486,4 +655,427 @@ class ResumeAgentTool(CollaborationTool):
                 "status": status,
                 "code_mode_result": payload,
             },
+        )
+
+
+class SpawnAgentV1Tool(CollaborationTool):
+    """Multi-Agent V1 namespaced spawn_agent (`multi_agent_v1:spawn_agent`)."""
+
+    name = "multi_agent_v1__spawn_agent"
+    description = (
+        "Spawn a sub-agent for a well-scoped task. "
+        "Returns the spawned agent id plus the user-facing nickname when available."
+    )
+    display_label = "Start subagent"
+
+    def __init__(self, task_tool):
+        self.task_tool = task_tool
+
+    def get_spec(self):
+        return ToolSpec(
+            name=self.name,
+            capability="agent.delegate",
+            toolset="agent",
+            exposure="core",
+            namespace=MULTI_AGENT_V1_NAMESPACE,
+        )
+
+    def get_schema(self):
+        task = self.task_tool.get_schema().parameters["properties"]
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            namespace=MULTI_AGENT_V1_NAMESPACE,
+            namespace_description=MULTI_AGENT_V1_NAMESPACE_DESCRIPTION,
+            namespace_tool_name="spawn_agent",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "Initial plain-text task for the new agent. Use either message or items.",
+                    },
+                    "items": COLLAB_INPUT_ITEMS_SCHEMA,
+                    "fork_context": {
+                        "type": "boolean",
+                        "description": "True forks the current thread history into the new agent; false or omitted starts with only the initial prompt.",
+                    },
+                    **{name: task[name] for name in ("agent_type", "model", "reasoning_effort") if name in task},
+                },
+                "additionalProperties": False,
+            },
+            output_schema={
+                "type": "object",
+                "properties": {
+                    "agent_id": {
+                        "type": "string",
+                        "description": "Thread identifier for the spawned agent.",
+                    },
+                    "nickname": {
+                        "type": ["string", "null"],
+                        "description": "User-facing nickname for the spawned agent when available.",
+                    },
+                },
+                "required": ["agent_id", "nickname"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def execute(self, args, context=None):
+        from backend.agent.side_conversation import is_side_chat_context
+
+        if is_side_chat_context(context):
+            return self._error_result(
+                "Sub-agents are not allowed in a side conversation. Ask the user to switch to the main thread."
+            )
+        try:
+            prompt, _items = _parse_collab_input(args.get("message"), args.get("items"))
+        except ValueError as exc:
+            return self._error_result(str(exc))
+        fork_turns = "all" if bool(args.get("fork_context", False)) else "none"
+        description = prompt.splitlines()[0][:80] if prompt else "Subagent task"
+        result = await self.task_tool.execute(
+            {
+                "description": description,
+                "prompt": prompt,
+                "fork_turns": fork_turns,
+                "run_in_background": True,
+                **{name: args[name] for name in ("agent_type", "model", "reasoning_effort") if name in args},
+            },
+            context,
+        )
+        if result.is_error:
+            return replace(result, native_tool_output=result.content)
+        agent_id = str(result.runtime_metadata.get("subagent_id") or "")
+        control = AgentControlPlane(context, source_v2=False)
+        sub = control.runtime.get_subagent(agent_id) if agent_id else None
+        nickname = getattr(sub, "nickname", None) if sub is not None else None
+        payload = {"agent_id": agent_id, "nickname": nickname}
+        body = json.dumps(payload)
+        return replace(
+            result,
+            content=body,
+            native_tool_output=body,
+            runtime_metadata={**result.runtime_metadata, "code_mode_result": payload},
+        )
+
+
+class SendInputTool(CollaborationTool):
+    """Multi-Agent V1 `multi_agent_v1:send_input` (Codex send_input.rs 1:1 parity)."""
+
+    name = "send_input"
+    description = (
+        "Send a message to an existing agent. Use interrupt=true to redirect work immediately. "
+        "You should reuse the agent by send_input if you believe your assigned task is highly "
+        "dependent on the context of a previous task."
+    )
+    display_label = "Send input to agent"
+
+    def get_spec(self):
+        return ToolSpec(
+            name=self.name,
+            capability="agent.coordinate",
+            toolset="agent",
+            exposure="core",
+            required_args=("target",),
+            namespace=MULTI_AGENT_V1_NAMESPACE,
+        )
+
+    def get_schema(self):
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            namespace=MULTI_AGENT_V1_NAMESPACE,
+            namespace_description=MULTI_AGENT_V1_NAMESPACE_DESCRIPTION,
+            namespace_tool_name="send_input",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "Agent id to message (from spawn_agent).",
+                    },
+                    "message": {
+                        "type": "string",
+                        "description": "Legacy plain-text message to send to the agent. Use either message or items.",
+                    },
+                    "items": COLLAB_INPUT_ITEMS_SCHEMA,
+                    "interrupt": {
+                        "type": "boolean",
+                        "description": "True interrupts the current task and handles this message immediately; false or omitted queues it.",
+                    },
+                },
+                "required": ["target"],
+                "additionalProperties": False,
+            },
+            output_schema={
+                "type": "object",
+                "properties": {
+                    "submission_id": {
+                        "type": "string",
+                        "description": "Identifier for the queued input submission.",
+                    },
+                },
+                "required": ["submission_id"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def execute(self, args, context=None):
+        raw_target = str(args.get("target") or args.get("id") or "").strip()
+        if not raw_target:
+            return self._error_result("target is required")
+        try:
+            prompt, _items = _parse_collab_input(args.get("message"), args.get("items"))
+        except ValueError as exc:
+            return self._error_result(str(exc))
+
+        control = AgentControlPlane(context, source_v2=False)
+        if not control.can_use_operation("followup") and not control.can_use_operation("message"):
+            return self._error_result("Current agent cannot send input to subagents")
+        if control.normalize_public_tree_path(raw_target) == "/root":
+            return self._error_result("root is not a spawned agent")
+
+        runtime = control.runtime
+        resolved_target = control.resolve_target(raw_target, scope="tree")
+        if resolved_target is None:
+            resolved_target = control.resolve_persisted_message_target(raw_target)
+
+        sub = None
+        if resolved_target is not None:
+            recipient_id = resolved_target.subagent_id
+            sub = runtime.get_subagent(recipient_id)
+            if sub is None and hasattr(runtime, "restore_authorized_subagent_mailbox_target"):
+                runtime.restore_authorized_subagent_mailbox_target(resolved_target.record)
+                sub = runtime.get_subagent(recipient_id)
+        else:
+            candidate = runtime.get_subagent(raw_target)
+            if candidate is None:
+                load_persisted = getattr(runtime, "load_persisted_subagent", None)
+                candidate = load_persisted(raw_target) if callable(load_persisted) else None
+            if candidate is None:
+                return self._error_result(f"Agent not found in current task tree: {raw_target}")
+            conv_id = str((getattr(candidate, "resume_config", None) or {}).get("conversation_id") or "").strip()
+            if control.conversation_id and conv_id and conv_id != control.conversation_id:
+                return self._error_result(f"Agent does not belong to this conversation: {raw_target}")
+            recipient_id = str(getattr(candidate, "subagent_id", "") or raw_target)
+            if runtime.get_subagent(recipient_id) is None and hasattr(runtime, "_subagents"):
+                runtime._subagents[recipient_id] = candidate
+            sub = candidate
+
+        if recipient_id == control.actor_id:
+            return self._error_result("An agent cannot send_input to itself")
+
+        if sub is None:
+            load_persisted = getattr(runtime, "load_persisted_subagent", None)
+            sub = load_persisted(recipient_id) if callable(load_persisted) else None
+            if sub is not None and runtime.get_subagent(recipient_id) is None and hasattr(runtime, "_subagents"):
+                runtime._subagents[recipient_id] = sub
+
+        if sub is not None and isinstance(getattr(sub, "resume_config", None), dict):
+            if sub.resume_config.get("closed"):
+                sub.resume_config["closed"] = False
+
+        interrupted = False
+        if bool(args.get("interrupt", False)):
+            if resolved_target is not None:
+                control.interrupt(resolved_target, reason="interrupted")
+            else:
+                runtime.cancel_subagent_task(recipient_id, reason="interrupted")
+            interrupted = True
+            sub = runtime.get_subagent(recipient_id) or sub
+
+        recipient_ended = bool(
+            sub is not None and str(getattr(sub, "status", "") or "") in _ENDED_SUBAGENT_STATUSES
+        )
+        resume_now = recipient_ended and runtime.subagent_execution_is_finished(recipient_id)
+        resumer_bound = False
+        if sub is not None and resume_now:
+            registry = getattr(context, "tool_registry", None) if context is not None else None
+            if registry is None and context is not None and isinstance(context.metadata, dict):
+                registry = context.metadata.get("_tool_registry")
+            task_tool = registry.get_tool("task") if registry is not None and hasattr(registry, "get_tool") else None
+            bind = getattr(task_tool, "bind_mailbox_resumer", None)
+            if callable(bind):
+                bind(recipient_id, context, new_session=True)
+                resumer_bound = True
+
+        sender_mailbox_epoch = None
+        if context is not None and isinstance(context.metadata, dict) and context.metadata.get("mailbox_epoch") is not None:
+            try:
+                sender_mailbox_epoch = max(0, int(context.metadata["mailbox_epoch"]))
+            except (TypeError, ValueError):
+                sender_mailbox_epoch = None
+
+        try:
+            record = await to_thread_cancel_safe(
+                runtime.send_swarm_message,
+                sender_id=control.actor_id,
+                recipient_id=recipient_id,
+                content=prompt,
+                conversation_id=control.conversation_id,
+                team_name=str(getattr(sub, "team_name", "") or "").strip() if sub is not None else "",
+                sender_mailbox_epoch=sender_mailbox_epoch,
+                delivery_mode="trigger_turn",
+                notify_parent=True,
+            )
+        except ValueError as exc:
+            return self._error_result(str(exc))
+
+        emit = getattr(context, "emit_event", None) if context is not None else None
+        if emit is not None:
+            await emit(
+                "subagent.event",
+                {
+                    "subagent_id": recipient_id,
+                    "event": {"type": "message", "message": record.public_dict()},
+                },
+            )
+
+        if resume_now and resumer_bound:
+            start_error = await runtime.start_subagent_mailbox_turn(recipient_id)
+            if start_error:
+                return self._error_result(f"Recipient {recipient_id} could not be resumed: {start_error}")
+
+        submission_id = str(record.message_id or "")
+        payload = {"submission_id": submission_id}
+        body = json.dumps(payload)
+        return ToolResult(
+            content=body,
+            native_tool_output=body,
+            result_kind="subagent",
+            runtime_metadata={
+                "recipient_id": recipient_id,
+                "submission_id": submission_id,
+                "interrupted": interrupted,
+                "code_mode_result": payload,
+            },
+        )
+
+
+class WaitAgentV1Tool(CollaborationTool):
+    """Multi-Agent V1 namespaced targeted wait_agent (`multi_agent_v1:wait_agent`)."""
+
+    name = "multi_agent_v1__wait_agent"
+    description = (
+        "Wait for agents to reach a final status. Completed statuses may include the agent's final message. "
+        "Returns empty status when timed out."
+    )
+    display_label = "Wait for agents"
+
+    def __init__(self, config, *, options: dict[str, Any] | None = None):
+        self._config = config
+        self.options = dict(options) if isinstance(options, dict) else source_agent_options(config)
+
+    def refresh_options(
+        self,
+        options: dict[str, Any] | None = None,
+        *,
+        config=None,
+        model: str | None = None,
+        definition=None,
+        version: str | None = None,
+    ) -> dict[str, Any]:
+        if config is not None:
+            self._config = config
+        if isinstance(options, dict):
+            self.options = dict(options)
+        else:
+            self.options = source_agent_options(
+                self._config, model=model, definition=definition, version=version
+            )
+        return self.options
+
+    def get_spec(self):
+        return ToolSpec(
+            name=self.name,
+            capability="agent.coordinate",
+            toolset="agent",
+            exposure="core",
+            required_args=("targets",),
+            namespace=MULTI_AGENT_V1_NAMESPACE,
+        )
+
+    def get_schema(self):
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            namespace=MULTI_AGENT_V1_NAMESPACE,
+            namespace_description=MULTI_AGENT_V1_NAMESPACE_DESCRIPTION,
+            namespace_tool_name="wait_agent",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "targets": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Agent ids to wait on. Pass multiple ids to wait for whichever finishes first.",
+                    },
+                    "timeout_ms": {
+                        "type": "number",
+                        "description": (
+                            f"Optional timeout in milliseconds. Defaults to {self.options['default_wait_timeout_ms']}, "
+                            f"min {self.options['min_wait_timeout_ms']}, max {self.options['max_wait_timeout_ms']}."
+                        ),
+                    },
+                },
+                "required": ["targets"],
+                "additionalProperties": False,
+            },
+            output_schema={
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "object",
+                        "description": "Final statuses keyed by agent id.",
+                        "additionalProperties": AGENT_STATUS_OUTPUT_SCHEMA,
+                    },
+                    "timed_out": {
+                        "type": "boolean",
+                        "description": "Whether the wait call returned due to timeout before any agent reached a final status.",
+                    },
+                },
+                "required": ["status", "timed_out"],
+                "additionalProperties": False,
+            },
+        )
+
+    async def execute(self, args, context=None):
+        control = AgentControlPlane(context, source_v2=False)
+        if not control.can_use_operation("wait"):
+            return self._error_result("Current agent cannot wait on this task tree")
+        raw_targets = args.get("targets") if args.get("targets") is not None else args.get("ids")
+        if not isinstance(raw_targets, list) or not raw_targets or any(
+            not isinstance(item, str) or not item.strip() for item in raw_targets
+        ):
+            return self._error_result("targets must be a non-empty list of agent ids")
+        resolved_ids: list[str] = []
+        for raw_target in raw_targets:
+            target = control.resolve_target(raw_target.strip(), scope="tree")
+            resolved_ids.append(target.subagent_id if target is not None else raw_target.strip())
+
+        options = self.options
+        raw_timeout = args.get("timeout_ms")
+        requested = options["default_wait_timeout_ms"] if raw_timeout is None else raw_timeout
+        if isinstance(requested, bool) or not isinstance(requested, (int, float)):
+            return self._error_result("timeout_ms must be a number or null")
+        if requested > options["max_wait_timeout_ms"]:
+            return self._error_result(f"timeout_ms must be at most {options['max_wait_timeout_ms']}")
+        timeout = max(requested, options["min_wait_timeout_ms"])
+
+        outcome = await wait_for_coordination(context, timeout_seconds=timeout / 1000, agent_ids=resolved_ids)
+        statuses: dict[str, Any] = {}
+        for agent_id in resolved_ids:
+            snap = control.subagent_snapshot(agent_id, include_result=True)
+            if snap is None:
+                statuses[agent_id] = "not_found"
+            elif snap.get("status") not in {"pending", "running"}:
+                statuses[agent_id] = source_agent_status(snap, control)
+        payload = {"status": statuses, "timed_out": outcome is None and not statuses}
+        body = json.dumps(payload)
+        return ToolResult(
+            content=body,
+            native_tool_output=body,
+            result_kind="subagent",
+            runtime_metadata={"code_mode_result": payload},
         )

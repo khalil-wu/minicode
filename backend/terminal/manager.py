@@ -138,6 +138,7 @@ class BackgroundCommand:
     executor_remote: bool = False
     executor_process_id: str = ""
     executor_session_id: str = ""
+    unified_session_id: int = 0
     network_audit: list[dict] = field(default_factory=list, repr=False)
     startup_ready: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     elicitations: Any = field(default=None, repr=False)
@@ -263,6 +264,39 @@ class BackgroundCommandManager:
         self._on_stalled = None
         self._max_commands = max_commands
         self._session_id = session_id or ""
+        self._next_unified_session_id = 1000
+        self._session_id_to_command_id: dict[int, str] = {}
+
+    def resolve_command_id(
+        self,
+        session_or_command_id: int | str | None,
+        *,
+        conversation_id: str | None = None,
+    ) -> str | None:
+        """Resolve either a numeric Codex unified-exec session_id or a string command_id."""
+        if session_or_command_id is None or isinstance(session_or_command_id, bool):
+            return None
+        candidate_id: str | None = None
+        if isinstance(session_or_command_id, (int, float)):
+            if isinstance(session_or_command_id, float) and not session_or_command_id.is_integer():
+                return None
+            candidate_id = self._session_id_to_command_id.get(int(session_or_command_id))
+        else:
+            raw = str(session_or_command_id).strip()
+            if not raw:
+                return None
+            if raw in self._commands:
+                candidate_id = raw
+            elif raw.isdigit():
+                candidate_id = self._session_id_to_command_id.get(int(raw))
+        if not candidate_id:
+            return None
+        cmd = self._commands.get(candidate_id)
+        if cmd is None:
+            return None
+        if conversation_id and cmd.conversation_id and cmd.conversation_id != conversation_id:
+            return None
+        return candidate_id
 
     def add_completion_listener(
         self,
@@ -362,6 +396,8 @@ class BackgroundCommandManager:
         )
 
         command_id = f"bg_{uuid.uuid4().hex[:8]}"
+        unified_session_id = self._next_unified_session_id
+        self._next_unified_session_id += 1
         try:
             task_output = DurableTaskOutput(
                 session_id=self._session_id,
@@ -399,6 +435,7 @@ class BackgroundCommandManager:
             environment_id=sandbox_policy.scope.environment_id if isinstance(sandbox_policy, EnvironmentCommandPolicy) else "local",
             executor_remote=isinstance(sandbox_policy, EnvironmentCommandPolicy) and sandbox_policy.attachment.is_remote,
             executor_process_id=command_id if isinstance(sandbox_policy, EnvironmentCommandPolicy) else "",
+            unified_session_id=unified_session_id,
             task_output=task_output,
             lifecycle=ExecutionLifecycle(
                 run_id=command_id,
@@ -443,6 +480,7 @@ class BackgroundCommandManager:
             ) from exc
 
         self._commands[command_id] = bg_cmd
+        self._session_id_to_command_id[unified_session_id] = command_id
         try:
             if isinstance(sandbox_policy, EnvironmentCommandPolicy):
                 bg_cmd.runner = command_runner(sandbox_policy)
@@ -451,6 +489,7 @@ class BackgroundCommandManager:
             if bg_cmd.runner is not None:
                 await bg_cmd.runner.cleanup()
             self._commands.pop(command_id, None)
+            self._session_id_to_command_id.pop(unified_session_id, None)
             from backend.terminal.task_persistence import delete_task
 
             delete_task(self._session_id, command_id)
@@ -471,6 +510,8 @@ class BackgroundCommandManager:
                 return
         self._tasks.pop(bg_cmd.command_id, None)
         self._commands.pop(bg_cmd.command_id, None)
+        if bg_cmd.unified_session_id:
+            self._session_id_to_command_id.pop(bg_cmd.unified_session_id, None)
         self._completion_notified.discard(bg_cmd.command_id)
 
     async def _notify_completed_once(self, bg_cmd: BackgroundCommand) -> None:
@@ -918,6 +959,8 @@ class BackgroundCommandManager:
 
         process = runner.process
         command_id = f"bg_{uuid.uuid4().hex[:8]}"
+        unified_session_id = self._next_unified_session_id
+        self._next_unified_session_id += 1
         now = time.time()
         pid = process.pid if process is not None else None
         pgid = get_process_group_id(pid)
@@ -942,8 +985,10 @@ class BackgroundCommandManager:
             executor_remote=isinstance(runner, ExecutorCommandRunner) and runner.policy.attachment.is_remote,
             executor_process_id=runner.handle.process_id if isinstance(runner, ExecutorCommandRunner) and runner.handle is not None else "",
             executor_session_id=runner.handle.client.session_id if isinstance(runner, ExecutorCommandRunner) and runner.policy.attachment.is_remote and runner.handle is not None else "",
+            unified_session_id=unified_session_id,
         )
         self._commands[command_id] = bg_cmd
+        self._session_id_to_command_id[unified_session_id] = command_id
         if process is not None:
             self._processes[command_id] = process
         await self._settle_cleanup(bg_cmd)
@@ -1338,7 +1383,9 @@ class BackgroundCommandManager:
                     )
                     continue
             self._tasks.pop(command_id, None)
-            self._commands.pop(command_id, None)
+            removed = self._commands.pop(command_id, None)
+            if removed is not None and removed.unified_session_id:
+                self._session_id_to_command_id.pop(removed.unified_session_id, None)
             self._completion_notified.discard(command_id)
             removed_ids.append(command_id)
         if self._session_id and len(removed_ids) == len(command_ids):
@@ -1491,7 +1538,9 @@ class BackgroundCommandManager:
                         exc_info=True,
                     )
                     continue
-            self._commands.pop(cid, None)
+            removed = self._commands.pop(cid, None)
+            if removed is not None and removed.unified_session_id:
+                self._session_id_to_command_id.pop(removed.unified_session_id, None)
             self._tasks.pop(cid, None)
             self._completion_notified.discard(cid)
 
@@ -1536,5 +1585,7 @@ class BackgroundCommandManager:
                     )
                     continue
             self._tasks.pop(command_id, None)
-            self._commands.pop(command_id, None)
+            removed = self._commands.pop(command_id, None)
+            if removed is not None and removed.unified_session_id:
+                self._session_id_to_command_id.pop(removed.unified_session_id, None)
             self._completion_notified.discard(command_id)

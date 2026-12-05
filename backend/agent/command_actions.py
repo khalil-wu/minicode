@@ -428,15 +428,16 @@ def _resolve_display_cwd(workspace_root: Any, requested_cwd: Any) -> str:
 
 
 def command_actions_for_tool(tool_name: str, args: dict[str, Any], workspace_root: Any = None) -> list[dict[str, str]]:
-    if tool_name != "run_command" or not isinstance(args.get("command"), str):
+    raw_cmd = args.get("command") if "command" in args else args.get("cmd")
+    if tool_name not in {"run_command", "exec_command"} or not isinstance(raw_cmd, str):
         return []
-    cwd = _resolve_display_cwd(workspace_root, args.get("cwd"))
+    cwd = _resolve_display_cwd(workspace_root, args.get("cwd") if "cwd" in args else args.get("workdir"))
     from backend.tools.command_support import command_shell_argv
 
     shell_argv = command_shell_argv("", shell=args.get("shell"), login=False)
     shell_name = Path(shell_argv[0]).stem.lower()
     if shell_name in {"powershell", "pwsh"}:
-        return parse_command_actions(args["command"], cwd, powershell=True)
+        return parse_command_actions(raw_cmd, cwd, powershell=True)
     if shell_name in {"bash", "zsh", "sh"}:
-        return parse_command_actions(args["command"], cwd, powershell=False)
-    return _unknown(args["command"])
+        return parse_command_actions(raw_cmd, cwd, powershell=False)
+    return _unknown(raw_cmd)

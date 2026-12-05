@@ -73,13 +73,13 @@ class GuardianAction:
     def from_tool_request(cls, request, context, *, mcp_metadata: dict[str, Any] | None = None):
         args = _canonical_json_value(request.arguments)
         workspace = Path(context.workspace_root)
-        raw_cwd = args.get("cwd") or context.metadata.get("cwd") or workspace
+        raw_cwd = args.get("cwd") or args.get("workdir") or context.metadata.get("cwd") or workspace
         cwd = Path(raw_cwd).expanduser()
         cwd = cwd if cwd.is_absolute() else workspace / cwd
         cwd = Path(os.path.abspath(cwd))
         name = request.tool_name
         computer_use = False
-        if name == "run_command":
+        if name in {"run_command", "exec_command"}:
             # Guardian reviews the frozen executable command: the executor's
             # argv, cwd and captured sandbox permissions. Source's
             # approval_request.rs keeps executor cwd/argv the same way; a

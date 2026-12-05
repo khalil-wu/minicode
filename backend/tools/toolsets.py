@@ -18,6 +18,9 @@ ALL_TOOLSETS = "*"
 CODE_MODE_DIRECT_TOOLS = frozenset({
     "tool_exec", "tool_wait", "tool_search",
 })
+SOURCE_V1_COORDINATION_TOOLS = frozenset({
+    "multi_agent_v1__spawn_agent", "send_input", "resume_agent", "multi_agent_v1__wait_agent", "close_agent",
+})
 SOURCE_V2_COORDINATION_TOOLS = frozenset({
     "spawn_agent", "send_message", "followup_task", "wait_agent", "list_agents", "interrupt_agent",
 })
@@ -140,6 +143,7 @@ class ToolsetPolicy:
     windows_shell_guidance: bool | None = None
     environment_login_parameter: bool | None = None
     unified_exec_enabled: bool = True
+    unified_exec_tty_enabled: bool = True
     supports_image_detail_original: bool = False
     model_messages: Mapping[str, Any] | None = field(default=None, repr=False)
     coordination_options: Mapping[str, Any] | None = field(default=None, repr=False)
@@ -385,6 +389,7 @@ class ToolsetPolicy:
                 f"environments={self.environment_count}:{self.advertise_environment_tools}:{self.windows_shell_guidance}:{self.environment_login_parameter}",
                 f"image_detail_original={1 if self.supports_image_detail_original else 0}",
                 f"unified_exec={1 if self.unified_exec_enabled else 0}",
+                f"unified_exec_tty={1 if self.unified_exec_tty_enabled else 0}",
                 "model_messages=" + json.dumps(self.model_messages, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
                 "coordination=" + json.dumps(self.coordination_options, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
                 "spawn_catalog=" + (self.spawn_model_catalog.schema_guidance() if self.spawn_model_catalog is not None else ""),

@@ -17,7 +17,7 @@ from backend.tools.agent_tools import RequestUserInputTool, BriefTool, ReadArtif
 from backend.tools.agent_artifact_tools import PresentFileTool
 from backend.tools.apply_patch import ApplyPatchTool
 from backend.tools.browser_control_tool import BrowserControlTool
-from backend.tools.command_tool import RunCommandTool
+from backend.tools.command_tool import ExecCommandTool, RunCommandTool
 from backend.tools.code_execution import ToolExecTool, ToolWaitTool
 from backend.tools.context_window_tools import GetContextRemainingTool, NewContextTool
 from backend.agent.context_window import ContextWindowConfig
@@ -27,7 +27,7 @@ from backend.tools.file_tools import (
     ReadFileTool,
     WriteFileTool,
 )
-from backend.tools.monitor_tool import MonitorTool
+from backend.tools.monitor_tool import MonitorTool, WriteStdinTool
 from backend.tools.request_permissions import RequestPermissionsTool
 from backend.tools.notebook_tool import NotebookEditTool
 from backend.tools.registry import ToolRegistry
@@ -124,11 +124,13 @@ def build_tool_registry(
     registry.register(GlobFilesTool())
 
     registry.register(RunCommandTool(artifact_store))
+    registry.register(ExecCommandTool(artifact_store))
     registry.register(ToolExecTool())
     registry.register(ToolWaitTool())
     if utility_gates["clock__sleep"]:
         registry.register(SleepTool())
     registry.register(MonitorTool())
+    registry.register(WriteStdinTool())
     from backend.tools.terminal_tools import ReadThreadTerminalTool
     registry.register(ReadTerminalTool())
     registry.register(ReadThreadTerminalTool())
@@ -200,7 +202,17 @@ def build_tool_registry(
     )
     registry.register(task_tool)
     from backend.agents.source_roles import source_agent_options
-    from backend.tools.collaboration_tools import SpawnAgentTool, ListAgentsTool, WaitAgentTool, InterruptAgentTool
+    from backend.tools.collaboration_tools import (
+        CloseAgentTool,
+        InterruptAgentTool,
+        ListAgentsTool,
+        ResumeAgentTool,
+        SendInputTool,
+        SpawnAgentTool,
+        SpawnAgentV1Tool,
+        WaitAgentTool,
+        WaitAgentV1Tool,
+    )
     coordination = source_agent_options(config_snapshot)
     if coordination["enabled"] and coordination["version"] == "v2":
         for tool in (SpawnAgentTool(task_tool), ListAgentsTool(), WaitAgentTool(config_snapshot), InterruptAgentTool()):
@@ -211,6 +223,15 @@ def build_tool_registry(
             if coordination["message_board_backend"] in SUPPORTED_BOARD_BACKENDS:
                 for tool in message_board_tools():
                     registry.register(tool)
+    elif coordination["enabled"]:
+        for tool in (
+            SpawnAgentV1Tool(task_tool),
+            SendInputTool(),
+            ResumeAgentTool(),
+            WaitAgentV1Tool(config_snapshot, options=coordination),
+            CloseAgentTool(),
+        ):
+            registry.register(tool)
     if coordination["enabled"]:
         registry.register(TaskStopTool())
         registry.register(TaskStatusTool())

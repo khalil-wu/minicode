@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import time
+import uuid
 from copy import deepcopy
 from typing import Any
 
@@ -19,7 +21,15 @@ from backend.tools.output_limits import (
     TASK_OUTPUT_MAX_CHARS,
 )
 from backend.tools.untrusted import wrap_untrusted_content
-from backend.tools.command_support import command_wait_ms, stdin_wait_ms
+from backend.tools.command_support import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    UNIFIED_EXEC_OUTPUT_SCHEMA,
+    approx_token_count,
+    command_wait_ms,
+    parse_max_output_tokens,
+    stdin_wait_ms,
+    truncate_output_to_token_budget,
+)
 from backend.terminal.stdin_authority import StdinAuthorityError, TerminalInputApproval
 
 
@@ -114,6 +124,10 @@ class MonitorTool(BaseTool):
                         "minimum": 1,
                         "maximum": TASK_OUTPUT_MAX_CHARS,
                         "description": f"Maximum recent output characters to return for one command. Default {TASK_OUTPUT_DEFAULT_CHARS}.",
+                    },
+                    "max_output_tokens": {
+                        "type": "number",
+                        "description": f"Output token budget. Defaults to {DEFAULT_MAX_OUTPUT_TOKENS} tokens; larger requests may be capped by policy.",
                     },
                     "output_mode": {
                         "type": "string", "enum": ["tail", "head_tail"],
@@ -391,6 +405,7 @@ class MonitorTool(BaseTool):
         args: dict[str, Any],
         *,
         conversation_id: str,
+        wall_time_seconds: float | None = None,
     ) -> ToolResult:
         command = manager.get_status(command_id, conversation_id=conversation_id)
         if command is None:
@@ -400,6 +415,10 @@ class MonitorTool(BaseTool):
         except (TypeError, ValueError):
             max_chars = TASK_OUTPUT_DEFAULT_CHARS
         max_chars = max(1, min(max_chars, TASK_OUTPUT_MAX_CHARS))
+        try:
+            max_output_tokens = parse_max_output_tokens(args.get("max_output_tokens"), default=None)
+        except ValueError as exc:
+            return self._error_result(str(exc))
         next_cursor = None
         end_cursor = None
         more = False
@@ -423,6 +442,17 @@ class MonitorTool(BaseTool):
         if snapshot is None:
             return self._error_result(f"Background command '{command_id}' was not found.")
         output, truncated, output_path = snapshot
+        total_output_bytes = int(getattr(command, "output_bytes", 0) or 0)
+        original_tokens = max(
+            approx_token_count(output),
+            (total_output_bytes + 3) // 4 if total_output_bytes > 0 else 0,
+        )
+        token_truncated = False
+        if max_output_tokens is not None:
+            output, snap_tokens, token_truncated = truncate_output_to_token_budget(output, max_output_tokens)
+            original_tokens = max(original_tokens, snap_tokens)
+            if token_truncated:
+                truncated = True
         header = (
             f"Background command {command.command_id} ({command.status})\n"
             f"command: {command.command[:160]}{'…' if len(command.command) > 160 else ''}\n"
@@ -466,6 +496,31 @@ class MonitorTool(BaseTool):
             if is_execution_error
             else "success"
         )
+        elapsed_wall = (
+            round(max(0.0, float(wall_time_seconds)), 4)
+            if wall_time_seconds is not None
+            else round(
+                max(
+                    0.0,
+                    ((command.completed_at or time.time()) - command.started_at)
+                    if getattr(command, "started_at", 0.0)
+                    else 0.0,
+                ),
+                4,
+            )
+        )
+        unified_session_id = int(getattr(command, "unified_session_id", 0) or 0)
+        unified_payload: dict[str, Any] = {
+            "chunk_id": uuid.uuid4().hex[:6],
+            "wall_time_seconds": elapsed_wall,
+            "output": output,
+        }
+        if command.status == "running" and unified_session_id:
+            unified_payload["session_id"] = unified_session_id
+        if command.exit_code is not None:
+            unified_payload["exit_code"] = command.exit_code
+        if truncated or more or token_truncated:
+            unified_payload["original_token_count"] = original_tokens
         result = ToolResult(
             content=f"{header}\n{body}",
             content_preview=(
@@ -480,13 +535,156 @@ class MonitorTool(BaseTool):
             result_kind="terminal",
             display_summary=f"Background command {command.command_id}: {command.status}",
             runtime_metadata={"_command_context_header": header,
-                              "command_id": command.command_id, "next_cursor": next_cursor, "more_output": more,
+                              "command_id": command.command_id, "session_id": unified_session_id or None,
+                              "next_cursor": next_cursor, "more_output": more,
                               "end_cursor": end_cursor,
                               "stdout_preview": output, "stderr_preview": "",
+                              "unified_exec_output": unified_payload,
                               "execution_error": execution_error, "network_policy_decisions": list(command.network_audit),
                               "process_status": command.status, "exit_code": command.exit_code},
             cleanup_receipt=cleanup_receipt,
         )
         result.runtime_metadata["terminal_hook"] = manager.terminal_hook_payload(command_id,
             conversation_id=conversation_id, output=output)
+        return result
+
+
+class WriteStdinTool(MonitorTool):
+    """Codex-canonical standalone `write_stdin` tool for Unified Exec sessions."""
+
+    name = "write_stdin"
+    requires_unified_exec = True
+    read_only = False
+    display_label = "Write stdin"
+    description = "Writes characters to an existing unified exec session and returns recent output."
+
+    def get_spec(self):
+        from backend.tools.contracts import ToolSpec
+
+        return ToolSpec(
+            name=self.name,
+            capability="shell.stdin",
+            toolset="default",
+            exposure="core",
+            required_args=("session_id",),
+        )
+
+    def check_permission(self, args=None, context=None):
+        return PermissionLevel.AUTO
+
+    def is_read_only(self, args: dict[str, Any] | None = None) -> bool:
+        return not bool((args or {}).get("chars"))
+
+    def get_side_effect_kind(self, args: dict[str, Any] | None = None) -> str:
+        return TOOL_SIDE_EFFECT_NONE if self.is_read_only(args) else TOOL_SIDE_EFFECT_EXTERNAL
+
+    def is_idempotent(self, args: dict[str, Any] | None = None) -> bool:
+        return self.is_read_only(args)
+
+    def validate_input(self, args: dict[str, Any] | None = None) -> str:
+        payload = args or {}
+        raw_sid = payload.get("session_id")
+        if raw_sid is None or isinstance(raw_sid, bool):
+            return "session_id is required"
+        if isinstance(raw_sid, str) and not raw_sid.strip():
+            return "session_id is required"
+        if not isinstance(raw_sid, (int, float, str)):
+            return "session_id must be a number or session identifier string"
+        chars = payload.get("chars")
+        if chars is not None and not isinstance(chars, str):
+            return "chars must be a string"
+        return ""
+
+    def get_schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "number",
+                        "description": "Identifier of the running unified exec session.",
+                    },
+                    "chars": {
+                        "type": "string",
+                        "description": "Bytes to write to stdin. Defaults to empty, which polls without writing.",
+                    },
+                    "yield_time_ms": {
+                        "type": "number",
+                        "description": "Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-300000 ms by default.",
+                    },
+                    "max_output_tokens": {
+                        "type": "number",
+                        "description": f"Output token budget. Defaults to {DEFAULT_MAX_OUTPUT_TOKENS} tokens; larger requests may be capped by policy.",
+                    },
+                },
+                "required": ["session_id"],
+                "additionalProperties": False,
+            },
+            output_schema=UNIFIED_EXEC_OUTPUT_SCHEMA,
+        )
+
+    async def _execute(
+        self,
+        args: dict[str, Any],
+        context: ToolExecutionContext | None,
+    ) -> ToolResult:
+        from backend.tools.source_tool_gates import context_unified_exec_enabled
+
+        if not context_unified_exec_enabled(context):
+            return self._error_result("Resumable command interaction is disabled by managed requirements.")
+        manager = getattr(context, "background_manager", None) if context else None
+        if manager is None:
+            return self._error_result("No background command manager is available in this session.")
+        conversation_id = context.command_scope_id
+        if not conversation_id:
+            return self._error_result("No session or conversation owner is available for command inspection.")
+
+        started_monotonic = time.monotonic()
+        raw_sid = args.get("session_id")
+        resolve_fn = getattr(manager, "resolve_command_id", None)
+        command_id = (
+            resolve_fn(raw_sid, conversation_id=conversation_id)
+            if callable(resolve_fn)
+            else (str(raw_sid).strip() if raw_sid is not None else None)
+        )
+        if not command_id:
+            return self._error_result(f"Unified exec session '{raw_sid}' was not found.")
+        chars = str(args.get("chars") or "")
+        try:
+            wait_ms = stdin_wait_ms(args.get("yield_time_ms"), chars=chars, context=context)
+            max_output_tokens = parse_max_output_tokens(
+                args.get("max_output_tokens"),
+                default=DEFAULT_MAX_OUTPUT_TOKENS,
+            )
+        except ValueError as exc:
+            return self._error_result(str(exc))
+
+        monitor_args: dict[str, Any] = {
+            "action": "write_stdin",
+            "command_id": command_id,
+            "chars": chars,
+            "yield_time_ms": wait_ms,
+            "max_output_tokens": max_output_tokens,
+        }
+        result = await self._write_stdin(
+            manager,
+            command_id,
+            chars,
+            conversation_id=conversation_id,
+            close_stdin=False,
+            context=context,
+            approval_args=monitor_args,
+            wait_ms=wait_ms,
+            cursor=None,
+        )
+        if not result.is_error:
+            wall_seconds = round(max(0.0, time.monotonic() - started_monotonic), 4)
+            unified = dict(result.runtime_metadata.get("unified_exec_output") or {})
+            unified["wall_time_seconds"] = wall_seconds
+            unified.setdefault("output", str(result.runtime_metadata.get("stdout_preview") or ""))
+            unified.setdefault("chunk_id", uuid.uuid4().hex[:6])
+            result.runtime_metadata["unified_exec_output"] = unified
+            result.runtime_metadata["code_mode_result"] = unified
         return result

@@ -447,7 +447,7 @@ async def _detached_tool_diff(
         diff = await generate_executor_tool_diff(tc.name, args, tool_ctx)
     else:
         diff = generate_diff(tc.name, args, workspace_root=workspace_root, tool_ctx=tool_ctx)
-    if tc.name in {"apply_patch", "run_command"} and diff is not None and "_expected_hashes" in args:
+    if tc.name in {"apply_patch", "run_command", "exec_command"} and diff is not None and "_expected_hashes" in args:
         tc._apply_patch_review_hashes = args["_expected_hashes"]
     return diff
 
@@ -492,7 +492,7 @@ def _execution_arguments_for_tool(
         reviewed_hashes = getattr(tc, "_apply_patch_review_hashes", None)
         if reviewed_hashes is not None:
             execution_args["_expected_hashes"] = deepcopy(reviewed_hashes)
-    elif tc.name == "run_command":
+    elif tc.name in {"run_command", "exec_command"}:
         reviewed_hashes = getattr(tc, "_apply_patch_review_hashes", None)
         if (
             reviewed_hashes is not None
@@ -1109,6 +1109,7 @@ def toolset_policy_guard_reason(
     try:
         from backend.tools.toolsets import (
             ACTIVE_TOOLSET_POLICY_METADATA_KEY,
+            SOURCE_V1_COORDINATION_TOOLS,
             SOURCE_V2_COORDINATION_TOOLS,
             SOURCE_MESSAGE_BOARD_TOOLS,
             ToolsetPolicy,
@@ -1134,6 +1135,8 @@ def toolset_policy_guard_reason(
         options = policy.coordination_options
         if (options is not None and tc.name in SOURCE_V2_COORDINATION_TOOLS | SOURCE_MESSAGE_BOARD_TOOLS
                 and tc.native_name and tc.native_namespace != (options["tool_namespace"] or "functions")):
+            return f"Tool '{tc.name}' is unavailable in namespace '{tc.native_namespace or 'functions'}'."
+        if tc.name in SOURCE_V1_COORDINATION_TOOLS and tc.native_name and tc.native_namespace != "multi_agent_v1":
             return f"Tool '{tc.name}' is unavailable in namespace '{tc.native_namespace or 'functions'}'."
         spec = policy.project_tool_spec(tool_registry.get_tool_spec(tc.name))
         if not policy.code_mode_enabled and spec.name in {"tool_exec", "tool_wait"}:
@@ -1558,7 +1561,10 @@ async def _apply_pre_tool_hook_owned(
 ) -> ToolResult | None:
     tc.arguments = dict(tc.arguments or {})
     hook_mgr = _tool_hook_manager(tool_ctx)
-    terminal_interaction = tc.name == "monitor" and tc.arguments.get("action", "status") in {"status", "write_stdin"}
+    terminal_interaction = (
+        tc.name == "write_stdin"
+        or (tc.name == "monitor" and tc.arguments.get("action", "status") in {"status", "write_stdin"})
+    )
     runtime_control = tc.name == "tool_wait"
     # Native ToolSearch has no Function payload for ordinary tool hooks.
     # Same-named Function calls, including Code Mode searches, keep their hooks.
@@ -1603,6 +1609,9 @@ async def _apply_pre_tool_hook_owned(
                 if tc.name == "run_command":
                     if "command" in updated_input:
                         tc.arguments = {**tc.arguments, "command": updated_input["command"]}
+                elif tc.name == "exec_command":
+                    if "command" in updated_input:
+                        tc.arguments = {**tc.arguments, "cmd": updated_input["command"]}
                 elif tc.name == "apply_patch":
                     if "command" in updated_input:
                         tc.arguments = {**tc.arguments, "patch": updated_input["command"]}
@@ -1671,6 +1680,8 @@ def _tool_hook_request(tc: ToolCallEvent) -> tuple[str, dict[str, Any]]:
     # shell/login/tty and permission arguments remain owned by the executor.
     if tc.name == "run_command":
         return "Bash", {"command": tc.arguments.get("command")}
+    if tc.name == "exec_command":
+        return "Bash", {"command": tc.arguments.get("cmd")}
     if tc.name == "apply_patch":
         return tc.name, {"command": tc.arguments.get("patch")}
     return tc.name, dict(tc.arguments)

@@ -1233,7 +1233,7 @@ class PermissionChecker:
         args: dict[str, Any] | None,
         context: PermissionContext | None,
     ) -> tuple[bool, list[str], str]:
-        command = str((args or {}).get("command") or "")
+        command = str((args or {}).get("command") or (args or {}).get("cmd") or "")
         if not command:
             return False, [], ""
         from backend.tools.apply_patch_parser import (
@@ -1253,7 +1253,7 @@ class PermissionChecker:
         effective_cwd = str(
             context.captured_exec_policy.command.cwd
             if context is not None and getattr(context, "captured_exec_policy", None) is not None
-            else ((args or {}).get("cwd") or (context.workspace_root if context is not None else None) or ".")
+            else ((args or {}).get("cwd") or (args or {}).get("workdir") or (context.workspace_root if context is not None else None) or ".")
         )
         try:
             rebased = _rebase_intercepted_patch_for_context(
@@ -1275,7 +1275,7 @@ class PermissionChecker:
         context: PermissionContext | None = None,
         tool: "BaseTool | None" = None,
     ) -> tuple[PermissionLevel, str, str]:
-        if tool_name == "run_command" and context is not None and context.captured_exec_policy is not None:
+        if tool_name in {"run_command", "exec_command"} and context is not None and context.captured_exec_policy is not None:
             allowed, reason = self.capability_available(tool_name, context=context, tool=tool)
             if not allowed:
                 return PermissionLevel.ALWAYS_DENY, "capability_boundary", reason
@@ -1549,7 +1549,7 @@ class PermissionChecker:
             static_auto = (PermissionLevel.AUTO, "static_policy", matched)
 
         ordinary_exec = (
-            context is not None and tool is not None and tool_name == "run_command"
+            context is not None and tool is not None and tool_name in {"run_command", "exec_command"}
             and (args or {}).get("with_escalated_permissions") is not True
             and tool.get_side_effect_kind(args) != "destructive"
         )
@@ -1568,7 +1568,7 @@ class PermissionChecker:
         if args is not None and not strict_review and not (context is not None and (
             context.mode == "bypass" or context.approval_policy == "never"
         )) and (
-            fnmatch.fnmatch(tool_name, "run_command") or tool_name.startswith("terminal_")
+            fnmatch.fnmatch(tool_name, "run_command") or tool_name == "exec_command" or tool_name.startswith("terminal_")
         ):
             shell_command = str(args.get("command") or args.get("cmd") or "")
             injection_reason = command_injection_risk(shell_command)
@@ -1577,9 +1577,9 @@ class PermissionChecker:
                 raise_floor(PermissionLevel.CONFIRM, "injection_risk", injection_reason)
 
         if (
-            tool_name == "run_command"
+            tool_name in {"run_command", "exec_command"}
             and args is not None
-            and str(args.get("command") or "").strip()
+            and str(args.get("command") or args.get("cmd") or "").strip()
             and context is not None
             and context.mode != "bypass"
             and context.environment_scope is None
@@ -2250,7 +2250,7 @@ class PermissionChecker:
         context: PermissionContext | None = None,
         tool: "BaseTool | None" = None,
     ) -> str:
-        if tool_name == "run_command" and context is not None and context.captured_exec_policy is not None:
+        if tool_name in {"run_command", "exec_command"} and context is not None and context.captured_exec_policy is not None:
             # Intercepted shell `apply_patch` runs host-side via ApplyPatchTool,
             # so enforce path_denylist and file-write capability boundaries here.
             is_intercepted_patch, patch_paths, patch_err = self._intercepted_apply_patch_paths(args, context)
@@ -2319,7 +2319,7 @@ class PermissionChecker:
                     plan_path_allowed = is_current_plan_file(str(file_path), context)
                 if (
                     not tool_result_read
-                    and not self.is_path_allowed(str(file_path), context=context, include_granted_permissions=tool_name in {"run_command", "apply_patch"})
+                    and not self.is_path_allowed(str(file_path), context=context, include_granted_permissions=tool_name in {"run_command", "exec_command", "apply_patch"})
                     and not root_path_allowed
                     and not plan_path_allowed
                 ):
@@ -2340,10 +2340,10 @@ class PermissionChecker:
                         operation,
                         context=context,
                         allow_workspace_escape=(
-                            (tool_name == "run_command"
+                            (tool_name in {"run_command", "exec_command"}
                              and args.get("with_escalated_permissions") is True
                              and (context is None or context.allow_unsandboxed_commands))
-                            or (tool_name in {"run_command", "apply_patch"}
+                            or (tool_name in {"run_command", "exec_command", "apply_patch"}
                                 and context is not None
                                 and (context.workspace_root is not None or context.environment_scope is not None)
                                 and _granted_path_allows_operation(context, str(file_path), operation))

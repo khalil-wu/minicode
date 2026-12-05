@@ -36,6 +36,85 @@ MAX_TIMEOUT_MS = 600_000
 MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000
 DEFAULT_COMMAND_YIELD_MS = 10_000
 MAX_COMMAND_YIELD_MS = 60_000
+DEFAULT_MAX_OUTPUT_TOKENS = 10_000
+MAX_OUTPUT_TOKENS_CEILING = 200_000
+
+UNIFIED_EXEC_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "chunk_id": {
+            "type": "string",
+            "description": "Chunk identifier included when the response reports one.",
+        },
+        "wall_time_seconds": {
+            "type": "number",
+            "description": "Elapsed wall time spent waiting for output in seconds.",
+        },
+        "exit_code": {
+            "type": "number",
+            "description": "Process exit code when the command finished during this call.",
+        },
+        "session_id": {
+            "type": "number",
+            "description": "Session identifier to pass to write_stdin when the process is still running.",
+        },
+        "original_token_count": {
+            "type": "number",
+            "description": "Approximate token count before output truncation.",
+        },
+        "output": {
+            "type": "string",
+            "description": "Command output text, possibly truncated.",
+        },
+    },
+    "required": ["wall_time_seconds", "output"],
+    "additionalProperties": False,
+}
+
+
+def approx_token_count(text: str) -> int:
+    """Codex approx_token_count parity (ceil(utf8_bytes / 4))."""
+    if not text:
+        return 0
+    return (len(text.encode("utf-8")) + 3) // 4
+
+
+def parse_max_output_tokens(
+    value: Any,
+    *,
+    default: int | None = None,
+    cap: int = MAX_OUTPUT_TOKENS_CEILING,
+) -> int | None:
+    """Validate Codex max_output_tokens parameter (defaults to 10000 tokens)."""
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("max_output_tokens must be a positive integer")
+    if value != int(value) or int(value) < 1:
+        raise ValueError("max_output_tokens must be a positive integer")
+    return min(int(value), max(1, int(cap)))
+
+
+def truncate_output_to_token_budget(
+    text: str,
+    max_output_tokens: int,
+) -> tuple[str, int, bool]:
+    """Truncate output to an approximate token budget preserving head and tail."""
+    original_tokens = approx_token_count(text)
+    budget_tokens = max(1, int(max_output_tokens))
+    if original_tokens <= budget_tokens:
+        return text, original_tokens, False
+    # Codex ~4 bytes/token budget split evenly between head and tail.
+    budget_bytes = budget_tokens * 4
+    encoded = text.encode("utf-8")
+    if len(encoded) <= budget_bytes:
+        return text, original_tokens, False
+    half = max(1, budget_bytes // 2)
+    head = encoded[:half].decode("utf-8", errors="ignore")
+    tail = encoded[-half:].decode("utf-8", errors="ignore")
+    omitted_tokens = max(1, original_tokens - approx_token_count(head) - approx_token_count(tail))
+    truncated = f"{head}\n…{omitted_tokens} tokens truncated…\n{tail}"
+    return truncated, original_tokens, True
 
 
 def command_wait_ms(value: Any, *, default: int = DEFAULT_COMMAND_YIELD_MS) -> int:

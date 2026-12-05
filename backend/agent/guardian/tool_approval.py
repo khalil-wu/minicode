@@ -66,12 +66,12 @@ async def review_tool_request(
                 "destructive_hint": tool._destructive_hint, "open_world_hint": tool._open_world_hint}}
     elif browser_strict:
         mcp_metadata = tool.browser_site_tool_approval()
-    elif request.tool_name not in {"run_command", "apply_patch", "write_file", "edit_file"} and not native_review:
+    elif request.tool_name not in {"run_command", "exec_command", "apply_patch", "write_file", "edit_file"} and not native_review:
         return None
     owned = replace(context, tool_call_id=request.tool_call_id, authorization_digest=request.digest,
         authorization_policy_identity=request.policy_identity,
         permission=permission)
-    if native_review and mcp_metadata is None and request.tool_name not in {"run_command", "apply_patch", "write_file", "edit_file"}:
+    if native_review and mcp_metadata is None and request.tool_name not in {"run_command", "exec_command", "apply_patch", "write_file", "edit_file"}:
         action = GuardianAction.from_native_tool_call(request, owned)
     else:
         action = GuardianAction.from_tool_request(request, owned, mcp_metadata=mcp_metadata)
