@@ -600,4 +600,99 @@ describe("useKeyboardShortcuts modal routing", () => {
       view.unmount();
     }
   });
+
+  it("W14A-HOLD-01/02/03: routes temporaryChat, environmentAction1..9, gitToggleBlame, openSkills, openAvatarOverlay, gitCreateDraftPullRequest, and toggleTraceRecording to real APIs", async () => {
+    const { runExtendedShortcutAction, isTraceRecordingActive } = await import("./extendedShortcutActions");
+    const { getDraftExtendedOptions } = await import("../stores/conversation-drafts");
+    const { consumePendingPullRequestCreate, consumePendingPullRequestCreateDraft } = await import("../lib/changes-panel");
+    const wsOutbox = await import("../protocol/ws-outbox");
+    const sendSpy = vi.mocked(wsOutbox.sendClientCommand);
+    sendSpy.mockClear();
+
+    const toggleMiniMock = vi.fn(async () => ({ visible: true }));
+    const exportDiagMock = vi.fn(async () => ({ archivePath: "/tmp/trace.zip" }));
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        pets: { toggleMini: toggleMiniMock },
+        diagnostics: { export: exportDiagMock },
+      },
+    } as unknown as typeof window.__MINICODE_RUNTIME__;
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      config_path: "/repo/.codex/environments/default.toml",
+      revision: "rev-1",
+      actions: [{ name: "Build", command: "npm run build", index: 0 }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const openTerminalMock = vi.fn();
+    const prevOpenTerminal = useAppStore.getState().openTerminal;
+    useAppStore.setState({
+      conversationId: "conv-shortcut-1",
+      workingDirectory: "/repo",
+      pullRequestsOpen: false,
+      skillsMarketplaceOpen: false,
+      openTerminal: openTerminalMock,
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, gitBlameInline: false },
+    });
+
+    try {
+      // 1. temporaryChat sets ephemeral + memoryMode: disabled on draft metadata
+      runExtendedShortcutAction("temporaryChat", () => []);
+      const tempDraftId = useAppStore.getState().activeConversationDraftId;
+      expect(tempDraftId).toBeTruthy();
+      expect(getDraftExtendedOptions(tempDraftId)).toMatchObject({
+        ephemeral: true,
+        memoryMode: "disabled",
+        useMemories: false,
+      });
+
+      // 2. environmentAction1 fetches /api/workspace/local-environment and runs terminal.exec
+      useAppStore.setState({ conversationId: "conv-shortcut-1", workingDirectory: "/repo" });
+      runExtendedShortcutAction("environmentAction1", () => []);
+      await waitFor(() => expect(sendSpy).toHaveBeenCalledWith(expect.objectContaining({
+        type: "terminal.exec",
+        command: "npm run build",
+        cwd: "/repo",
+        workspace_root: "/repo",
+        local_environment_action: { config_path: "/repo/.codex/environments/default.toml", revision: "rev-1", index: 0 },
+      })));
+      expect(openTerminalMock).toHaveBeenCalled();
+
+      // 3. gitToggleBlame toggles real workbenchPreferences.gitBlameInline
+      runExtendedShortcutAction("gitToggleBlame", () => []);
+      expect(useAppStore.getState().workbenchPreferences.gitBlameInline).toBe(true);
+
+      // 4. openSkills opens real skillsMarketplaceOpen ("skills" tab)
+      runExtendedShortcutAction("openSkills", () => []);
+      expect(useAppStore.getState().skillsMarketplaceOpen).toBe(true);
+      expect(useAppStore.getState().skillsMarketplaceTab).toBe("skills");
+
+      // 5. openAvatarOverlay invokes real desktop().pets.toggleMini()
+      runExtendedShortcutAction("openAvatarOverlay", () => []);
+      expect(toggleMiniMock).toHaveBeenCalledTimes(1);
+
+      // 6. gitCreateDraftPullRequest opens PullRequestsModal in draft create mode
+      runExtendedShortcutAction("gitCreateDraftPullRequest", () => []);
+      expect(useAppStore.getState().pullRequestsOpen).toBe(true);
+      expect(consumePendingPullRequestCreate()).toBe(true);
+      expect(consumePendingPullRequestCreateDraft()).toBe(true);
+
+      // 7. toggleTraceRecording records real store trace and exports via desktop().diagnostics.export
+      expect(isTraceRecordingActive()).toBe(false);
+      runExtendedShortcutAction("toggleTraceRecording", () => []);
+      expect(isTraceRecordingActive()).toBe(true);
+      useAppStore.setState({ isConnected: false });
+      runExtendedShortcutAction("toggleTraceRecording", () => []);
+      expect(isTraceRecordingActive()).toBe(false);
+      await waitFor(() => expect(exportDiagMock).toHaveBeenCalledWith(expect.objectContaining({
+        extraAttachments: [expect.objectContaining({ name: expect.stringMatching(/^frontend-trace-\d+\.json$/) })],
+      })));
+      expect(useAppStore.getState().rightStackTab).toBe("diagnostics");
+    } finally {
+      useAppStore.setState({ openTerminal: prevOpenTerminal });
+      delete window.__MINICODE_RUNTIME__;
+      vi.unstubAllGlobals();
+    }
+  });
 });

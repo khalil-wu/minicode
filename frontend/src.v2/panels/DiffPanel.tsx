@@ -498,6 +498,14 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
     requestGitComparison(selection);
   }, [gitBasedReviewEnabled, activeScope, selection.source, selection.baseBranch, selection.commitSha, conversationId, workspaceRoot, pendingSwitch, pendingCreate, hideWhitespace]);
   useEffect(() => {
+    const onOpenCommit = () => {
+      setReviewSelection((current) => ({ ...current, source: "uncommitted", commitSha: undefined }), true);
+      useAppStore.getState().requestGitChanges();
+    };
+    window.addEventListener("git:open-commit", onOpenCommit);
+    return () => window.removeEventListener("git:open-commit", onOpenCommit);
+  }, [setReviewSelection]);
+  useEffect(() => {
     if (reviewSelection.source === "commit" && (!reviewSelection.commitSha
       || options && !options.commits.some(commit => commit.sha === reviewSelection.commitSha))) {
       setReviewSelection(current => ({ ...current, source: "branch", commitSha: undefined }));

@@ -1,14 +1,17 @@
 import { openWorkspaceReviewTab } from "../desktop/workspaceTabsBridge";
 import { useAppStore } from "../stores";
+import { startExtendedConversationDraft } from "../stores/conversation-drafts";
 import { sendClientCommand, sendClientCommandAwaitResult, commandResultSucceeded } from "../protocol/ws-outbox";
+import { activeLocalEnvironment } from "../protocol/local-environments";
 import { pushToast } from "../overlays/ToastContainer";
 import { openSettings } from "../lib/settings-navigation";
 import { openAutomations } from "../lib/automations-navigation";
-import { openCodeReview } from "../lib/code-review-navigation";
+import { requestPullRequestCreate, requestPullRequestSelection } from "../lib/changes-panel";
 import { openWorkspaceGitView } from "../shell/codeSidebarStore";
 import { setThreadReadState } from "../chat/threadReadState";
 import { desktop, openExternal } from "../desktop/runtime";
 import { copyText } from "../lib/clipboard";
+import { appendOutputLog } from "../lib/output-channels";
 import { getActiveComposerPromptInput } from "../composer/composer-prompt-input";
 import { getAppLocale } from "../i18n";
 import { currentNewConversationOptions } from "../lib/new-conversation";
@@ -16,9 +19,135 @@ import { useSpotlightStore } from "../overlays/spotlight-store";
 import type { ShortcutActionId } from "../lib/keyboard-shortcuts";
 
 const CAPTURE_APPSHOT_EVENT_NAME = "minicode:capture-appshot";
+const MAX_TRACE_EVENTS = 500;
+
+interface TraceRecord {
+  at: string;
+  kind: string;
+  detail?: Record<string, unknown>;
+}
+
+interface ActiveTraceSession {
+  startedAt: string;
+  startedMs: number;
+  events: TraceRecord[];
+  cleanup: () => void;
+}
 
 let mruCursor = 0;
-let traceRecordingActive = false;
+let activeTraceSession: ActiveTraceSession | null = null;
+
+function appendTraceRecord(session: ActiveTraceSession, kind: string, detail?: Record<string, unknown>): void {
+  if (session.events.length >= MAX_TRACE_EVENTS) {
+    session.events.shift();
+  }
+  session.events.push({ at: new Date().toISOString(), kind, ...(detail ? { detail } : {}) });
+}
+
+function startFrontendTraceRecording(): ActiveTraceSession {
+  const startedMs = Date.now();
+  const session: ActiveTraceSession = {
+    startedAt: new Date(startedMs).toISOString(),
+    startedMs,
+    events: [],
+    cleanup: () => {},
+  };
+  const initial = useAppStore.getState();
+  appendTraceRecord(session, "trace.start", {
+    conversationId: initial.conversationId,
+    workingDirectory: initial.workingDirectory,
+    appMode: initial.appMode,
+    isConnected: initial.isConnected,
+  });
+  const unsubStore = useAppStore.subscribe((next, prev) => {
+    if (next.conversationId !== prev.conversationId) {
+      appendTraceRecord(session, "conversation.change", { from: prev.conversationId, to: next.conversationId });
+    }
+    if (next.isConnected !== prev.isConnected) {
+      appendTraceRecord(session, "connection.change", { isConnected: next.isConnected });
+    }
+    if (next.isStreaming !== prev.isStreaming) {
+      appendTraceRecord(session, "streaming.change", { isStreaming: next.isStreaming, conversationId: next.conversationId });
+    }
+    if (next.pendingApproval?.requestId !== prev.pendingApproval?.requestId) {
+      appendTraceRecord(session, "approval.change", { requestId: next.pendingApproval?.requestId ?? null, tool: next.pendingApproval?.toolName ?? null });
+    }
+  });
+  const onError = (event: ErrorEvent) => {
+    appendTraceRecord(session, "window.error", { message: event.message, filename: event.filename, lineno: event.lineno });
+  };
+  const onRejection = (event: PromiseRejectionEvent) => {
+    appendTraceRecord(session, "window.unhandledrejection", { reason: String(event.reason) });
+  };
+  window.addEventListener("error", onError);
+  window.addEventListener("unhandledrejection", onRejection);
+  session.cleanup = () => {
+    unsubStore();
+    window.removeEventListener("error", onError);
+    window.removeEventListener("unhandledrejection", onRejection);
+  };
+  appendOutputLog("Runtime", "info", `[trace] Recording started (${session.startedAt})`);
+  return session;
+}
+
+function stopAndExportFrontendTrace(session: ActiveTraceSession, isEn: boolean): void {
+  session.cleanup();
+  const stoppedMs = Date.now();
+  const stoppedAt = new Date(stoppedMs).toISOString();
+  const state = useAppStore.getState();
+  appendTraceRecord(session, "trace.stop", {
+    durationMs: stoppedMs - session.startedMs,
+    eventCount: session.events.length,
+  });
+  const payload = JSON.stringify({
+    startedAt: session.startedAt,
+    stoppedAt,
+    durationMs: stoppedMs - session.startedMs,
+    conversationId: state.conversationId,
+    workingDirectory: state.workingDirectory,
+    events: session.events,
+  }, null, 2);
+  appendOutputLog("Runtime", "info", `[trace] Recording stopped (${session.events.length} events, ${stoppedMs - session.startedMs}ms)`);
+  if (!state.rightPanelOpen) state.toggleRightPanel();
+  state.setRightStackTab("diagnostics");
+  const diagnosticsApi = desktop()?.diagnostics;
+  if (diagnosticsApi && typeof diagnosticsApi.export === "function") {
+    void diagnosticsApi.export({
+      extraAttachments: [{ name: `frontend-trace-${stoppedMs}.json`, data: payload }],
+    }).then((result) => {
+      pushToast(
+        result?.archivePath
+          ? (isEn ? `Trace exported (${session.events.length} events)` : `诊断追踪已导出（共 ${session.events.length} 条事件）`)
+          : (isEn ? `Trace saved (${session.events.length} events)` : `诊断追踪已保存（共 ${session.events.length} 条事件）`),
+        "success",
+        2600,
+      );
+    }).catch((err) => {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+    });
+    return;
+  }
+  try {
+    const blob = new Blob([payload], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `minicode-trace-${stoppedMs}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    // Non-DOM or jsdom without URL.createObjectURL: Diagnostics output log already captured the trace summary.
+  }
+  pushToast(
+    isEn ? `Trace stopped (${session.events.length} events recorded)` : `诊断追踪已停止（共记录 ${session.events.length} 条事件）`,
+    "success",
+    2400,
+  );
+}
+
+export function isTraceRecordingActive(): boolean {
+  return activeTraceSession !== null;
+}
 
 export function runExtendedShortcutAction(
   action: ShortcutActionId,
@@ -28,8 +157,13 @@ export function runExtendedShortcutAction(
   const isEn = getAppLocale() === "en-US";
 
   if (action === "temporaryChat") {
-    s.startConversationDraft({ ...currentNewConversationOptions(s), temporary: true } as Parameters<typeof s.startConversationDraft>[0]);
-    pushToast(isEn ? "Started temporary chat" : "已开始临时聊天", "info", 1800);
+    startExtendedConversationDraft({
+      ...currentNewConversationOptions(s),
+      ephemeral: true,
+      memoryMode: "disabled",
+      useMemories: false,
+    });
+    pushToast(isEn ? "Started temporary chat (memories disabled)" : "已开始临时聊天（不写入历史记忆）", "info", 1800);
     return true;
   }
   if (action === "forkThread") {
@@ -82,7 +216,7 @@ export function runExtendedShortcutAction(
     return true;
   }
   if (action === "togglePriorityFilter") {
-    window.dispatchEvent(new CustomEvent("sidebar:toggle-activity-view"));
+    window.dispatchEvent(new CustomEvent("sidebar:toggle-activity-view", { cancelable: true }));
     return true;
   }
   if (action === "searchChatsPrevious") {
@@ -178,30 +312,88 @@ export function runExtendedShortcutAction(
   const envMatch = action.match(/^environmentAction([1-9])$/);
   if (envMatch) {
     const slot = Number(envMatch[1]);
-    window.dispatchEvent(new CustomEvent("environment:run-action-slot", { detail: { slot } }));
-    pushToast(isEn ? `Triggered environment action #${slot}` : `已触发环境动作 #${slot}`, "info", 1800);
+    const root = (s.workingDirectory || "").trim();
+    if (!root) {
+      pushToast(
+        isEn ? `Open a workspace folder before running environment action #${slot}.` : `请先打开工作区目录再执行环境动作 #${slot}。`,
+        "warning",
+        2400,
+      );
+      return true;
+    }
+    const controller = new AbortController();
+    void activeLocalEnvironment(root, controller.signal)
+      .then((data) => {
+        const target = data.actions?.[slot - 1];
+        if (!target || !target.command?.trim()) {
+          pushToast(
+            isEn ? `Environment action #${slot} is not configured.` : `环境动作 #${slot} 未配置。`,
+            "warning",
+            2400,
+          );
+          return;
+        }
+        const latest = useAppStore.getState();
+        const sent = sendClientCommand({
+          type: "terminal.exec",
+          command: target.command,
+          cwd: root,
+          workspace_root: root,
+          ...(latest.conversationId ? { conversation_id: latest.conversationId } : {}),
+          local_environment_action: { config_path: data.config_path, revision: data.revision, index: target.index },
+        });
+        if (sent) {
+          latest.openTerminal();
+          pushToast(
+            isEn ? `Running environment action: ${target.name}` : `正在执行环境动作：${target.name}`,
+            "info",
+            1800,
+          );
+        }
+      })
+      .catch((err) => {
+        pushToast(
+          err instanceof Error ? err.message : (isEn ? `Failed to load environment action #${slot}.` : `读取环境动作 #${slot} 失败。`),
+          "error",
+        );
+      });
     return true;
   }
   if (action === "gitCommit") {
     if (s.appMode === "code") openWorkspaceGitView();
-    else openWorkspaceReviewTab();
+    else {
+      openWorkspaceReviewTab();
+      s.setRightStackTab("diff");
+    }
     window.dispatchEvent(new CustomEvent("git:open-commit"));
     return true;
   }
   if (action === "gitCreatePullRequest" || action === "gitCreateDraftPullRequest") {
-    openCodeReview();
-    window.dispatchEvent(new CustomEvent("git:create-pr", { detail: { draft: action === "gitCreateDraftPullRequest" } }));
+    const draft = action === "gitCreateDraftPullRequest";
+    requestPullRequestCreate(draft);
+    s.setPullRequestsOpen(true);
     return true;
   }
   if (action === "gitCreateBranch") {
+    if (!s.workingDirectory) {
+      pushToast(isEn ? "Open a Git repository before creating a branch." : "请先打开 Git 仓库再创建分支。", "warning", 2200);
+      return true;
+    }
     if (s.appMode === "code") openWorkspaceGitView();
-    else openWorkspaceReviewTab();
-    window.dispatchEvent(new CustomEvent("git:create-branch"));
+    window.dispatchEvent(new CustomEvent("git:create-branch", { cancelable: true }));
     return true;
   }
   if (action === "gitMergePullRequest") {
-    openCodeReview();
-    window.dispatchEvent(new CustomEvent("git:merge-pr"));
+    const active = s.conversations.find(c => c.id === s.conversationId);
+    const prRef = active?.resourceReferences?.find(r => r.attachment_type === "pull_request");
+    const payload = prRef?.payload && typeof prRef.payload === "object" ? (prRef.payload as Record<string, unknown>) : null;
+    const prTarget = typeof payload?.number === "number" || typeof payload?.number === "string"
+      ? String(payload.number)
+      : typeof payload?.url === "string"
+        ? payload.url
+        : "";
+    if (prTarget) requestPullRequestSelection(prTarget);
+    s.setPullRequestsOpen(true);
     return true;
   }
   if (action === "gitOpenPullRequest") {
@@ -211,11 +403,19 @@ export function runExtendedShortcutAction(
       ? String((prRef.payload as Record<string, unknown>).url)
       : "";
     if (url) void openExternal(url);
-    else openCodeReview();
+    else s.setPullRequestsOpen(true);
     return true;
   }
   if (action === "gitToggleBlame") {
-    window.dispatchEvent(new Event("editor:toggle-git-blame"));
+    const next = !s.workbenchPreferences.gitBlameInline;
+    s.setWorkbenchPreferences({ gitBlameInline: next });
+    pushToast(
+      next
+        ? (isEn ? "Inline Git Blame enabled" : "已开启行内 Git Blame")
+        : (isEn ? "Inline Git Blame disabled" : "已关闭行内 Git Blame"),
+      "info",
+      1600,
+    );
     return true;
   }
   if (action === "screenshotToCurrentChat" || action === "screenshotToNewChat") {
@@ -258,15 +458,18 @@ export function runExtendedShortcutAction(
     return true;
   }
   if (action === "toggleTraceRecording") {
-    traceRecordingActive = !traceRecordingActive;
-    window.dispatchEvent(new CustomEvent("diagnostics:trace-recording", { detail: { active: traceRecordingActive } }));
-    pushToast(
-      traceRecordingActive
-        ? (isEn ? "Trace recording started" : "已开始诊断追踪录制")
-        : (isEn ? "Trace recording stopped" : "已停止诊断追踪录制"),
-      "info",
-      2200,
-    );
+    if (activeTraceSession) {
+      const current = activeTraceSession;
+      activeTraceSession = null;
+      stopAndExportFrontendTrace(current, isEn);
+    } else {
+      activeTraceSession = startFrontendTraceRecording();
+      pushToast(
+        isEn ? "Trace recording started (press again to stop & export)" : "已开始诊断追踪录制（再次触发将停止并导出）",
+        "info",
+        2200,
+      );
+    }
     return true;
   }
   if (action === "forceReloadSkills") {
@@ -275,8 +478,11 @@ export function runExtendedShortcutAction(
     return true;
   }
   if (action === "openSkills") {
-    s.setAppMode("cowork");
-    window.dispatchEvent(new CustomEvent("navigation:open-plugins"));
+    if (s.skillsMarketplaceOpen) {
+      useAppStore.setState({ skillsMarketplaceTab: "skills" });
+    } else {
+      s.toggleSkillsMarketplace("app", "skills");
+    }
     return true;
   }
   if (action === "manageTasks") {
@@ -296,11 +502,13 @@ export function runExtendedShortcutAction(
     return true;
   }
   if (action === "openAvatarOverlay") {
-    const api = desktop() as (ReturnType<typeof desktop> & { pets?: { toggleOverlay?: () => Promise<unknown> } }) | undefined;
-    if (typeof api?.pets?.toggleOverlay === "function") {
-      void api.pets.toggleOverlay();
+    const petsApi = desktop()?.pets;
+    if (petsApi && typeof petsApi.toggleMini === "function") {
+      void petsApi.toggleMini().catch((err) => {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      });
     } else {
-      window.dispatchEvent(new CustomEvent("desktop:toggle-avatar-overlay"));
+      openSettings("pets");
     }
     return true;
   }

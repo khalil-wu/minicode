@@ -37,9 +37,16 @@ import { toBackendPermissionMode } from "../protocol/permissions";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { listWorkspaceTree } from "../protocol/workspace";
 import { useEscapeKey } from "../hooks/useFocusTrap";
+import {
+  getDraftExtendedOptions,
+  readSelectedLocalEnvironment,
+  setDraftExtendedOptions,
+  writeSelectedLocalEnvironment,
+} from "../stores/conversation-drafts";
+
+export { readSelectedLocalEnvironment };
 
 const MEMORY_SETTINGS_STORAGE_KEY = "minicode:composer-memory-settings:v1";
-const LOCAL_ENV_STORAGE_KEY = "minicode:composer-selected-env:v1";
 
 type MemorySettings = { useMemories: boolean; generateMemories: boolean };
 
@@ -69,31 +76,6 @@ function writeMemorySettings(next: MemorySettings): void {
   }
 }
 
-export function readSelectedLocalEnvironment(workspaceRoot: string): string {
-  try {
-    if (!workspaceRoot || typeof localStorage === "undefined") return "";
-    const raw = localStorage.getItem(LOCAL_ENV_STORAGE_KEY);
-    if (!raw) return "";
-    const parsed = JSON.parse(raw) as Record<string, string>;
-    return typeof parsed[workspaceRoot] === "string" ? parsed[workspaceRoot] : "";
-  } catch {
-    return "";
-  }
-}
-
-function writeSelectedLocalEnvironment(workspaceRoot: string, envName: string): void {
-  try {
-    if (!workspaceRoot || typeof localStorage === "undefined") return;
-    const raw = localStorage.getItem(LOCAL_ENV_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
-    if (envName) parsed[workspaceRoot] = envName;
-    else delete parsed[workspaceRoot];
-    localStorage.setItem(LOCAL_ENV_STORAGE_KEY, JSON.stringify(parsed));
-  } catch {
-    // ignore storage errors
-  }
-}
-
 /* ── 1. Inline Composer Slash Cards (/memories, /status, /mcp) — W11UI-14 ── */
 
 export type ComposerSlashCardKind = "memories" | "status" | "mcp";
@@ -108,13 +90,22 @@ export function ComposerSlashInlineCard({
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const conversationId = useAppStore((s) => s.conversationId);
+  const activeDraftId = useAppStore((s) => s.activeConversationDraftId);
   const messageCount = useAppStore((s) => s.messages.length);
   const currentModel = useAppStore((s) => s.currentModel);
   const effortLevel = useAppStore((s) => s.effortLevel);
   const contextUsage = useAppStore((s) => s.contextUsage);
   const mcpServers = useAppStore((s) => s.mcpServers);
   const serviceTier = useServiceTier(conversationId);
-  const [memorySettings, setMemorySettings] = useState<MemorySettings>(readMemorySettings);
+  const [memorySettings, setMemorySettings] = useState<MemorySettings>(() => {
+    const base = readMemorySettings();
+    const draftMeta = getDraftExtendedOptions(activeDraftId);
+    if (!draftMeta) return base;
+    return {
+      useMemories: typeof draftMeta.useMemories === "boolean" ? draftMeta.useMemories : base.useMemories,
+      generateMemories: draftMeta.memoryMode ? draftMeta.memoryMode === "enabled" : base.generateMemories,
+    };
+  });
   const [copiedId, setCopiedId] = useState(false);
 
   useEscapeKey(onClose, true);
@@ -126,11 +117,26 @@ export function ComposerSlashInlineCard({
     setMemorySettings((prev) => {
       const next = { ...prev, ...patch };
       writeMemorySettings(next);
-      sendClientCommand({
-        type: "conversation.memory_mode.set",
-        ...(conversationId ? { conversation_id: conversationId } : {}),
-        memory_mode: next.generateMemories ? "enabled" : "disabled",
-      });
+      const memoryMode: "enabled" | "disabled" = next.generateMemories ? "enabled" : "disabled";
+      if (conversationId) {
+        if (patch.generateMemories !== undefined) {
+          sendClientCommand({
+            type: "conversation.memory_mode.set",
+            conversation_id: conversationId,
+            memory_mode: memoryMode,
+          });
+        }
+      } else {
+        const state = useAppStore.getState();
+        const draftId = state.activeConversationDraftId ?? state.startConversationDraft({
+          bindWorkspace: Boolean(state.workingDirectory),
+          appMode: state.appMode,
+        });
+        setDraftExtendedOptions(draftId, {
+          memoryMode,
+          useMemories: next.useMemories,
+        });
+      }
       return next;
     });
   };
@@ -823,6 +829,10 @@ export function WorktreeEnvPopover({
   const applyEnv = (envName: string) => {
     setSelectedEnv(envName);
     writeSelectedLocalEnvironment(workspaceRoot, envName);
+    const state = useAppStore.getState();
+    if (!state.conversationId && state.activeConversationDraftId) {
+      setDraftExtendedOptions(state.activeConversationDraftId, { environmentName: envName || undefined });
+    }
     pushToast(
       envName
         ? (isEn ? `Local environment: ${envName}` : `已选择本地环境：${envName}`)
@@ -997,7 +1007,14 @@ export function WorktreeEnvPopover({
           <input
             type="checkbox"
             checked={carryUncommitted}
-            onChange={(e) => setCarryUncommitted(e.target.checked)}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setCarryUncommitted(checked);
+              const state = useAppStore.getState();
+              if (!state.conversationId && state.activeConversationDraftId) {
+                setDraftExtendedOptions(state.activeConversationDraftId, { includeUncommitted: checked });
+              }
+            }}
           />
           <span>{isEn ? "Carry uncommitted local changes" : "携带本地未提交更改"}</span>
         </label>
@@ -1093,6 +1110,7 @@ export type ComposerBrowserAccessPrompt = {
   origin: string;
   host: string;
   reason?: string;
+  approvalRequestId?: string;
 };
 
 export type ComposerToolSuggestionCard = {
@@ -1110,6 +1128,7 @@ export type ComposerRemoteReconnectNotice = {
   retryInSec?: number;
   errorDetail?: string;
   localHistoryMissing?: boolean;
+  connectionId?: string;
 };
 
 export type ComposerWindowsSandboxNotice = {

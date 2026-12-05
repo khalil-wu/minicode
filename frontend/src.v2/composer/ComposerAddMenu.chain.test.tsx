@@ -1,8 +1,12 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { FooterRow } from "./FooterRow";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { FooterRow, loadComposerAddMenu, loadModelPickerMenu } from "./FooterRow";
 import { useAppStore } from "../stores";
+
+beforeAll(async () => {
+  await Promise.all([loadComposerAddMenu(), loadModelPickerMenu()]);
+});
 // These cases exercise the supported literal-input mode. Rich editing has its own document/IME suite.
 beforeEach(() => useAppStore.setState({ composerPlainTextMode: true, composerDraftsReady: true }));
 vi.mock("./RichComposerEditor", async load => {

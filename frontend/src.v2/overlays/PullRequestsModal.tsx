@@ -28,7 +28,11 @@ import {
   type WorkspacePullRequestItem,
 } from "../protocol/workspace-prs";
 import { useAppStore } from "../stores";
-import { consumePendingPullRequestCreate, consumePendingPullRequestSelection } from "../lib/changes-panel";
+import {
+  consumePendingPullRequestCreate,
+  consumePendingPullRequestCreateDraft,
+  consumePendingPullRequestSelection,
+} from "../lib/changes-panel";
 import { openCodeReview, parsePullRequestUrl } from "../lib/code-review-navigation";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import "./CommandPalette.css";
@@ -152,7 +156,11 @@ export function PullRequestsModal({
     };
     const initial = consumePendingPullRequestSelection();
     if (initial) applyTarget(initial);
-    if (consumePendingPullRequestCreate()) setCreateMode(true);
+    if (consumePendingPullRequestCreate()) {
+      setCreateMode(true);
+      const draft = consumePendingPullRequestCreateDraft();
+      if (typeof draft === "boolean") setCreateDraft(draft);
+    }
     const onSelect = (event: Event) => {
       const detail = (event as CustomEvent<{ pullRequest?: string }>).detail;
       if (detail?.pullRequest) {
@@ -161,9 +169,13 @@ export function PullRequestsModal({
         applyTarget(detail.pullRequest);
       }
     };
-    const onOpenCreate = () => {
+    const onOpenCreate = (event: Event) => {
       consumePendingPullRequestCreate();
+      const pendingDraft = consumePendingPullRequestCreateDraft();
+      const eventDraft = (event as CustomEvent<{ draft?: boolean }>).detail?.draft;
       setCreateMode(true);
+      if (typeof eventDraft === "boolean") setCreateDraft(eventDraft);
+      else if (typeof pendingDraft === "boolean") setCreateDraft(pendingDraft);
     };
     window.addEventListener("pull-requests:select", onSelect);
     window.addEventListener("pull-requests:open-create", onOpenCreate);

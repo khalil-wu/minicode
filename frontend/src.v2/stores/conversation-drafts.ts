@@ -28,6 +28,92 @@ const materializations = new Map<string, Promise<string | null>>();
 const preferenceRequests = new Map<string, Promise<DesktopPreferences | null>>();
 const retiredDrafts = new Set<string>();
 const activationFailedDrafts = new Set<string>();
+const LOCAL_ENV_STORAGE_KEY = "minicode:composer-selected-env:v1";
+
+export interface DraftExtendedCreateOptions {
+  ephemeral?: boolean;
+  memoryMode?: "enabled" | "disabled";
+  useMemories?: boolean;
+  environmentName?: string;
+  includeUncommitted?: boolean;
+  remoteHostId?: string;
+}
+
+export type ExtendedConversationDraftOptions = ConversationDraftOptions & DraftExtendedCreateOptions;
+
+const draftExtendedOptions = new Map<string, DraftExtendedCreateOptions>();
+const pendingCreateMetadata = new Map<string, DraftExtendedCreateOptions>();
+
+export function readSelectedLocalEnvironment(workspaceRoot: string): string {
+  try {
+    if (!workspaceRoot || typeof localStorage === "undefined") return "";
+    const raw = localStorage.getItem(LOCAL_ENV_STORAGE_KEY);
+    if (!raw) return "";
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    return typeof parsed[workspaceRoot] === "string" ? parsed[workspaceRoot] : "";
+  } catch {
+    return "";
+  }
+}
+
+export function writeSelectedLocalEnvironment(workspaceRoot: string, envName: string): void {
+  try {
+    if (!workspaceRoot || typeof localStorage === "undefined") return;
+    const raw = localStorage.getItem(LOCAL_ENV_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    if (envName) parsed[workspaceRoot] = envName;
+    else delete parsed[workspaceRoot];
+    localStorage.setItem(LOCAL_ENV_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function setDraftExtendedOptions(draftId: string, patch: Partial<DraftExtendedCreateOptions>): void {
+  if (!draftId) return;
+  const next = { ...(draftExtendedOptions.get(draftId) ?? {}), ...patch };
+  draftExtendedOptions.set(draftId, next);
+}
+
+export function getDraftExtendedOptions(draftId: string | null | undefined): DraftExtendedCreateOptions | undefined {
+  return draftId ? draftExtendedOptions.get(draftId) : undefined;
+}
+
+export function clearDraftExtendedOptions(draftId: string): void {
+  draftExtendedOptions.delete(draftId);
+}
+
+export function setPendingCreateMetadata(conversationId: string, meta: DraftExtendedCreateOptions): void {
+  if (!conversationId) return;
+  pendingCreateMetadata.set(conversationId, { ...meta });
+}
+
+export function consumePendingCreateMetadata(conversationId: string): DraftExtendedCreateOptions | undefined {
+  const meta = pendingCreateMetadata.get(conversationId);
+  if (meta) pendingCreateMetadata.delete(conversationId);
+  return meta;
+}
+
+export function startExtendedConversationDraft(options: ExtendedConversationDraftOptions = {}): string {
+  const { ephemeral, memoryMode, useMemories, environmentName, includeUncommitted, remoteHostId, ...baseOptions } = options;
+  const hasExtended = ephemeral !== undefined || memoryMode !== undefined || useMemories !== undefined
+    || Boolean(environmentName) || includeUncommitted !== undefined || Boolean(remoteHostId);
+  const draftId = startConversationDraft({
+    ...baseOptions,
+    ...(hasExtended && (ephemeral || remoteHostId) ? { forceNew: true } : {}),
+  });
+  if (hasExtended) {
+    setDraftExtendedOptions(draftId, {
+      ...(ephemeral !== undefined ? { ephemeral } : {}),
+      ...(memoryMode !== undefined ? { memoryMode } : ephemeral ? { memoryMode: "disabled" } : {}),
+      ...(useMemories !== undefined ? { useMemories } : ephemeral ? { useMemories: false } : {}),
+      ...(environmentName ? { environmentName } : {}),
+      ...(includeUncommitted !== undefined ? { includeUncommitted } : {}),
+      ...(remoteHostId ? { remoteHostId } : {}),
+    });
+  }
+  return draftId;
+}
 export const activeDraftStorageKey = () => `minicode.conversationDraft.active:${draftWindowOwnerId()}`;
 export const savedActiveConversationDraftId = () => {
   const navigation = window.__MINICODE_RUNTIME__?.initialNavigation;
@@ -247,7 +333,7 @@ const loadConversationDraftPreferences = (id: string): Promise<DesktopPreference
   const active = preferenceRequests.get(id);
   if (active) return active;
   const native = desktop();
-  if (!native) return Promise.resolve(null);
+  if (!native?.preferences?.get) return Promise.resolve(null);
   const request = native.preferences.get().then(preferences => {
     useAppStore.setState(current => {
       const latest = current.conversationDrafts[id];
@@ -547,6 +633,15 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
         console.warn("[composer] draft storage failed before conversation creation", error);
       }
       if (retiredDrafts.has(id)) return null;
+      const draftExtended = getDraftExtendedOptions(id);
+      const selectedEnv = draftExtended?.environmentName || readSelectedLocalEnvironment(context.workspaceRoot);
+      const createMeta: DraftExtendedCreateOptions = {
+        ...draftExtended,
+        ...(selectedEnv ? { environmentName: selectedEnv } : {}),
+      };
+      if (Object.keys(createMeta).length > 0) {
+        setPendingCreateMetadata(owner, createMeta);
+      }
       const created = await useAppStore.getState().createConversation({ bindWorkspace: context.bindWorkspace,
         workspaceRoot: context.workspaceRoot, appMode: context.appMode, sidebarSectionId: context.sidebarSectionId,
         conversationId: owner, clientCommandId: commandId, activate: false, permissionMode: context.permissionMode,
@@ -646,6 +741,7 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
       return null;
     }
     activationFailedDrafts.delete(id);
+    clearDraftExtendedOptions(id);
     return retiredDrafts.has(id) ? null : owner;
   })().catch(error => {
     if (retiredDrafts.has(id)) return null;

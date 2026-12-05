@@ -15,8 +15,14 @@ import { useComposerPlugins } from "./useComposerPlugins";
 import { recentGuardianDenials, useGuardianApprovalState } from "../chat/guardianApprovalState";
 import { ComposerReferenceIcon } from "./ComposerReferenceIcon";
 import { composerPluginReference, type InlineComposerReference } from "./composer-references";
-import { workbenchContextReference } from "./workbenchContextSources";
 import type { ConversationMeta, FileContextRef, McpServerStatus, SlashCommand, SubagentState } from "../stores/types";
+
+const workbenchContextReference = (source: "problems" | "git" | "terminal" | "codebase", name: string) => ({
+  kind: "workbench" as const,
+  source,
+  name,
+  path: `workbench://${source}`,
+});
 import { browserOwnerId, readBrowserWorkbench } from "../stores/browser-workbench";
 import { ContextUsageGlyph, projectContextUsage } from "../shell/UsageRing";
 import { rankComposerSuggestions, type ComposerSuggestionCandidate, type ComposerSuggestionSection } from "./composer-suggestion-match";
@@ -627,6 +633,12 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
       if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
         e.stopPropagation();
       }
+      if (e.key === "Tab" && kind === "mention" && variant !== "add" && !source) {
+        e.preventDefault();
+        e.stopPropagation();
+        setMentionTab((current) => current === "all" ? "files" : current === "files" ? "threads" : "all");
+        return;
+      }
       if (enabledIndices.length === 0) {
         if (e.key === "Enter" || e.key === "Tab") e.preventDefault();
         if (e.key === "Escape") {
@@ -651,7 +663,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, placement = "above",
         onSelect("");
       }
     },
-    [open, items, activeIndex, onSelect, composing, selectionScope, onLeadingItemSelect, variant],
+    [open, items, activeIndex, onSelect, composing, selectionScope, onLeadingItemSelect, variant, kind, source],
   );
 
   useEffect(() => {

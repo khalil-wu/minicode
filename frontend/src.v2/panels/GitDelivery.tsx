@@ -74,6 +74,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
   const [revision, setRevision] = useState(0);
   const [statusLoading, setStatusLoading] = useState(true);
   const [branchSwitcherMode, setBranchSwitcherMode] = useState<GitBranchSwitcherMode | null>(null);
+  const commitTextareaRef = useRef<HTMLTextAreaElement>(null);
   const conversationId = useAppStore((state) => state.conversationId);
   const loaded = useRef<LoadedDelivery | null>(null);
   const operation = useRef<AbortController | null>(null);
@@ -105,9 +106,27 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
   }, [workspaceRoot, conversationId]);
   useEffect(() => {
     const refreshPreferences = () => setRevision((value) => value + 1);
+    const onOpenCommit = () => {
+      if (!active) return;
+      requestAnimationFrame(() => {
+        commitTextareaRef.current?.scrollIntoView?.({ block: "nearest" });
+        commitTextareaRef.current?.focus();
+      });
+    };
+    const onCreateBranch = (event: Event) => {
+      if (!active || event.defaultPrevented) return;
+      event.preventDefault();
+      setBranchSwitcherMode("create");
+    };
     window.addEventListener("minicode-git-preferences-changed", refreshPreferences);
-    return () => window.removeEventListener("minicode-git-preferences-changed", refreshPreferences);
-  }, []);
+    window.addEventListener("git:open-commit", onOpenCommit);
+    window.addEventListener("git:create-branch", onCreateBranch);
+    return () => {
+      window.removeEventListener("minicode-git-preferences-changed", refreshPreferences);
+      window.removeEventListener("git:open-commit", onOpenCommit);
+      window.removeEventListener("git:create-branch", onCreateBranch);
+    };
+  }, [active]);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -345,6 +364,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
     {status?.is_git_repo === false ? <button type="button" disabled={Boolean(busy)} onClick={() => void run("init")}><GitBranch size={14} />{tr("初始化 Git 仓库")}</button> : <>
       <div className="mc-git-commit-box">
         <textarea
+          ref={commitTextareaRef}
           aria-label={tr("提交说明")}
           placeholder={locale === "en-US" ? "Message (⌘Enter to commit)…" : "提交说明（⌘Enter 提交）…"}
           rows={3}

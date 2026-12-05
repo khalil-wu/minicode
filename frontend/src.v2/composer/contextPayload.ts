@@ -2,7 +2,6 @@ import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { uploadAttachment } from "../protocol/api";
 import type { MessageAttachmentRef, MessageContextRef } from "../stores/types";
 import { MAX_IMAGE_SOURCE_BYTES, prepareNativeImageFile } from "./imagePreparation";
-import { collectWorkbenchContextSnapshot } from "./workbenchContextSources";
 import { workspaceFilePathComparisonKey, workspaceRootsEqual } from "../lib/workspace-path";
 import { mediaTypeForPath } from "../lib/media-types";
 import { formatBytes } from "../lib/format-bytes";
@@ -191,7 +190,10 @@ const resolveContextBlockForRef = async (
   options?: { query?: string; workspaceRoot?: string },
 ): Promise<string> => {
   if (ref.kind !== "workbench") return contextBlockForRef(ref);
-  const snapshot = ref.snapshot?.trim() || await collectWorkbenchContextSnapshot(ref.source, options?.workspaceRoot, options?.query);
+  const existingSnapshot = ref.snapshot?.trim();
+  if (existingSnapshot) return `Workbench context (${ref.source}):\n${existingSnapshot}`;
+  const { collectWorkbenchContextSnapshot } = await import("./workbenchContextSources");
+  const snapshot = await collectWorkbenchContextSnapshot(ref.source, options?.workspaceRoot, options?.query);
   return snapshot ? `Workbench context (${ref.source}):\n${snapshot}` : "";
 };
 

@@ -52,7 +52,16 @@ export const SidebarLeft = ({
   const profileTrigger = useRef<HTMLButtonElement>(null);
   const [modeMenu, setModeMenu] = useState<{ x: number; y: number } | null>(null);
   const [activityView, setActivityView] = useState(() => readLS(ACTIVITY_VIEW_KEY) === "true");
-  const toggleActivityView = () => setActivityView(active => { writeLS(ACTIVITY_VIEW_KEY, String(!active)); return !active; });
+  const toggleActivityView = useCallback(() => setActivityView(active => { writeLS(ACTIVITY_VIEW_KEY, String(!active)); return !active; }), []);
+  useEffect(() => {
+    const onToggleActivity = (event: Event) => {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      toggleActivityView();
+    };
+    window.addEventListener("sidebar:toggle-activity-view", onToggleActivity);
+    return () => window.removeEventListener("sidebar:toggle-activity-view", onToggleActivity);
+  }, [toggleActivityView]);
   const [needsAttention, setNeedsAttention] = useState(false);
   const activityLabel = activityView ? tr("关闭活动视图") : needsAttention ? tr("查看活动，有聊天需要关注") : tr("查看活动");
   const modeTrigger = useRef<HTMLButtonElement>(null);
@@ -153,6 +162,7 @@ export const SidebarLeft = ({
             onSetConfirmDialog={setConfirmDialog}
             showRecent
             activityView={activityView}
+            onExitActivityView={() => { writeLS(ACTIVITY_VIEW_KEY, "false"); setActivityView(false); }}
             onAttentionChange={setNeedsAttention}
           />
       </div>

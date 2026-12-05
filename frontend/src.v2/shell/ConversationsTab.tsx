@@ -9,12 +9,15 @@ import {
   Laptop,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   Settings,
   SquarePen,
   Volume2,
   VolumeX,
   X,
 } from "../lib/icons";
+import { desktop, type RemoteDesktopConnection } from "../desktop/runtime";
+import { startExtendedConversationDraft } from "../stores/conversation-drafts";
 import { projectSourceFolders } from "../lib/project-registry";
 import { getGlobalBrowserMediaActivities, subscribeGlobalBrowserMediaActivities, type BrowserMediaActivityEntry } from "../stores/browser-workbench";
 
@@ -321,7 +324,8 @@ export const ConversationsTab = memo(function ConversationsTab({
   onNavigate,
   onSetConfirmDialog,
   showRecent = true,
-  activityView = false,
+  activityView: activityViewProp = false,
+  onExitActivityView,
   onAttentionChange,
 }: {
   conversationId: string;
@@ -329,9 +333,40 @@ export const ConversationsTab = memo(function ConversationsTab({
   onSetConfirmDialog: (dialog: { title: string; message: string; confirmLabel: string; danger?: boolean; onConfirm: () => void }) => void;
   showRecent?: boolean;
   activityView?: boolean;
+  onExitActivityView?: () => void;
   onAttentionChange?: (needsAttention: boolean) => void;
 }) {
   const { t: tr, locale } = useI18n();
+  const [localActivityOverride, setLocalActivityOverride] = useState<boolean | null>(null);
+  useEffect(() => {
+    setLocalActivityOverride(null);
+  }, [activityViewProp]);
+  const activityView = localActivityOverride ?? activityViewProp;
+  useEffect(() => {
+    const onToggleActivity = (event: Event) => {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      setLocalActivityOverride((prev) => !(prev ?? activityViewProp));
+    };
+    window.addEventListener("sidebar:toggle-activity-view", onToggleActivity);
+    return () => window.removeEventListener("sidebar:toggle-activity-view", onToggleActivity);
+  }, [activityViewProp]);
+  const [remoteConnections, setRemoteConnections] = useState<RemoteDesktopConnection[]>([]);
+  useEffect(() => {
+    const api = desktop()?.connections;
+    if (!api) return;
+    let active = true;
+    void api.list().then((items) => {
+      if (active && Array.isArray(items)) setRemoteConnections(items);
+    }).catch(() => {});
+    const unsubscribe = api.onChanged?.((items) => {
+      if (active && Array.isArray(items)) setRemoteConnections(items);
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, []);
   const conversations = useAppStore((s) => s.conversations);
   const directory = useAppStore(s => s.conversationDirectory);
   const [loadingDirectory, setLoadingDirectory] = useState<string | null>(null);
@@ -1053,6 +1088,41 @@ export const ConversationsTab = memo(function ConversationsTab({
   const forkConversation = useCallback(async (id: string) => {
     const isEn = locale === "en-US";
     try {
+      const current = useAppStore.getState();
+      if (current.conversationId !== id || current.pendingConversationSwitchId) {
+        requestConversationSwitch(id);
+        const switched = await new Promise<boolean>((resolve) => {
+          const checkReady = (s: AppStore) => s.conversationId === id && !s.pendingConversationSwitchId;
+          if (checkReady(useAppStore.getState())) {
+            resolve(true);
+            return;
+          }
+          let done = false;
+          const finish = (ok: boolean) => {
+            if (done) return;
+            done = true;
+            window.clearTimeout(timer);
+            unsubscribe();
+            resolve(ok);
+          };
+          const timer = window.setTimeout(() => finish(false), 8000);
+          const unsubscribe = useAppStore.subscribe((next) => {
+            if (checkReady(next)) {
+              finish(true);
+            } else if (next.pendingConversationSwitchId && next.pendingConversationSwitchId !== id) {
+              finish(false);
+            }
+          });
+        });
+        if (!switched) {
+          pushToast(
+            isEn ? "Unable to switch to that chat before branching. Please try again." : "切换目标聊天未完成，无法创建分支聊天，请重试。",
+            "error",
+            6000,
+          );
+          return;
+        }
+      }
       const result = await wsOutbox.sendClientCommandAwaitResult(
         { type: "context.fork", conversation_id: id, create_branch: true, activate: true },
         "context.fork",
@@ -1600,26 +1670,69 @@ export const ConversationsTab = memo(function ConversationsTab({
   const workspaceMenuGroup = workspaceMenu && allProjectGroups.get(workspaceGroupIdentity(workspaceMenu.path));
   const connectionGroups = useMemo(() => {
     if (organizeMode !== "connection") return [];
-    const grouped = new Map<string, { hostKey: string; label: string; isRemote: boolean; color: string; status: "connected" | "disconnected"; items: TreeConversation[] }>();
+    type RemoteHostStatus = "connected" | "connecting" | "disconnected" | "ssh_authentication_paused" | "error";
+    const activeRuntimeHost = window.__MINICODE_RUNTIME__?.remoteHost;
+    const matchConnection = (hostKey: string, defaultLabel: string): RemoteDesktopConnection | undefined => {
+      const rawId = hostKey.replace(/^remote:/, "").toLowerCase();
+      const rawLabel = defaultLabel.toLowerCase();
+      return remoteConnections.find((conn) =>
+        conn.id.toLowerCase() === rawId
+        || conn.displayName.toLowerCase() === rawLabel
+        || (conn.alias && conn.alias.toLowerCase() === rawId)
+        || (conn.sshHost && conn.sshHost.toLowerCase() === rawId)
+        || (conn.distribution && conn.distribution.toLowerCase() === rawId),
+      );
+    };
+    const grouped = new Map<string, {
+      hostKey: string;
+      connectionId?: string;
+      label: string;
+      isRemote: boolean;
+      color: string;
+      status: RemoteHostStatus | null;
+      disconnectReason?: string | null;
+      workspaceRoot?: string;
+      items: TreeConversation[];
+    }>();
     for (const item of filtered) {
       const { hostKey, defaultLabel, isRemote } = resolveConversationHostKey(item);
       const custom = remoteHostAppearances[hostKey];
       const existing = grouped.get(hostKey);
+      const itemWorkspaceRoot = conversationWorkspacePath(item);
       if (existing) {
         existing.items.push({ ...item, treeDepth: 0 });
+        if (!existing.workspaceRoot && itemWorkspaceRoot) existing.workspaceRoot = itemWorkspaceRoot;
       } else {
+        const matchedConn = isRemote ? matchConnection(hostKey, defaultLabel) : undefined;
+        const isCurrentRuntimeRemote = Boolean(
+          isRemote && activeRuntimeHost && (
+            activeRuntimeHost.id === matchedConn?.id
+            || activeRuntimeHost.id === hostKey.replace(/^remote:/, "")
+            || activeRuntimeHost.displayName === defaultLabel
+          ),
+        );
+        const remoteStatus: RemoteHostStatus | null = !isRemote
+          ? null
+          : matchedConn?.status
+            ? matchedConn.status
+            : isCurrentRuntimeRemote
+              ? (isConnected ? "connected" : "disconnected")
+              : "disconnected";
         grouped.set(hostKey, {
           hostKey,
-          label: custom?.label?.trim() || (isRemote ? defaultLabel : (locale === "en-US" ? "Local" : "本机")),
+          connectionId: matchedConn?.id || (isCurrentRuntimeRemote ? activeRuntimeHost?.id : undefined),
+          label: custom?.label?.trim() || matchedConn?.displayName || (isRemote ? defaultLabel : (locale === "en-US" ? "Local" : "本机")),
           isRemote,
           color: custom?.color || (isRemote ? "#339cff" : "#40c977"),
-          status: isConnected ? "connected" : "disconnected",
+          status: remoteStatus,
+          disconnectReason: matchedConn?.disconnectReason,
+          workspaceRoot: itemWorkspaceRoot || undefined,
           items: [{ ...item, treeDepth: 0 }],
         });
       }
     }
     return [...grouped.values()].sort((a, b) => Number(a.isRemote) - Number(b.isRemote) || a.label.localeCompare(b.label));
-  }, [organizeMode, filtered, remoteHostAppearances, locale, isConnected]);
+  }, [organizeMode, filtered, remoteHostAppearances, remoteConnections, locale, isConnected]);
   const isEn = locale === "en-US";
 
   return (
@@ -1753,7 +1866,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           </div>
         </div>
       )}
-      {activityView && <div className="mc-sidebar-project-heading mc-sidebar-activity-heading">
+      {activityView && <div className="mc-sidebar-project-heading mc-sidebar-activity-heading" data-testid="sidebar-activity-heading">
         <span className="mc-sidebar-project-label">{tr("活动")}</span>
         <ActivityViewOptions options={activityOptions} onChange={changeActivityOptions}
           canMarkAllRead={activityUnread.length > 0} canArchive={activityPriority.length > 0}
@@ -1762,6 +1875,19 @@ export const ConversationsTab = memo(function ConversationsTab({
         {hasReadPriority && <button type="button" className="btn-ghost mc-icon-button mc-sidebar-activity-options" aria-label={tr("清除已读聊天")}
           title={tr("清除已读聊天")} onClick={() => setRetainedPriority(new Set(livePriorityKey ? livePriorityKey.split("\n") : []))}>
           <EraserBadge size={16} aria-hidden="true" /></button>}
+        <button
+          type="button"
+          className="btn-ghost mc-icon-button mc-sidebar-activity-options"
+          data-testid="sidebar-activity-exit"
+          aria-label={isEn ? "Reset activity filter" : "退出活动过滤"}
+          title={isEn ? "Reset activity filter" : "退出活动过滤"}
+          onClick={() => {
+            if (onExitActivityView) onExitActivityView();
+            else setLocalActivityOverride(false);
+          }}
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
       </div>}
       <div
         ref={listRef}
@@ -1872,6 +1998,21 @@ export const ConversationsTab = memo(function ConversationsTab({
           </>}>
           {connectionGroups.map((hostGroup) => {
             const hostCollapsed = collapsedGroups.has(`host:${hostGroup.hostKey}`);
+            const remoteDisconnected = hostGroup.isRemote && hostGroup.status !== null && hostGroup.status !== "connected" && hostGroup.status !== "connecting";
+            const remoteStatusLabel = hostGroup.status === "connected"
+              ? (isEn ? "Connected" : "已连接")
+              : hostGroup.status === "connecting"
+                ? (isEn ? "Connecting…" : "连接中…")
+                : hostGroup.status === "ssh_authentication_paused"
+                  ? (isEn ? "Auth required" : "等待认证")
+                  : hostGroup.status === "error"
+                    ? (isEn ? "Error" : "异常")
+                    : (isEn ? "Disconnected" : "已断开");
+            const remoteStatusColor = hostGroup.status === "connected"
+              ? "var(--state-success)"
+              : hostGroup.status === "error"
+                ? "var(--state-danger)"
+                : "var(--state-warning)";
             return (
               <section key={hostGroup.hostKey} aria-label={hostGroup.label} style={taskSectionStyle} data-testid={`connection-group-${hostGroup.hostKey}`}>
                 <div className="mc-workspace-group-header">
@@ -1881,11 +2022,38 @@ export const ConversationsTab = memo(function ConversationsTab({
                       {hostGroup.isRemote ? <Globe size={14} aria-hidden="true" /> : <Laptop size={14} aria-hidden="true" />}
                       <span className="mc-workspace-label">{hostGroup.label}</span>
                     </span>
-                    <span style={{ marginLeft: "auto", fontSize: "10px", color: hostGroup.status === "connected" ? "var(--state-success)" : "var(--state-warning)", paddingRight: 4 }}>
-                      {hostGroup.status === "connected" ? (isEn ? "Connected" : "已连接") : (isEn ? "Disconnected" : "已断开")}
-                    </span>
+                    {hostGroup.isRemote && hostGroup.status && (
+                      <span
+                        data-testid={`connection-status-${hostGroup.hostKey}`}
+                        title={hostGroup.disconnectReason || undefined}
+                        style={{ marginLeft: "auto", fontSize: "10px", color: remoteStatusColor, paddingRight: 4 }}
+                      >
+                        {remoteStatusLabel}
+                      </span>
+                    )}
                   </button>
                   <div className="mc-workspace-actions">
+                    {remoteDisconnected && (
+                      <button
+                        type="button"
+                        className="mc-workspace-menu"
+                        data-testid={`reconnect-host-${hostGroup.hostKey}`}
+                        aria-label={isEn ? `Reconnect ${hostGroup.label}` : `重连 ${hostGroup.label}`}
+                        title={isEn ? `Reconnect ${hostGroup.label}` : `重连 ${hostGroup.label}`}
+                        onClick={() => {
+                          const connApi = desktop()?.connections;
+                          if (hostGroup.connectionId && connApi?.connect) {
+                            void connApi.connect(hostGroup.connectionId).catch((err) => {
+                              pushToast(err instanceof Error ? err.message : String(err), "error");
+                            });
+                          } else {
+                            (getWebSocket() as { reconnect?: () => void } | null)?.reconnect?.();
+                          }
+                        }}
+                      >
+                        <RefreshCw size={13} aria-hidden="true" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="mc-workspace-menu"
@@ -1899,7 +2067,15 @@ export const ConversationsTab = memo(function ConversationsTab({
                       type="button"
                       className="mc-workspace-new-session"
                       aria-label={isEn ? `New chat on ${hostGroup.label}` : `在 ${hostGroup.label} 新建聊天`}
-                      onClick={() => { startConversationDraft({ bindWorkspace: false, appMode: "cowork" }); onNavigate?.(); }}
+                      onClick={() => {
+                        startExtendedConversationDraft({
+                          bindWorkspace: Boolean(hostGroup.workspaceRoot),
+                          ...(hostGroup.workspaceRoot ? { workspaceRoot: hostGroup.workspaceRoot } : {}),
+                          appMode: "cowork",
+                          ...(hostGroup.isRemote ? { remoteHostId: hostGroup.connectionId || hostGroup.hostKey.replace(/^remote:/, "") } : {}),
+                        });
+                        onNavigate?.();
+                      }}
                     >
                       <SquarePen size={14} aria-hidden="true" />
                     </button>

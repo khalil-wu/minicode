@@ -882,4 +882,37 @@ describe("composer native surfaces after the production stylesheet chain", () =>
     const unmatched = rankComposerSuggestions(sections, "zzzz-no-match", [], "work", "en", false);
     expect(unmatched.find((section) => section.id === "threads")?.items ?? []).toEqual([]);
   });
+
+  it("W14A-HOLD-06 (W11UI-13): Tab cycles mention category tabs all -> files -> threads -> all without selecting, while Enter selects", async () => {
+    const onSelect = vi.fn();
+    useAppStore.setState({
+      workingDirectory: "/repo",
+      conversations: [
+        { id: "conv-tab-1", title: "Billing retry thread", updatedAt: new Date().toISOString() },
+      ],
+      mentionResults: [
+        { name: "app.ts", path: "src/app.ts", kind: "file" },
+      ],
+    });
+    render(<MenuOverlay open kind="mention" filter="" onSelect={onSelect} />);
+    const allTab = screen.getByRole("tab", { name: "全部" });
+    const filesTab = screen.getByRole("tab", { name: "文件" });
+    const threadsTab = screen.getByRole("tab", { name: "聊天" });
+    expect(allTab.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    await waitFor(() => expect(filesTab.getAttribute("aria-selected")).toBe("true"));
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    await waitFor(() => expect(threadsTab.getAttribute("aria-selected")).toBe("true"));
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    await waitFor(() => expect(allTab.getAttribute("aria-selected")).toBe("true"));
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
 });
