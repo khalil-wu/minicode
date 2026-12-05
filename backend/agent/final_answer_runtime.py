@@ -32,12 +32,20 @@ async def commit_accepted_final_answer(
 
     runtime.update_phase(run_record.run_id, "final", summary="Preparing final answer")
     private_ids = {record.tool_call_id for record in state.tool_calls if record.private_model_only}
+    private_names = {
+        str(getattr(record, "tool_name", "") or "").strip()
+        for record in state.tool_calls
+        if record.private_model_only and str(getattr(record, "tool_name", "") or "").strip()
+    }
     projection = build_answer_commit_projection(
         stream_text=stream_text,
         final_text=candidate_text,
         finish_reason=finish_reason,
         provider_raw=public_provider_trace(
-            {**provider_raw_final_text, **provider_raw_done}, private_ids),
+            {**provider_raw_final_text, **provider_raw_done},
+            private_ids,
+            private_tool_names=private_names,
+        ),
         degraded_reason=degraded_reason,
     )
     terminal_projection = answer_committer.commit_answer(
@@ -51,4 +59,11 @@ async def commit_accepted_final_answer(
     )
     for event in projection.text_events:
         yield event
-    yield replace(terminal_projection, provider_raw=public_provider_trace(provider_raw_done, private_ids))
+    yield replace(
+        terminal_projection,
+        provider_raw=public_provider_trace(
+            provider_raw_done,
+            private_ids,
+            private_tool_names=private_names,
+        ),
+    )

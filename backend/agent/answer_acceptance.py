@@ -5,11 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from backend.agent.answer_recovery import _retain_completed_answer
 from backend.agent.message import AgentEvent
+from backend.agent.provider_protocol import usage_terminal_projection
 from backend.agent.response_utils import (
     append_assistant_history,
     provider_items_for_final_answer,
 )
+from backend.agent.terminal_projection import TurnTerminalProjection
 from backend.hooks.manager import HookEvent
 
 
@@ -19,7 +22,7 @@ AcceptanceAction = Literal["accept", "retry", "terminate"]
 @dataclass(frozen=True, slots=True)
 class AcceptanceResult:
     action: AcceptanceAction
-    events: tuple[AgentEvent, ...] = ()
+    events: tuple[AgentEvent | TurnTerminalProjection, ...] = ()
 
 
 async def apply_stop_hook_policy(
@@ -32,6 +35,7 @@ async def apply_stop_hook_policy(
     provider_phase: str,
     provider_items: list[dict[str, Any]],
     memory_consolidation: bool = False,
+    turn_usage: Any = None,
 ) -> AcceptanceResult:
     hook_manager = context_builder.hook_manager
     if memory_consolidation and hook_manager is not None:
@@ -76,10 +80,18 @@ async def apply_stop_hook_policy(
         from backend.agent.turn_kernel import _set_terminal_reason
 
         _set_terminal_reason(state, "blocked", status="failed")
-        return AcceptanceResult("terminate", notice_events + (AgentEvent.error(
-            "Memory consolidation was rejected by a Stop hook.", recoverable=False,
-            error_type="hook", error_code="memory_consolidation.stop_hook_rejected",
-        ),))
+        terminal_events: list[AgentEvent | TurnTerminalProjection] = [
+            *notice_events,
+            AgentEvent.error(
+                "Memory consolidation was rejected by a Stop hook.",
+                recoverable=False,
+                error_type="hook",
+                error_code="memory_consolidation.stop_hook_rejected",
+            ),
+        ]
+        if turn_usage is not None:
+            terminal_events.append(usage_terminal_projection(turn_usage, status="failed"))
+        return AcceptanceResult("terminate", tuple(terminal_events))
     # CC's common `continue:false` means the Stop hook explicitly prevents
     # another model continuation. The candidate answer is accepted as the
     # terminal response; it is not fed back as another retry prompt.
@@ -87,32 +99,47 @@ async def apply_stop_hook_policy(
         if subagent_id:
             prompt_context["subagent_stop_prevented_continuation"] = True
         return AcceptanceResult("accept", notice_events)
+    if not hook_result.blocked:
+        return AcceptanceResult("accept", notice_events)
     feedback = str(hook_result.feedback or "").strip() or str(hook_result.message or "").strip()
     if not feedback:
-        if hook_result.blocked:
-            notice_events += (AgentEvent(type="system_notice", data={
-                "content": f"{hook_event.value} hook 的继续指令为空，已忽略本次阻止。",
-                "level": "warning",
-            }),)
+        notice_events += (AgentEvent(type="system_notice", data={
+            "content": f"{hook_event.value} hook 的继续指令为空，已忽略本次阻止。",
+            "level": "warning",
+        }),)
         return AcceptanceResult("accept", notice_events)
 
-    # A blocking Stop hook starts another model turn in Claude Code. It is not
-    # a provider failure and therefore must not consume the API retry budget.
-    # Explicit turn limits, when configured, remain the loop's outer guard.
+    # A blocking Stop hook starts another model turn in Codex/Claude Code. Keep
+    # the live assistant item sealed and retained (matching history) instead of
+    # cancelling it in the UI while keeping it in model history.
     state.stop_hook_feedback_count += 1
     state.mark_transition(
         "stop_hook_feedback",
         attempt=state.stop_hook_feedback_count,
     )
-    completed = stream_text.cancel_active_agent_message()
-    events = notice_events + ((completed,) if completed is not None else ())
-    append_assistant_history(
-        context_builder,
-        candidate_text,
-        phase=provider_phase or "final_answer",
-        provider_items=provider_items_for_final_answer(provider_items),
-        answer_source="retained",
-    )
+    if callable(getattr(stream_text, "start_agent_message", None)) and callable(
+        getattr(stream_text, "complete_active_agent_message", None)
+    ):
+        retained_events = tuple(
+            _retain_completed_answer(
+                context_builder=context_builder,
+                stream_text=stream_text,
+                candidate_text=candidate_text,
+                provider_phase=provider_phase,
+                provider_items=provider_items,
+            )
+        )
+        events = notice_events + retained_events
+    else:
+        completed = stream_text.cancel_active_agent_message()
+        events = notice_events + ((completed,) if completed is not None else ())
+        append_assistant_history(
+            context_builder,
+            candidate_text,
+            phase=provider_phase or "final_answer",
+            provider_items=provider_items_for_final_answer(provider_items),
+            answer_source="retained",
+        )
     context_builder.append_user(feedback)
     stream_text.reset_for_retry()
     return AcceptanceResult("retry", events)

@@ -121,9 +121,12 @@ def resolve_model_context_window_config(config: Any, model_info: Any = None) -> 
     values = {
         name: settings[name] if name in settings else getattr(configured, name)
         for name in (
-            "model_context_window", "model_auto_compact_token_limit",
+            "model_context_window",
+            "model_auto_compact_token_limit",
             "model_auto_compact_token_limit_scope",
-        ) if name in settings or configured is not None
+            "model_post_turn_compact_threshold_percent",
+        )
+        if name in settings or configured is not None
     }
     resolved = ContextWindowConfig(**values)
     resolved.validate()
@@ -187,8 +190,10 @@ def register_context_window_tools(
     )
 
     if config is None:
-        registry.unregister("new_context")
-        registry.unregister("get_context_remaining")
+        for tool_name in ("new_context", "get_context_remaining"):
+            get_owner = getattr(registry, "get_tool_owner", None)
+            if not callable(get_owner) or get_owner(tool_name) == "codex-token-budget":
+                registry.unregister(tool_name)
         return
     new_ctx_msg = resolve_context_window_tool_message(model_messages, "new_context")
     rem_ctx_msg = resolve_context_window_tool_message(model_messages, "get_context_remaining")
@@ -208,3 +213,5 @@ def register_context_window_tools(
             replace=existing_rem is not None,
             owner="codex-token-budget",
         )
+    elif registry.get_tool_owner("get_context_remaining") != "codex-token-budget":
+        registry.register(existing_rem, replace=True, owner="codex-token-budget")

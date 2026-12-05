@@ -47,7 +47,10 @@ from backend.services.conversation_resources_service import (
     conversation_resource_page,
     resolve_background_command_owner,
 )
-from backend.services.conversation_search_service import conversation_search_page
+from backend.services.conversation_search_service import (
+    conversation_search_occurrences_page,
+    conversation_search_page,
+)
 from backend.services.conversation_directory_service import ConversationDirectoryRequest, conversation_directory_page
 from backend.services.conversation_payload_service import restore_tool_artifact_sources
 from backend.ws.command_scope import resolve_command_scope
@@ -86,6 +89,34 @@ async def search_conversations(
         return await run_in_threadpool(conversation_search_page, session, session_id=session_id,
                                        query=query, archived=archived, project=project, sort=sort,
                                        cursor=cursor, limit=limit)
+    except ChatApiServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.get("/api/conversations/{conversation_id}/search-occurrences")
+async def search_conversation_occurrences(
+    conversation_id: str,
+    response: Response,
+    session_id: str = Query(..., min_length=1),
+    query: str = Query(..., min_length=1, max_length=512),
+    case_sensitive: bool = Query(False),
+    cursor: str = Query(""),
+    limit: int = Query(50, ge=1, le=200),
+) -> dict:
+    session = _state.ws_manager.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session is not connected.")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await run_in_threadpool(
+            conversation_search_occurrences_page,
+            session,
+            conversation_id=conversation_id,
+            query=query,
+            case_sensitive=case_sensitive,
+            cursor=cursor,
+            limit=limit,
+        )
     except ChatApiServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 

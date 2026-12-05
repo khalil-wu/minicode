@@ -120,12 +120,31 @@ class ProviderCompletionCoordinator:
 
         call_index, trace_id = self.turn_kernel.commit_provider_call(iteration_id)
         raw_done["trace_id"] = trace_id
+        private_tool_names: set[str] = {
+            call.name
+            for call in getattr(stream_state, "tool_calls", ())
+            if getattr(call, "id", None) in stream_state.private_tool_call_ids
+            and isinstance(getattr(call, "name", None), str)
+            and call.name
+        }
+        active_registry = getattr(getattr(self.turn_kernel, "run_context", None), "active_tool_registry", None)
+        if active_registry is not None and hasattr(active_registry, "get_tools"):
+            for tool in active_registry.get_tools():
+                if getattr(tool, "private_model_only", False):
+                    private_tool_names.add(tool.name)
+                    leaf = getattr(tool, "model_tool_name", None)
+                    if isinstance(leaf, str) and leaf:
+                        private_tool_names.add(leaf)
         events.append(
             AgentEvent.inspector_update(
                 "provider",
                 trace_id,
                 provider_trace_payload(
-                    provider_raw=public_provider_trace(raw_done, stream_state.private_tool_call_ids),
+                    provider_raw=public_provider_trace(
+                        raw_done,
+                        stream_state.private_tool_call_ids,
+                        private_tool_names=private_tool_names,
+                    ),
                     usage=usage,
                     finish_reason=finish_reason,
                     iteration_id=iteration_id,
