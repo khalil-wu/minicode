@@ -7,8 +7,9 @@ import { InstalledSkillDetailsDialog } from "./InstalledSkillDetailsDialog";
 export function SkillsTab({ active = true, loadInventory = active, search = "", onSkillsChange }: {
   active?: boolean; loadInventory?: boolean; search?: string; onSkillsChange?: (count: number) => void;
 }) {
-  const { t: tr } = useI18n();
-  const { workspaceRoot, skills, loading, error, pendingPath, reload, toggle, uninstall } = useSkillSettings(loadInventory, onSkillsChange);
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const { workspaceRoot, skills, discoveryErrors, loading, error, pendingPath, reload, toggle, uninstall } = useSkillSettings(loadInventory, onSkillsChange);
   const [detailPath, setDetailPath] = useState<string | null>(null);
   useEffect(() => { setDetailPath(null); }, [workspaceRoot]);
   const selected = skills.find(skill => skill.path === detailPath);
@@ -17,6 +18,12 @@ export function SkillsTab({ active = true, loadInventory = active, search = "", 
   return <div className="settings-skills-inventory" aria-label={tr("已安装技能")}>
     {error && <div className="settings-load-state" role="alert"><div className="settings-load-state-copy"><strong>{tr("读取技能设置失败")}</strong><code>{error}</code></div>
       <button type="button" className="settings-action-button" onClick={() => void reload()} disabled={loading}>{tr("重试")}</button></div>}
+    {discoveryErrors.length > 0 && <div className="settings-load-state" role="status" data-testid="skills-tab-discovery-errors">
+      <div className="settings-load-state-copy">
+        <strong>{isEn ? `SKILL.md parse issues (${discoveryErrors.length})` : `SKILL.md 解析诊断（${discoveryErrors.length}）`}</strong>
+        {discoveryErrors.map((item, idx) => <code key={`${item.path || "err"}-${idx}`}>{item.path ? `${item.path}: ` : ""}{item.message}</code>)}
+      </div>
+    </div>}
     {loading && skills.length === 0 && <div className="settings-mcp-empty" aria-live="polite">{tr("正在读取技能…")}</div>}
     {visible.length > 0 && <div className="settings-card settings-skill-list">{visible.map(skill => <article key={skill.path} className="settings-skill-row">
       <span className="settings-skill-icon" aria-hidden="true"><SkillIcon value={skill.display_name || skill.name} size={20} iconUrl={skill.icon_large || skill.icon} /></span>

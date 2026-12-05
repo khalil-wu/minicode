@@ -233,7 +233,7 @@ it("defaults to the actual current project, groups every discovered layer, and u
   expect(button("配置范围").title).toBe(`${workspace}/.minicode/config.toml`);
   expect(button("沙箱设置").textContent).toBe("只读");
   expect(button("网页搜索").textContent).toBe("实时");
-  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.queryByRole("switch", { name: "允许网络访问" })).toBeNull();
   fireEvent.click(button("配置范围"));
   const menu = screen.getByRole("listbox");
   expect(within(menu).getAllByRole("option").map(option => option.textContent)).toEqual(["Projects", "App", "用户配置"]);
@@ -549,4 +549,47 @@ it("renders separate Agent configuration scope/file rows above Agent defaults", 
   choose("配置范围", "管理员配置");
   expect(screen.getByText("此管理员配置没有可单独打开的本地配置文件。")).toBeTruthy();
   expect(screen.getByRole("button", { name: "打开" })).toHaveProperty("disabled", true);
+});
+
+it("SETTINGS-09 & W8FE1-13: surfaces structured config diagnostics with sandbox table guidance and renders advanced agent controls", async () => {
+  const config = {
+    ...snapshot(),
+    diagnostics: [
+      {
+        path: "C:/user/.codex/config.toml",
+        line: 14,
+        column: 1,
+        summary: "sandbox_workspace_write must be a table",
+        key: "sandbox_workspace_write",
+        severity: "error" as const,
+      },
+    ],
+  };
+  mocks.fetch.mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.includes("/api/doctor/report")) return Response.json({ checks: [{ name: "git", status: "ok" }] });
+    if (url.includes("/api/plugins/runtime/refresh")) return Response.json({ runtime_refresh: { ok: true } });
+    return Response.json(config);
+  });
+  render(<ConfigTab active />);
+  await ready();
+
+  const diagList = screen.getByTestId("config-diagnostics-list");
+  expect(diagList.textContent).toContain("C:/user/.codex/config.toml");
+  expect(diagList.textContent).toContain("14");
+  expect(screen.getByTestId("config-sandbox-table-guidance")).toBeTruthy();
+
+  const customPermToggle = screen.getByTestId("config-custom-permissions-toggle");
+  const questionsToggle = screen.getByTestId("config-questions-outside-plan-toggle");
+  expect(customPermToggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(customPermToggle);
+  expect(customPermToggle.getAttribute("aria-checked")).toBe("true");
+  expect(questionsToggle.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(questionsToggle);
+  expect(questionsToggle.getAttribute("aria-checked")).toBe("false");
+
+  expect(screen.getByTestId("config-workspace-tools")).toBeTruthy();
+  expect(screen.getByTestId("config-token-limits")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("config-check-tools-btn"));
+  await waitFor(() => expect(mocks.fetch.mock.calls.some(([url]) => String(url).includes("/api/doctor/report"))).toBe(true));
 });

@@ -424,9 +424,24 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   const isRemoteSettingsHost = Boolean(selectedHost && selectedHost.kind !== "local");
   const isDifferentFromWindowHost = Boolean(selectedHost && selectedHost.id !== windowSettingsHost.id);
   const showGlobalHostSelector = settingsHosts.length > 1 || isRemoteSettingsHost;
-  // Remote hosts support config/hooks/etc. AND host-scoped Worktrees/Storage (which show active-host controls when matching windowHost or mismatch guidance otherwise).
+  // Remote hosts support config/hooks/etc., Worktrees/Storage, and 6 generic remote-compatible tabs (W11SET-11).
   const remoteSupportedTabs = useMemo(
-    () => new Set<Tab>(["config", "personalization", "fileTypeHandlers", "hooks", "codeReview", "connections", "worktrees", "storage"]),
+    () => new Set<Tab>([
+      "config",
+      "personalization",
+      "fileTypeHandlers",
+      "hooks",
+      "codeReview",
+      "connections",
+      "worktrees",
+      "storage",
+      "plugins",
+      "skills",
+      "connectors",
+      "advanced",
+      "archived",
+      "voice",
+    ]),
     [],
   );
   useEffect(() => {

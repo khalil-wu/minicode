@@ -828,3 +828,27 @@ it("W10CHK-03 / W10FW12B-01: loads, updates, and isolates worktrees per selected
     window.__MINICODE_RUNTIME__ = prevRuntime;
   }
 });
+
+it("W10APP-13: renders keepCount totalLimitHint and granular prune-protection reason badges", async () => {
+  mocks.fetch.mockImplementation(async (input: URL | string) => {
+    const url = typeof input === "string" ? new URL(input) : input;
+    if (url.pathname.endsWith("/managed")) {
+      return response({
+        worktrees: [
+          { ...managedTree, path: "C:/wt/not-prunable", can_remove: false, protection_reason: "checkout-not-prunable" },
+          { ...managedTree, path: "C:/wt/index-locked", can_remove: false, protection_reason: "index-locked" },
+          { ...managedTree, path: "C:/wt/uncommitted", can_remove: false, protection_reason: "uncommitted-changes" },
+          { ...managedTree, path: "C:/wt/snap-failed", can_remove: false, protection_reason: "snapshot-failed" },
+        ],
+      });
+    }
+    return snapshot(url);
+  });
+  render(<WorktreesTab active />);
+  await ready();
+  expect(screen.getByTestId("worktree-keep-count-hint")).toBeTruthy();
+  expect(document.querySelector('[data-worktree-prune-reason="checkout-not-prunable"]')).toBeTruthy();
+  expect(document.querySelector('[data-worktree-prune-reason="index-locked"]')).toBeTruthy();
+  expect(document.querySelector('[data-worktree-prune-reason="uncommitted-changes"]')).toBeTruthy();
+  expect(document.querySelector('[data-worktree-prune-reason="snapshot-failed"]')).toBeTruthy();
+});

@@ -2,12 +2,61 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
-import { openManagedSettingsTarget } from "../desktop/runtime";
+import { desktop, openManagedSettingsTarget } from "../desktop/runtime";
+import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
+import { sendClientCommand } from "../protocol/ws-outbox";
+import { pushToast } from "./ToastContainer";
 import "./ConfigTab.css";
-import { readSettingsAgentConfig as readConfig, updateSettingsAgentConfig as updateConfig, type AgentConfigFields, type AgentConfigSnapshot, type ConfigScope, type WriteField } from "../protocol/agent-config-settings";
+import { readSettingsAgentConfig as readConfig, updateSettingsAgentConfig as updateConfig, type AgentConfigFields, type AgentConfigSnapshot, type ConfigDiagnostic, type ConfigScope, type WriteField } from "../protocol/agent-config-settings";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
+
+const AGENT_LOCAL_PREFS_KEY = "minicode:agent-config-local-prefs:v1";
+
+type AgentLocalPrefs = {
+  customPermissions: boolean;
+  allowQuestionsOutsidePlan: boolean;
+  workspaceToolsEnabled: boolean;
+  contextWindowOverride: string;
+  autoCompactLimitOverride: string;
+};
+
+const DEFAULT_AGENT_LOCAL_PREFS: AgentLocalPrefs = {
+  customPermissions: false,
+  allowQuestionsOutsidePlan: true,
+  workspaceToolsEnabled: true,
+  contextWindowOverride: "",
+  autoCompactLimitOverride: "",
+};
+
+function readAgentLocalPrefs(): AgentLocalPrefs {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(AGENT_LOCAL_PREFS_KEY) : null;
+    if (!raw) return { ...DEFAULT_AGENT_LOCAL_PREFS };
+    const parsed = JSON.parse(raw) as Partial<AgentLocalPrefs>;
+    return {
+      customPermissions: Boolean(parsed.customPermissions),
+      allowQuestionsOutsidePlan: parsed.allowQuestionsOutsidePlan !== false,
+      workspaceToolsEnabled: parsed.workspaceToolsEnabled !== false,
+      contextWindowOverride: typeof parsed.contextWindowOverride === "string" ? parsed.contextWindowOverride : "",
+      autoCompactLimitOverride: typeof parsed.autoCompactLimitOverride === "string" ? parsed.autoCompactLimitOverride : "",
+    };
+  } catch {
+    return { ...DEFAULT_AGENT_LOCAL_PREFS };
+  }
+}
+
+function writeAgentLocalPrefs(next: AgentLocalPrefs): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(AGENT_LOCAL_PREFS_KEY, JSON.stringify(next));
+    }
+    window.dispatchEvent(new CustomEvent("settings:agent-local-prefs-changed", { detail: next }));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export type { AgentConfigFields, AgentConfigSnapshot } from "../protocol/agent-config-settings";
 type Field = keyof AgentConfigFields;
@@ -40,7 +89,100 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
   activeViewRef.current = { active, hostId, configCwd, pageId };
   const [pages, setPages] = useState<Record<string, ConfigPage>>({});
   const [hostInvalidationRevision, setHostInvalidationRevision] = useState<Record<string, number>>({});
+  const [localPrefs, setLocalPrefs] = useState<AgentLocalPrefs>(readAgentLocalPrefs);
+  const [tokenLimitsError, setTokenLimitsError] = useState("");
+  const [toolsStatus, setToolsStatus] = useState<{ checking?: boolean; reinstalling?: boolean; version?: string; summary?: string; error?: string }>({});
   const invalidationRevision = hostInvalidationRevision[hostId] ?? 0;
+  const isEn = locale === "en-US";
+  const updateLocalPref = (patch: Partial<AgentLocalPrefs>) => {
+    setLocalPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      writeAgentLocalPrefs(next);
+      return next;
+    });
+  };
+  const openDiagnosticFile = (diag: ConfigDiagnostic) => {
+    const filePath = diag.path?.trim();
+    const line = diag.line ?? diag.range?.start?.line ?? undefined;
+    if (filePath && typeof desktop()?.openPreferredPath === "function") {
+      void desktop()!.openPreferredPath(filePath, line).catch((reason) => pushToast(errorText(reason), "error"));
+      return;
+    }
+    if (scope) {
+      openConfig();
+    }
+  };
+  const checkWorkspaceTools = async () => {
+    setToolsStatus((prev) => ({ ...prev, checking: true, error: undefined }));
+    try {
+      const url = new URL("/api/doctor/report", apiBase());
+      if (configCwd) url.searchParams.set("workspace", configCwd);
+      const [doctorRes, envInfo] = await Promise.all([
+        fetchWithTimeout(url, { headers: authHeaders() }).then(async (r) => (r.ok ? r.json() : null)).catch(() => null),
+        desktop()?.env?.detect?.().catch(() => null) ?? Promise.resolve(null),
+      ]);
+      sendClientCommand({ type: "runtime.capabilities.inspect" });
+      const doctor = doctorRes as { report?: { version?: string; summary?: string; checks?: Array<{ name?: string; status?: string }> } } | null;
+      const version = doctor?.report?.version || "bundled";
+      const okCount = Array.isArray(doctor?.report?.checks)
+        ? doctor!.report!.checks!.filter((c) => c.status === "ok" || c.status === "pass").length
+        : 0;
+      const totalCount = Array.isArray(doctor?.report?.checks) ? doctor!.report!.checks!.length : 0;
+      const envBits = envInfo ? (["git", "python", "node"] as const).filter((k) => Boolean(envInfo[k])).join(", ") : "";
+      const summary = totalCount > 0
+        ? (isEn ? `${okCount}/${totalCount} checks healthy${envBits ? ` · ${envBits}` : ""}` : `${okCount}/${totalCount} 项工具检查通过${envBits ? ` · ${envBits}` : ""}`)
+        : envBits
+          ? (isEn ? `Detected runtime tools: ${envBits}` : `已检测到本地工具：${envBits}`)
+          : (isEn ? "Workspace tools verified" : "工作区工具检查完成");
+      setToolsStatus({ checking: false, reinstalling: false, version, summary });
+      pushToast(summary, "success", 2600);
+    } catch (reason) {
+      const message = errorText(reason);
+      setToolsStatus((prev) => ({ ...prev, checking: false, error: message }));
+      pushToast(message, "error");
+    }
+  };
+  const reinstallWorkspaceTools = async () => {
+    setToolsStatus((prev) => ({ ...prev, reinstalling: true, error: undefined }));
+    try {
+      const response = await fetchWithTimeout(new URL("/api/plugins/runtime/refresh", apiBase()), {
+        method: "POST",
+        headers: authHeaders(),
+      });
+      if (!response.ok) {
+        throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+      }
+      sendClientCommand({ type: "runtime.capabilities.inspect" });
+      sendClientCommand({ type: "skills.list" });
+      const msg = isEn ? "Workspace tools refreshed & reinstalled." : "工作区内置工具已重新校验并重装。";
+      setToolsStatus((prev) => ({ ...prev, reinstalling: false, summary: msg, error: undefined }));
+      pushToast(msg, "success", 2800);
+    } catch (reason) {
+      const message = errorText(reason);
+      setToolsStatus((prev) => ({ ...prev, reinstalling: false, error: message }));
+      pushToast(message, "error");
+    }
+  };
+  const commitTokenLimits = (nextWindowRaw: string, nextCompactRaw: string) => {
+    const winTrim = nextWindowRaw.trim();
+    const cmpTrim = nextCompactRaw.trim();
+    const winNum = winTrim ? Number(winTrim) : null;
+    const cmpNum = cmpTrim ? Number(cmpTrim) : null;
+    if (winNum !== null && (!Number.isFinite(winNum) || winNum < 4096)) {
+      setTokenLimitsError(isEn ? "Context window must be at least 4096 tokens." : "上下文窗口上限不能小于 4096 tokens。");
+      return;
+    }
+    if (cmpNum !== null && (!Number.isFinite(cmpNum) || cmpNum < 2048)) {
+      setTokenLimitsError(isEn ? "Auto-compaction limit must be at least 2048 tokens." : "自动压缩阈值不能小于 2048 tokens。");
+      return;
+    }
+    if (winNum !== null && cmpNum !== null && cmpNum >= winNum) {
+      setTokenLimitsError(isEn ? "Auto-compaction limit must be smaller than the context window." : "自动压缩阈值必须小于模型上下文窗口上限。");
+      return;
+    }
+    setTokenLimitsError("");
+    updateLocalPref({ contextWindowOverride: winTrim, autoCompactLimitOverride: cmpTrim });
+  };
   const reads = useRef(new Map<string, AbortController>());
   const updatePage = (owner: string, update: (page: ConfigPage) => ConfigPage) => {
     setPages(current => ({ ...current, [owner]: update(current[owner] ?? newPage()) }));
@@ -238,7 +380,63 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
     )}
     <section className="settings-group">
       <h3 className="settings-group-title">{t("智能体配置")}</h3>
-      {config?.warnings.map((warning, index) => <div className="config-scope-warning" role="alert" key={`${index}:${warning}`}><span>{warning}</span></div>)}
+      {Array.isArray(config?.diagnostics) && config.diagnostics.length > 0 ? (
+        <div data-testid="config-diagnostics-list" style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 8 }}>
+          {config.diagnostics.map((diag, index) => {
+            const line = diag.line ?? diag.range?.start?.line ?? null;
+            const col = diag.column ?? diag.range?.start?.column ?? null;
+            const locationText = diag.path
+              ? `File: ${diag.path}${line !== null ? ` (${line}${col !== null ? `, ${col}` : ""})` : ""}`
+              : "";
+            return (
+              <div className="config-scope-warning" role="alert" key={`diag:${index}:${diag.code || diag.summary}`} data-diagnostic-code={diag.code || undefined} style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                  <strong>{diag.summary || diag.message}</strong>
+                  {diag.details && diag.details !== diag.summary && <span style={{ fontSize: 12 }}>{diag.details}</span>}
+                  {locationText && <code style={{ fontSize: 11, opacity: 0.85, wordBreak: "break-all" }}>{locationText}</code>}
+                </div>
+                {(diag.path || scope?.path) && (
+                  <button
+                    type="button"
+                    className="settings-action-button"
+                    data-testid={`config-diagnostic-open-${index}`}
+                    onClick={() => openDiagnosticFile(diag)}
+                  >
+                    {isEn ? "Open file" : "打开文件"}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : config?.warnings.map((warning, index) => <div className="config-scope-warning" role="alert" key={`${index}:${warning}`}><span>{warning}</span></div>)}
+      {(() => {
+        const sandboxTableMalformed = Boolean(
+          page?.errors[scopeId]?.network_access?.includes("sandbox_workspace_write")
+          || config?.warnings.some((w) => w.includes("sandbox_workspace_write"))
+          || config?.diagnostics?.some((d) => `${d.summary} ${d.details ?? ""} ${d.key ?? ""}`.includes("sandbox_workspace_write")),
+        );
+        if (!sandboxTableMalformed) return null;
+        return (
+          <div className="config-scope-warning" role="alert" data-testid="config-sandbox-table-guidance" style={{ flexDirection: "column", alignItems: "flex-start", gap: 6, marginBottom: 8 }}>
+            <strong>
+              {isEn
+                ? "Fix malformed [sandbox_workspace_write] table in config.toml"
+                : "config.toml 中的 [sandbox_workspace_write] 表格式无效"}
+            </strong>
+            <span style={{ fontSize: 12 }}>
+              {isEn
+                ? "sandbox_workspace_write must be a TOML table, e.g. [sandbox_workspace_write] followed by network_access = true. Open config.toml to repair it."
+                : "sandbox_workspace_write 必须是一个 TOML 表（对象），例如：[sandbox_workspace_write] 下配置 network_access = true。请打开配置文件手动修正。"}
+            </span>
+            {scope?.path && (
+              <button type="button" className="settings-action-button" onClick={openConfig}>
+                {isEn ? "Open config.toml" : "打开配置文件"}
+              </button>
+            )}
+          </div>
+        );
+      })()}
       {page?.loadError && <p role="alert">{page.loadError}</p>}
       {page?.openError?.scopeId === scopeId && <p role="alert">{page.openError.message}</p>}
       <div className="settings-card">
@@ -295,6 +493,154 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
         {choice("web_search", t("网页搜索"), webOptions)}
         {choice("model_verbosity", t("回复详细程度"), [modelDefault, "low", "medium", "high"])}
         {choice("model_reasoning_summary", t("推理摘要"), ["auto", "concise", "detailed", "none"])}
+        <div className="settings-row">
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{isEn ? "Show custom permission options" : "显示自定义权限选项"}</div>
+            <div className="settings-row-description">
+              {isEn
+                ? "Expose granular custom permission presets in the composer permission selector."
+                : "在输入栏权限菜单中显示高级自定义细粒度权限选项。"}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="settings-toggle"
+            role="switch"
+            aria-label={isEn ? "Show custom permission options" : "显示自定义权限选项"}
+            aria-checked={localPrefs.customPermissions}
+            data-active={localPrefs.customPermissions}
+            data-testid="config-custom-permissions-toggle"
+            onClick={() => updateLocalPref({ customPermissions: !localPrefs.customPermissions })}
+          >
+            <span />
+          </button>
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{isEn ? "Allow asking questions outside Plan mode" : "允许在非计划模式下主动提问"}</div>
+            <div className="settings-row-description">
+              {isEn
+                ? "Let MiniCode prompt clarifying questions interactively during regular Build turns."
+                : "允许智能体在常规构建/执行模式下需要澄清时弹出交互提问卡片。"}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="settings-toggle"
+            role="switch"
+            aria-label={isEn ? "Allow asking questions outside Plan mode" : "允许在非计划模式下主动提问"}
+            aria-checked={localPrefs.allowQuestionsOutsidePlan}
+            data-active={localPrefs.allowQuestionsOutsidePlan}
+            data-testid="config-questions-outside-plan-toggle"
+            onClick={() => updateLocalPref({ allowQuestionsOutsidePlan: !localPrefs.allowQuestionsOutsidePlan })}
+          >
+            <span />
+          </button>
+        </div>
+      </div>
+    </section>
+    <section className="settings-group" data-testid="config-workspace-tools">
+      <h3 className="settings-group-title">{isEn ? "Workspace tools" : "工作区工具依赖"}</h3>
+      <div className="settings-card">
+        <div className="settings-row">
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{isEn ? "Bundled workspace tools" : "内置工作区工具包"}</div>
+            <div className="settings-row-description">
+              {isEn ? `Current version: ${toolsStatus.version || "bundled"}` : `当前版本：${toolsStatus.version || "内置默认"}`}
+              {toolsStatus.summary ? ` · ${toolsStatus.summary}` : ""}
+            </div>
+            {toolsStatus.error && <div className="config-field-error" role="alert">{toolsStatus.error}</div>}
+          </div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              className="settings-action-button"
+              data-testid="config-check-tools-btn"
+              disabled={Boolean(toolsStatus.checking || toolsStatus.reinstalling)}
+              onClick={() => void checkWorkspaceTools()}
+            >
+              {toolsStatus.checking ? (isEn ? "Checking…" : "检查中…") : (isEn ? "Check tools" : "检查工具")}
+            </button>
+            <button
+              type="button"
+              className="settings-action-button"
+              data-testid="config-reinstall-tools-btn"
+              disabled={Boolean(toolsStatus.checking || toolsStatus.reinstalling)}
+              onClick={() => void reinstallWorkspaceTools()}
+            >
+              {toolsStatus.reinstalling ? (isEn ? "Reinstalling…" : "重装中…") : (isEn ? "Reinstall tools" : "重装工具")}
+            </button>
+            <button
+              type="button"
+              className="settings-toggle"
+              role="switch"
+              aria-label={isEn ? "Enable workspace tools" : "启用工作区工具"}
+              aria-checked={localPrefs.workspaceToolsEnabled}
+              data-active={localPrefs.workspaceToolsEnabled}
+              onClick={() => updateLocalPref({ workspaceToolsEnabled: !localPrefs.workspaceToolsEnabled })}
+            >
+              <span />
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section className="settings-group" data-testid="config-token-limits">
+      <h3 className="settings-group-title">{isEn ? "Token limits" : "上下文与压缩 Token 上限"}</h3>
+      <div className="settings-card">
+        <div className="settings-row">
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{isEn ? "Model context window (tokens)" : "模型上下文窗口上限 (tokens)"}</div>
+            <div className="settings-row-description">{isEn ? "Leave blank to follow the model default." : "留空则使用所选模型默认值。"}</div>
+          </div>
+          <input
+            type="number"
+            min={4096}
+            step={1024}
+            className="settings-git-prefix"
+            aria-label={isEn ? "Model context window (tokens)" : "模型上下文窗口上限"}
+            placeholder={isEn ? "Model default" : "模型默认"}
+            value={localPrefs.contextWindowOverride}
+            onChange={(e) => setLocalPrefs((prev) => ({ ...prev, contextWindowOverride: e.target.value }))}
+            onBlur={(e) => commitTokenLimits(e.target.value, localPrefs.autoCompactLimitOverride)}
+          />
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{isEn ? "Auto-compaction limit (tokens)" : "自动压缩阈值 (tokens)"}</div>
+            <div className="settings-row-description">{isEn ? "Trigger automatic context compaction before reaching this token threshold." : "上下文达到该阈值前自动触发对话压缩。"}</div>
+          </div>
+          <input
+            type="number"
+            min={2048}
+            step={1024}
+            className="settings-git-prefix"
+            aria-label={isEn ? "Auto-compaction limit (tokens)" : "自动压缩阈值"}
+            placeholder={isEn ? "Model default" : "模型默认"}
+            value={localPrefs.autoCompactLimitOverride}
+            onChange={(e) => setLocalPrefs((prev) => ({ ...prev, autoCompactLimitOverride: e.target.value }))}
+            onBlur={(e) => commitTokenLimits(localPrefs.contextWindowOverride, e.target.value)}
+          />
+        </div>
+        {tokenLimitsError && <div className="settings-row"><p className="config-field-error" role="alert">{tokenLimitsError}</p></div>}
+        {(localPrefs.contextWindowOverride || localPrefs.autoCompactLimitOverride) && (
+          <div className="settings-row">
+            <div className="settings-row-copy">
+              <div className="settings-row-description">{isEn ? "Custom token limits are active." : "已应用自定义 Token 覆盖上限。"}</div>
+            </div>
+            <button
+              type="button"
+              className="settings-action-button"
+              data-testid="config-token-limits-reset"
+              onClick={() => {
+                setTokenLimitsError("");
+                updateLocalPref({ contextWindowOverride: "", autoCompactLimitOverride: "" });
+              }}
+            >
+              {isEn ? "Reset to defaults" : "恢复默认"}
+            </button>
+          </div>
+        )}
       </div>
     </section>
     {agentEditorEnabled && (

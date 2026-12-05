@@ -266,3 +266,21 @@ it("W11DESK-15: configures region screenshot hotkeys, surfaces conflicts, and tr
   fireEvent.click(screen.getByRole("button", { name: "清除区域截图到当前对话热键" }));
   await waitFor(() => expect(setHotkeys).toHaveBeenCalledWith({ screenshotToCurrentChat: null }));
 });
+
+it("W11SET-11 & W8FE1-13: renders experience toggles (tips/suggestions/predictions/speed) and resets popout hotkey", async () => {
+  fixture.preferences.popoutWindowShortcut = "Mod+Shift+O";
+  render(<GeneralTab onOpenLicenses={vi.fn()} />);
+
+  const tipsToggle = screen.getByTestId("general-educational-tips-toggle");
+  const suggestionsToggle = screen.getByTestId("general-homepage-suggestions-toggle");
+  const predictionsToggle = screen.getByTestId("general-message-predictions-toggle");
+  expect(suggestionsToggle).toBeTruthy();
+  expect(predictionsToggle).toBeTruthy();
+  const prevTips = tipsToggle.getAttribute("aria-checked");
+  fireEvent.click(tipsToggle);
+  expect(tipsToggle.getAttribute("aria-checked")).toBe(prevTips === "true" ? "false" : "true");
+
+  const resetBtn = screen.getByTestId("popout-hotkey-reset");
+  fireEvent.click(resetBtn);
+  await waitFor(() => expect(fixture.update).toHaveBeenCalledWith({ popoutWindowShortcut: null }));
+});

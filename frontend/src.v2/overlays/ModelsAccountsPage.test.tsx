@@ -91,3 +91,12 @@ it.each([false, true])("keeps a saved provider authoritative against a late reop
   expect(screen.queryByRole("alert")).toBeNull();
   expect((mocks.load.mock.calls[1][0] as AbortSignal).aborted).toBe(true);
 });
+
+it("UI13-09: always renders an accessible in-page Back button even when no conversation is active", () => {
+  useAppStore.setState({ modelsOpen: true, conversationId: null });
+  render(<ModelsAccountsPage />);
+  const backBtn = screen.getByTestId("models-accounts-back-btn");
+  expect(backBtn).toBeTruthy();
+  fireEvent.click(backBtn);
+  expect(useAppStore.getState().modelsOpen).toBe(false);
+});

@@ -1,17 +1,19 @@
-import { ArrowLeft, BookOpenText, Check, FolderOpen, Globe2, RefreshCw, Search, Settings } from "../lib/icons";
+import { AlertTriangle, ArrowLeft, BookOpenText, Copy, ExternalLink, FolderOpen, Globe2, MoreHorizontal, RefreshCw, Search, Settings, Trash2, X } from "../lib/icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import type { MarketplaceSkill } from "../stores/types";
 import { sendClientCommand } from "../protocol/ws-outbox";
-import { authHeaders, errorMessageFromResponseText, fetchWithTimeout, LONG_HTTP_TIMEOUT_MS } from "../protocol/api";
+import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout, LONG_HTTP_TIMEOUT_MS } from "../protocol/api";
 import { SkillIcon } from "../components/SkillIcon";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
-import { isDesktop, pickDirectory } from "../desktop/runtime";
+import { isDesktop, pickDirectory, revealRegisteredSkill } from "../desktop/runtime";
+import { openRegisteredSkillPreview } from "../chat/openAttachmentPreview";
+import { copyText } from "../lib/clipboard";
 import { clearMarketplaceReturnFocus, consumeMarketplaceReturnFocus, openSettings } from "../lib/settings-navigation";
 import { selectSkillForComposer } from "../lib/select-skill-for-composer";
 import { readLS, writeLS } from "../stores/shared-helpers";
-import { showPrompt } from "./DialogService";
+import { showConfirm, showPrompt } from "./DialogService";
 import { PluginsTab } from "./PluginsTab";
 import { InstalledSkillDetailsDialog } from "./InstalledSkillDetailsDialog";
 import { SkillDetailsDialog, type SettingsSkill } from "./SkillDetailsDialog";
@@ -98,14 +100,16 @@ export const SkillsMarketplace = () => {
 };
 
 const SkillsCatalog = ({ active }: { active: boolean }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const tRef = useRef(t);
   tRef.current = t;
   const sourceLabels: Record<string, string> = { builtin: t("系统"), managed: t("受管"), user: t("个人"), workspace: t("工作区") };
   const marketplaceSkills = useAppStore((s) => s.marketplaceSkills) as PublicSkill[];
-  const { workspaceRoot, skills: inventory, loading: skillsLoading, error: settingsError, pendingPath, reload: reloadSkills, toggle: toggleSkill, uninstall: uninstallSkill, settingsCommitted } = useSkillSettings(active, undefined, true);
+  const { workspaceRoot, skills: inventory, discoveryErrors, loading: skillsLoading, error: settingsError, pendingPath, reload: reloadSkills, toggle: toggleSkill, uninstall: uninstallSkill, settingsCommitted } = useSkillSettings(active, undefined, true);
   const [scope, setScope] = useState("");
   const [query, setQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [overviewExpanded, setOverviewExpanded] = useState(false);
   const [groupExpanded, setGroupExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -113,15 +117,16 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
   const [operation, setOperation] = useState("");
   const pendingRef = useRef(false);
   const loadAbortRef = useRef<AbortController | null>(null);
-  const publicActiveRef = useRef(false);
-  publicActiveRef.current = active && scope === "public";
+  const catalogActiveRef = useRef(false);
+  catalogActiveRef.current = active;
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ skill: SettingsSkill; anchor: HTMLElement } | null>(null);
   const [detail, setDetail] = useState<{ kind: "public"; skill: PublicSkill } | null>(null);
   const [installedDetailPath, setInstalledDetailPath] = useState<string | null>(null);
-  useEffect(() => { setInstalledDetailPath(null); }, [workspaceRoot]);
+  useEffect(() => { setInstalledDetailPath(null); setRowMenu(null); }, [workspaceRoot]);
   const loadMarketplace = useCallback(async (force = false) => {
     loadAbortRef.current?.abort();
-    if (!publicActiveRef.current) return;
+    if (!catalogActiveRef.current) return;
     const controller = new AbortController();
     loadAbortRef.current = controller;
     const owner = captureExtensionSettingsOwner();
@@ -144,16 +149,16 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
     }
   }, []);
   const refresh = useCallback((force = false) => {
-    if (scope === "public") void loadMarketplace(force);
+    void loadMarketplace(force);
     sendClientCommand({ type: "skills.list" }, { silent: true });
     void reloadSkills();
-  }, [loadMarketplace, scope, reloadSkills]);
+  }, [loadMarketplace, reloadSkills]);
   useEffect(() => {
-    if (active && scope === "public") void loadMarketplace();
+    if (active) void loadMarketplace();
     else setLoading(false);
     return () => loadAbortRef.current?.abort();
-  }, [active, scope, loadMarketplace]);
-  useEffect(() => { if (!active) setMenuPosition(null); }, [active]);
+  }, [active, loadMarketplace]);
+  useEffect(() => { if (!active) { setMenuPosition(null); setRowMenu(null); } }, [active]);
 
   const mutate = async (kind: "install" | "import", name = "") => {
     if (pendingRef.current) return;
@@ -167,15 +172,45 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
         sourcePath = isDesktop() ? await pickDirectory() : await showPrompt({ title: tRef.current("导入本地技能"), message: tRef.current("输入后端所在电脑上的技能文件夹路径。"), placeholder: tRef.current("包含 SKILL.md 的文件夹"), confirmLabel: tRef.current("导入") });
         if (!sourcePath?.trim()) return;
       }
-      const response = await fetchWithTimeout(`${owner.base}/api/skills/${kind}`, {
+      const trimmedPath = sourcePath?.trim() || "";
+      let response = await fetchWithTimeout(`${owner.base}/api/skills/${kind}`, {
         method: "POST", headers,
-        body: JSON.stringify(kind === "install" ? { skill_name: name } : { source_path: sourcePath?.trim() }),
+        body: JSON.stringify(kind === "install" ? { skill_name: name } : { source_path: trimmedPath }),
       }, { timeoutMs: LONG_HTTP_TIMEOUT_MS, timeoutMessage: tRef.current("技能操作超时，请刷新查看安装状态。") });
+      if (kind === "import" && response.status === 409) {
+        const conflictText = await response.text().catch(() => "");
+        const inferredName = trimmedPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+        const existingUserSkill = inventory.find((item) =>
+          item.source_level === "user"
+          && item.uninstall_name
+          && (item.uninstall_name === inferredName || item.name === inferredName || (conflictText && conflictText.includes(item.uninstall_name))),
+        );
+        const overwriteName = existingUserSkill?.uninstall_name || inferredName;
+        const confirmed = await showConfirm({
+          title: isEn ? "Overwrite existing skill?" : "覆盖已有同名技能？",
+          message: isEn
+            ? `A personal skill named "${overwriteName}" already exists. Replacing it will remove the previous version and import the new folder.`
+            : `已存在同名个人技能“${overwriteName}”。确认覆盖将移除旧版本并重新导入该文件夹。`,
+          confirmLabel: isEn ? "Overwrite skill" : "覆盖并导入",
+          danger: true,
+        });
+        if (!confirmed) return;
+        if (overwriteName) {
+          const deleteResp = await fetchWithTimeout(`${owner.base}/api/skills/${encodeURIComponent(overwriteName)}`, {
+            method: "DELETE", headers: authHeaders(),
+          }, { timeoutMs: LONG_HTTP_TIMEOUT_MS });
+          if (!deleteResp.ok) throw new Error(errorMessageFromResponseText(await deleteResp.text(), isEn ? "Failed to remove existing skill before overwrite" : "覆盖前移除旧技能失败"));
+        }
+        response = await fetchWithTimeout(`${owner.base}/api/skills/import`, {
+          method: "POST", headers,
+          body: JSON.stringify({ source_path: trimmedPath }),
+        }, { timeoutMs: LONG_HTTP_TIMEOUT_MS, timeoutMessage: tRef.current("技能操作超时，请刷新查看安装状态。") });
+      }
       if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), tRef.current("技能操作失败")));
       if (extensionSettingsOwnerMatches(owner)) {
         const store = useAppStore.getState();
         store.setMarketplaceSkills(store.marketplaceSkills.map((skill) => skill.name === name ? { ...skill, installed: kind === "install" } : skill));
-        if (scope === "public") void loadMarketplace(true);
+        void loadMarketplace(true);
       }
       await settingsCommitted(owner);
       pushToast(kind === "import" ? tRef.current("已导入本地技能") : tRef.current("已安装技能：{name}", { name }), "success");
@@ -185,7 +220,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
       pendingRef.current = false; setOperation("");
     }
   };
-  const allInstalled = useMemo(() => {
+  const { allInstalled, shadowedSkills, shadowedNames } = useMemo(() => {
     const priority: Record<string, number> = { workspace: 0, user: 1, builtin: 2, managed: 3 };
     const workspaceByGroup = new Map<string, SettingsSkill>();
     const byName = new Map<string, SettingsSkill>();
@@ -206,16 +241,23 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
     }
     const workspaceSkills = [...workspaceByGroup.values()];
     const shadowedByWorkspace = new Set(workspaceSkills.map((skill) => skill.name));
-    return [...workspaceSkills, ...[...byName.values()].filter((skill) => !shadowedByWorkspace.has(skill.name))]
+    const shadowed: SettingsSkill[] = [];
+    const nonShadowed: SettingsSkill[] = [];
+    for (const skill of byName.values()) {
+      if (shadowedByWorkspace.has(skill.name)) shadowed.push(skill);
+      else nonShadowed.push(skill);
+    }
+    const sorted = [...workspaceSkills, ...nonShadowed]
       .sort((a, b) => (a.display_name || a.name).localeCompare(b.display_name || b.name) || a.name.localeCompare(b.name));
+    return {
+      allInstalled: sorted,
+      shadowedSkills: shadowed,
+      shadowedNames: new Set(shadowed.map((skill) => skill.name)),
+    };
   }, [inventory]);
   const q = query.trim().toLocaleLowerCase();
   const matches = (text: string) => !q || text.toLocaleLowerCase().includes(q);
   const selected = allInstalled.find(skill => skill.path === installedDetailPath);
-  const installed = allInstalled.filter((skill) => matches(`${skill.name} ${skill.display_name ?? ""} ${skill.short_description ?? ""} ${skill.description}`));
-  const catalog = marketplaceSkills.filter((skill) => matches(`${skill.name} ${skill.title} ${skill.shortDescription || ""} ${skill.description}`));
-  const installedNames = new Set(allInstalled.map((skill) => skill.name));
-  const detailInstalled = detail && (installedNames.has(detail.skill.name) || (marketplaceSkills.some((skill) => skill.name === detail.skill.name && skill.installed)));
   const groups = new Map<string, { title: string; skills: SettingsSkill[] }>();
   for (const skill of allInstalled) {
     const id = skill.catalog_scope?.group_id || skill.source_level || "user";
@@ -226,7 +268,15 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
   }
   const selectedScope = scope === "public" || groups.has(scope) ? scope : groups.keys().next().value ?? "";
   const scoped = groups.get(selectedScope)?.skills ?? [];
+  const searchPool = scope && scope !== "public" && groups.has(scope) ? (groups.get(scope)?.skills ?? []) : allInstalled;
+  const installed = searchPool.filter((skill) => matches(`${skill.name} ${skill.display_name ?? ""} ${skill.short_description ?? ""} ${skill.description}`));
+  const catalog = marketplaceSkills.filter((skill) => matches(`${skill.name} ${skill.title} ${skill.shortDescription || ""} ${skill.description}`));
+  const installedNames = new Set(allInstalled.map((skill) => skill.name));
+  const detailInstalled = detail && (installedNames.has(detail.skill.name) || (marketplaceSkills.some((skill) => skill.name === detail.skill.name && skill.installed)));
   const creator = inventory.find(skill => skill.name === "skill-creator" && skill.source_level === "builtin" && skill.enabled && skill.user_invocable !== false);
+  const creatorDisabledReason = isEn
+    ? "Built-in skill-creator is disabled or unavailable in this environment"
+    : "内置 skill-creator 技能未启用或不可用";
   const createSkill = creator ? () => {
     const state = useAppStore.getState();
     state.startConversationDraft({ forceNew: true, workspaceRoot: workspaceRoot || undefined,
@@ -235,9 +285,81 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
     writeLS("minicode.skillCreatorPrefillShown", "true");
     selectSkillForComposer({ ...creator, default_prompt: first ? "help me create a skill" : "" }, { prefillDefaultPrompt: true });
   } : undefined;
-  const showSkillDetails = (skill: SettingsSkill) => { setInstalledDetailPath(skill.path); setMenuPosition(null); };
+  const showSkillDetails = (skill: SettingsSkill) => { setInstalledDetailPath(skill.path); setMenuPosition(null); setRowMenu(null); };
+  const copySkillMarkdown = async (skill: SettingsSkill) => {
+    const root = skill.catalog_scope?.workspace_root ?? workspaceRoot;
+    try {
+      const qs = new URLSearchParams({ skill_path: skill.path, workspace_root: root });
+      const response = await fetchWithTimeout(`${apiBase()}/api/skills/detail?${qs}`, {
+        headers: authHeaders(), cache: "no-store",
+      });
+      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), t("读取技能详情失败")));
+      const detailPayload = await response.json() as { raw_content?: string; content?: string };
+      await copyText(detailPayload.raw_content || detailPayload.content || "", skill.display_name || skill.name);
+      pushToast(isEn ? "Copied SKILL.md markdown" : "已复制技能 Markdown", "success");
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    }
+  };
+  const buildRowMenuItems = (skill: SettingsSkill): ContextMenuItem[] => {
+    const root = skill.catalog_scope?.workspace_root ?? workspaceRoot;
+    const isRemote = Boolean(window.__MINICODE_RUNTIME__?.remoteHost);
+    const items: ContextMenuItem[] = [
+      { label: isEn ? "Details" : "查看详情", icon: <BookOpenText size={14} />, onClick: () => showSkillDetails(skill) },
+    ];
+    if (!isRemote) {
+      items.push({
+        label: isEn ? "Open file" : "打开文件",
+        icon: <ExternalLink size={14} />,
+        onClick: () => {
+          if (openRegisteredSkillPreview({ path: skill.path, workspaceRoot: root, conversationId: useAppStore.getState().conversationId })) {
+            useAppStore.setState({ settingsOpen: false, skillsMarketplaceOpen: false, skillsMarketplaceReturnTarget: "app", skillsMarketplaceReturnSettingsTab: null });
+          }
+        },
+      });
+    }
+    if (isDesktop() && !isRemote) {
+      items.push({
+        label: isEn ? "Reveal in file manager" : "在文件管理器中显示",
+        icon: <FolderOpen size={14} />,
+        onClick: () => {
+          void revealRegisteredSkill({ path: skill.path, workspaceRoot: root })?.catch(error =>
+            pushToast(error instanceof Error ? error.message : String(error), "error"),
+          );
+        },
+      });
+    }
+    items.push(
+      { label: isEn ? "Copy Markdown" : "复制 Markdown", icon: <Copy size={14} />, onClick: () => void copySkillMarkdown(skill) },
+      { label: skill.enabled ? t("停用") : t("启用"), onClick: () => void toggleSkill(skill), disabled: Boolean(pendingPath || operation) || skillsLoading },
+    );
+    if (skill.source_level === "user" && skill.uninstall_name) {
+      items.push({
+        label: t("卸载"),
+        icon: <Trash2 size={14} />,
+        danger: true,
+        disabled: Boolean(pendingPath || operation) || skillsLoading,
+        onClick: () => {
+          void showConfirm({
+            title: isEn ? `Uninstall "${skill.display_name || skill.name}"?` : `卸载技能“${skill.display_name || skill.name}”？`,
+            message: isEn ? "This removes the personal skill directory from MiniCode." : "这将从 MiniCode 中移除该个人技能目录。",
+            confirmLabel: t("卸载"),
+            danger: true,
+          }).then((ok) => {
+            if (ok) void uninstallSkill(skill);
+          });
+        },
+      });
+    }
+    return items;
+  };
   const menuItems: ContextMenuItem[] = [
-    { label: t("创建技能"), disabled: !creator, onClick: createSkill },
+    {
+      label: t("创建技能"),
+      disabled: !creator,
+      onClick: createSkill,
+      tooltip: !creator ? creatorDisabledReason : undefined,
+    },
     { label: t("导入本地技能"), icon: <FolderOpen />, onClick: () => void mutate("import") },
     { label: t("浏览公开技能"), icon: <Globe2 />, onClick: () => setScope("public") },
   ];
@@ -250,10 +372,54 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
       : loadError?.kind === "public_disabled"
         ? t("公开技能目录已由此环境停用，可继续导入和使用本地技能。")
         : "";
-  const renderInstalled = (skill: SettingsSkill) => <article className="skills-catalog-row" key={`${skill.source_level}:${skill.path ?? skill.name}`}>
-    <SkillLogo value={skill.display_name || skill.name} iconUrl={skill.icon_large || skill.icon} />
-    <button type="button" className="skills-item-copy skills-item-open" onClick={() => showSkillDetails(skill)} aria-label={t("查看技能详情 {name}", { name: skill.name })}><span className="skills-item-title"><strong>{skill.display_name || skill.name}</strong>{!skill.enabled && <span>{t("已停用")}</span>}</span><span className="skills-item-description" title={skill.description}>{skill.short_description || skill.description}</span></button>
-    <Check className="skills-installed-check" aria-label={t("已安装")} />
+  const renderInstalled = (skill: SettingsSkill) => {
+    const label = skill.display_name || skill.name;
+    const isWorkspaceOverride = skill.source_level === "workspace" && shadowedNames.has(skill.name);
+    return <article className="skills-catalog-row" key={`${skill.source_level}:${skill.path ?? skill.name}`}>
+      <SkillLogo value={label} iconUrl={skill.icon_large || skill.icon} />
+      <button type="button" className="skills-item-copy skills-item-open" onClick={() => showSkillDetails(skill)} aria-label={t("查看技能详情 {name}", { name: skill.name })}>
+        <span className="skills-item-title">
+          <strong>{label}</strong>
+          {!skill.enabled && <span>{t("已停用")}</span>}
+          {isWorkspaceOverride && <span data-testid={`skill-override-badge-${skill.name}`} title={isEn ? "Overrides a personal/system skill with the same name" : "正在覆盖同名的个人或系统技能"}>{isEn ? "Overrides" : "覆盖同名"}</span>}
+        </span>
+        <span className="skills-item-description" title={skill.description}>{skill.short_description || skill.description}</span>
+      </button>
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+        <button
+          type="button"
+          className="settings-toggle"
+          role="switch"
+          aria-checked={skill.enabled}
+          data-active={skill.enabled}
+          aria-label={`${skill.enabled ? t("停用") : t("启用")} ${label}`}
+          disabled={Boolean(pendingPath || operation) || skillsLoading}
+          onClick={() => void toggleSkill(skill)}
+        >
+          <span />
+        </button>
+        <button
+          type="button"
+          className="skills-icon-button"
+          aria-label={`${t("技能更多操作")} ${label}`}
+          title={t("技能更多操作")}
+          aria-haspopup="menu"
+          aria-expanded={rowMenu?.skill.path === skill.path}
+          onClick={(event) => {
+            event.stopPropagation();
+            const anchor = event.currentTarget;
+            setRowMenu((prev) => (prev?.skill.path === skill.path ? null : { skill, anchor }));
+          }}
+        >
+          <MoreHorizontal size={16} />
+        </button>
+      </div>
+    </article>;
+  };
+  const renderPublicCard = (skill: PublicSkill) => <article className="skills-catalog-row" key={skill.name}>
+    <SkillLogo value={skill.title} iconUrl={skill.iconUrl} iconAsset={skill.iconAsset} />
+    <button type="button" className="skills-item-copy skills-item-open" aria-label={t("查看公开技能详情 {name}", { name: skill.name })} onClick={() => setDetail({ kind: "public", skill })}><span className="skills-item-title"><strong>{skill.title}</strong></span><span className="skills-item-description">{skill.shortDescription || skill.description}</span></button>
+    <button type="button" className="skills-text-button" disabled={Boolean(operation) || skill.installed || installedNames.has(skill.name)} onClick={() => void mutate("install", skill.name)} aria-label={t("安装技能 {name}", { name: skill.name })}>{operation === `install:${skill.name}` ? t("安装中…") : skill.installed || installedNames.has(skill.name) ? t("已安装") : t("安装")}</button>
   </article>;
   const showMore = (skills: SettingsSkill[], expanded: boolean, change: (value: boolean) => void) => {
     if (skills.length <= 6) return null;
@@ -266,6 +432,29 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
     {active && selected && <InstalledSkillDetailsDialog skill={selected} presentation="catalog" workspaceRoot={selected.catalog_scope?.workspace_root ?? workspaceRoot} pending={Boolean(pendingPath || operation) || skillsLoading} onToggle={() => void toggleSkill(selected)}
       onUninstall={() => uninstallSkill(selected)} onClose={() => setInstalledDetailPath(null)} />}
     {settingsError && <div className="skills-detail-note" role="alert">{settingsError}</div>}
+    {discoveryErrors.length > 0 && <div className="skills-detail-note" role="status" data-testid="skills-discovery-errors">
+      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
+        <AlertTriangle size={14} aria-hidden="true" />
+        <strong>{isEn ? `SKILL.md discovery issues (${discoveryErrors.length})` : `SKILL.md 解析错误（${discoveryErrors.length}）`}</strong>
+      </div>
+      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12 }}>
+        {discoveryErrors.map((err, idx) => (
+          <li key={`${err.path || "err"}-${idx}`}>
+            {err.path && <code>{err.path}</code>}{err.path ? ": " : ""}{err.message}
+          </li>
+        ))}
+      </ul>
+    </div>}
+    {shadowedSkills.length > 0 && <div className="skills-detail-note" role="status" data-testid="skills-shadowed-conflicts">
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <AlertTriangle size={14} aria-hidden="true" />
+        <span>
+          {isEn
+            ? `Same-name workspace skills are overriding ${shadowedSkills.length} personal/system skill(s): ${shadowedSkills.map((s) => s.display_name || s.name).join(", ")}`
+            : `以下 ${shadowedSkills.length} 个个人/系统技能已被工作区同名技能覆盖：${shadowedSkills.map((s) => s.display_name || s.name).join("、")}`}
+        </span>
+      </div>
+    </div>}
     {active && detail && <SkillDetailsDialog skill={{ name: detail.skill.name, display_name: detail.skill.title,
       description: detail.skill.description, path: detail.skill.path || "", enabled: false }} workspaceRoot="" pending={Boolean(operation)} readOnly presentation="catalog"
       canOpen={false} canReveal={false} onOpen={() => {}} onReveal={() => {}} onToggle={() => {}} onTry={() => {}} onClose={() => setDetail(null)}
@@ -274,7 +463,22 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
     <header className="skills-catalog-page-header">
       <div className="skills-page-heading"><h1>{t("技能")}</h1><p>{t("通过任务专用技能扩展 MiniCode")}</p></div>
       <div className="skills-catalog-actions">
-        <label className="skills-search"><Search aria-hidden="true" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("搜索技能")} aria-label={t("搜索技能")} /></label>
+        <label className="skills-search">
+          <Search aria-hidden="true" />
+          <input ref={searchInputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("搜索技能")} aria-label={t("搜索技能")} />
+          {query.length > 0 && (
+            <button
+              type="button"
+              className="skills-icon-button"
+              data-testid="skills-search-clear"
+              aria-label={t("清除搜索")}
+              onClick={() => { setQuery(""); searchInputRef.current?.focus(); }}
+              style={{ width: 22, height: 22 }}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </label>
         <button type="button" className="skills-icon-button" disabled={loading || skillsLoading} onClick={() => refresh(true)} aria-label={t("刷新技能")} title={t("刷新技能")}><RefreshCw className={loading || skillsLoading ? "settings-spin" : undefined} /></button>
         <button type="button" className="skills-icon-button" onClick={() => openSettings("skills")} aria-label={t("技能设置")} title={t("技能设置")}><Settings /></button>
         <button type="button" className="skills-create-button" disabled={Boolean(operation)} aria-haspopup="menu" aria-expanded={Boolean(menuPosition)} onClick={(event) => {
@@ -287,22 +491,38 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
       {!skillsLoading && allInstalled.length === 0 && <EmptyState title={t("尚未安装技能")} hint={t("添加本地技能文件夹。")} />}
       {showMore(allInstalled, overviewExpanded, setOverviewExpanded)}
     </section>}
-    {!q && <div className="skills-catalog-toolbar"><div className="skills-scope-tabs" role="group" aria-label={t("技能来源")}>
+    <div className="skills-catalog-toolbar"><div className="skills-scope-tabs" role="group" aria-label={t("技能来源")}>
       {[...groups].map(([key, group]) => <button key={key} type="button" aria-pressed={selectedScope === key} onClick={() => { setScope(key); setGroupExpanded(false); }}>{group.title}</button>)}
-      {(scope === "public" || marketplaceSkills.length > 0) && <button type="button" aria-pressed={selectedScope === "public"} onClick={() => setScope("public")}>{t("推荐")}</button>}
-    </div></div>}
-    {q && <section className="skills-catalog-section" aria-label={t("技能搜索结果")}><div className="skills-catalog-grid">{installed.map(renderInstalled)}</div>
-      {!skillsLoading && installed.length === 0 && (scope !== "public" || catalog.length === 0) && <EmptyState title={t("没有匹配的技能")} hint={t("尝试其他搜索词。")} />}</section>}
+      <button type="button" aria-pressed={selectedScope === "public"} onClick={() => setScope("public")}>{t("推荐")}</button>
+    </div></div>
+    {q && <section className="skills-catalog-section" aria-label={t("技能搜索结果")}>
+      {selectedScope !== "public" && installed.length > 0 && <div className="skills-catalog-grid">{installed.map(renderInstalled)}</div>}
+      {selectedScope !== "public" && catalog.length > 0 && <div style={{ marginTop: installed.length > 0 ? 16 : 0 }}>
+        <h2>{t("推荐")}</h2>
+        <div className="skills-catalog-grid">{catalog.map(renderPublicCard)}</div>
+      </div>}
+      {!skillsLoading && (selectedScope === "public" ? catalog.length === 0 : installed.length === 0 && catalog.length === 0) && (
+        <EmptyState
+          title={isEn ? "No skills match your filters" : t("没有匹配的技能")}
+          hint={isEn ? "Try adjusting your search or scope filters." : "尝试调整搜索词或来源筛选条件。"}
+        />
+      )}
+    </section>}
     {selectedScope === "public" ? <section className="skills-catalog-section" aria-label={t("公开技能")}>
       {renderedLoadError && <div className="skills-error" role="alert"><span>{renderedLoadError}</span><button type="button" disabled={loading} onClick={() => refresh(true)}>{t("重试")}</button></div>}
-      <div className="skills-catalog-grid">{catalog.map((skill) => <article className="skills-catalog-row" key={skill.name}>
-        <SkillLogo value={skill.title} iconUrl={skill.iconUrl} iconAsset={skill.iconAsset} />
-        <button type="button" className="skills-item-copy skills-item-open" aria-label={t("查看公开技能详情 {name}", { name: skill.name })} onClick={() => setDetail({ kind: "public", skill })}><span className="skills-item-title"><strong>{skill.title}</strong></span><span className="skills-item-description">{skill.shortDescription || skill.description}</span></button>
-        <button type="button" className="skills-text-button" disabled={Boolean(operation) || skill.installed || installedNames.has(skill.name)} onClick={() => void mutate("install", skill.name)} aria-label={t("安装技能 {name}", { name: skill.name })}>{operation === `install:${skill.name}` ? t("安装中…") : skill.installed || installedNames.has(skill.name) ? t("已安装") : t("安装")}</button>
-      </article>)}</div>
-      {catalog.length === 0 && <EmptyState title={loading ? t("正在加载目录") : t("没有可显示的技能")} hint={q ? t("尝试其他搜索词。") : t("目录状态不会影响已安装技能的使用。")} />}
-    </section> : !q && scoped.length > 0 && <section className="skills-catalog-section" aria-label={t("{title}技能", { title: groups.get(selectedScope)?.title || "" })}><div className="skills-catalog-grid">{scoped.slice(0, groupExpanded ? undefined : 6).map(renderInstalled)}</div>{showMore(scoped, groupExpanded, setGroupExpanded)}</section>}
+      <div className="skills-catalog-grid">{catalog.map(renderPublicCard)}</div>
+      {catalog.length === 0 && !q && <EmptyState title={loading ? t("正在加载目录") : t("没有可显示的技能")} hint={t("目录状态不会影响已安装技能的使用。")} />}
+    </section> : !q && <>
+      {scoped.length > 0 && <section className="skills-catalog-section" aria-label={t("{title}技能", { title: groups.get(selectedScope)?.title || "" })}><div className="skills-catalog-grid">{scoped.slice(0, groupExpanded ? undefined : 6).map(renderInstalled)}</div>{showMore(scoped, groupExpanded, setGroupExpanded)}</section>}
+      <section className="skills-catalog-section" aria-label={t("推荐")} data-testid="skills-recommended-section">
+        <h2>{t("推荐")}</h2>
+        {renderedLoadError && <div className="skills-error" role="alert"><span>{renderedLoadError}</span><button type="button" disabled={loading} onClick={() => refresh(true)}>{t("重试")}</button></div>}
+        {catalog.length > 0 ? <div className="skills-catalog-grid">{catalog.slice(0, 6).map(renderPublicCard)}</div>
+          : !renderedLoadError && <EmptyState title={loading ? t("正在加载目录") : t("没有可显示的技能")} hint={t("目录状态不会影响已安装技能的使用。")} />}
+      </section>
+    </>}
     {active && menuPosition && <ContextMenu items={menuItems} position={menuPosition} onClose={() => setMenuPosition(null)} />}
+    {active && rowMenu && <ContextMenu items={buildRowMenuItems(rowMenu.skill)} position={{ x: 0, y: 0 }} anchor={rowMenu.anchor} onClose={() => setRowMenu(null)} />}
     </div>
   </div>;
 };

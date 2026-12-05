@@ -773,3 +773,52 @@ it("keeps provider add and edit details open with authored drafts on composing E
     expect(exitOuter).not.toHaveBeenCalled();
   }
 });
+
+it("UI13-09: renders configuredReasoningEffort selector, runs Test connection check, and toggles per-model visibility", async () => {
+  vi.mocked(fetchWithTimeout).mockResolvedValueOnce(
+    new Response(JSON.stringify({
+      provider: "custom",
+      provider_id: "custom",
+      source: "live",
+      models: ["gpt-5", "gpt-5-mini"],
+      selected_model: "gpt-5",
+      source_message: "ok",
+    }), { status: 200 }),
+  );
+  const payload = {
+    provider: "custom",
+    active_model: "gpt-5",
+    custom: {
+      profile_id: "local-gw",
+      display_name: "Local gateway",
+      base_url: "https://example.test/v1",
+      wire_api: "responses",
+      model: "gpt-5",
+      available_models: ["gpt-5", "gpt-5-mini"],
+      configured_reasoning_effort: "medium",
+      reasoning_effort_levels: ["low", "medium", "high"],
+    },
+  };
+  render(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={payload as never}
+      settingsPayloadRef={{ current: payload as never }}
+      onProviderChange={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway", exact: true }));
+
+  // Test connection button triggers live probe and renders latency status
+  fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+  expect((await screen.findByTestId("provider-connection-test-status")).textContent).toContain("连接成功");
+
+  // Per-model visibility switch toggles gpt-5-mini visibility
+  const visSwitch = screen.getByTestId("provider-model-visibility-gpt-5-mini");
+  expect(visSwitch.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(visSwitch);
+  expect(visSwitch.getAttribute("aria-checked")).toBe("false");
+
+  // Default reasoning effort selector is rendered inside Advanced -> Current model behavior
+  expect(screen.getByRole("button", { name: /默认推理强度/ })).toBeTruthy();
+});

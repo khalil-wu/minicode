@@ -6,8 +6,47 @@ import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
 import { defaultWorkbenchPreferences, type CodeSnippet, type WorkbenchPreferences } from "../lib/workbench-preferences";
 
+// Mirrors all 33 languages registered by editorSnippets.ts (editorLanguages.ts) plus "*" global scope,
+// kept local to avoid pulling Monaco language loaders into settings chunks.
+const SNIPPET_LANGUAGE_OPTIONS = [
+  { id: "*", label: "* (All languages)" },
+  { id: "plaintext", label: "plaintext" },
+  { id: "c", label: "c" },
+  { id: "cpp", label: "cpp" },
+  { id: "csharp", label: "csharp" },
+  { id: "typescript", label: "typescript" },
+  { id: "javascript", label: "javascript" },
+  { id: "python", label: "python" },
+  { id: "rust", label: "rust" },
+  { id: "go", label: "go" },
+  { id: "java", label: "java" },
+  { id: "kotlin", label: "kotlin" },
+  { id: "swift", label: "swift" },
+  { id: "ruby", label: "ruby" },
+  { id: "php", label: "php" },
+  { id: "sql", label: "sql" },
+  { id: "shell", label: "shell" },
+  { id: "powershell", label: "powershell" },
+  { id: "dockerfile", label: "dockerfile" },
+  { id: "html", label: "html" },
+  { id: "xml", label: "xml" },
+  { id: "css", label: "css" },
+  { id: "scss", label: "scss" },
+  { id: "less", label: "less" },
+  { id: "json", label: "json" },
+  { id: "yaml", label: "yaml" },
+  { id: "graphql", label: "graphql" },
+  { id: "ini", label: "ini" },
+  { id: "markdown", label: "markdown" },
+  { id: "toml", label: "toml" },
+  { id: "makefile", label: "makefile" },
+  { id: "diff", label: "diff" },
+  { id: "vue", label: "vue" },
+  { id: "svelte", label: "svelte" },
+] as const;
+
 export function EditorPreferencesSettings({ children, canReset = false, resetting = false, onReset }: { children: ReactNode; canReset?: boolean; resetting?: boolean; onReset?: () => void | Promise<void> }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const preferences = useAppStore((state) => state.workbenchPreferences);
   const update = useAppStore((state) => state.setWorkbenchPreferences);
   const models = useAppStore((state) => state.availableModels);
@@ -77,8 +116,18 @@ export function EditorPreferencesSettings({ children, canReset = false, resettin
       <details className="settings-detail-block"><summary>{t("自定义代码模板 · {count}", { count: preferences.snippets.length })}</summary>
         <p className="settings-section-description">{t("输入前缀后选择模板，Tab 跳到下一处占位。支持 $1、$2 和 $0。")}</p>
         {preferences.snippets.map((item) => <div className="settings-row" key={item.id}><span>{item.prefix}<small> · {item.language} · {item.description}</small></span><button type="button" className="settings-icon-button" aria-label={t("删除模板 {name}", { name: item.prefix })} onClick={() => save({ snippets: preferences.snippets.filter((entry) => entry.id !== item.id) })}><Trash2 size={14} /></button></div>)}
-        <form className="settings-snippet-form" onSubmit={(event) => { event.preventDefault(); if (!save({ snippets: [...preferences.snippets, { ...snippet, id: crypto.randomUUID() }] })) return; setSnippet({ ...snippet, prefix: "", body: "", description: "" }); }}>
-          <SelectMenu ariaLabel={t("模板语言")} value={snippet.language} onValueChange={(value) => setSnippet({ ...snippet, language: value })}>{["typescript", "javascript", "python", "yaml", "html", "css", "json", "cpp", "c"].map((language) => <option key={language} value={language}>{language}</option>)}</SelectMenu>
+        <form className="settings-snippet-form" onSubmit={(event) => {
+          event.preventDefault();
+          const trimmedPrefix = snippet.prefix.trim();
+          if (!trimmedPrefix) return;
+          if (!save({ snippets: [...preferences.snippets, { ...snippet, prefix: trimmedPrefix, description: snippet.description.trim(), id: crypto.randomUUID() }] })) return;
+          setSnippet({ ...snippet, prefix: "", body: "", description: "" });
+        }}>
+          <SelectMenu ariaLabel={t("模板语言")} value={snippet.language} onValueChange={(value) => setSnippet({ ...snippet, language: value })}>
+            {SNIPPET_LANGUAGE_OPTIONS.map((language) => (
+              <option key={language.id} value={language.id}>{language.id === "*" ? (locale === "en-US" ? "All languages (*)" : "所有语言 (*)") : language.label}</option>
+            ))}
+          </SelectMenu>
           <input aria-label={t("模板前缀")} required placeholder={t("触发前缀")} value={snippet.prefix} onChange={(event) => setSnippet({ ...snippet, prefix: event.target.value })} />
           <input aria-label={t("模板说明")} placeholder={t("说明")} value={snippet.description} onChange={(event) => setSnippet({ ...snippet, description: event.target.value })} />
           <textarea aria-label={t("模板正文")} required rows={4} placeholder={t("输入代码和 $1 占位")} value={snippet.body} onChange={(event) => setSnippet({ ...snippet, body: event.target.value })} />

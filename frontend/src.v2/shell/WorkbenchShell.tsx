@@ -59,12 +59,13 @@ const currentConnectionPresentation = (state: {
 }, tr);
 
 const ConnectionBanner = () => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const isConnected = useAppStore((s) => s.isConnected);
   const connectionPhase = useAppStore((s) => s.connectionPhase);
   const reconnectAttempt = useAppStore((s) => s.reconnectAttempt);
   const reconnectMaxAttempts = useAppStore((s) => s.reconnectMaxAttempts);
   const connectionError = useAppStore((s) => s.connectionError);
+  const remoteHostName = runtime()?.remoteHost?.displayName?.trim() || "";
   const connectionState = {
     isConnected,
     connectionPhase,
@@ -73,6 +74,10 @@ const ConnectionBanner = () => {
     connectionError,
   };
   const presentation = currentConnectionPresentation(connectionState, tr);
+  const baseBannerMessage = presentation.bannerMessage ?? "";
+  const bannerMessage = remoteHostName && baseBannerMessage && !baseBannerMessage.includes(remoteHostName)
+    ? `${remoteHostName} · ${baseBannerMessage}`
+    : presentation.bannerMessage;
   const previousAnnouncementRef = useRef(presentation.accessibleLabel);
   const [announcement, setAnnouncement] = useState(
     presentation.accessibleLabel,
@@ -82,6 +87,9 @@ const ConnectionBanner = () => {
     previousAnnouncementRef.current = presentation.accessibleLabel;
     setAnnouncement(presentation.accessibleLabel);
   }, [presentation.accessibleLabel]);
+  const retryLabel = connectionPhase === "failed"
+    ? tr("重新连接")
+    : (locale === "en-US" ? "Retry" : tr("重试"));
   return (
     <>
       <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
@@ -91,14 +99,19 @@ const ConnectionBanner = () => {
         <div
           className="mc-connection-banner"
           data-kind={presentation.kind}
+          data-phase={connectionPhase}
         >
           <span className="mc-connection-banner-dot" aria-hidden="true" />
-          <span>{presentation.bannerMessage}</span>
-          {connectionPhase === "failed" && (
-            <button type="button" className="mc-connection-retry" onClick={() => getWebSocket()?.reconnect()}>
-              <RefreshCw size={13} aria-hidden="true" />
-              {tr("重新连接")}</button>
-          )}
+          <span>{bannerMessage}</span>
+          <button
+            type="button"
+            className="mc-connection-retry"
+            data-testid="connection-banner-retry"
+            onClick={() => getWebSocket()?.reconnect()}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            {retryLabel}
+          </button>
         </div>
       )}
     </>

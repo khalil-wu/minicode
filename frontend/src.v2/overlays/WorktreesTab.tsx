@@ -26,6 +26,8 @@ type ManagedWorktree = {
   conversation_ids: string[];
   can_remove: boolean;
   protection_reason: string;
+  prune_reason?: string;
+  last_cleanup_reason?: string;
   last_used_at?: string;
   has_local_changes?: boolean;
   changed_file_count?: number;
@@ -91,24 +93,43 @@ function protectionReasonMessage(
   reason: string,
   pinned: boolean,
   t: ReturnType<typeof useI18n>["t"],
+  locale = "zh-CN",
 ): string | undefined {
+  const isEn = locale === "en-US";
   if (!reason && !pinned) return undefined;
-  switch (reason) {
+  const normalized = reason.trim().toLowerCase().replace(/_/g, "-");
+  switch (normalized) {
     case "pinned":
       return t("已置顶的聊天会阻止此工作树被删除");
-    case "repository_not_trusted":
+    case "repository-not-trusted":
       return t("原仓库尚未受信任，无法删除此工作树");
-    case "loaded_or_running_conversation":
+    case "loaded-or-running-conversation":
       return t("有正在打开或运行中的聊天正在使用此工作树");
-    case "loaded_workspace":
+    case "loaded-workspace":
       return t("当前工作区正在使用此工作树");
-    case "live_workspace_resources":
+    case "live-workspace-resources":
       return t("此工作树仍有活动中的终端或资源");
-    case "live_agent":
+    case "live-agent":
       return t("有正在运行的子代理正在使用此工作树");
+    case "checkout-not-prunable":
+      return isEn
+        ? "Worktree checkout could not be verified as lossless; auto-prune skipped to protect local changes."
+        : "工作树未能通过无损快照等价核验（checkout-not-prunable），已跳过自动清理以保护本地改动。";
+    case "index-locked":
+      return isEn
+        ? "Git index is locked (.git/index.lock); wait for running Git operations to finish before pruning."
+        : "Git 索引文件已锁定（index-locked），请等待其他 Git 操作结束后再清理。";
+    case "uncommitted-changes":
+      return isEn
+        ? "Worktree contains uncommitted changes that were preserved during cleanup."
+        : "工作树包含未提交更改，清理时已自动保留。";
+    case "snapshot-failed":
+      return isEn
+        ? "Failed to capture a lossless recovery snapshot; automatic cleanup skipped."
+        : "无法创建无损恢复快照（snapshot-failed），已跳过自动清理。";
     default:
       if (pinned) return t("已置顶的聊天会阻止此工作树被删除");
-      return reason ? t("此工作树当前受保护，无法删除") : undefined;
+      return reason ? (isEn ? `Protected (${reason})` : `受保护（${reason}）`) : undefined;
   }
 }
 
@@ -599,7 +620,14 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("工作树根目录")}</div><div className="settings-row-description">{t("MiniCode 创建托管工作树的目录。留空则使用默认位置。")}</div></div><input className="settings-git-prefix" aria-label={t("工作树根目录")} disabled={!preferences || busy} placeholder={preferences?.default_worktree_root} value={root ?? preferences?.worktree_root ?? ""} onChange={event => setRoot(event.target.value)} onBlur={commitRoot} onKeyDown={event => { if (event.key === "Enter" && !isImeComposingEvent(event)) { event.preventDefault(); commitRoot(); } }} /></div>
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("创建工作树前始终获取上游更新")}</div><div className="settings-row-description">{t("通常会在常规 Git 操作中获取分支更新。开启后还会在每次新建工作树前获取。")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("创建工作树前始终获取上游更新")} disabled={!preferences || busy} aria-checked={preferences?.upstream_refresh_mode === "best-effort"} data-active={preferences?.upstream_refresh_mode === "best-effort"} onClick={() => { void save({ upstream_refresh_mode: preferences!.upstream_refresh_mode === "best-effort" ? "never" : "best-effort" }); }}><span /></button></div>
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("自动删除旧工作树")}</div><div className="settings-row-description"><span className="settings-worktrees-snapshot-copy">{t("先保存一份恢复快照")}<Tip inline interactive preventDismissOnClick content={t("在原仓库中保存本地提交和当前文件更改（包括 Git 未忽略的未跟踪文件），以便恢复工作树")}><button type="button" className="settings-worktrees-snapshot-info" aria-label={t("关于恢复快照")}><Info size={15} aria-hidden="true" /></button></Tip></span></div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("自动删除旧工作树")} disabled={!preferences || busy} aria-checked={autoCleanupEnabled} data-active={autoCleanupEnabled} aria-haspopup={autoCleanupEnabled ? "dialog" : undefined} aria-expanded={autoCleanupEnabled ? confirmingAutoCleanupDisable : undefined} onClick={() => { void toggleAutoCleanup(); }}><span /></button></div>
-        <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("保留的工作树数量")}</div><div className="settings-row-description">{t("较旧的工作树会自动删除。已置顶或进行中的聊天所用的工作树会保留。")}</div></div><input type="number" min={1} step={1} inputMode="numeric" aria-label={t("保留的工作树数量")} disabled={!preferences || busy || !preferences.auto_cleanup_enabled} value={count ?? preferences?.keep_count ?? ""} onChange={event => setCount(event.target.value)} onBlur={commitKeepCount} onKeyDown={event => { if (event.key === "Enter" && !isImeComposingEvent(event)) { event.preventDefault(); commitKeepCount(); } }} /></div>
+        <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("保留的工作树数量")}</div><div className="settings-row-description">
+          {t("较旧的工作树会自动删除。已置顶或进行中的聊天所用的工作树会保留。")}
+          <div data-testid="worktree-keep-count-hint" style={{ marginTop: 3, fontSize: 11, color: "var(--text-muted)" }}>
+            {locale === "en-US"
+              ? "This limit applies to the total number of auto-managed worktrees across all repositories (pinned or active chats do not count toward pruning)."
+              : "此上限按所有仓库的托管工作树总数计算；已置顶、运行中或未通过无损核验的工作树不会被自动清理。"}
+          </div>
+        </div></div><input type="number" min={1} step={1} inputMode="numeric" aria-label={t("保留的工作树数量")} disabled={!preferences || busy || !preferences.auto_cleanup_enabled} value={count ?? preferences?.keep_count ?? ""} onChange={event => setCount(event.target.value)} onBlur={commitKeepCount} onKeyDown={event => { if (event.key === "Enter" && !isImeComposingEvent(event)) { event.preventDefault(); commitKeepCount(); } }} /></div>
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("删除工作树前询问")}</div><div className="settings-row-description">{t("适用于你手动删除的工作树。")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("删除工作树前询问")} disabled={!preferences || busy} aria-checked={preferences?.confirm_before_delete ?? true} data-active={preferences?.confirm_before_delete ?? true} onClick={() => void save({ confirm_before_delete: !preferences!.confirm_before_delete })}><span /></button></div>
       </div></section>
       <section id="worktree-inventory" className="settings-group"><div className="settings-section-heading settings-section-heading-row"><h3 className="settings-group-title" data-worktree-inventory-heading="true" tabIndex={-1}>{t(isEmpty ? "暂无工作树" : "工作树")}</h3><button type="button" className="settings-icon-button settings-refresh-button settings-worktrees-refresh" aria-label={t("刷新")} title={t("刷新")} disabled={loading} aria-busy={loading} onClick={() => setRevision(value => value + 1)}>
@@ -629,7 +657,10 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
                 const dirty = isWorktreeDirty(tree);
                 const dirtySummary = dirty ? formatDirtyWorktreeSummary(tree, locale) : null;
                 const pinnedHint = pinned ? t("已置顶的聊天会阻止此工作树被删除") : undefined;
-                const protectedHint = !tree.can_remove ? protectionReasonMessage(tree.protection_reason, pinned, t) : undefined;
+                const reasonCode = tree.prune_reason || tree.last_cleanup_reason || tree.protection_reason || "";
+                const protectedHint = !tree.can_remove || Boolean(tree.prune_reason || tree.last_cleanup_reason)
+                  ? protectionReasonMessage(reasonCode, pinned, t, locale)
+                  : undefined;
                 const deleteTooltip = protectedHint
                   ?? (dirty
                     ? (locale === "en-US" ? "Delete worktree (uncommitted changes)" : "删除工作树（有未提交更改）")
@@ -730,6 +761,15 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
                           title={dirtySummary.detail}
                         >
                           {dirtySummary.badge}
+                        </span>
+                      )}
+                      {reasonCode && reasonCode !== "pinned" && protectedHint && (
+                        <span
+                          className="settings-worktrees-dirty-badge"
+                          data-worktree-prune-reason={reasonCode}
+                          title={protectedHint}
+                        >
+                          {reasonCode}
                         </span>
                       )}
                       {pinnedHint && <>

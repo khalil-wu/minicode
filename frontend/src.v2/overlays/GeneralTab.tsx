@@ -2,7 +2,7 @@ import { useI18n, type TranslationKey } from "../i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { FollowUpBehavior, SendShortcut } from "../stores/types";
-import { desktop, isDesktop, type DesktopHelpTraceState, type QuickChatHotkeyState, type RegionScreenshotHotkeysState } from "../desktop/runtime";
+import { desktop, isDesktop, type DesktopHelpTraceState, type QuickChatHotkeyState, type RegionScreenshotHotkeysState, type UpdateStatus } from "../desktop/runtime";
 import { useAppStore } from "../stores";
 import { pushToast } from "./ToastContainer";
 import { SelectMenu } from "../components/SelectMenu";
@@ -12,7 +12,8 @@ import { useDesktopPreferenceTargets } from "../hooks/useDesktopPreferenceTarget
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { ShieldAlert, X } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
-import { formatShortcutForDisplay, shortcutFromEvent, toElectronAccelerator } from "../lib/keyboard-shortcuts";
+import { formatShortcutForDisplay, SHORTCUT_DEFINITIONS, shortcutFromEvent, toElectronAccelerator, translateShortcutLabel } from "../lib/keyboard-shortcuts";
+import { applyServiceTierSetting, useServiceTier, type ServiceTierValue } from "../composer/serviceTierState";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchDraftModelSelection, fetchWithTimeout } from "../protocol/api";
 import reasoningEffortOptions from "../../../desktop/reasoning-effort-options.json";
 import { orderReasoningEfforts, reasoningEffortEnabled, reasoningEffortLabel } from "../lib/reasoning-effort-label";
@@ -35,6 +36,54 @@ const TERMINAL_LOCATION_CHOICES = [
   { id: "bottom", label: "底部" },
   { id: "right", label: "右侧" },
 ] as const;
+
+const GENERAL_EXPERIENCE_PREFS_KEY = "minicode:general-experience-prefs:v1";
+type AgentSpeedChoice = "standard" | "fast" | "ultrafast";
+type AgentEnvChoice = "windows-native" | "wsl";
+
+type GeneralExperiencePrefs = {
+  speed: AgentSpeedChoice;
+  educationalTips: boolean;
+  homepageSuggestions: boolean;
+  messagePredictions: boolean;
+  agentEnvironment: AgentEnvChoice;
+};
+
+const DEFAULT_GENERAL_EXPERIENCE_PREFS: GeneralExperiencePrefs = {
+  speed: "standard",
+  educationalTips: true,
+  homepageSuggestions: true,
+  messagePredictions: true,
+  agentEnvironment: "windows-native",
+};
+
+function readGeneralExperiencePrefs(): GeneralExperiencePrefs {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(GENERAL_EXPERIENCE_PREFS_KEY) : null;
+    if (!raw) return { ...DEFAULT_GENERAL_EXPERIENCE_PREFS };
+    const parsed = JSON.parse(raw) as Partial<GeneralExperiencePrefs>;
+    return {
+      speed: parsed.speed === "fast" || parsed.speed === "ultrafast" ? parsed.speed : "standard",
+      educationalTips: parsed.educationalTips !== false,
+      homepageSuggestions: parsed.homepageSuggestions !== false,
+      messagePredictions: parsed.messagePredictions !== false,
+      agentEnvironment: parsed.agentEnvironment === "wsl" ? "wsl" : "windows-native",
+    };
+  } catch {
+    return { ...DEFAULT_GENERAL_EXPERIENCE_PREFS };
+  }
+}
+
+function writeGeneralExperiencePrefs(next: GeneralExperiencePrefs): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(GENERAL_EXPERIENCE_PREFS_KEY, JSON.stringify(next));
+    }
+    window.dispatchEvent(new CustomEvent("settings:general-experience-prefs-changed", { detail: next }));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const SegmentedPreference = <T extends string,>({ label, value, choices, onSelect, disabled = false }: {
   label: string;
@@ -104,6 +153,8 @@ export const GeneralTab = ({
             }} disabled={composerPreferencesDisabled} />
         </SettingsRow>
       </SettingsGroup>
+
+      <GeneralExperiencePreferences active={active} />
 
       {isDesktop() && <PopoutWindowPreferences active={active} />}
       {isDesktop() && <QuickChatHotkeyPreferences active={active} />}
@@ -365,6 +416,7 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
       <SettingsRow title={t("开源许可证")} description={t("已打包依赖的第三方声明。") }>
         <button type="button" className="settings-action-button" onClick={onOpenLicenses}>{t("查看")}</button>
       </SettingsRow>
+      <ManualUpdateCheckRow active={active} />
       <SettingsRow
         title={locale === "en-US" ? "Auto-install updates when idle" : "空闲时自动安装更新"}
         description={locale === "en-US"
@@ -395,14 +447,252 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
   </>;
 };
 
+const ManualUpdateCheckRow = ({ active }: { active: boolean }) => {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const updatesApi = desktop()?.updates;
+  const [status, setStatus] = useState<UpdateStatus | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!active || !updatesApi?.check) return;
+    let alive = true;
+    void Promise.resolve(updatesApi.getStatus?.()).then((next) => { if (alive && next) setStatus(next); }).catch(() => {});
+    const unsub = updatesApi.onStatus?.((next) => { if (alive && next) setStatus(next); });
+    return () => { alive = false; unsub?.(); };
+  }, [active, updatesApi]);
+
+  if (!updatesApi?.check) return null;
+
+  const handleCheck = async () => {
+    if (checking) return;
+    setChecking(true);
+    setError("");
+    try {
+      const found = await updatesApi.check();
+      const latest = await updatesApi.getStatus?.().catch(() => null);
+      if (latest) setStatus(latest);
+      if (!found && (!latest || latest.status === "not-available" || latest.status === "idle")) {
+        pushToast(isEn ? "MiniCode is up to date." : "当前已是最新版本。", "info", 2400);
+      }
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : String(reason);
+      setError(msg);
+      pushToast(msg, "error");
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const statusText = error
+    ? error
+    : status?.status === "available"
+      ? (isEn ? `Update ${status.version || ""} available.` : `发现新版本 ${status.version || ""}。`)
+      : status?.status === "downloaded"
+        ? (isEn ? `Update ${status.version || ""} downloaded and ready to install.` : `版本 ${status.version || ""} 已下载，等待安装。`)
+        : status?.status === "checking" || checking
+          ? (isEn ? "Checking for updates…" : "正在检查更新…")
+          : status?.status === "not-available"
+            ? (isEn ? "You're up to date." : "当前已是最新版本。")
+            : (isEn ? "Manually check for MiniCode Desktop updates." : "手动检查 MiniCode 桌面端更新。");
+
+  return (
+    <SettingsRow
+      title={isEn ? "Check for updates" : "检查更新"}
+      description={<span data-testid="general-update-status">{statusText}</span>}
+    >
+      <div style={{ display: "inline-flex", gap: 6 }}>
+        {status?.status === "available" && updatesApi.download && (
+          <button
+            type="button"
+            className="settings-action-button"
+            data-primary="true"
+            onClick={() => void updatesApi.download().catch((reason) => setError(reason instanceof Error ? reason.message : String(reason)))}
+          >
+            {isEn ? "Download update" : "下载更新"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="settings-action-button"
+          data-testid="general-check-updates-btn"
+          disabled={!active || checking}
+          onClick={() => void handleCheck()}
+        >
+          {error ? (isEn ? "Retry" : "重试") : checking ? (isEn ? "Checking…" : "检查中…") : (isEn ? "Check for updates" : "检查更新")}
+        </button>
+      </div>
+    </SettingsRow>
+  );
+};
+
+const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const conversationId = useAppStore((s) => s.conversationId);
+  const activeTier = useServiceTier(conversationId);
+  const [prefs, setPrefs] = useState<GeneralExperiencePrefs>(readGeneralExperiencePrefs);
+  const isWinPlatform = isDesktop()
+    ? desktop()?.platformInfo?.platform === "win32"
+    : /win/i.test(navigator.platform || "");
+
+  const updatePref = (patch: Partial<GeneralExperiencePrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      writeGeneralExperiencePrefs(next);
+      return next;
+    });
+  };
+
+  const currentSpeed: AgentSpeedChoice = activeTier === "fast"
+    ? (prefs.speed === "ultrafast" ? "ultrafast" : "fast")
+    : prefs.speed;
+
+  const handleSpeedChange = (nextSpeed: AgentSpeedChoice) => {
+    updatePref({ speed: nextSpeed });
+    const tier: ServiceTierValue = nextSpeed === "standard" ? "" : "fast";
+    void applyServiceTierSetting(tier, conversationId);
+  };
+
+  return (
+    <SettingsGroup title={isEn ? "Agent experience" : "智能体体验偏好"}>
+      <SettingsRow
+        title={isEn ? "Speed" : "响应速度档位"}
+        description={isEn
+          ? "Choose the default speed tier for chats, subagents, and context compaction."
+          : "统一配置聊天、子智能体与上下文压缩的默认响应速度档位。"}
+      >
+        <SelectMenu
+          ariaLabel={isEn ? "Speed" : "响应速度档位"}
+          className="settings-select settings-select-regular"
+          align="end"
+          disabled={!active}
+          value={currentSpeed}
+          onValueChange={(value) => handleSpeedChange(value as AgentSpeedChoice)}
+        >
+          <option value="standard">{isEn ? "Standard" : "标准 (Standard)"}</option>
+          <option value="fast">{isEn ? "Fast" : "快速 (Fast)"}</option>
+          <option value="ultrafast">{isEn ? "Ultrafast" : "极速 (Ultrafast)"}</option>
+        </SelectMenu>
+      </SettingsRow>
+      <SettingsRow
+        title={isEn ? "Show educational tips" : "显示教学提示"}
+        description={isEn ? "Show feature tips above the composer while drafting prompts." : "在输入提示词时显示快捷功能提示条。"}
+      >
+        <button
+          type="button"
+          className="settings-toggle"
+          role="switch"
+          aria-label={isEn ? "Show educational tips" : "显示教学提示"}
+          aria-checked={prefs.educationalTips}
+          data-active={prefs.educationalTips}
+          data-testid="general-educational-tips-toggle"
+          onClick={() => updatePref({ educationalTips: !prefs.educationalTips })}
+        >
+          <span />
+        </button>
+      </SettingsRow>
+      <SettingsRow
+        title={isEn ? "Homepage suggestions" : "首页任务建议"}
+        description={isEn ? "Recommend next tasks on the home screen based on local files and connected apps." : "基于本地项目文件与已连接应用在首页推荐下一步任务。"}
+      >
+        <button
+          type="button"
+          className="settings-toggle"
+          role="switch"
+          aria-label={isEn ? "Homepage suggestions" : "首页任务建议"}
+          aria-checked={prefs.homepageSuggestions}
+          data-active={prefs.homepageSuggestions}
+          data-testid="general-homepage-suggestions-toggle"
+          onClick={() => updatePref({ homepageSuggestions: !prefs.homepageSuggestions })}
+        >
+          <span />
+        </button>
+      </SettingsRow>
+      <SettingsRow
+        title={isEn ? "Show predictions" : "显示下一条消息预测"}
+        description={isEn ? "Predict inline follow-up prompt completions from conversation history." : "基于对话与历史提示词预测并展示行内幽灵补全。"}
+      >
+        <button
+          type="button"
+          className="settings-toggle"
+          role="switch"
+          aria-label={isEn ? "Show predictions" : "显示下一条消息预测"}
+          aria-checked={prefs.messagePredictions}
+          data-active={prefs.messagePredictions}
+          data-testid="general-message-predictions-toggle"
+          onClick={() => updatePref({ messagePredictions: !prefs.messagePredictions })}
+        >
+          <span />
+        </button>
+      </SettingsRow>
+      {isWinPlatform && (
+        <SettingsRow
+          title={isEn ? "Agent environment" : "本地代理运行环境 (Windows / WSL)"}
+          description={isEn
+            ? "Choose whether local agent commands run in Windows native shell or Windows Subsystem for Linux (WSL)."
+            : "在 Windows 平台上选择本地智能体运行于原生环境还是 WSL 子系统。"}
+        >
+          <SelectMenu
+            ariaLabel={isEn ? "Agent environment" : "本地代理运行环境"}
+            className="settings-select settings-select-regular"
+            align="end"
+            disabled={!active}
+            value={prefs.agentEnvironment}
+            onValueChange={(value) => {
+              const nextEnv = value as AgentEnvChoice;
+              updatePref({ agentEnvironment: nextEnv });
+              if (nextEnv === "wsl") {
+                void desktop()?.connections?.discover?.("wsl").catch(() => {});
+              }
+            }}
+          >
+            <option value="windows-native">{isEn ? "Windows native" : "Windows 原生环境"}</option>
+            <option value="wsl">{isEn ? "Windows Subsystem for Linux (WSL)" : "Windows Subsystem for Linux (WSL)"}</option>
+          </SelectMenu>
+        </SettingsRow>
+      )}
+    </SettingsGroup>
+  );
+};
+
 const PopoutWindowPreferences = ({ active }: { active: boolean }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const { preferences, error, update } = useDesktopPreferences();
+  const shortcutBindings = useAppStore((s) => s.shortcutBindings);
   const [capturing, setCapturing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [captureError, setCaptureError] = useState("");
+  const [conflictOwner, setConflictOwner] = useState("");
+  const findConflictName = (binding: string): string => {
+    const norm = binding.trim().toLowerCase();
+    for (const def of SHORTCUT_DEFINITIONS) {
+      const bound = shortcutBindings[def.id] ?? def.defaultBinding;
+      if (bound.some((entry) => entry.trim().toLowerCase() === norm)) {
+        return translateShortcutLabel(def, t);
+      }
+    }
+    return "";
+  };
   const save = async (shortcut: string | null) => {
-    setCapturing(false); setSaving(true); setCaptureError("");
+    setCapturing(false); setSaving(true); setCaptureError(""); setConflictOwner("");
+    if (shortcut) {
+      const normalized = shortcut.replace("CommandOrControl", "Mod");
+      const localOwner = findConflictName(normalized);
+      if (localOwner) {
+        setConflictOwner(localOwner);
+      } else {
+        const conflictCheck = await desktop()?.shortcuts?.checkConflicts?.(shortcutBindings, { popoutWindow: normalized }).catch(() => null);
+        const firstConflict = conflictCheck?.conflicts?.[0];
+        if (firstConflict) {
+          const conflictingId = firstConflict.actions.find((id) => id !== "popoutWindow") ?? firstConflict.actions[0];
+          const def = SHORTCUT_DEFINITIONS.find((d) => d.id === conflictingId);
+          setConflictOwner(def ? translateShortcutLabel(def, t) : conflictingId);
+        }
+      }
+    }
     await update({ popoutWindowShortcut: shortcut });
     setSaving(false);
   };
@@ -425,11 +715,22 @@ const PopoutWindowPreferences = ({ active }: { active: boolean }) => {
   }, [active, capturing, update, t]);
   if (!preferences) return null;
   return <SettingsGroup title={t("弹出窗口")}>
-    <SettingsRow title={t("弹出窗口快捷键")} description={<>{t("为弹出窗口设置全局快捷键。不设置则保持关闭。")}{(error || captureError) && <span className="settings-popout-error" role="alert">{error || captureError}</span>}</>}>
+    <SettingsRow title={t("弹出窗口快捷键")} description={<>
+      {t("为弹出窗口设置全局快捷键。不设置则保持关闭。")}
+      {conflictOwner && (
+        <span className="settings-popout-error" role="alert" data-testid="popout-hotkey-conflict">
+          {isEn ? `Used by ${conflictOwner}` : `已被「${conflictOwner}」占用`}
+        </span>
+      )}
+      {(error || captureError) && <span className="settings-popout-error" role="alert">{error || captureError}</span>}
+    </>}>
       <div className="settings-popout-shortcut" data-shortcut-recording={capturing || undefined}>
         <span>{capturing ? t("按下快捷键…") : preferences.popoutWindowShortcut ? formatShortcutForDisplay(preferences.popoutWindowShortcut.replace("CommandOrControl", "Mod")) : t("关闭")}</span>
         <button type="button" className="settings-icon-button" aria-label={t("为“弹出窗口快捷键”设置快捷键")} disabled={saving} onClick={() => { setCaptureError(""); setCapturing(!capturing); }}><SettingsHotkeySourceIcon icon="pencil" /></button>
         {preferences.popoutWindowShortcut && <button type="button" className="settings-icon-button" aria-label={t("清除弹出窗口快捷键")} disabled={saving} onClick={() => void save(null)}><SettingsHotkeySourceIcon icon="trash" /></button>}
+        <button type="button" className="settings-action-button" data-testid="popout-hotkey-reset" aria-label={isEn ? "Reset shortcut" : "重置快捷键"} disabled={saving || !preferences.popoutWindowShortcut} onClick={() => void save(null)}>
+          {isEn ? "Reset" : "重置"}
+        </button>
       </div>
     </SettingsRow>
     <SettingsRow title={t("默认使用独立聊天")} description={t("在任何项目外开始新聊天")}>

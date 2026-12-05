@@ -1,7 +1,7 @@
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { ChevronDown, Check, ExternalLink, LoaderCircle, LogIn, LogOut, Play, Plus, RefreshCw, Trash2 } from "../lib/icons";
+import { ChevronDown, Check, ExternalLink, Eye, EyeOff, LoaderCircle, LogIn, LogOut, Play, PlugZap, Plus, RefreshCw, Trash2 } from "../lib/icons";
 import { pushToast } from "./ToastContainer";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
@@ -173,7 +173,51 @@ type ProviderCard = {
   source: "saved" | "history" | "preset";
 };
 
-type ProviderOperation = "" | "save" | "models" | "delete" | "oauth" | "bedrock" | "discard";
+const HIDDEN_MODELS_STORAGE_PREFIX = "minicode.provider.hiddenModels:";
+
+type HiddenModelsStoreRecord = {
+  ids: string[];
+  metadata?: Record<string, ProviderModelMetadata>;
+};
+
+const hiddenModelsStorageKey = (profileKey: string): string =>
+  `${HIDDEN_MODELS_STORAGE_PREFIX}${profileKey || "default"}`;
+
+const readHiddenModelsRecord = (profileKey: string): HiddenModelsStoreRecord => {
+  try {
+    const raw = window.localStorage.getItem(hiddenModelsStorageKey(profileKey));
+    if (!raw) return { ids: [] };
+    const parsed = JSON.parse(raw) as HiddenModelsStoreRecord;
+    return {
+      ids: Array.isArray(parsed?.ids) ? parsed.ids.filter((id): id is string => typeof id === "string" && id.trim().length > 0) : [],
+      metadata: parsed?.metadata && typeof parsed.metadata === "object" ? parsed.metadata : undefined,
+    };
+  } catch {
+    return { ids: [] };
+  }
+};
+
+const writeHiddenModelsRecord = (profileKey: string, ids: string[], metadata: Record<string, ProviderModelMetadata>) => {
+  try {
+    const key = hiddenModelsStorageKey(profileKey);
+    const cleaned = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+    if (cleaned.length === 0) {
+      window.localStorage.removeItem(key);
+      return;
+    }
+    const keptMetadata: Record<string, ProviderModelMetadata> = {};
+    for (const id of cleaned) {
+      if (metadata[id]) keptMetadata[id] = metadata[id];
+    }
+    window.localStorage.setItem(key, JSON.stringify({ ids: cleaned, metadata: keptMetadata }));
+  } catch {
+    // Ignore storage quota / private mode errors.
+  }
+};
+
+const DEFAULT_EFFORT_LEVELS: readonly EffortLevel[] = ["none", "minimal", "low", "medium", "high", "xhigh"];
+
+type ProviderOperation = "" | "save" | "models" | "test" | "delete" | "oauth" | "bedrock" | "discard";
 
 export const ProviderTab = ({
   selectedProvider,
@@ -194,7 +238,8 @@ export const ProviderTab = ({
   searchTarget?: string;
   isActive?: boolean;
 }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const localDictationProvider = !runtime()?.remoteHost;
   const dictationRevision = useAppStore(state => JSON.stringify([state.workbenchPreferences.speechProvider, state.workbenchPreferences.speechModel]));
   const [provider, setProvider] = useState<ProviderId>(selectedProvider);
@@ -236,6 +281,14 @@ export const ProviderTab = ({
   const [modelsStatus, setModelsStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [modelsResult, setModelsResult] = useState<LLMModelsRefreshResult | null>(null);
   const [modelsSource, setModelsSource] = useState("");
+  const [hiddenModelIds, setHiddenModelIds] = useState<string[]>([]);
+  const [connectionTest, setConnectionTest] = useState<{
+    status: "idle" | "testing" | "ok" | "error";
+    latencyMs?: number;
+    message?: string;
+    hint?: string;
+    statusCode?: number | null;
+  }>({ status: "idle" });
   const [deletingHistoryKey, setDeletingHistoryKey] = useState("");
   const [activeOperation, setActiveOperation] = useState<ProviderOperation>("");
   const [providerView, setProviderView] = useState<"list" | "detail" | "bedrock">("list");
@@ -282,6 +335,8 @@ export const ProviderTab = ({
   const showApiFormat = !isBedrockProvider && canChooseApiFormat(provider, baseUrl);
   const showFixedAnthropicFormat = backendProvider(provider) === "anthropic";
   const configuredModelList = availableModelList.filter((item) => item.trim() && !isDraftModelId(item));
+  const hiddenModelSet = new Set(hiddenModelIds);
+  const visibleConfiguredModels = configuredModelList.filter((id) => !hiddenModelSet.has(id));
   const hasIncompleteModelMapping = availableModelList.some(isDraftModelId);
   const providerUrlValidationMode: ProviderUrlValidationMode = providerView === "detail" && detailKey.current === "new" ? "create" : "edit";
   const baseUrlError = !isBedrockProvider && providerConfig.hasBaseUrl
@@ -289,9 +344,10 @@ export const ProviderTab = ({
     : "";
   const hasValidBaseUrl = !baseUrlError;
   const hasRequiredBaseUrl = provider !== "custom" || Boolean(baseUrl.trim());
-  const hasRequiredModel = configuredModelList.length > 0;
+  const hasRequiredModel = visibleConfiguredModels.length > 0;
   const canDiscoverModels = !busy && hasRequiredBaseUrl && hasValidBaseUrl;
   const canSaveProvider = !busy && hasRequiredBaseUrl && hasValidBaseUrl && hasRequiredModel && !hasIncompleteModelMapping;
+  const hiddenStorageProfileKey = editingProfileId || detailKey.current || `${provider}:${credentialEndpointIdentity(baseUrl)}`;
 
   const draftFromState = (): ProviderDraft => ({
     profileId: editingProfileId,
@@ -780,14 +836,16 @@ export const ProviderTab = ({
   ) => {
     const bp = backendProvider(draft.provider);
     const wireApi = effectiveCustomWireApi(draft.provider, draft.baseUrl, draft.customWireApi);
-    const configuredModels = draft.availableModelList
+    const allConfiguredModels = draft.availableModelList
       .map((item) => item.trim())
       .filter((item) => item && !isDraftModelId(item));
-    const activeModel = configuredModels.includes(draft.modelName.trim())
+    const configuredModels = allConfiguredModels.filter((id) => !hiddenModelSet.has(id));
+    const effectiveConfigured = configuredModels.length > 0 ? configuredModels : allConfiguredModels;
+    const activeModel = effectiveConfigured.includes(draft.modelName.trim())
       ? draft.modelName.trim()
-      : configuredModels[0] || "";
+      : effectiveConfigured[0] || "";
     const configuredModelMetadata = Object.fromEntries(
-      configuredModels
+      effectiveConfigured
         .filter((id) => draft.modelMetadata[id] && (!options.metadataIdsFilter || options.metadataIdsFilter.has(id)))
         .map((id) => {
           const { discovered_context_window: _ignored, ...persisted } = draft.modelMetadata[id];
@@ -795,7 +853,7 @@ export const ProviderTab = ({
         }),
     );
     const configuredModelLabels = Object.fromEntries(
-      configuredModels.map((id) => [id, id]),
+      effectiveConfigured.map((id) => [id, id]),
     );
     const includeProfileId = options.profileMode !== "create" && Boolean(draft.profileId.trim());
     const normalizedProfileId = includeProfileId ? draft.profileId.trim().toLowerCase() : "";
@@ -809,7 +867,7 @@ export const ProviderTab = ({
       base_url: draft.baseUrl.trim(),
       model: activeModel,
       small_fast_model: draft.smallFastModel.trim(),
-      available_models: configuredModels,
+      available_models: effectiveConfigured,
       models_source: draft.modelsSource || undefined,
       model_metadata: configuredModelMetadata,
       model_labels: configuredModelLabels,
@@ -1076,6 +1134,15 @@ export const ProviderTab = ({
     } else { captureInitialDraft.current = true; applyProviderSection(card.provider, card.section); }
     setModelsStatus("idle");
     setModelsResult(null);
+    setConnectionTest({ status: "idle" });
+    const storedHidden = readHiddenModelsRecord(card.profileId || key);
+    setHiddenModelIds(storedHidden.ids);
+    if (storedHidden.ids.length > 0) {
+      setAvailableModelList((current) => [...new Set([...current, ...storedHidden.ids])]);
+      if (storedHidden.metadata) {
+        setModelMetadata((current) => ({ ...storedHidden.metadata, ...current }));
+      }
+    }
     setProviderView("detail");
     onProviderChange(card.provider);
   };
@@ -1185,6 +1252,82 @@ export const ProviderTab = ({
       ...previous,
       [modelId]: { ...previous[modelId], [key]: value },
     }));
+  };
+
+  const toggleModelVisibility = (modelId: string) => {
+    if (!modelId || isDraftModelId(modelId)) return;
+    const isCurrentlyHidden = hiddenModelIds.includes(modelId);
+    if (!isCurrentlyHidden && visibleConfiguredModels.length <= 1) {
+      pushToast(isEn ? "Keep at least one visible model in this provider." : "请至少保留一个可见模型。", "warning");
+      return;
+    }
+    const nextHidden = isCurrentlyHidden
+      ? hiddenModelIds.filter((id) => id !== modelId)
+      : [...hiddenModelIds, modelId];
+    setHiddenModelIds(nextHidden);
+    writeHiddenModelsRecord(hiddenStorageProfileKey, nextHidden, modelMetadata);
+    if (!isCurrentlyHidden && modelName === modelId) {
+      const fallback = configuredModelList.find((id) => id !== modelId && !nextHidden.includes(id)) || "";
+      if (fallback) selectModel(fallback);
+    }
+  };
+
+  const testProviderConnection = async () => {
+    if (baseUrlError) {
+      setConnectionTest({ status: "error", message: baseUrlError });
+      pushToast(baseUrlError, "error");
+      return;
+    }
+    if (!beginOperation("test")) return;
+    setConnectionTest({ status: "testing" });
+    const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    try {
+      const res = await fetchWithTimeout(`${apiBase()}/api/llm/models/refresh`, {
+        method: "POST",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify(
+          payload(undefined, {
+            includeProvider: true,
+            validationMode: providerUrlValidationMode,
+            profileMode: detailKey.current === "new" ? "create" : (editingProfileId ? "edit" : undefined),
+          }),
+        ),
+      }, { timeoutMessage: isEn ? "Connection test timed out." : "连接测试超时，请检查接口地址与网络代理。" });
+      const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        const message = errorMessageFromResponseText(text, res.statusText || `HTTP ${res.status}`);
+        setConnectionTest({ status: "error", latencyMs: elapsedMs, statusCode: res.status, message });
+        pushToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
+        return;
+      }
+      const data = await res.json() as LLMModelsRefreshResult;
+      if (data.source === "live") {
+        const count = Array.isArray(data.models) ? data.models.length : 0;
+        const message = isEn
+          ? `Connected (${elapsedMs} ms) · ${count} model(s) reachable`
+          : `连接成功（${elapsedMs} ms）· 检测到 ${count} 个可用模型`;
+        setConnectionTest({ status: "ok", latencyMs: elapsedMs, statusCode: data.status_code ?? 200, message });
+        pushToast(message, "success");
+      } else {
+        const summary = modelDiscoveryFailureSummary(tr, data);
+        setConnectionTest({
+          status: "error",
+          latencyMs: elapsedMs,
+          statusCode: data.status_code ?? null,
+          message: summary,
+          hint: data.hint,
+        });
+        pushToast(summary, data.retryable ? "warning" : "error");
+      }
+    } catch (error) {
+      const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
+      const message = formatProviderError(error);
+      setConnectionTest({ status: "error", latencyMs: elapsedMs, message });
+      pushToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
+    } finally {
+      endOperation("test");
+    }
   };
 
   const discoverModels = async () => {
@@ -1727,9 +1870,37 @@ export const ProviderTab = ({
             <button type="button" onClick={discoverModels} disabled={!canDiscoverModels} title={baseUrlError || (hasRequiredBaseUrl ? tr("从接口获取模型列表") : tr("请先填写接口地址"))} className="settings-action-button provider-action">
               <RefreshCw size={14} />{modelsStatus === "loading" ? tr("正在获取…") : tr("获取模型列表")}
             </button>
+            <button
+              type="button"
+              data-testid="provider-test-connection-btn"
+              onClick={() => void testProviderConnection()}
+              disabled={!canDiscoverModels}
+              title={baseUrlError || (hasRequiredBaseUrl ? (isEn ? "Test endpoint connectivity & API key" : "测试接口连通性与认证凭据") : tr("请先填写接口地址"))}
+              className="settings-action-button provider-action"
+            >
+              <PlugZap size={14} />
+              {connectionTest.status === "testing" ? (isEn ? "Testing…" : "正在测试…") : (isEn ? "Test connection" : "测试连接")}
+            </button>
             <button type="button" onClick={addModelMapping} disabled={busy} title={tr("添加一个模型映射")} className="settings-action-button provider-action">
               <Plus size={14} />{tr("添加模型")}</button>
           </div>
+          {connectionTest.status !== "idle" && (
+            <div
+              data-testid="provider-connection-test-status"
+              role={connectionTest.status === "error" ? "alert" : "status"}
+              style={statusStyle(connectionTest.status === "error" ? "error" : connectionTest.status === "testing" ? "testing" : "success")}
+            >
+              {connectionTest.status === "testing" && (isEn ? "Testing provider connection…" : "正在测试提供商连接…")}
+              {connectionTest.status === "ok" && <span>{connectionTest.message}</span>}
+              {connectionTest.status === "error" && (
+                <span>
+                  {connectionTest.statusCode ? `[HTTP ${connectionTest.statusCode}] ` : ""}
+                  {connectionTest.message}
+                  {connectionTest.hint ? ` · ${connectionTest.hint}` : ""}
+                </span>
+              )}
+            </div>
+          )}
           {modelsStatus !== "idle" && (
             <div style={statusStyle(modelsStatus === "error" ? "error" : modelsStatus === "loading" ? "testing" : "success")}>
               {modelsStatus === "loading" && tr("正在获取模型列表…")}
@@ -1756,8 +1927,9 @@ export const ProviderTab = ({
             const selectableCandidates = !isDraft && !discoveredModelList.includes(modelId)
               ? [modelId, ...discoveredModelList]
               : discoveredModelList;
+            const isHidden = !isDraft && hiddenModelSet.has(modelId);
             return (
-              <div key={modelId} className="provider-model-mapping">
+              <div key={modelId} className="provider-model-mapping" data-hidden-model={isHidden ? "true" : undefined} style={isHidden ? { opacity: 0.65 } : undefined}>
                 {discoveredModelList.length > 0 ? (
                   <SelectMenu
                     ariaLabel={tr("{v0} 实际请求模型", { v0: modelId })}
@@ -1802,6 +1974,25 @@ export const ProviderTab = ({
                   placeholder={tr("例如 128000")}
                   className="provider-input"
                 />
+                {!isDraft && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={!isHidden}
+                    data-testid={`provider-model-visibility-${modelId}`}
+                    aria-label={isHidden
+                      ? (isEn ? `Show model ${modelId}` : `显示模型 ${modelId}`)
+                      : (isEn ? `Hide model ${modelId}` : `隐藏模型 ${modelId}`)}
+                    title={isHidden
+                      ? (isEn ? "Hidden from composer — click to show" : "已在输入框中隐藏，点击重新显示")
+                      : (isEn ? "Visible in composer — click to hide" : "在输入框中显示，点击隐藏")}
+                    disabled={busy}
+                    onClick={() => toggleModelVisibility(modelId)}
+                    className="settings-action-button provider-action"
+                  >
+                    {isHidden ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                )}
                 <button type="button" onClick={() => removeModelMapping(modelId)} disabled={busy} title={tr("移除模型映射")} className="settings-action-button provider-action" aria-label={tr("移除 {v0}", { v0: modelId })}><Trash2 size={14} /></button>
                 {metadata.context_window_manual
                   && metadata.discovered_context_window
@@ -1916,8 +2107,43 @@ export const ProviderTab = ({
       {modelName && !isDraftModelId(modelName) && (
         <Section title={tr("当前模型行为")} description={tr("选择默认模型；下方行为设置仅应用于 {v0}，随提供商配置保存。", { v0: modelName })}>
           <SelectMenu ariaLabel={tr("默认模型")} className="settings-select settings-select-regular" align="end" value={modelName} onValueChange={selectModel} disabled={busy}>
-            {configuredModelList.map((id) => <option key={id} value={id}>{id}</option>)}
+            {visibleConfiguredModels.map((id) => <option key={id} value={id}>{id}</option>)}
           </SelectMenu>
+          {effectiveWireApi !== "anthropic" && (backendProvider(provider) === "openai" || backendProvider(provider) === "custom") && (
+            <label style={{ display: "grid", gap: 6, marginBottom: 12 }}>
+              <span>{isEn ? "Default reasoning effort" : "默认推理强度"}</span>
+              <SelectMenu
+                ariaLabel={isEn ? "Default reasoning effort" : "默认推理强度"}
+                className="settings-select settings-select-regular"
+                align="end"
+                disabled={busy}
+                value={configuredReasoningEffort}
+                onValueChange={(value) => setConfiguredReasoningEffort(value)}
+              >
+                <option value="">{isEn ? "Auto (model default)" : "自动（跟随模型默认）"}</option>
+                {(reasoningEffortLevels.length > 0 ? reasoningEffortLevels : DEFAULT_EFFORT_LEVELS).map((level) => (
+                  <option key={level} value={level}>
+                    {level === "none"
+                      ? (isEn ? "None" : "关闭（none）")
+                      : level === "minimal"
+                        ? (isEn ? "Minimal" : "极低（minimal）")
+                        : level === "low"
+                          ? (isEn ? "Low" : "低（low）")
+                          : level === "medium"
+                            ? (isEn ? "Medium" : "中（medium）")
+                            : level === "high"
+                              ? (isEn ? "High" : "高（high）")
+                              : (isEn ? "Extra high (xhigh)" : "极高（xhigh）")}
+                  </option>
+                ))}
+              </SelectMenu>
+              <small>
+                {isEn
+                  ? "Default reasoning effort sent with OpenAI / compatible requests unless overridden in Composer."
+                  : "配置 OpenAI / 兼容接口的默认推理强度（未在输入框单独调整时生效）。"}
+              </small>
+            </label>
+          )}
           <label style={{ display: "grid", gap: 6, marginBottom: 12 }}>
             <span>{tr("工具调用模式")}</span>
             <SelectMenu ariaLabel={tr("工具调用模式")} className="settings-select settings-select-regular" align="end" disabled={busy}

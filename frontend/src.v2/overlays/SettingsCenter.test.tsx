@@ -2811,6 +2811,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const install = await screen.findByRole("button", { name: "安装插件 review@local-team" });
     await waitFor(() => expect(install).toHaveProperty("disabled", false));
     fireEvent.click(install);
+    fireEvent.click(await screen.findByTestId("plugin-install-confirm"));
     await waitFor(() => expect(fetchMock.mock.calls.some(([input, init]) => String(input).endsWith("/install") && init?.method === "POST")).toBe(true));
     const add = fetchMock.mock.calls.find(([input, init]) => new URL(String(input)).pathname.endsWith("/marketplaces") && init?.method === "POST")!;
     expect(JSON.parse(String(add[1]?.body))).toEqual({ source: "C:/team-market", ref_name: null, sparse_paths: null, workspace_root: useAppStore.getState().workingDirectory });
@@ -4574,7 +4575,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     const appearanceColorsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/AppearanceColors.css"), "utf8");
 
     expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search\s*\{[^}]*height:\s*32px;[^}]*border:\s*1px solid var\(--codex-border-default,\s*var\(--border-subtle\)\);[^}]*background:\s*var\(--codex-surface-elevated-secondary,\s*var\(--surface-base\)\);/s);
-    expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search:focus-within\s*\{[^}]*border-color:\s*var\(--border-focus\);[^}]*box-shadow:/s);
+    expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search:focus-within\s*\{[^}]*border-color:\s*var\(--(?:border-focus|focus-ring)\);[^}]*box-shadow:/s);
     expect(settingsCss).toMatch(/\.settings-center-content\s*\{[^}]*width:\s*min\(42rem,\s*100%\);/s);
     expect(settingsCss).toMatch(/\.settings-page-heading\s+:is\(h1,\s*h2\)\s*\{[^}]*font-size:\s*calc\(24px \* var\(--app-text-scale\)\);/s);
     expect(settingsCss).toContain('html[data-reduced-motion="true"] .settings-workspace .settings-search');

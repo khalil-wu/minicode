@@ -381,3 +381,29 @@ it("FE-SETTINGS-PRIMARY-WHERE-DEFAULT-REGRESSION renders non-zero specificity pr
   expect(saveBtn.getAttribute("data-primary")).toBe("true");
   expect(saveBtn.hasAttribute("disabled")).toBe(false);
 });
+
+it("SETTINGS-05: shows AGENTS.override.md warning banner on mount and switches between Source and Markdown Preview", async () => {
+  mocks.request.mockImplementation(async (_host, action) =>
+    action === "read-memory"
+      ? memory()
+      : action === "read-instructions"
+        ? {
+            instructions: "# Coding Rules\n\n- Always run `vitest`",
+            path: "/Users/me/.minicode/AGENTS.md",
+            exists: true,
+            hasOverride: true,
+            overridePath: "/Users/me/.minicode/AGENTS.override.md",
+          }
+        : {},
+  );
+  render(<PersonalizationTab active />);
+  const banner = await screen.findByTestId("personalization-override-warning");
+  expect(banner.textContent).toContain("AGENTS.override.md");
+
+  fireEvent.click(screen.getByRole("button", { name: "编辑 MiniCode 自定义指令" }));
+  expect(await screen.findByTestId("personalization-editor-tabs")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: /预览|Preview/ }));
+  const preview = await screen.findByTestId("personalization-instructions-preview");
+  expect(preview.textContent).toContain("Coding Rules");
+  expect(preview.textContent).toContain("Always run");
+});

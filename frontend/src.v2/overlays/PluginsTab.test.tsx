@@ -70,6 +70,16 @@ vi.mock("../desktop/runtime", () => ({
 }));
 vi.mock("../chat/messages/MarkdownRenderer", () => ({ MarkdownRenderer: ({ content }: { content: string }) => <p>{content}</p> }));
 
+const confirmInstallModal = async () => {
+  const btn = await screen.findByTestId("plugin-install-confirm");
+  fireEvent.click(btn);
+};
+
+const confirmUninstallDialog = async () => {
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "卸载插件" }));
+};
+
 describe("PluginsTab loading", () => {
   beforeEach(() => {
     useAppStore.setState({ workingDirectory: "", mcpServers: [], settingsOpen: false, skillsMarketplaceOpen: false,
@@ -133,6 +143,7 @@ describe("PluginsTab loading", () => {
     const install = await screen.findByRole("button", { name: "安装插件 review@team-b" });
     await waitFor(() => expect((install as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(install);
+    await confirmInstallModal();
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("http://test.local/api/plugins/install", expect.objectContaining({ method: "POST", body: JSON.stringify({ plugin_name: "review", marketplace: "team-b", refresh_marketplace: false, workspace_root: "" }) })));
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("MCP unavailable"), "warning"));
     expect(pushToast).not.toHaveBeenCalledWith("已安装插件：review", "success");
@@ -163,6 +174,7 @@ describe("PluginsTab loading", () => {
     });
     await waitFor(() => expect(action).toHaveProperty("disabled", false));
     fireEvent.click(action);
+    if (operation === "install") await confirmInstallModal();
     const failurePrefix = operation === "install" ? "插件已安装，但状态刷新失败" : "插件设置已保存，但状态刷新失败";
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith(`${failurePrefix}：inventory refresh failed`, "warning"));
     expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("MCP unavailable"), "warning");
@@ -193,6 +205,7 @@ describe("PluginsTab loading", () => {
     const install = await screen.findByRole("button", { name: "安装插件 review@team" });
     await waitFor(() => expect(install).toHaveProperty("disabled", false));
     fireEvent.click(install);
+    await confirmInstallModal();
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith("插件安装失败：install rejected", "error"));
     expect(pushToast).not.toHaveBeenCalledWith(expect.stringContaining("插件已安装"), "warning");
     expect(sendClientCommand).not.toHaveBeenCalled();
@@ -229,8 +242,11 @@ describe("PluginsTab loading", () => {
     const entry = await screen.findByRole("button", { name: `${operation === "install" ? "安装插件" : "查看插件详情"} ${pluginA.id}` });
     await waitFor(() => expect(entry).toHaveProperty("disabled", false));
     fireEvent.click(entry);
-    if (operation !== "install") {
+    if (operation === "install") {
+      await confirmInstallModal();
+    } else {
       fireEvent.click(await screen.findByRole("button", { name: operation === "state" ? "启用插件" : "卸载插件", exact: true }));
+      if (operation === "remove") await confirmUninstallDialog();
     }
     await waitFor(() => expect(writes).toBe(1));
     if (order === "return-c") {
@@ -274,7 +290,7 @@ describe("PluginsTab loading", () => {
     expect(writes).toBe(1);
   });
 
-  it("uninstalls directly without extra confirmation, retains its committed outcome on read failure, and retries without deleting twice", async () => {
+  it("UI13-07: confirms before uninstalling, retains its committed outcome on read failure, and retries without deleting twice", async () => {
     const plugin = { id: "review@team", name: "review", path: "/plugins/review", enabled: true, managed: true };
     let removed = false, failInventory = true;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -290,7 +306,7 @@ describe("PluginsTab loading", () => {
     const remove = await screen.findByRole("button", { name: "卸载插件", exact: true });
     await waitFor(() => expect(remove).toHaveProperty("disabled", false));
     fireEvent.click(remove);
-    expect(screen.queryByRole("dialog", { name: "卸载插件" })).toBeNull();
+    await confirmUninstallDialog();
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith("插件已卸载，但状态刷新失败：inventory refresh failed", "warning"));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(sendClientCommand).toHaveBeenCalledWith({ type: "mcp.list" }, { silent: true });
@@ -558,8 +574,10 @@ describe("PluginsTab loading", () => {
     render(<PluginsTab catalog />);
     const install = await screen.findByRole("button", { name: "安装插件 review@public" });
     await waitFor(() => expect(install).toHaveProperty("disabled", false));
-    fireEvent.click(install); fireEvent.click(install);
-    expect(writes).toBe(1);
+    fireEvent.click(install);
+    const confirmBtn = await screen.findByTestId("plugin-install-confirm");
+    fireEvent.click(confirmBtn); fireEvent.click(confirmBtn);
+    await waitFor(() => expect(writes).toBe(1));
     expect(install.querySelector(".settings-spin")).toBeTruthy();
     committed = true; await act(async () => commit(Response.json({ plugins: [installed] })));
     await waitFor(() => expect(finishInventory).toBeTypeOf("function"));
@@ -648,14 +666,18 @@ describe("PluginsTab loading", () => {
     expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input) === "http://test.local/api/plugins?workspace_root=C%3A%2Fproject")).toHaveLength(2);
   });
 
-  it("keeps the shared toolbar limited to source actions and routes each enabled menu item", () => {
+  it("keeps the shared toolbar actions and routes each enabled menu item including Create plugin", () => {
     const marketplace = vi.fn();
     const mcp = vi.fn();
-    render(<PluginSettingsToolbar onAddMarketplace={marketplace} onAddMcpServer={mcp} />);
+    const createPlugin = vi.fn();
+    render(<PluginSettingsToolbar onAddMarketplace={marketplace} onAddMcpServer={mcp} onCreatePlugin={createPlugin} />);
     expect(screen.getAllByRole("button")).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
     expect(screen.getAllByRole("menuitem")).toHaveLength(3);
-    expect(screen.getByRole("menuitem", { name: "创建插件" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("menuitem", { name: "创建插件" })).toHaveProperty("disabled", false);
+    fireEvent.click(screen.getByRole("menuitem", { name: "创建插件" }));
+    expect(createPlugin).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
     fireEvent.click(screen.getByRole("menuitem", { name: "添加插件市场" }));
     expect(marketplace).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
@@ -713,6 +735,7 @@ describe("PluginsTab loading", () => {
     const install = await screen.findByRole("button", { name: "安装插件 review@team" });
     await waitFor(() => expect(install).toHaveProperty("disabled", false));
     fireEvent.click(install);
+    await confirmInstallModal();
     await waitFor(() => expect(writes).toBe(1));
     view.rerender(consumers(true));
     await waitFor(() => expect(reads).toBe(2));
@@ -945,18 +968,19 @@ describe("PluginsTab loading", () => {
     expect(screen.queryByRole("button", { name: "卸载插件", exact: true })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "返回插件列表" }));
 
-    // Open local plugin details and click uninstall once -> immediate DELETE, fails cleanly, remains retryable
+    // Open local plugin details and click uninstall -> confirms via dialog, fails cleanly, remains retryable
     fireEvent.click(await screen.findByRole("button", { name: `查看插件详情 ${localPlugin.id}` }));
     const uninstallBtn = await screen.findByRole("button", { name: "卸载插件", exact: true });
     fireEvent.click(uninstallBtn);
-    expect(screen.queryByRole("dialog", { name: "卸载插件" })).toBeNull();
+    await confirmUninstallDialog();
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("temporary uninstall error"), "error"));
     expect(uninstallBtn).toHaveProperty("disabled", false);
 
-    // Retry once -> enters pending immediately (disabled against double click), single DELETE submitted
+    // Retry once -> confirms, enters pending immediately (disabled against double click), single DELETE submitted
     fireEvent.click(uninstallBtn);
+    await confirmUninstallDialog();
+    await waitFor(() => expect(uninstallBtn).toHaveProperty("disabled", true));
     fireEvent.click(uninstallBtn);
-    expect(uninstallBtn).toHaveProperty("disabled", true);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(2);
 
@@ -1445,5 +1469,91 @@ describe("PluginsTab loading", () => {
     expect(readCss("./SourceEnvironmentsTab.css")).toContain('html[data-reduced-motion="true"] .source-environment-project-loading > svg');
     expect(readCss("../desktop/mini-quick-chat.css")).toContain("@media (hover: none), (pointer: coarse)");
     expect(readCss("../chat/cells/guardian-review.css")).toContain("@media (hover: none), (pointer: coarse)");
+  });
+
+  it("UI13-07 & W11UI-27: opens PluginInstallModal with Computer Use opt-in, shows Connect Apps checklist & onboarding card, inspects App Tools config.toml key path, exports ZIP, and renders 404 Not Found state", async () => {
+    const cuaCatalog = {
+      id: "computer-use@team",
+      name: "computer-use",
+      version: "1.0.0",
+      capabilities: ["computer-use"],
+      mcp_server_names: ["cua_server"],
+      skill_summaries: [{ name: "setup-cua", displayName: "Setup CUA", description: "Configure CUA" }],
+      app_count: 1,
+      interface: { displayName: "Computer Use Pro", shortDescription: "Automate desktop apps" },
+    };
+    const installedCua = {
+      id: "computer-use@team",
+      name: "computer-use",
+      displayName: "Computer Use Pro",
+      path: "/plugins/computer-use",
+      marketplace: "team",
+      enabled: true,
+      managed: true,
+      mcp_server_count: 1,
+      mcp_server_names: ["cua_server"],
+      app_count: 1,
+      skill_count: 1,
+    };
+    let installed = false;
+    let packageCalled = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/marketplaces")) {
+        return Response.json({
+          marketplaces: [{ name: "team", directory: "personal", status: "ready", source: { source: "directory", path: "/local" }, plugins: [cuaCatalog] }],
+        });
+      }
+      if (url.pathname.endsWith("/install") && init?.method === "POST") {
+        installed = true;
+        return Response.json({ plugins: [installedCua], runtime_refresh: { ok: true } });
+      }
+      if (url.pathname.endsWith("/package") && init?.method === "POST") {
+        packageCalled = true;
+        return Response.json({ archive_path: "/tmp/computer-use.zip" });
+      }
+      if (url.pathname === "/api/apps") {
+        return Response.json({
+          apps: [{ id: "desktop_ctrl", name: "Desktop Controller", enabled: false, callable: false, plugin_ids: ["computer-use@team"] }],
+          installed_ids: ["desktop_ctrl"],
+          disabled_ids: ["desktop_ctrl"],
+          route_available: true,
+        });
+      }
+      return Response.json({ plugins: installed ? [installedCua] : [] });
+    }));
+
+    render(<PluginsTab catalog />);
+    fireEvent.click(screen.getByRole("tab", { name: "个人", exact: true }));
+    const installBtn = await screen.findByRole("button", { name: "安装插件 computer-use@team" });
+    fireEvent.click(installBtn);
+
+    // Install preview modal requires Computer Use opt-in before Confirm is enabled
+    const optIn = await screen.findByTestId("plugin-install-computer-use-optin");
+    const confirmBtn = screen.getByTestId("plugin-install-confirm") as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    fireEvent.click(optIn.querySelector("input")!);
+    expect(confirmBtn.disabled).toBe(false);
+    fireEvent.click(confirmBtn);
+
+    // Post-install Connect Apps step + Onboarding card appear
+    expect(await screen.findByTestId("plugin-install-connect-apps")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(await screen.findByTestId("plugin-onboarding-card")).toBeTruthy();
+
+    // Open detail -> MCP Settings + Export ZIP + App Tools diagnostic config.toml key path
+    fireEvent.click(screen.getByRole("button", { name: "查看插件详情 computer-use@team" }));
+    expect(await screen.findByTestId("plugin-detail-settings")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("plugin-detail-export-zip"));
+    await waitFor(() => expect(packageCalled).toBe(true));
+
+    fireEvent.click(screen.getByTestId("plugin-detail-app-tools"));
+    expect(await screen.findByTestId("plugin-app-tools-dialog")).toBeTruthy();
+    expect((await screen.findByTestId("plugin-app-recovery-key-desktop_ctrl")).textContent).toContain("apps.desktop_ctrl.enabled = true");
+    fireEvent.click(within(screen.getByTestId("plugin-app-tools-dialog")).getAllByRole("button", { name: "关闭" })[0]);
+
+    // 404 Not Found state for unknown requested plugin id
+    act(() => useAppStore.setState({ skillsMarketplaceSelectedPluginId: "missing@unknown" }));
+    expect(await screen.findByTestId("plugin-detail-not-found")).toBeTruthy();
   });
 });

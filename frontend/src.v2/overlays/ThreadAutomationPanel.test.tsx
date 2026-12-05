@@ -490,4 +490,41 @@ describe("ThreadAutomationPanel", () => {
       "scheduler.add",
     );
   });
+
+  it("W11UI-26 & W9FDR-12: supports Save & run now, recurrence End repeat UNTIL date, auto-archive toggle, browse folder button, and dirty discard confirmation", async () => {
+    mocks.send.mockImplementation(async (command: { type: string }) =>
+      command.type === "scheduler.add"
+        ? ack("scheduler.add", { task: { id: "new-t1", name: "Run immediately", prompt: "Run immediately", schedule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0;UNTIL=20261231T235959Z", kind: "cron", workspace_root: "C:/A", permission_mode: "auto", isolation: "worktree", enabled: true } })
+        : ack(command.type, { ok: true }),
+    );
+    const projectlessOwner = { id: "", title: "", workspaceRoot: "", permissionMode: "confirm" as const, schedulerScope: "global" as const };
+    render(<ThreadAutomationPanel editor={{ id: "draft-1", owner: projectlessOwner, open: true }} inSettings variant="create-dialog" />);
+
+    change("说明…", "Run immediately");
+    fireEvent.click(screen.getByRole("button", { name: "高级" }));
+    expect(screen.getByTestId("automation-browse-project-folder")).toBeTruthy();
+    const autoArchiveToggle = screen.getByTestId("automation-auto-archive-toggle");
+    fireEvent.click(autoArchiveToggle);
+    expect(autoArchiveToggle.getAttribute("aria-checked")).toBe("true");
+
+    // Set recurrence end-repeat date -> generates RRULE UNTIL
+    const endRepeatSelect = screen.getByRole("button", { name: /结束重复/ });
+    fireEvent.click(endRepeatSelect);
+    fireEvent.click(await screen.findByRole("option", { name: "按日期结束" }));
+    const dateInput = screen.getByTestId("automation-end-repeat-date") as HTMLInputElement;
+    fireEvent.change(dateInput, { target: { value: "2026-12-31" } });
+
+    expect(screen.getByTestId("automation-discard-changes-btn")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("automation-save-and-run-btn"));
+    });
+    expect(mocks.send).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "scheduler.add", schedule: expect.stringContaining("UNTIL=20261231T235959Z") }),
+      "scheduler.add",
+    );
+    expect(mocks.send).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "scheduler.run_now", task_id: "new-t1" }),
+      "scheduler.run_now",
+    );
+  });
 });
