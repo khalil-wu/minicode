@@ -1,0 +1,31 @@
+ M backend/agent/attachment_policy.py
+ M backend/agent/context.py
+ M backend/agent/loop.py
+ M backend/agent/loop_bootstrap.py
+ M backend/agent/loop_components.py
+ M backend/agent/provider_stream_failures.py
+ M backend/agent/provider_stream_runtime.py
+ M backend/agent/terminal_projection.py
+ M backend/agent/turn_iteration_runtime.py
+ M backend/app_server/turn_bridge.py
+ M backend/llm/compaction_v2.py
+ M backend/llm/openai_adapter.py
+ M backend/services/llm_adapter_factory.py
+ M backend/workspace/service.py
+ M frontend/src.v2/i18n/en.json
+ M frontend/src.v2/i18n/zh-CN.json
+ M frontend/src.v2/lib/terminal-session-title.ts
+ M frontend/src.v2/lib/workspace-tasks.ts
+ M frontend/src.v2/overlays/TaskRunnerModal.tsx
+ M frontend/src.v2/panels/TerminalPanel.tsx
+ M frontend/src.v2/stores/types.ts
+ M frontend/src.v2/stores/workspace-slice.ts
+ M output/parity-audit-2026-12-01-continuation-e81e7656/ISSUES.md
+?? backend/tests/test_wave44_workspace_tasks_read_parity.py
+?? data/
+?? extensions/
+?? frontend/src.v2/lib/workspace-tasks.test.ts
+?? frontend/src.v2/overlays/TaskRunnerModal.parity.test.tsx
+?? frontend/src.v2/panels/TerminalPanel.task-isolation.test.tsx
+?? mc-diag-20261204-213236-d84b35a2.zip
+?? mc-diag-20261204-213253-dcbf35b3.zip

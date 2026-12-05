@@ -1,0 +1,4907 @@
+[
+  {
+    "path": "backend/agent/__init__.py",
+    "owner": "backend-core",
+    "sha256": "94c61615d26122888f1a5e421b5cb64162d5b3255b41269391164c1407d11a0f",
+    "bytes": 30,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/agent_identity.py",
+    "owner": "backend-core",
+    "sha256": "b3ef7a6ba337a9d114a6f3f650a3a67b0f0bb89f53f68cd17ea4984126283393",
+    "bytes": 5141,
+    "lines": 133,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/agent_names.txt",
+    "owner": "backend-core",
+    "sha256": "f6ae12de892a2543bd109cd4da292e98f41c58ce29f0756f5e1eb8ef477e75f9",
+    "bytes": 766,
+    "lines": 101,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/agent_registry.py",
+    "owner": "backend-core",
+    "sha256": "f1efbab55493f05b575416a8d9afbb54659db72d01795f730dd3b6aae187aa45",
+    "bytes": 7297,
+    "lines": 184,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/answer_acceptance.py",
+    "owner": "backend-core",
+    "sha256": "35dbda4d57aa758839de414562dc653fcc4485b5a4450d5e07bc500a0960d54f",
+    "bytes": 5830,
+    "lines": 145,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/answer_commit_projection.py",
+    "owner": "backend-core",
+    "sha256": "c8e35ef98f3736525a07e876f8bde4f7b8df1a163b48047676ddec83c45a41fb",
+    "bytes": 2584,
+    "lines": 73,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/answer_committer.py",
+    "owner": "backend-core",
+    "sha256": "f89268b786b63afe5ab5e9d76ca862445f18becc748fdfa2f7aed95716b2b689",
+    "bytes": 2414,
+    "lines": 71,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/answer_recovery.py",
+    "owner": "backend-core",
+    "sha256": "26b413d3bb3ebaac275c41a2a402b125b617c5133b92e81a6c2816c179025e74",
+    "bytes": 7497,
+    "lines": 195,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/async_compaction.py",
+    "owner": "backend-core",
+    "sha256": "dee7da4a689cc3da96705dc7e4b234981eaa4a49e04304ca6bc25b9d2d1bb1e4",
+    "bytes": 8498,
+    "lines": 186,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/attachment_policy.py",
+    "owner": "backend-core",
+    "sha256": "5bf39eac244ed5e087ce75154b2efb19c04cae175fa41d04033ae2e180db1e59",
+    "bytes": 21458,
+    "lines": 500,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/budget_termination.py",
+    "owner": "backend-core",
+    "sha256": "e8bbacd6bc387d6e150ae40b164ecca4043e5f7f087d4de1b64e2576a8ad6e8f",
+    "bytes": 3314,
+    "lines": 91,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/cache_metrics.py",
+    "owner": "backend-core",
+    "sha256": "d5279fd224afd236383afe6da5bbb58c8c26ca8b4b1b5a1a8396df6a6491f114",
+    "bytes": 3097,
+    "lines": 97,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/checkpoint.py",
+    "owner": "backend-core",
+    "sha256": "c88ee461d9ec59770201781f0d759763909860020908c786cc3ad70476ebcda8",
+    "bytes": 37085,
+    "lines": 929,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/code_execution.py",
+    "owner": "backend-core",
+    "sha256": "b9f5a4cc5e9172e97149e8a3c26639948531630f5ce15243d18895299543e42e",
+    "bytes": 27494,
+    "lines": 461,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/code_execution_output.py",
+    "owner": "backend-core",
+    "sha256": "c855b037859c985c99484e67ce49c7891522a2b7cefcd30ad33448263a9d6c60",
+    "bytes": 5837,
+    "lines": 137,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/code_execution_store.py",
+    "owner": "backend-core",
+    "sha256": "2627b0158aa369961fbd798789c3e83dbb05a7f7186ad1b9735e41d7b3f2c47f",
+    "bytes": 6893,
+    "lines": 158,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/code_execution_vm.js",
+    "owner": "backend-core",
+    "sha256": "88162344de041e44adcd474abccac780224e8605526b4aee485ec39a37653f43",
+    "bytes": 11662,
+    "lines": 252,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/code_execution_vm.py",
+    "owner": "backend-core",
+    "sha256": "4c21479d4edff7565e6619fae0f10a7ac62726b98b566a21de9aaa87d6fed754",
+    "bytes": 3422,
+    "lines": 99,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/code_host.py",
+    "owner": "backend-core",
+    "sha256": "d07514ebdc4496cf84167363611530e56973e1ce9872ebb430796caa80f7e409",
+    "bytes": 18663,
+    "lines": 456,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/code_host_protocol.py",
+    "owner": "backend-core",
+    "sha256": "60435e8eeeaa87f19381160799b10d36b29bbc0d886456cc208b879fc06a9f34",
+    "bytes": 914,
+    "lines": 28,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/code_host_worker.py",
+    "owner": "backend-core",
+    "sha256": "5ec83e3512eae7418a78fbc7330afecc84ce2b71b6f1548c49648587529a02f9",
+    "bytes": 10534,
+    "lines": 235,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompt_resources/LICENSE.txt",
+    "owner": "backend-core",
+    "sha256": "aa5e89edcbbd01fc3fb188a527d8bdc0da5812305cab220c84348c14ea427288",
+    "bytes": 11127,
+    "lines": 201,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompt_resources/NOTICE.md",
+    "owner": "backend-core",
+    "sha256": "4ce7769c1c6c69cb6d6bbec6d6323cd7d52e8da08b8dc8c5d7409dcf33cf0366",
+    "bytes": 2273,
+    "lines": 32,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompt_resources/collaboration-default.md",
+    "owner": "backend-core",
+    "sha256": "9fe43931f329b9a052622cded0cfc498c375286bd0dc8b411c75f0eaef7bac73",
+    "bytes": 1307,
+    "lines": 19,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompt_resources/collaboration-plan.md",
+    "owner": "backend-core",
+    "sha256": "ae0c76982b179ec16c38601416591796c21e7f1c194cc9a066f9b52121bfd273",
+    "bytes": 9312,
+    "lines": 128,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompt_resources/desktop-review-guidelines.md",
+    "owner": "backend-core",
+    "sha256": "b0835f1d994305c9c0c66e929cb2364e2bc1b79bbd9ec50ee443bd5c2d074eb0",
+    "bytes": 2999,
+    "lines": 32,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompt_resources/model-instructions.json",
+    "owner": "backend-core",
+    "sha256": "838160830eac442c9e94d0beaad9f9df357e065cc78073bc4bb00f6f5a8909b1",
+    "bytes": 210186,
+    "lines": 35,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompt_resources/multi-agent-mode.json",
+    "owner": "backend-core",
+    "sha256": "78a1212410322363517d06dd3965f11f6f00557763d7e0d86e6569d32917f585",
+    "bytes": 1013,
+    "lines": 14,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompt_resources/multi-agent-role.json",
+    "owner": "backend-core",
+    "sha256": "684727bc2920e1bf756fa7bbbfd9569e671042b4caac6c9940798d4fd097bdfa",
+    "bytes": 3448,
+    "lines": 12,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompt_resources/prompt.md",
+    "owner": "backend-core",
+    "sha256": "2ed1c769d32e1edd63a3b8262e28fe2e4778d5854014ec24b6780a36eaadc797",
+    "bytes": 21178,
+    "lines": 275,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompt_resources/realtime-backend.md",
+    "owner": "backend-core",
+    "sha256": "0f7da6cd44fc6077c5cd818bfb2e6202c5767eed38bc6e2be643b9510368507c",
+    "bytes": 4978,
+    "lines": 65,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompt_resources/side-chat-boundary.md",
+    "owner": "backend-core",
+    "sha256": "4606dfb3bb9d0180b6064ac3d73f2e482ac364a282acb5bf197c649194f7cf1e",
+    "bytes": 1629,
+    "lines": 15,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/codex_prompts.py",
+    "owner": "backend-core",
+    "sha256": "05b5c09aa4d419b94364aae16c101d72977d0f162d5525e7ae9bced8c8a62ba6",
+    "bytes": 9213,
+    "lines": 196,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/command_actions.py",
+    "owner": "backend-core",
+    "sha256": "80472166b8c5552faf625cf704ee8b5ebbd6777072c933d2dae4899226177015",
+    "bytes": 20389,
+    "lines": 443,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/compaction.py",
+    "owner": "backend-core",
+    "sha256": "01ca9a0e2feb721ca48648bde1ce70663e9c82d0b488e9a9b7c957491a145139",
+    "bytes": 4807,
+    "lines": 111,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/content_projection.py",
+    "owner": "backend-core",
+    "sha256": "a0ec59f4a6679a13709c009fa5216786246f3c4069c1a52fd399a608c7dbade2",
+    "bytes": 1037,
+    "lines": 31,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/context.py",
+    "owner": "backend-core",
+    "sha256": "b4f51d9d23ba8ef3cf95887dd6b3effdb2cb329167140023c0251022564d5483",
+    "bytes": 352061,
+    "lines": 7327,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/context_compaction_hooks.py",
+    "owner": "backend-core",
+    "sha256": "741eab264893a214284dee043c2122dadeb853d0c9757fa12cb1ce32babee207",
+    "bytes": 1860,
+    "lines": 46,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/context_ledger.py",
+    "owner": "backend-core",
+    "sha256": "9b439756fba11f133b6912389cfe90ef328e002dc93736314c4d563316aa164f",
+    "bytes": 2578,
+    "lines": 85,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/context_window.py",
+    "owner": "backend-core",
+    "sha256": "0d0e994965550ed44aa3cf23490d96b0b933da704cec70f343a94a6ed33fa536",
+    "bytes": 12615,
+    "lines": 259,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/control_tools.py",
+    "owner": "backend-core",
+    "sha256": "38423d6c133ac78915f81e88e7c2ed50fbc896830821eabb5baf858923c6d07c",
+    "bytes": 4561,
+    "lines": 87,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/conversation_query_guard.py",
+    "owner": "backend-core",
+    "sha256": "d225a9e4783c3363c9adce8a04f68a7ef4c012678b2f637cd038c246f069a80a",
+    "bytes": 14511,
+    "lines": 351,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/diagnostic_store.py",
+    "owner": "backend-core",
+    "sha256": "7af7a34ce672488b90a6e41019ea1a59622e87c26958dae175d49db85415fbed",
+    "bytes": 7279,
+    "lines": 188,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/elicitation.py",
+    "owner": "backend-core",
+    "sha256": "5cd23473866b814ab0a0ce6e786dc05777f3339c2814d8cdc10f2186568e30f8",
+    "bytes": 3880,
+    "lines": 101,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/environment_prompt.py",
+    "owner": "backend-core",
+    "sha256": "5c1b573027ea1a21ef8960ea96b23d7965b00a5ac90b4d09c2453634750a876c",
+    "bytes": 23755,
+    "lines": 508,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/environment_runtime.py",
+    "owner": "backend-core",
+    "sha256": "59d78b2836fcfff90af1200768dd01abdb88294a931323be36b6b6245c36683c",
+    "bytes": 17252,
+    "lines": 270,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/environment_selection.py",
+    "owner": "backend-core",
+    "sha256": "019969ad90d6e314fb3fe81dc067f28c7585f2b541e3df096368d5c2e2726e72",
+    "bytes": 49738,
+    "lines": 995,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/error_withholding.py",
+    "owner": "backend-core",
+    "sha256": "c6932da16db6accbc45698ceda9747040b9948d98a30dc495d079c72dc4af211",
+    "bytes": 7522,
+    "lines": 214,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/event_envelope.py",
+    "owner": "backend-core",
+    "sha256": "3377a5a5fc8158504d370942c09845ed3cf62a1d606d66575ce1259a014927c1",
+    "bytes": 4822,
+    "lines": 145,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/execution_journal.py",
+    "owner": "backend-core",
+    "sha256": "e479afdad749b02fe7c05cccdcf29b247d8880aefee80fd40d755eb4a2a4adad",
+    "bytes": 79477,
+    "lines": 1771,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/execution_lifecycle.py",
+    "owner": "backend-core",
+    "sha256": "c1f785315176cb2204221d3a124343712ef9ebc744d2dfe9c737d9bd20ca75b4",
+    "bytes": 2121,
+    "lines": 66,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/extension_actions.py",
+    "owner": "backend-core",
+    "sha256": "d76bd0d48f0b9e1cb2978d68f03ae71a94cde744b5080907c3edb284c0b326d4",
+    "bytes": 19476,
+    "lines": 412,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/extension_history.py",
+    "owner": "backend-core",
+    "sha256": "74755b0948511f396d30bac47baaf855af15c642223e91ccf7c1f7f395712ca9",
+    "bytes": 1910,
+    "lines": 45,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/final_answer_orchestrator.py",
+    "owner": "backend-core",
+    "sha256": "067e1e4d8771144351cbae65d712a965adf5ec0c0d14b954dca94759a7c2e83e",
+    "bytes": 5703,
+    "lines": 160,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/final_answer_runtime.py",
+    "owner": "backend-core",
+    "sha256": "a2fc33fbe82a2b264e218e32e41afd25a6fe9adf2ca03391a71d25497d52f42c",
+    "bytes": 2355,
+    "lines": 69,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/final_tool_request.py",
+    "owner": "backend-core",
+    "sha256": "26f915db5bc17f458ded808c8bcb1bdd0f5c36b5a0177b2892f0f0eab0434c36",
+    "bytes": 5641,
+    "lines": 152,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/first_byte_waiter.py",
+    "owner": "backend-core",
+    "sha256": "334bc5f715cd0f8dc269bc69954be3e225ef5718a20eb7126ce2d3f4d710c77e",
+    "bytes": 3222,
+    "lines": 96,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/__init__.py",
+    "owner": "backend-core",
+    "sha256": "5326e79067aae232f8f99602cf5180d6a298413e0f480df6843e3b2b526471f9",
+    "bytes": 68,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/action.py",
+    "owner": "backend-core",
+    "sha256": "f293e63118946a663bae78c6ef9f914b1f0020873a91a6bbb40d5d23159e1a98",
+    "bytes": 10673,
+    "lines": 198,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/async_config.py",
+    "owner": "backend-core",
+    "sha256": "5b8282e15741e5ec53f1db45e80d2f66cd126aa87605b08fab09e19cbe3e4a83",
+    "bytes": 13380,
+    "lines": 208,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/async_conversation.py",
+    "owner": "backend-core",
+    "sha256": "30303fa02cb3fb4becbb46015caaeaa88622d76d2c39d1e87c63c323336bc60d",
+    "bytes": 11659,
+    "lines": 284,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/async_decisions.py",
+    "owner": "backend-core",
+    "sha256": "34c073e3b8d1adcf02c2ee18b77afa481504391366875de7d0725344940a801c",
+    "bytes": 8802,
+    "lines": 189,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/async_progress.py",
+    "owner": "backend-core",
+    "sha256": "f388aa8335c4d58a1e498467a07841287816b6111a22b5aabc79ed67b9d89409",
+    "bytes": 7182,
+    "lines": 213,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/async_request.py",
+    "owner": "backend-core",
+    "sha256": "616ada6357d0463e11ba27d53bcb7426a8aa630cdeac9293d936e3ef27f25fcf",
+    "bytes": 13750,
+    "lines": 240,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/async_sampler.py",
+    "owner": "backend-core",
+    "sha256": "1537c718e685ca284b10becbeefb7312938d40735ebca25d8652fd41c866611f",
+    "bytes": 20496,
+    "lines": 323,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/async_service.py",
+    "owner": "backend-core",
+    "sha256": "dcd3530938f8a64719bbdd58610bc67cac84d178f9db5e13f17f9365cdd0d10a",
+    "bytes": 39407,
+    "lines": 710,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/config.py",
+    "owner": "backend-core",
+    "sha256": "82047d005a182872f358e308bf7fe1d58749fe800d367ae571828bed60d582a3",
+    "bytes": 16419,
+    "lines": 345,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/connection_pool.py",
+    "owner": "backend-core",
+    "sha256": "231433342adb1d6191627019fbcf7248fc261969449ebbf624481bd576129423",
+    "bytes": 12107,
+    "lines": 334,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/context.py",
+    "owner": "backend-core",
+    "sha256": "e4793aba5888c02e356ba67284d23a79f9773cb54972ce9ca169598310849073",
+    "bytes": 4304,
+    "lines": 112,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/contract.py",
+    "owner": "backend-core",
+    "sha256": "13e827c5263ad0ffed1a26a714c0c56959754c3eaf4d6c164b376bb580c5b268",
+    "bytes": 5024,
+    "lines": 108,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/heartbeat.py",
+    "owner": "backend-core",
+    "sha256": "f7ecdc6410f252702f5e33b33d68941e5dec1d3606acf6e171787e99e3d1bab5",
+    "bytes": 3560,
+    "lines": 75,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/host.py",
+    "owner": "backend-core",
+    "sha256": "64dd827755f4440ae1343199908b664e88a0a0fe5986167650c2938505029b10",
+    "bytes": 22458,
+    "lines": 403,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/images.py",
+    "owner": "backend-core",
+    "sha256": "159a1b2c4e7f7ba87ad4a1f58a6094a3666a892fd002ef7bef5be7dc08a2b505",
+    "bytes": 3347,
+    "lines": 71,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/manual_approval.py",
+    "owner": "backend-core",
+    "sha256": "1407002173a6b0a82e5af9278fc25c32b06c39eedd7ce06ce2cb5bd787f14db8",
+    "bytes": 2862,
+    "lines": 59,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/node_repl.py",
+    "owner": "backend-core",
+    "sha256": "22d1957b657315bf61b911966c054c7ae42a513ba14b6497f17581eee3fd0ce7",
+    "bytes": 20931,
+    "lines": 489,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/pool.py",
+    "owner": "backend-core",
+    "sha256": "89128084cc5e1e453e7a6142157994f6b3b28607798b115758ef8c1e02817c49",
+    "bytes": 7154,
+    "lines": 137,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/prompt.py",
+    "owner": "backend-core",
+    "sha256": "5ccc055169ea4bb5843efbff4d8882ffcf3c843779545ef2a37d7b21ab3714a2",
+    "bytes": 21737,
+    "lines": 366,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/reconciled.py",
+    "owner": "backend-core",
+    "sha256": "0ab844696bc16c4ed8950c574c06a14d7164df47ff8c0ac0cf78e52217a03a98",
+    "bytes": 3426,
+    "lines": 69,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/resources/LICENSE",
+    "owner": "backend-core",
+    "sha256": "aa5e89edcbbd01fc3fb188a527d8bdc0da5812305cab220c84348c14ea427288",
+    "bytes": 11127,
+    "lines": 201,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/resources/NOTICE.md",
+    "owner": "backend-core",
+    "sha256": "a114ab8f4ea260ebf13fafbee9a46b855204cab86ed60260e6321c243090daf8",
+    "bytes": 625,
+    "lines": 9,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/resources/async-classifier-instructions.md",
+    "owner": "backend-core",
+    "sha256": "258ccb74aecc84599259e7690502de72ec67d37af43406f1ff7182697b3727e7",
+    "bytes": 10432,
+    "lines": 82,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/resources/node-repl-policy.md",
+    "owner": "backend-core",
+    "sha256": "c13473266330fcdd38bb26a2eb876d43538a1b7404f89353785bd8d63ef11ecc",
+    "bytes": 2871,
+    "lines": 11,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/resources/policy-template.md",
+    "owner": "backend-core",
+    "sha256": "72260feab71fa2a552b841a1f9a8089de4c426c79f287108da53d7ca3d72330b",
+    "bytes": 9832,
+    "lines": 78,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/resources/policy.md",
+    "owner": "backend-core",
+    "sha256": "6c6f785744e40085f1ce79d68997bd1e1b9507d2d77864f9319ae5171ee74399",
+    "bytes": 8346,
+    "lines": 65,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/retained.py",
+    "owner": "backend-core",
+    "sha256": "6a1cce7685f115c1a962dc75af8eec4e5abca639d4bf69d8f060d36d2a7ebf2b",
+    "bytes": 37812,
+    "lines": 704,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/runtime.py",
+    "owner": "backend-core",
+    "sha256": "b60d4ca79187877ecc742df5abaa662d70b50a66a38fb56925b88edccc4885a7",
+    "bytes": 39919,
+    "lines": 767,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/sender_context.py",
+    "owner": "backend-core",
+    "sha256": "0e59ea9716337edffccb124bda23a6ff17a9455c584e13d36e0c3a94be270d20",
+    "bytes": 12604,
+    "lines": 322,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/sender_evidence.py",
+    "owner": "backend-core",
+    "sha256": "180ced9f4fac09c7bbdd42df744006af36c668715d5e5e7d9dd9e126e2f5fb64",
+    "bytes": 6867,
+    "lines": 170,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/service.py",
+    "owner": "backend-core",
+    "sha256": "bf08a1c7c32b97a279c3a262dbcd5da18bb6612f2fcf9c48dd6e8942bc4882df",
+    "bytes": 29527,
+    "lines": 462,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/skills.py",
+    "owner": "backend-core",
+    "sha256": "37d3d59323e0a7c153d04e34d5090a14bace4c8be33d2373d0da7b7e6fca9df6",
+    "bytes": 1508,
+    "lines": 43,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/tool_approval.py",
+    "owner": "backend-core",
+    "sha256": "ecb7703d4ffaf6e23e642812685f61401341a4a0264b83ee116bd18ea92ebf6e",
+    "bytes": 5165,
+    "lines": 93,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/truncation.py",
+    "owner": "backend-core",
+    "sha256": "43d3dd94b63d2a9352f4b24642906fef390b252cb902bdb4284432b2c011016a",
+    "bytes": 778,
+    "lines": 21,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/guardian/v3_board.py",
+    "owner": "backend-core",
+    "sha256": "6c0efb034c695fbd587019847e6bae06aebb481901768954030629f487f7cf65",
+    "bytes": 28947,
+    "lines": 678,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/history_notes.py",
+    "owner": "backend-core",
+    "sha256": "5d517248a9025481b95d6e6b6be4c997ece133e34089e33f8caca0323bab7880",
+    "bytes": 10914,
+    "lines": 276,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/history_store.py",
+    "owner": "backend-core",
+    "sha256": "29ae3d1f5a11988e65caf92791ea3c0be1bae2f868020a1ba7d439f6fc9409bb",
+    "bytes": 19961,
+    "lines": 474,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/instruction_discovery.py",
+    "owner": "backend-core",
+    "sha256": "ffcbdfaa603fe4dd1557e97f08bb53f5faf98fadbae5e7c83692caa92203fe47",
+    "bytes": 37352,
+    "lines": 995,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/iteration_budget.py",
+    "owner": "backend-core",
+    "sha256": "1f3f0314520c9c64d3c4d6e41ed6e21b97315bb30c73638588c42a95e35a3931",
+    "bytes": 529,
+    "lines": 15,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/journal_compaction.py",
+    "owner": "backend-core",
+    "sha256": "b1ab16ceec186adaef82c46749d6d90104caf922cd51873f9902ec33972757bd",
+    "bytes": 12036,
+    "lines": 283,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/lifecycle_errors.py",
+    "owner": "backend-core",
+    "sha256": "e32ea1688bcebf667dbd30118a17231355a05bf2983709dbb4487e8df2df2302",
+    "bytes": 268,
+    "lines": 10,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/lifecycle_generation.py",
+    "owner": "backend-core",
+    "sha256": "77371df82c2a833d3a0bc3bd5227b567ec7ba5677c276220d2c56139495571d4",
+    "bytes": 3372,
+    "lines": 115,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/lifecycle_observer.py",
+    "owner": "backend-core",
+    "sha256": "97a28aac9d8b87f3a15ffc74d59787440deb850f0f36d1f0e218f539162c472e",
+    "bytes": 5563,
+    "lines": 155,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/loop.py",
+    "owner": "backend-core",
+    "sha256": "6cac9953f518154898b4be6eae04e5cd45d563535747cebb5bcdd45f27980604",
+    "bytes": 22261,
+    "lines": 497,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/loop_bootstrap.py",
+    "owner": "backend-core",
+    "sha256": "8bfd8aab64e45f51bc0dfd62e0cb2a4b416f895b6efaae01f4d059da468dea9c",
+    "bytes": 48367,
+    "lines": 1023,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/loop_components.py",
+    "owner": "backend-core",
+    "sha256": "2ddcff6910dd0d255306fa98a767571ccae7e8bc16c122249980f51b75af4014",
+    "bytes": 13949,
+    "lines": 334,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/loop_hook_projection.py",
+    "owner": "backend-core",
+    "sha256": "687958a933a3302e307a3ebb6a9d245d24a6da93707b31b2037a74fee98916de",
+    "bytes": 5381,
+    "lines": 133,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/loop_preflight.py",
+    "owner": "backend-core",
+    "sha256": "d62bdf7170edfc83ca75ef50c4410e610065badf7d3bd904033377a51b029ecb",
+    "bytes": 8415,
+    "lines": 221,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/loop_process_events.py",
+    "owner": "backend-core",
+    "sha256": "72e35f3169cf4dc568bb20f4ed1f5a5184f3e6382f17aefbe8556d59f90d305f",
+    "bytes": 1425,
+    "lines": 42,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/loop_recovery.py",
+    "owner": "backend-core",
+    "sha256": "f636fcdafc9fcb4621906fc2365d5f8aa24c5e63a490cd1c75677c5f3b6724b9",
+    "bytes": 5772,
+    "lines": 160,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/loop_runtime_helpers.py",
+    "owner": "backend-core",
+    "sha256": "aa2c5a0df73bbf0fdd9397a749fc89bba5f5c897ede9fd775fd5e3b3e68b9214",
+    "bytes": 3363,
+    "lines": 110,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/loop_session.py",
+    "owner": "backend-core",
+    "sha256": "53f7da05d4f28d20fb5dd3cd5e95fd593f98ce2f7a1f4f0eba12b7bd7be5d779",
+    "bytes": 14005,
+    "lines": 319,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/mailbox_delivery.py",
+    "owner": "backend-core",
+    "sha256": "656f3c5d7712816944eb6742fcc69a690d76e7060220ad59151bd357f5f9dfaf",
+    "bytes": 41396,
+    "lines": 973,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/markdown_scopes.py",
+    "owner": "backend-core",
+    "sha256": "aa55819e8170cfae19b29f949b2ef7e72dbb664e5aca195ae3683f48e3cc16c3",
+    "bytes": 7126,
+    "lines": 225,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/max_output_recovery.py",
+    "owner": "backend-core",
+    "sha256": "d1d9d07320f567feda218d4fd72c56dd183a9f373509cdb78d1894bd4d21b5a1",
+    "bytes": 10934,
+    "lines": 276,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/message.py",
+    "owner": "backend-core",
+    "sha256": "ee74327305aabfe2263f22742be2e9d65817b4f71ab42a6cf859b900d23516e8",
+    "bytes": 81916,
+    "lines": 2283,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/message_board.py",
+    "owner": "backend-core",
+    "sha256": "939a12ddebf7096d2104876943eebd178cbc195e126b922dc5d7d2e3c3f918c2",
+    "bytes": 26160,
+    "lines": 474,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/message_board_mcp.py",
+    "owner": "backend-core",
+    "sha256": "f12edecd967d699f2fb10e2cfd26ae945e3fb8baabd50c3436c95211bba90e15",
+    "bytes": 12346,
+    "lines": 319,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/message_board_remote.py",
+    "owner": "backend-core",
+    "sha256": "2486a6185e3f17da0ec6943b4f39d502cf56e4d9167f81e95efbbe21cbf23868",
+    "bytes": 14125,
+    "lines": 262,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/message_board_remote_protocol.py",
+    "owner": "backend-core",
+    "sha256": "14a13bbfe6ce77901dc5e731a5930f3c38d621e2c5daa897daf557e1425a5960",
+    "bytes": 4402,
+    "lines": 157,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/model_activation.py",
+    "owner": "backend-core",
+    "sha256": "fe7d5bf935fbf6a144a8d0c2991c7004df2d72a8bcee6277d81ac394bbeaa7a0",
+    "bytes": 15800,
+    "lines": 308,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/model_execution.py",
+    "owner": "backend-core",
+    "sha256": "d4dfbc704bf4347a7494d1a9b6128fb329901d1c0be6b9bb3996d8534eb61b2a",
+    "bytes": 4154,
+    "lines": 102,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/model_request_hooks.py",
+    "owner": "backend-core",
+    "sha256": "e13a71b01716c911fe5d324bc9565e0dd192c4f617102f3ecddbf511fe0d9631",
+    "bytes": 6778,
+    "lines": 136,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/nested_tool_events.py",
+    "owner": "backend-core",
+    "sha256": "6de07d57bb968d43f30638cae53becdb85642faa239d45648c0e0e986b431b40",
+    "bytes": 10109,
+    "lines": 230,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/otlp_exporter.py",
+    "owner": "backend-core",
+    "sha256": "a6de4bd6a263692af463f6c57ec896ba173c48ba3d63079cd11e6182276d2f42",
+    "bytes": 35825,
+    "lines": 939,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/parent_notification_outbox.py",
+    "owner": "backend-core",
+    "sha256": "d252aee68116feba6f96c081992fdac7f4b51eade78dbec8d7a53aa371e54fd9",
+    "bytes": 25506,
+    "lines": 662,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/plans.py",
+    "owner": "backend-core",
+    "sha256": "123b15157eba69561a20c6e6b830297153b28f20972e5dd32c973fbf62ba4602",
+    "bytes": 15150,
+    "lines": 391,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/policies/__init__.py",
+    "owner": "backend-core",
+    "sha256": "fb42075fa876fb9f9def87c1a82935ceb1ffca031b19e9ca15415acbd3d696c5",
+    "bytes": 343,
+    "lines": 17,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/policies/stream_retry.py",
+    "owner": "backend-core",
+    "sha256": "ed090eea3c858a25415a7a58c364ace3a99d99999c0c59ce4b7852cbed2df244",
+    "bytes": 6824,
+    "lines": 177,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/progress.py",
+    "owner": "backend-core",
+    "sha256": "f24a2256d1e198e1ff679fa85a2467f21bf132bdaf683b80eaa28b117898d7e5",
+    "bytes": 2671,
+    "lines": 90,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/prompt_cache.py",
+    "owner": "backend-core",
+    "sha256": "8fc578a207dc5fc1e7ed5044856dfcddb9fc2e38b77b7350873950716f925f1a",
+    "bytes": 23964,
+    "lines": 619,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/prompting.py",
+    "owner": "backend-core",
+    "sha256": "ce5ab8bad0672c3af04e65d61de1b20656cebe15da958828b5832470cc441530",
+    "bytes": 33702,
+    "lines": 875,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_activity.py",
+    "owner": "backend-core",
+    "sha256": "ffa52e90b50b2517e3a426b83587748b42b08203b2f12d2fe2515fa226c45e95",
+    "bytes": 4670,
+    "lines": 156,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_attempt.py",
+    "owner": "backend-core",
+    "sha256": "04107f53187bdf96f3a0b70fb898cb82bca9d39dad3067dee2a378510dabdd19",
+    "bytes": 1672,
+    "lines": 50,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_completion.py",
+    "owner": "backend-core",
+    "sha256": "bb3feba35637e5aa42ea2174e61fcd7db0a3680de30b5749694e7f781bdd95cf",
+    "bytes": 6504,
+    "lines": 171,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_event_projection.py",
+    "owner": "backend-core",
+    "sha256": "c39ceb23b80b1452275ca00370e5a26ef90d3e5b6b25b436ca45699acfd8c4af",
+    "bytes": 27128,
+    "lines": 667,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_follow_up.py",
+    "owner": "backend-core",
+    "sha256": "b36d99d692e6d66fa7477a97d2f857ea0451d56762560477b7cb38eea83ea90f",
+    "bytes": 1316,
+    "lines": 30,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_lifecycle.py",
+    "owner": "backend-core",
+    "sha256": "5821e1b74265024d9c7142798073c04c7e4eb275286e4f072470f8abbb145e25",
+    "bytes": 754,
+    "lines": 29,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_protocol.py",
+    "owner": "backend-core",
+    "sha256": "e52cdcb4f8d7af75fdf37f27a8dd9814c673bef9c9d1477b32caae551549ef16",
+    "bytes": 43951,
+    "lines": 1154,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_response_recovery.py",
+    "owner": "backend-core",
+    "sha256": "40c5bbb3fbad592a50d263b20332cea79f6b1d20c1c55561f9c8861d950b5d25",
+    "bytes": 10991,
+    "lines": 253,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_stream_control.py",
+    "owner": "backend-core",
+    "sha256": "62857507ad3f6a9fed793df6f7dfc32b1de4ffbaf8e6a55d5889c80bde988802",
+    "bytes": 9272,
+    "lines": 263,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_stream_error_event.py",
+    "owner": "backend-core",
+    "sha256": "70ff026b3103792136f2f61ba783842e9012f7d38f6faf200a257ab739ac5c86",
+    "bytes": 27535,
+    "lines": 604,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_stream_event_dispatch.py",
+    "owner": "backend-core",
+    "sha256": "c586c1f1bc15bdbf2a690e3d3011741ee0e5f2809b6ab9679652b9cfdd029a0a",
+    "bytes": 13117,
+    "lines": 327,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_stream_failures.py",
+    "owner": "backend-core",
+    "sha256": "0a70106ac4e2a983ed4043e7e3be3444f0922784e29dacbc6f1c10d40d6efc8c",
+    "bytes": 15597,
+    "lines": 439,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_stream_runtime.py",
+    "owner": "backend-core",
+    "sha256": "b5905f8ae91a2800d092d34ce13359cf8f3cb6a26e2b53d707b413f0be452123",
+    "bytes": 21734,
+    "lines": 298,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_stream_settlement.py",
+    "owner": "backend-core",
+    "sha256": "b5582aee60c8765c8bf798899cce4e1e03413629830b7e122d0a29f77d13d610",
+    "bytes": 14021,
+    "lines": 294,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_stream_transport.py",
+    "owner": "backend-core",
+    "sha256": "cae4c65c1292d90279b1d0bb3de9bbe7b55dc1efec1b6a7874af4adb35aa00e5",
+    "bytes": 14595,
+    "lines": 360,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_stream_wait.py",
+    "owner": "backend-core",
+    "sha256": "8506f0c6895592d6e0b47b3a3fa2952865acc5b76b49417519b7567369965117",
+    "bytes": 2883,
+    "lines": 85,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/provider_text_projection.py",
+    "owner": "backend-core",
+    "sha256": "83f89c77d4d63964352630b6bef5fb2c1f3a20e002111678f646aff0d1f9e215",
+    "bytes": 12220,
+    "lines": 259,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/public_projection.py",
+    "owner": "backend-core",
+    "sha256": "15323c44c7c2c2fea8966d4ff39c4ba0d915fa4b5f6fbfd081c6db82d3c4b964",
+    "bytes": 21473,
+    "lines": 685,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/query_chain.py",
+    "owner": "backend-core",
+    "sha256": "f9a48974bd58424161b3db0b64cded999f57524b1db4a46cada2eca36f75f29d",
+    "bytes": 2784,
+    "lines": 83,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/query_engine.py",
+    "owner": "backend-core",
+    "sha256": "a0dc3a1ac2859fa05fb17df4c085668ea317e2a840f546d731803a05a1a0434e",
+    "bytes": 57231,
+    "lines": 1197,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/query_journal.py",
+    "owner": "backend-core",
+    "sha256": "d2b4fca7e6c9f99e9b8f5fb35ce288ddbcf3ea1470e028dfd85c2e17914dd1fd",
+    "bytes": 29702,
+    "lines": 633,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/query_recovery.py",
+    "owner": "backend-core",
+    "sha256": "cbb4c97ca9ca3bb3b116b1f39bda73de7cc3bfcfc10fbe1a76fa2eb5cb48906d",
+    "bytes": 9641,
+    "lines": 254,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/query_terminal.py",
+    "owner": "backend-core",
+    "sha256": "902ddbced5972a9cdbfed3f26e04d3efa7831de2c319162cbcfcf8e32a74cc78",
+    "bytes": 19089,
+    "lines": 490,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/recovery_controller.py",
+    "owner": "backend-core",
+    "sha256": "68936df4d37fadba15e9113218bd27b96c6ddd89c22e4f689b96b993655bd5bb",
+    "bytes": 6010,
+    "lines": 179,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/reference_context.py",
+    "owner": "backend-core",
+    "sha256": "53605cadcab789c7e7e22577dd17a5c02341a0f6c9bc6df59eaa09ad8d38322c",
+    "bytes": 4482,
+    "lines": 91,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/response_utils.py",
+    "owner": "backend-core",
+    "sha256": "f28fac3cc8f67db44e1e5a24c2836d594937f4cc0746a38db658844a2bbf6ec3",
+    "bytes": 3042,
+    "lines": 90,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/rollout_budget.py",
+    "owner": "backend-core",
+    "sha256": "63877470493a5cbd350adb2e6e7f4bc3e564f4081fd60b6ad3696ee6a13aa01e",
+    "bytes": 18082,
+    "lines": 455,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/run_context.py",
+    "owner": "backend-core",
+    "sha256": "dba62a0558335bbbf23d1c48ee9d28af9da3cf74a362ff591291709ddb489adf",
+    "bytes": 19490,
+    "lines": 375,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/run_events.py",
+    "owner": "backend-core",
+    "sha256": "edb1062f1515a092a94d0e8295a5a78c6a477fcea231246660e40fd911017477",
+    "bytes": 7506,
+    "lines": 174,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/runtime.py",
+    "owner": "backend-core",
+    "sha256": "2d33a81ba379f7358aaaede0bf781f303822b73080c51f3a9ee74cf2cdc99102",
+    "bytes": 205716,
+    "lines": 4666,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/runtime_records.py",
+    "owner": "backend-core",
+    "sha256": "9fb75fb490d67b65bb604ea8b422a9c6652f76f0e0cd87bddfbf6bf2b1775e99",
+    "bytes": 29839,
+    "lines": 771,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/runtime_spans.py",
+    "owner": "backend-core",
+    "sha256": "914e85d47f276b65fbb586d26d49b1ecc067094545c911558be0bbf1ec5bed31",
+    "bytes": 7049,
+    "lines": 223,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/shell_version.py",
+    "owner": "backend-core",
+    "sha256": "417c57d31cd237ba6f1cbf57c7b56d7593b24a18614232717a85bce8e6222d8a",
+    "bytes": 2254,
+    "lines": 59,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/side_conversation.py",
+    "owner": "backend-core",
+    "sha256": "63ec87ba2939389576e0240ada7feafe7d305edabfd4be5392df770ec0163d41",
+    "bytes": 11668,
+    "lines": 281,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/skill_activation.py",
+    "owner": "backend-core",
+    "sha256": "b99c813460c2e30f1802c96cff17af484dd704af1892050eaefe0dfbb1e8b9ed",
+    "bytes": 12012,
+    "lines": 220,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/state.py",
+    "owner": "backend-core",
+    "sha256": "aa6b74f4c1afa8a8b5df4e0f0b161895573f102f557d72ce7dbfea86211cd41e",
+    "bytes": 14562,
+    "lines": 374,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/stream_attempt.py",
+    "owner": "backend-core",
+    "sha256": "75df221f7062c67f6306e397e9c7e218fb01b0951649d71c5667733b87a7f9a0",
+    "bytes": 27515,
+    "lines": 687,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/stream_sanitizer.py",
+    "owner": "backend-core",
+    "sha256": "7e0c82f671863c9239f4e7aa573727a1d33ffdb27a802704df3d7606722faef4",
+    "bytes": 13026,
+    "lines": 306,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/streaming_tool_execution.py",
+    "owner": "backend-core",
+    "sha256": "419c42305d91c21975f6bf04cc8297e34088269c8dbe8b53791cd15eaa18ecbc",
+    "bytes": 17450,
+    "lines": 337,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/swarm_migrations.py",
+    "owner": "backend-core",
+    "sha256": "d12e49114a986b8f984f2d2a93301e8162bd75d7bd2990c204fa3be2fbaf580f",
+    "bytes": 13597,
+    "lines": 367,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/swarm_store.py",
+    "owner": "backend-core",
+    "sha256": "6f4007d6b8d75ff071ae76222114cc1f8a8168681c7ef00c0b271291722bb336",
+    "bytes": 123459,
+    "lines": 2766,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/terminal_projection.py",
+    "owner": "backend-core",
+    "sha256": "30c9005fb8f0992d0d13243f815cd9d43ab985246f01c03b309e1b7e6666c254",
+    "bytes": 13891,
+    "lines": 368,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/terminal_validation.py",
+    "owner": "backend-core",
+    "sha256": "becdae3804512bd902acad90065b6d8f96c41e32d03ef62bef760f1cc3aa3159",
+    "bytes": 2252,
+    "lines": 74,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/thread_sample.py",
+    "owner": "backend-core",
+    "sha256": "47f26f3c72d3001867e062821f0e05963df8800fac82d3c8f03aa8b25278cb52",
+    "bytes": 9050,
+    "lines": 193,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/token_budget_activation.py",
+    "owner": "backend-core",
+    "sha256": "ad843d09c98e118d8efed4b8aabf5e40e2152ceb54e76c787e8a67b536993f60",
+    "bytes": 10412,
+    "lines": 217,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/token_budget_runtime.py",
+    "owner": "backend-core",
+    "sha256": "fb488263091879348541792c37a2b88a6d836d20d3ad744dc7745c947a0cf682",
+    "bytes": 2930,
+    "lines": 66,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_batch_execution.py",
+    "owner": "backend-core",
+    "sha256": "968ccc2ef68113721a7a0933ea2fa3e89da908a8c770a6e813257ed260363ebc",
+    "bytes": 147155,
+    "lines": 3087,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_batch_runner.py",
+    "owner": "backend-core",
+    "sha256": "cd00739ad4738a3ec618c959b6582cd53476d026efdcedc7ea13b0bbb5085bf3",
+    "bytes": 3633,
+    "lines": 91,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_common.py",
+    "owner": "backend-core",
+    "sha256": "42e77f2682ea2ef4f0a6d4531488a072cf3a4a3bd4507486ae01124fe26b70fc",
+    "bytes": 399,
+    "lines": 8,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_environments.py",
+    "owner": "backend-core",
+    "sha256": "fa1f62e4ac3bad86dad6be0914c4b9512a0899540b0e512bee28042759156cd3",
+    "bytes": 8504,
+    "lines": 169,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_events.py",
+    "owner": "backend-core",
+    "sha256": "07dfa45f2c289a81de87eabc751415ef31735168611a0f0b9dafae79b6e3f434",
+    "bytes": 10760,
+    "lines": 278,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_execution.py",
+    "owner": "backend-core",
+    "sha256": "34ac39c8d88e4e1378257a8e3d1e89cd5ee2f8cd381799bc69ac12945549804a",
+    "bytes": 122353,
+    "lines": 2859,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_execution_gate.py",
+    "owner": "backend-core",
+    "sha256": "4c8e0ff28dd4ca54710aa9946683d1bd8aabeafea9661bf28c1b26255491dfec",
+    "bytes": 3484,
+    "lines": 100,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_execution_guardrails.py",
+    "owner": "backend-core",
+    "sha256": "9fde5bf16e194a3ab3e78efc1463ce980b656cbc39b23816daecbeec68644b96",
+    "bytes": 2137,
+    "lines": 63,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_issues.py",
+    "owner": "backend-core",
+    "sha256": "5417499c3a48dd28f124a728c3067379b07e664582203c0f240078734b18e2cf",
+    "bytes": 1226,
+    "lines": 30,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_orchestrator.py",
+    "owner": "backend-core",
+    "sha256": "8b1a9b0e35c4381fba42206d8265ef8e69fb8227ca4ab04278492c089987ef37",
+    "bytes": 10516,
+    "lines": 235,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_projection.py",
+    "owner": "backend-core",
+    "sha256": "3ee5add1af2cf351a713ce17fc62265b3281c8deb8a8d21a4d6f34fef23d86b9",
+    "bytes": 2207,
+    "lines": 66,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_result_persistence.py",
+    "owner": "backend-core",
+    "sha256": "3f4e92f88c04d0498e6b9f6a3e3b4da19ec7099c28fae2eec6586f1e9ef235ba",
+    "bytes": 7818,
+    "lines": 221,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_runtime.py",
+    "owner": "backend-core",
+    "sha256": "8c3be6ef0cecb8a9027e700d39c89e301affec716f196d5a3c15b1b2e916d0f6",
+    "bytes": 2095,
+    "lines": 66,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_schema_derivation.py",
+    "owner": "backend-core",
+    "sha256": "3f3be73cb88116c506e5892c7b4f23d43ff3f9f6488720a080bb88cc56eabfc7",
+    "bytes": 18365,
+    "lines": 395,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_stream_tracker.py",
+    "owner": "backend-core",
+    "sha256": "b830dae01e85106a95054e087eb46a5c7c858efd863a438fde7b3002284b0415",
+    "bytes": 1822,
+    "lines": 60,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_transition.py",
+    "owner": "backend-core",
+    "sha256": "b39725bd1a1f9ff471109e8be2969295106bac4709a07149bfda6e22d63fb85f",
+    "bytes": 5688,
+    "lines": 179,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/tool_turn_runtime.py",
+    "owner": "backend-core",
+    "sha256": "6a30386ea18dfedfbe88cda392edae3173d7ab001d1feecbfb5bbfe27666670d",
+    "bytes": 4407,
+    "lines": 134,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_budget.py",
+    "owner": "backend-core",
+    "sha256": "33300ad0ba6f8bd616d59e9bd47bdd2c005d955b53845a73741669d04dffbed2",
+    "bytes": 10351,
+    "lines": 274,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_budget_runtime.py",
+    "owner": "backend-core",
+    "sha256": "60a4647989d3f8c5ef05f04eb9e1c7a89d503d29ebd09bf3766bdd7e881d5041",
+    "bytes": 5508,
+    "lines": 152,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_context_runtime.py",
+    "owner": "backend-core",
+    "sha256": "296630a51a69b5000484fa85494f87d8900c57fe99ea69aa83518d5299a122bf",
+    "bytes": 20041,
+    "lines": 468,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_diff_tracker.py",
+    "owner": "backend-core",
+    "sha256": "4e715fd2d55fc51c4927da44b07f8713d16615af4cd95ae6a6aeb5a7277178d0",
+    "bytes": 15118,
+    "lines": 406,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_input.py",
+    "owner": "backend-core",
+    "sha256": "b9dbffaab6618a9b13557399e8f24eda57a2e595293d6049c8770c4824ec7192",
+    "bytes": 17988,
+    "lines": 482,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_iteration_admission.py",
+    "owner": "backend-core",
+    "sha256": "4f2a1a2ecb189bb04ada3cd89c9d4477bf2ea0eb5700126ea05e02414d962b46",
+    "bytes": 17528,
+    "lines": 421,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_iteration_execution.py",
+    "owner": "backend-core",
+    "sha256": "733ca7dc98b82a38bad73963abf081fb867570e1b7ef24ba1fae926d0a298173",
+    "bytes": 24085,
+    "lines": 509,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_iteration_runtime.py",
+    "owner": "backend-core",
+    "sha256": "77e59f49da4275c193c55d692219c5ba1b523d097a1bd7d21ea6558a16e2d845",
+    "bytes": 48862,
+    "lines": 844,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_kernel.py",
+    "owner": "backend-core",
+    "sha256": "0d1c50737195a69a55f280643c26e46a62ac21a399176121d3f0a754d5069ee5",
+    "bytes": 51103,
+    "lines": 1259,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_markers.py",
+    "owner": "backend-core",
+    "sha256": "f547e9fdd9dc3d845a8c92430dfdfe5255837bc6e522178499de867a4d99177f",
+    "bytes": 798,
+    "lines": 24,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_recovery_runtime.py",
+    "owner": "backend-core",
+    "sha256": "7e15db3e04d688418acf2a7a9ba6056c5e8865d12b74cf689f8ca15510815d62",
+    "bytes": 2393,
+    "lines": 75,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_state.py",
+    "owner": "backend-core",
+    "sha256": "b267f0a81b1845ef01d7ee915ab36ede1aa856fbc8b593f8896970fedf41efe3",
+    "bytes": 42743,
+    "lines": 989,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/turn_trace.py",
+    "owner": "backend-core",
+    "sha256": "df50e8ea32306667e2bf2c8ab0d6577beb9ba717ebb054942a41e61958a57f9b",
+    "bytes": 11293,
+    "lines": 349,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/user_instructions.py",
+    "owner": "backend-core",
+    "sha256": "13b65081c31f37741fa6b010fe947dba33541890a7e17b6b3389fb8e4791ebaf",
+    "bytes": 2909,
+    "lines": 79,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/value_utils.py",
+    "owner": "backend-core",
+    "sha256": "1178a143e4a1986229c073a40a9caaa0cc5b89ddc7d7444fce4aee29509841ac",
+    "bytes": 1056,
+    "lines": 36,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/visualization_roots.py",
+    "owner": "backend-core",
+    "sha256": "d9511864e5d0f7ba12a0f86b76a9189ed45b2940194a677ff3396cd48fbdc9e8",
+    "bytes": 6680,
+    "lines": 139,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/worktree.py",
+    "owner": "backend-core",
+    "sha256": "4817855fe1dd21bfcffe38a14bc191fefe8cb8159735b24729d1449ddb811d11",
+    "bytes": 13916,
+    "lines": 344,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agent/worktree_owner_upgrade.py",
+    "owner": "backend-core",
+    "sha256": "4a35f2f7b2750dbd3bdd3618dea24c45855ec0e39dd27c6b4e651290dbecb845",
+    "bytes": 3628,
+    "lines": 55,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agents/loader.py",
+    "owner": "backend-core",
+    "sha256": "99c3d5171a9248e73ed04dd1ccd07309fdbafe8a1990295cfdc0117fc3dc1135",
+    "bytes": 18117,
+    "lines": 514,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agents/model_catalog.py",
+    "owner": "backend-core",
+    "sha256": "897c921d3745a96aa2ef83fb4bf78d7f78924a4ae59008ebe3045e2393ca2894",
+    "bytes": 5681,
+    "lines": 121,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/agents/source_roles.py",
+    "owner": "backend-core",
+    "sha256": "121d51c2aa51b96cc22461e7b27c1ac938a8e5b8ecc89cd841f7fb4eceeed62d",
+    "bytes": 26635,
+    "lines": 497,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/app_server/__init__.py",
+    "owner": "backend-core",
+    "sha256": "8f4f6dcfda4c179fd662076728d19ce75e77f24b116d5cf01bc2e7284f2b420a",
+    "bytes": 488,
+    "lines": 20,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/app_server/__main__.py",
+    "owner": "backend-core",
+    "sha256": "91786ed6ba27be76d5357138bc17d833f642598ef226057b41eee9da62c71b85",
+    "bytes": 14729,
+    "lines": 404,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/app_server/extended_handlers.py",
+    "owner": "backend-core",
+    "sha256": "03ec131e50b9322dee5cf59ab372d63a1e9eba735595b544e554ac3ff3af3084",
+    "bytes": 209527,
+    "lines": 4343,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/app_server/protocol.py",
+    "owner": "backend-core",
+    "sha256": "4af83b08d1b4ef30219ce7fd1b04a089b1cd20d794103c3e8c438174a3af6452",
+    "bytes": 38488,
+    "lines": 1032,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/app_server/service.py",
+    "owner": "backend-core",
+    "sha256": "6e564f8e17bc2caf46455626e050f88510cbda2b5fdfd9cc24e01c62ce9eeaf0",
+    "bytes": 686950,
+    "lines": 14566,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/app_server/turn_bridge.py",
+    "owner": "backend-core",
+    "sha256": "e0477a2ec08ab9744736b8385223d295496474ad2cc98b559be530cd532197b4",
+    "bytes": 333191,
+    "lines": 6887,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/__init__.py",
+    "owner": "backend-core",
+    "sha256": "0bd817e203a4ee63725e7a1a171307dd343ff81ab9767a0e734c218521e2f274",
+    "bytes": 211,
+    "lines": 4,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/discovery.py",
+    "owner": "backend-core",
+    "sha256": "1a5c5bbb791764994c289c3edc726b99af48919683048d62262c8c80be837875",
+    "bytes": 33750,
+    "lines": 880,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/dispatcher.py",
+    "owner": "backend-core",
+    "sha256": "47b8eed13669fd622a98953f03c8999db7f67f7a96454a0f995056e7b7dfd4b2",
+    "bytes": 6750,
+    "lines": 205,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/environment.py",
+    "owner": "backend-core",
+    "sha256": "da0f5e06796664a9ebf6c7e8ae2b8645bbabfced817ab8d03bfe98c7f99f74d3",
+    "bytes": 15197,
+    "lines": 352,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/http_executor.py",
+    "owner": "backend-core",
+    "sha256": "4aaf9439c02365d2f942d75cc9045e0253ae56a658a00f5169a524a51866a4af",
+    "bytes": 15652,
+    "lines": 430,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/interrupt.py",
+    "owner": "backend-core",
+    "sha256": "21b85130bfd1e144da86561c7711bbea5cd2aad5114004f4088b03205e3c00e6",
+    "bytes": 1740,
+    "lines": 39,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/legacy_notify.py",
+    "owner": "backend-core",
+    "sha256": "61ca49cd3fc7b5014911356e03f4878fa1d985c1a9eac98f006665bdd1b1091a",
+    "bytes": 4472,
+    "lines": 144,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/manager.py",
+    "owner": "backend-core",
+    "sha256": "66c4035e8ffec9c1cf88e4062d58dae483a8ffd15c58cd961292b415b483670b",
+    "bytes": 88059,
+    "lines": 2284,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/mcp_executor.py",
+    "owner": "backend-core",
+    "sha256": "4c56309d719186ac47712637b7f6dcb148b420ce6080dd9b9c4fe3d7dd790c49",
+    "bytes": 9394,
+    "lines": 208,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/models.py",
+    "owner": "backend-core",
+    "sha256": "0d70ecef7b78ffacd2f0246d3f912937c8d07d75f886468d0375a44afb3c7dc2",
+    "bytes": 8925,
+    "lines": 278,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/plugin_trust.py",
+    "owner": "backend-core",
+    "sha256": "f6fe9c1e701ea123b35211b92942f32051324652a0f1c27d4b801934ccb38069",
+    "bytes": 9755,
+    "lines": 265,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/policy.py",
+    "owner": "backend-core",
+    "sha256": "53b73685d4305e81250da1a2ee0ebdc5d63f3ab7b3a93b2d73a82c393eff3637",
+    "bytes": 4620,
+    "lines": 120,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/reducer.py",
+    "owner": "backend-core",
+    "sha256": "37688b56c7aca00c8eed99a5fe846e06ae5ee2d73f2bc6e14fc7ffc1b7ca0dd5",
+    "bytes": 36407,
+    "lines": 764,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/runners.py",
+    "owner": "backend-core",
+    "sha256": "da9ccecce4d5f5a4ca0f7aa1e4df2bd322a003ce063c73dbd1b5dd5064ecddcc",
+    "bytes": 32341,
+    "lines": 851,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/runtime.py",
+    "owner": "backend-core",
+    "sha256": "a594dba73b7b33e10cec5d37faeb4c1d221024c522f64804f87620ad761fb1d5",
+    "bytes": 9329,
+    "lines": 247,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/task_output.py",
+    "owner": "backend-core",
+    "sha256": "00de68e37459a06b8da966a1796d6b906b9c06aedccc1212871522e4a4296bc6",
+    "bytes": 20783,
+    "lines": 559,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/hooks/value_utils.py",
+    "owner": "backend-core",
+    "sha256": "e4ec5844822a3bc50e9dd3b46bbe9b6845be137f7ff58401285ec5d1be0ff033",
+    "bytes": 1064,
+    "lines": 36,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/SOURCE_MODEL_METADATA_NOTICE.md",
+    "owner": "backend-core",
+    "sha256": "6531c583d41087871a225b1f8c8ab0108edc9d4787295514ed2057f495d08b7f",
+    "bytes": 780,
+    "lines": 14,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/__init__.py",
+    "owner": "backend-core",
+    "sha256": "02afb968574280053cb2b89e945190444fd6070703cf8a0760fb53f9d1eda84d",
+    "bytes": 27,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/anthropic_adapter.py",
+    "owner": "backend-core",
+    "sha256": "55c939d8cfda848e61eb8b8c4c17f42d35ee7556efd39140597935b9a1991d31",
+    "bytes": 116301,
+    "lines": 2443,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/anthropic_protocol.py",
+    "owner": "backend-core",
+    "sha256": "bdc0985617637ec0482d42970d70d59a4a807468a95f638b65dc1678c82189b4",
+    "bytes": 52686,
+    "lines": 1447,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/audio_preparation.py",
+    "owner": "backend-core",
+    "sha256": "ed0116b4a0400aa52d8aaa076bb53b9c6fe3be88f483105dde592d6d959d8291",
+    "bytes": 5608,
+    "lines": 143,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/base.py",
+    "owner": "backend-core",
+    "sha256": "170fe145c89c8516a25ef83c1c1a0ea3fa57b3dc31b26230b2d96517004ce285",
+    "bytes": 62323,
+    "lines": 1475,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/bedrock.py",
+    "owner": "backend-core",
+    "sha256": "236e3e361896281d1d97cfa05a952919baa145ef761db2c9b00c34b549125dbc",
+    "bytes": 14492,
+    "lines": 313,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/bedrock_credentials.py",
+    "owner": "backend-core",
+    "sha256": "945f172b5c90daf61ea0d29295d505ca0a3cbc19933c0375b884c234a640ac11",
+    "bytes": 7938,
+    "lines": 178,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/bedrock_network.py",
+    "owner": "backend-core",
+    "sha256": "16f3219f1edbe4bd219f9c8831585a39204a5626f5fceb283a3a74f601e43d4e",
+    "bytes": 10880,
+    "lines": 248,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/capabilities.py",
+    "owner": "backend-core",
+    "sha256": "ab14d6240615adb187c1cee04fff6d2952996e5660bd718092e2bf0b140b19b5",
+    "bytes": 19085,
+    "lines": 433,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/command_auth.py",
+    "owner": "backend-core",
+    "sha256": "26767999f3ca85f3230dd157165733a1ecaadd98aa89e97b88ecdd3172e1ec66",
+    "bytes": 9362,
+    "lines": 226,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/compaction_v2.py",
+    "owner": "backend-core",
+    "sha256": "77cea8825924fe1df569a60fab032a1edcfcd8ec878c5d1e7a66f5d5ab5d8d5d",
+    "bytes": 14123,
+    "lines": 297,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/cost_tracker.py",
+    "owner": "backend-core",
+    "sha256": "1dbebfec4224055656385669e4dba3df6a84e5e85d4c159e2e62204fd271ed58",
+    "bytes": 17119,
+    "lines": 391,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/errors.py",
+    "owner": "backend-core",
+    "sha256": "faa920be75390f6968aa6f64847440cc6a507768a145524f7cca14df3f2308c4",
+    "bytes": 38581,
+    "lines": 927,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/gcp.py",
+    "owner": "backend-core",
+    "sha256": "1f52adf46967c20083ec35add3b113f0c04feeab47dff8e5d2781b084b556d69",
+    "bytes": 19142,
+    "lines": 424,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/json_repair.py",
+    "owner": "backend-core",
+    "sha256": "3d2ccc5c04409486c01bc34084bf9c2d8105dc2f6ba38707ed481c50c06d8b65",
+    "bytes": 3997,
+    "lines": 134,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/model_catalog.py",
+    "owner": "backend-core",
+    "sha256": "c336d2fbcffbcac1d3fdefd7e523f714f9cfa2eb08de1b54c87c8f9f361df8f3",
+    "bytes": 13080,
+    "lines": 318,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/model_metadata.py",
+    "owner": "backend-core",
+    "sha256": "0886fcb09c4c15cc6dc24499b1a08d07280ad31327b3b4d83b431b1dbf1a6a1b",
+    "bytes": 1751,
+    "lines": 39,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/model_registry.py",
+    "owner": "backend-core",
+    "sha256": "3f0e14fd772aed29c6e5127abff7129bb9ed4791d96962b03df3246fa689516d",
+    "bytes": 4489,
+    "lines": 127,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/model_request_policy.py",
+    "owner": "backend-core",
+    "sha256": "8f158487a084b07a27ffc8ca0bc7998e1bde6e27e319c3aab1d253f29280149f",
+    "bytes": 8001,
+    "lines": 166,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/model_runtime.py",
+    "owner": "backend-core",
+    "sha256": "09d6b5e06e6137ea61948a80cf49af635d60642598b8b5091d1aea08601c4d6a",
+    "bytes": 173796,
+    "lines": 3851,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/model_runtime_definitions.py",
+    "owner": "backend-core",
+    "sha256": "637e0905abedc570d855cd5bcbf4d4c8884170361c23799d0a16e918f24e8de2",
+    "bytes": 43658,
+    "lines": 1227,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/model_selection.py",
+    "owner": "backend-core",
+    "sha256": "2640fc652c0851a25396744109633b5d0fa802217a0cd9517dbe7fb1f32f73ce",
+    "bytes": 6784,
+    "lines": 190,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/native_compaction.py",
+    "owner": "backend-core",
+    "sha256": "849f904df8334db75f0202fcc55b9ab35dfb2b700c954c38e9841c719c6b1c3c",
+    "bytes": 3121,
+    "lines": 65,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/openai_adapter.py",
+    "owner": "backend-core",
+    "sha256": "2237a94e9920345775445f62aa9f590df189692b23a81a1f1a567100d6587901",
+    "bytes": 313408,
+    "lines": 7024,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/openai_errors.py",
+    "owner": "backend-core",
+    "sha256": "4f1135739657839cd07c68e943a85fba7a589f7de40c7fe19181bd59e4d98f4e",
+    "bytes": 1585,
+    "lines": 54,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/openai_payloads.py",
+    "owner": "backend-core",
+    "sha256": "06a49ced07ec585ec9e805f09d90958e54bfb97c5d548b282cd0e5072f6f3117",
+    "bytes": 4587,
+    "lines": 123,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/openai_streaming.py",
+    "owner": "backend-core",
+    "sha256": "3d4d139d7dfe82a3abcbc96b7b4e1e589a3bc5bbcafff2ed310b83ea7a37fd6b",
+    "bytes": 7452,
+    "lines": 197,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/openai_trace.py",
+    "owner": "backend-core",
+    "sha256": "a3823b4ab0c43492b5eb2423cca38f25bcfb78de0a864969789187e0fd1312e7",
+    "bytes": 23140,
+    "lines": 642,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/openai_usage.py",
+    "owner": "backend-core",
+    "sha256": "1ec3f8843a4f58d9df4fcb6705138a4531dc064a81524d5137ea0923e1cc419a",
+    "bytes": 6698,
+    "lines": 215,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/oss_providers.py",
+    "owner": "backend-core",
+    "sha256": "99427e0c535b2bb970fe93316f02633df0190c354246e412d30e170cdb7131b6",
+    "bytes": 53185,
+    "lines": 1258,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/provider_auth.py",
+    "owner": "backend-core",
+    "sha256": "2a86083d2cde026d6baa783fce791573f34e4bc4cef3a615b0c03b70dbfcc9e5",
+    "bytes": 8078,
+    "lines": 206,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/provider_contracts.py",
+    "owner": "backend-core",
+    "sha256": "960a44b4c8e9c84800d5aaa5d642326af40e3cffe0d2aaab845fb1a5c14c4b44",
+    "bytes": 14816,
+    "lines": 361,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/provider_models.py",
+    "owner": "backend-core",
+    "sha256": "ba06c0c212abe3fda8ac3e2766d4b925034a40ebc277b7b07728c2ee65424699",
+    "bytes": 6439,
+    "lines": 144,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/proxy_policy.py",
+    "owner": "backend-core",
+    "sha256": "4701b66e2f224cf2585aa1a36c1cbb806c59f0239a7bdbef0aad2e5cdfe67bfb",
+    "bytes": 17955,
+    "lines": 492,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/reasoning_effort.py",
+    "owner": "backend-core",
+    "sha256": "28a02629bd79f590b2f40dbf19b249ed8a45b8f4c2bf6cb4a0d27929ad0d38f8",
+    "bytes": 2881,
+    "lines": 85,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/response_debug_context.py",
+    "owner": "backend-core",
+    "sha256": "3a372b3abdcd3ebe936b5dd7a9ef23e72f388115fb9980353cbdac189c1c18e7",
+    "bytes": 6247,
+    "lines": 161,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/responses_input.py",
+    "owner": "backend-core",
+    "sha256": "1e758429fc803f2d98ea0a5d36a1d4e80b52a98d422834a0789a8f8b3d50ebb4",
+    "bytes": 10542,
+    "lines": 235,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/responses_websocket.py",
+    "owner": "backend-core",
+    "sha256": "c80586d92fdb5fbfa69fecc7ea656dea4141e151b3f4ccaaca551b20593cde16",
+    "bytes": 19403,
+    "lines": 393,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/source-context-model-capabilities.json",
+    "owner": "backend-core",
+    "sha256": "a8a29687b90efab933739b09c4a2b826bd986d9c503572f34758b9e07f9951c6",
+    "bytes": 437692,
+    "lines": 474,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/source-model-admission-metadata.json",
+    "owner": "backend-core",
+    "sha256": "0f004fbc7d135291fef80d99a906deaafcdea2baf257e34104eaa65b18dcdb4a",
+    "bytes": 4274,
+    "lines": 125,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/source-model-request-capabilities.json",
+    "owner": "backend-core",
+    "sha256": "b6fdeceac507ae598aebf2bf6d5cd58e6f2afbf5612987c996ce34a24a5baad1",
+    "bytes": 6289,
+    "lines": 203,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/source_context_metadata.py",
+    "owner": "backend-core",
+    "sha256": "bce531a456f8b7a3b2c29be5f70b95583028d6c172d4381a25ef3aff024263cb",
+    "bytes": 985,
+    "lines": 22,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/llm/sse.py",
+    "owner": "backend-core",
+    "sha256": "ff7ae1235d11bf541c9206821bf5cb4613bcb137629a043fb44669d4ba3241d3",
+    "bytes": 6435,
+    "lines": 189,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/__init__.py",
+    "owner": "backend-core",
+    "sha256": "641df4ae53b823efef3bd3955f60c9824a1c4fef6de1e5052c05fa698a19c60b",
+    "bytes": 226,
+    "lines": 5,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/agent_plugin_config.py",
+    "owner": "backend-core",
+    "sha256": "d801573a0aaa1eb47b11a2a123e43b9ecd00f46c9d261bce2a50b495de97e572",
+    "bytes": 11973,
+    "lines": 260,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/agent_plugin_overlay.py",
+    "owner": "backend-core",
+    "sha256": "11f9500fb047b5a94aee8ace74b6d3372a87f9ffd7936d969799504bde762eee",
+    "bytes": 7386,
+    "lines": 150,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/app_legacy_bridge.js",
+    "owner": "backend-core",
+    "sha256": "9dfede18266f01e04415b7da227a3fbcc57d0c9a9bf39193c65a3181a1cfae81",
+    "bytes": 3095,
+    "lines": 56,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/app_runtime.py",
+    "owner": "backend-core",
+    "sha256": "af0403585efc777e87a0114742c1e7b518aec03eb21237cf17579ecdc5c8b6a6",
+    "bytes": 72303,
+    "lines": 1524,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/app_ui.py",
+    "owner": "backend-core",
+    "sha256": "d7c45165ace95c09e74a43b6933fb3fcb31d8501d56fc9fb6ecce69b99cc2d95",
+    "bytes": 7465,
+    "lines": 174,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/approval.py",
+    "owner": "backend-core",
+    "sha256": "02c21298452187cea5f48d8ec743f90976a63a403083cebd417223a547a64057",
+    "bytes": 2482,
+    "lines": 56,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/artifact_template_picker.py",
+    "owner": "backend-core",
+    "sha256": "f6c48defd334e242de946cf08cffbe7ce351762e37ee07046ba3174c31ee8d54",
+    "bytes": 5826,
+    "lines": 161,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/catalog_identity.py",
+    "owner": "backend-core",
+    "sha256": "0edc7f065733620db37b8ff719ac63f2405d62d9e404d637c5e0ec762602c05a",
+    "bytes": 5792,
+    "lines": 111,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/client.py",
+    "owner": "backend-core",
+    "sha256": "e58a8a6344cdff4555b081460be9782b1460ac9e1a0432600b7c569a2acded5d",
+    "bytes": 158695,
+    "lines": 3407,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/codex_app_tools.py",
+    "owner": "backend-core",
+    "sha256": "dd29c097eb8501fddd53ea88c7092dce3bc03809eb7d728c2381beeaaf964a15",
+    "bytes": 5079,
+    "lines": 142,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/computer_use_host.mjs",
+    "owner": "backend-core",
+    "sha256": "2e4ae35fafffbcaebacae21ba1c260b86fd570a42c61414cd74c44ae654321b9",
+    "bytes": 10011,
+    "lines": 210,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/config_file.py",
+    "owner": "backend-core",
+    "sha256": "0f3e9801f374e7af3a52e3c70e8fd604a5164740575fe2986c9bff4bcb21962c",
+    "bytes": 18978,
+    "lines": 412,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/connections.py",
+    "owner": "backend-core",
+    "sha256": "927ede8b268ff80930889774f909d1d6bfc7f8eced17b07f05bcfd3d950a8027",
+    "bytes": 43467,
+    "lines": 1078,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/cua_approval_store.py",
+    "owner": "backend-core",
+    "sha256": "5faedcb91c89d90e68be1425ac125d47fbcb7e8bad344115cfe720e42f5d0c31",
+    "bytes": 3226,
+    "lines": 85,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/cua_browser_invocation.py",
+    "owner": "backend-core",
+    "sha256": "731e4e6229b00be0067925ded2a2ce26a15338eee6afbe1d237d48552b09683f",
+    "bytes": 12256,
+    "lines": 233,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/cua_repl.py",
+    "owner": "backend-core",
+    "sha256": "7c5ce678accb2c0534c88b6176d29c7f21917ef874b0c3df35340cd73f9e4a19",
+    "bytes": 20206,
+    "lines": 415,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/cua_selection.py",
+    "owner": "backend-core",
+    "sha256": "66846e0961a831bec0a3fd0524c0e2d8e94f89385d71f8a1e4c62ab39b50cb77",
+    "bytes": 5839,
+    "lines": 127,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/elicitation.py",
+    "owner": "backend-core",
+    "sha256": "d1ed6c751a966e5add55fdafb1333927863925aa9f2282d4e7388ef0c2f4344d",
+    "bytes": 2060,
+    "lines": 80,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/environment_discovery.py",
+    "owner": "backend-core",
+    "sha256": "ba4e3708fa2c0054019b8794807ea5bf6498efd9915e8c42a76ca2252b74400b",
+    "bytes": 10542,
+    "lines": 202,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/environment_runtime.py",
+    "owner": "backend-core",
+    "sha256": "58dbdaf63498710eb9c319f6582c5a1ee8ef0e9a4159648d31de65da09370523",
+    "bytes": 31152,
+    "lines": 575,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/event_stream.py",
+    "owner": "backend-core",
+    "sha256": "9dab6e332acfb56b64511186d8718f93f5fe0396a98f4890f1a6bb111be5a850",
+    "bytes": 24398,
+    "lines": 610,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/executor_http.py",
+    "owner": "backend-core",
+    "sha256": "717897f1a8399ec56bcdaa8111e4d99d0468e9e9d63695699684cac994c1db24",
+    "bytes": 2834,
+    "lines": 61,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/executor_stdio.py",
+    "owner": "backend-core",
+    "sha256": "775b22a1d5c3ff09fb8012cd531164d56d464816afea2ca28027ac471170111f",
+    "bytes": 13975,
+    "lines": 311,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/manager.py",
+    "owner": "backend-core",
+    "sha256": "b969093e13a7a2fb05ecdb25986190fd302cd3e4cf6a07d868e2cda49ae1c7dd",
+    "bytes": 167627,
+    "lines": 3464,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/native_cua_api.mjs",
+    "owner": "backend-core",
+    "sha256": "42bcf7ea0d7883912099431a28b0489826c053fb36bb4aa9b29749403ba9ae4a",
+    "bytes": 41600,
+    "lines": 768,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/native_cua_bridge.mjs",
+    "owner": "backend-core",
+    "sha256": "4ac7b60b931b994c73b5a7133bf8384f9bcd1be3afb0f601f686a330c9db32b0",
+    "bytes": 14437,
+    "lines": 239,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/native_cua_entry.mjs",
+    "owner": "backend-core",
+    "sha256": "22c8b556611340bafc515aaf4c9b0b18a7bc0f611263255f15194908e21d50ac",
+    "bytes": 1478,
+    "lines": 20,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/native_cua_macos.py",
+    "owner": "backend-core",
+    "sha256": "09add1e79a66b6cd5ab0b0a6a9f76fd46fd853c52acef256c930da0a8f847c3d",
+    "bytes": 11097,
+    "lines": 224,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/native_cua_runtime.py",
+    "owner": "backend-core",
+    "sha256": "87a750bb170f4e99e00f6cf15d9393c55c93fcb05226fa01348bdb49428b82c5",
+    "bytes": 9921,
+    "lines": 195,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/native_cua_session.py",
+    "owner": "backend-core",
+    "sha256": "918c7010c9629d0755d45fb698fe758f1764dd1acc1022fbea4d954ee4a82cfe",
+    "bytes": 5981,
+    "lines": 121,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/native_cua_windows.py",
+    "owner": "backend-core",
+    "sha256": "b154f9348c41bc7b50036be8ef07afaaabbf1493423e8dda4922044f9fec44f9",
+    "bytes": 21505,
+    "lines": 434,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/node_repl.py",
+    "owner": "backend-core",
+    "sha256": "1527d69d8b6178cdea0b0f4cf06bc180bf7e48339472f4f46624730ffe8a7b68",
+    "bytes": 19631,
+    "lines": 418,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/node_repl_catalog.json",
+    "owner": "backend-core",
+    "sha256": "cfda6da289051e8144fad1cdc55d5c60719ad7b221ea921e52ae548bba1050ca",
+    "bytes": 2933,
+    "lines": 68,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/node_repl_server.mjs",
+    "owner": "backend-core",
+    "sha256": "1b9c3984a68d3b87273ab70dd00e0515026fdeec430078067a2eb757a4845cd1",
+    "bytes": 52541,
+    "lines": 1100,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/oauth.py",
+    "owner": "backend-core",
+    "sha256": "3be5095abe15b5842d060dde8b41efa45b9caf98087c27fe988a8b74d7769bb8",
+    "bytes": 66767,
+    "lines": 1501,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/policy.py",
+    "owner": "backend-core",
+    "sha256": "7443a91e692987a938093184f186f94e01c38fedbf19bae735593efe524532c1",
+    "bytes": 20467,
+    "lines": 528,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/project_settings.py",
+    "owner": "backend-core",
+    "sha256": "799f24181e9d101bb803a8301caacb5431bb1c52807aa667425adee46e34b8ad",
+    "bytes": 4640,
+    "lines": 127,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/registry.py",
+    "owner": "backend-core",
+    "sha256": "b64e970b8a66deaabe29c44e7b259ed7dc727e289baf5b51911b9e3d2cb7e05e",
+    "bytes": 48241,
+    "lines": 996,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/result_projection.py",
+    "owner": "backend-core",
+    "sha256": "d0413fa40b1380e6cd91acf1f55c2f04a5ece35ead6c4d28d57abd8dd97f9e34",
+    "bytes": 9867,
+    "lines": 220,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/tool_spec_adapter.py",
+    "owner": "backend-core",
+    "sha256": "3e27335209046facc6523a9b95f4f8ce2b8c61b98f60d5e358359103e251fa4e",
+    "bytes": 2085,
+    "lines": 55,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/transport.py",
+    "owner": "backend-core",
+    "sha256": "60926685e0264732942390dc7897152136db2e616ca77a02fd61bfc8ce3890f3",
+    "bytes": 1772,
+    "lines": 50,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/value_utils.py",
+    "owner": "backend-core",
+    "sha256": "89b667e7f89bd5c220a61633947641c140eebd4b6c516c203305125570080a11",
+    "bytes": 1359,
+    "lines": 40,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/mcp/viewer_catalog.py",
+    "owner": "backend-core",
+    "sha256": "84c97c3e49336783ea23590107d40dbf0c262a62a5d0231f59b416946853e109",
+    "bytes": 15391,
+    "lines": 379,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/__init__.py",
+    "owner": "backend-core",
+    "sha256": "d3cb0851da9143d3804a36bde3def9b3eca60302a5fbf0b23f7998fe584a6ef7",
+    "bytes": 69,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/citations.py",
+    "owner": "backend-core",
+    "sha256": "36aded022e7bd2dc4465acf76c22336cd8160d3ef40154c040fc98d09d6e9f2c",
+    "bytes": 2130,
+    "lines": 59,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/consolidation_agent.py",
+    "owner": "backend-core",
+    "sha256": "f1512907090332377060a04b0fd3d5e0748e8ce4abde7e69ea4cf9bee8ea86f2",
+    "bytes": 5463,
+    "lines": 151,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/file_memory.py",
+    "owner": "backend-core",
+    "sha256": "7e365ac402629000dbb4a53bb96f6c4275cbd610c985b4760d98dab6fd0cf09b",
+    "bytes": 12404,
+    "lines": 305,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/generation.py",
+    "owner": "backend-core",
+    "sha256": "57aaac36cb9909ccaae83c2e58bb860783b0183c33b73ebf426f51018b86ae88",
+    "bytes": 56208,
+    "lines": 1306,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/job_store.py",
+    "owner": "backend-core",
+    "sha256": "3c6be15b752669d0b86856a6276719ca6bc8fe990246917d5311068cf5a4f53a",
+    "bytes": 34989,
+    "lines": 886,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/local_backend.py",
+    "owner": "backend-core",
+    "sha256": "8455dff16ea137d5899f7c12db08c782ea6368947dc878b59a45f94e0e5040cb",
+    "bytes": 14024,
+    "lines": 343,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/manager.py",
+    "owner": "backend-core",
+    "sha256": "3c2c4c448b18cb4fc63db73044f69f3c787a96fa4e3e00e1e2cfa392e214a7e2",
+    "bytes": 2121,
+    "lines": 49,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/paths.py",
+    "owner": "backend-core",
+    "sha256": "5064beee61b640c629f4d94923e9cd11e5fb6d38a4aaa02fbc01b39af1d5f25b",
+    "bytes": 1389,
+    "lines": 44,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/pollution.py",
+    "owner": "backend-core",
+    "sha256": "6c217bf45391933abc07d9fcfe5dbd35d619459c62733300dee79b890132f3a7",
+    "bytes": 5525,
+    "lines": 146,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/prompts.py",
+    "owner": "backend-core",
+    "sha256": "396a256c3b4832957fb0315d3a5205850d9b9fce906c2b774b4e07636fb2ba8b",
+    "bytes": 5736,
+    "lines": 151,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/rollout_input.py",
+    "owner": "backend-core",
+    "sha256": "aeb32cb6ac26d1eb10ed88541065b71df416b5cc1161c9494633e20d09c8503b",
+    "bytes": 9278,
+    "lines": 188,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/settings.py",
+    "owner": "backend-core",
+    "sha256": "29f22efa6b02b8135fe6352c830e4a36cfca1eb15f71f791733ed9c8d06a8391",
+    "bytes": 8334,
+    "lines": 208,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/templates/ad_hoc_instructions.md",
+    "owner": "backend-core",
+    "sha256": "d36a36083d92f9d44efbd95e0e4b6e81d7d149e812f2bca2009b6dd4b8aa93e7",
+    "bytes": 733,
+    "lines": 13,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/templates/consolidation.md",
+    "owner": "backend-core",
+    "sha256": "e20c3818501921fdac68a9e75978887d878f75b3a8a0ee9e6f560c7d35edab0d",
+    "bytes": 51524,
+    "lines": 884,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/templates/consolidation_v2.md",
+    "owner": "backend-core",
+    "sha256": "b0334164231f5beee30fe7a63409efd0aef9d6ad3db43b8eafb8c7242d5e5fc0",
+    "bytes": 3180,
+    "lines": 52,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/templates/read_path.md",
+    "owner": "backend-core",
+    "sha256": "97c3742ed96acf701e3ff19d183926c2d7b010b60ac1ed5d05f81d2f4a428a7f",
+    "bytes": 6960,
+    "lines": 137,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/templates/read_path_v2.md",
+    "owner": "backend-core",
+    "sha256": "15a09a2b9efcbd4dbce8f3f6e64efa61a10de13e43306613e88557b327e6fe4d",
+    "bytes": 2143,
+    "lines": 44,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/templates/stage_one_input.md",
+    "owner": "backend-core",
+    "sha256": "9d86facb25b39350d21fbb4ad39ff12f98979793f15579da1910a82fa329c014",
+    "bytes": 402,
+    "lines": 11,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/templates/stage_one_input_v2.md",
+    "owner": "backend-core",
+    "sha256": "c2ca1f1437d39bebac05a6ad218f52f81fe1c1efc83fb807183f979b19b79fad",
+    "bytes": 960,
+    "lines": 21,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/templates/stage_one_system.md",
+    "owner": "backend-core",
+    "sha256": "cf795e8a2f5f52d333af2613bf1ff79178112f5fd2161cc181a8ddf52e59da33",
+    "bytes": 30449,
+    "lines": 569,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/templates/stage_one_system_v2.md",
+    "owner": "backend-core",
+    "sha256": "d9a80d784d58c3175537510a6d38fb099b43440f881cd8117c2a722052145d4b",
+    "bytes": 3206,
+    "lines": 53,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/memory/text_utils.py",
+    "owner": "backend-core",
+    "sha256": "6b3e19951c5335c9e5868bfcd4a7239832f2edbb0f46be70f954a74d7bf310cf",
+    "bytes": 1667,
+    "lines": 38,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/__init__.py",
+    "owner": "backend-core",
+    "sha256": "8b91062eb6ea1367afeff2918c4478790274c2c84685a5a2d9beaf336d730f92",
+    "bytes": 61,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/approval.py",
+    "owner": "backend-core",
+    "sha256": "08e2a6b6899384ea664b9c73886d990046e53770470af282587075849f5889c9",
+    "bytes": 19331,
+    "lines": 365,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/credential_broker.py",
+    "owner": "backend-core",
+    "sha256": "9175789dcda4c1ae992a5ab5c2d622615b5cd46d8dc51ee4fd18432bc698486c",
+    "bytes": 56058,
+    "lines": 1506,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/native.py",
+    "owner": "backend-core",
+    "sha256": "86564157718746dd35129d25d431ab32e8e6a9374424d19dd241fed0efd3e7ff",
+    "bytes": 22127,
+    "lines": 502,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/policy.py",
+    "owner": "backend-core",
+    "sha256": "90e724bb95ed2c26bad7a46a9b5517e373d936d7b885c0b8049e54ae19560ca3",
+    "bytes": 6102,
+    "lines": 107,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/resources/aarch64-apple-darwin/LICENSE.openai-codex",
+    "owner": "backend-core",
+    "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
+    "bytes": 10926,
+    "lines": 201,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/resources/aarch64-apple-darwin/NOTICE.openai-codex",
+    "owner": "backend-core",
+    "sha256": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
+    "bytes": 242,
+    "lines": 6,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/resources/aarch64-apple-darwin/THIRD_PARTY_NOTICES.txt",
+    "owner": "backend-core",
+    "sha256": "b4570ba878e144ec18ae3405721f5b7d03d31e590c41e712f9908dc488433584",
+    "bytes": 4801617,
+    "lines": 92929,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/resources/aarch64-apple-darwin/runtime.json",
+    "owner": "backend-core",
+    "sha256": "f58852e12be3188b93f2a7af93a17fc006a56326f591541b04431c9499e6d5a2",
+    "bytes": 647,
+    "lines": 13,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/resources/aarch64-apple-darwin/source-manifest.json",
+    "owner": "backend-core",
+    "sha256": "d5bc6dda43ec81db3573471c078f8e00a32a2d2ddae69c4160c67e624ba1e150",
+    "bytes": 2516,
+    "lines": 45,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/resources/x86_64-pc-windows-msvc/LICENSE.openai-codex",
+    "owner": "backend-core",
+    "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
+    "bytes": 10926,
+    "lines": 201,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/resources/x86_64-pc-windows-msvc/NOTICE.openai-codex",
+    "owner": "backend-core",
+    "sha256": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
+    "bytes": 242,
+    "lines": 6,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/resources/x86_64-pc-windows-msvc/THIRD_PARTY_NOTICES.txt",
+    "owner": "backend-core",
+    "sha256": "d13868039148a96cdee7d3dd41e2f8a49cadbd0e00d67db177f9704f78c9d393",
+    "bytes": 5195490,
+    "lines": 100355,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/resources/x86_64-pc-windows-msvc/minicode-network.exe",
+    "owner": "backend-core",
+    "sha256": "86d5b5c9177d5f64f7199887615f0e71f0fbd65741758bd060fdf4c11656c3d6",
+    "bytes": 24760320,
+    "lines": null,
+    "kind": "binary",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/resources/x86_64-pc-windows-msvc/runtime.json",
+    "owner": "backend-core",
+    "sha256": "093d9e7710e1581a8ff3e7762d01993776619f5926535d3a24088b489a030f64",
+    "bytes": 692,
+    "lines": 14,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/resources/x86_64-pc-windows-msvc/source-manifest.json",
+    "owner": "backend-core",
+    "sha256": "538fddaf76b40228ff18fb0d49199c146f13a995a8355feb3e6a076ab61d7bc9",
+    "bytes": 2518,
+    "lines": 45,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/network/runtime.py",
+    "owner": "backend-core",
+    "sha256": "f896cabd8529e3e419164df563cd5e9bdadee39bb5d6a476acec95f004763c96",
+    "bytes": 1691,
+    "lines": 34,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/NOTICE",
+    "owner": "backend-core",
+    "sha256": "8c01b1a059c9b79270d06415dcda88fc5050d81e19ff7e731377b1056eb9a21e",
+    "bytes": 1266,
+    "lines": 26,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/__init__.py",
+    "owner": "backend-core",
+    "sha256": "58b803b07eba8cd87f99e7b99473227f30543869eb1e1517626deba39832b815",
+    "bytes": 73,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/acp_runtime.py",
+    "owner": "backend-core",
+    "sha256": "17b64f78692a9f69704178045aa76a19c0b932374b78f6d4863d5042cfa073ec",
+    "bytes": 14984,
+    "lines": 259,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/claude_runtime.py",
+    "owner": "backend-core",
+    "sha256": "baf1e8d2da34f817c80b175c7ac632c0579552fd64c1e1557d0ff638d0505c36",
+    "bytes": 14753,
+    "lines": 256,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/codex_pool.py",
+    "owner": "backend-core",
+    "sha256": "980fd1fca392d0a0c2a9bc10672428a7dd3f7460fbef3ba888b8f69be5c2fdda",
+    "bytes": 16946,
+    "lines": 435,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/codex_runtime.py",
+    "owner": "backend-core",
+    "sha256": "8249749830da99c32f79e5738389334ad8816e0890b1494e2ef7bd0fc8623578",
+    "bytes": 23931,
+    "lines": 482,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/adapters.test.mjs",
+    "owner": "backend-core",
+    "sha256": "c36acdc71c0d57a439348fcc9c99240a77d0a3c7432e34002607047f91d9613e",
+    "bytes": 12276,
+    "lines": 190,
+    "kind": "test",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/bridge.mjs",
+    "owner": "backend-core",
+    "sha256": "a165a7f679a76497c22e39993c3c43d37152c52be4b79c71dd60a4b46fecc6c2",
+    "bytes": 8279,
+    "lines": 177,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/claude.mjs",
+    "owner": "backend-core",
+    "sha256": "2751667e414a84301a1040c33d0827d46be4ba521c714c5930027fdd21409cdf",
+    "bytes": 10776,
+    "lines": 248,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/cursor.mjs",
+    "owner": "backend-core",
+    "sha256": "5ae4487d4430ca4c80b5644ccf673771211e17446ff3015be6eedb4205ad70f2",
+    "bytes": 9709,
+    "lines": 230,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/muse-wire.test.mjs",
+    "owner": "backend-core",
+    "sha256": "153ba200098b798fe6c9327430d575538a0f75e03712e4d3133fbb1ad8b749d0",
+    "bytes": 4416,
+    "lines": 58,
+    "kind": "test",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/muse.mjs",
+    "owner": "backend-core",
+    "sha256": "b6e545094100dfde696680648a2482c7ea66e5c56dc22fc50e7f02f5278643a0",
+    "bytes": 12071,
+    "lines": 208,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/opencode.mjs",
+    "owner": "backend-core",
+    "sha256": "b54ad6e5d826f33405f45da90fcacf2bf538b9d62e3f57d28fb05ee2e0da1b11",
+    "bytes": 17329,
+    "lines": 314,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/opencode1.test.mjs",
+    "owner": "backend-core",
+    "sha256": "84eb1219d04de2881550432f09988a2c66ef583ad0b5dea00a992c58e170978c",
+    "bytes": 4967,
+    "lines": 76,
+    "kind": "test",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/opencode2.mjs",
+    "owner": "backend-core",
+    "sha256": "224d4399031e13231f6aa04c5914e6e4d0644347fd9683a14fc8a8c70d407d26",
+    "bytes": 18437,
+    "lines": 347,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/opencode2.test.mjs",
+    "owner": "backend-core",
+    "sha256": "09e5524b7341bc21d68d51386b2d6db4a298e2a5eb6e72be6cacb80097ce09ef",
+    "bytes": 15615,
+    "lines": 244,
+    "kind": "test",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/package-lock.json",
+    "owner": "backend-core",
+    "sha256": "942a7bed896e237b79da226ee3ea42c10fe8c36607dfe18f4a63b63006b7c2ce",
+    "bytes": 61877,
+    "lines": 1775,
+    "kind": "lockfile",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/node/package.json",
+    "owner": "backend-core",
+    "sha256": "03575b249a67e92af79fc3b0f4de5a526be19ab88cbdbab3c923412f6314b0fc",
+    "bytes": 344,
+    "lines": 14,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/opencode_runtime.py",
+    "owner": "backend-core",
+    "sha256": "d79524b38ad533f6b2a53d5dd31ab8a8059426ead28bd02340b0218103f76c3f",
+    "bytes": 436,
+    "lines": 14,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/pi_permission.mjs",
+    "owner": "backend-core",
+    "sha256": "c7a65514b3a1b048b175cf218e9042221eeff5ac829b4c132d459fe8be43a135",
+    "bytes": 725,
+    "lines": 17,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/pi_runtime.py",
+    "owner": "backend-core",
+    "sha256": "f5bd6422eea4531d50c37a8ca2b5fdcbe964726d9eedeb28f9c02034ad56f554",
+    "bytes": 12228,
+    "lines": 226,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/reasoning.py",
+    "owner": "backend-core",
+    "sha256": "d2327901e003385b20a4764f4e7efcf173b71c37ac0677b6efdba3d3fed21050",
+    "bytes": 1942,
+    "lines": 37,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/runtime.py",
+    "owner": "backend-core",
+    "sha256": "1f9771c232d45bd949e4b4032597f9f0921d255be707c7ba6920235112f1e2e1",
+    "bytes": 1784,
+    "lines": 44,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/sdk_runtime.py",
+    "owner": "backend-core",
+    "sha256": "6ba96d910c9362a58b8f0e2e3df138bd529b98c8c22748efca0f0b95779ad944",
+    "bytes": 11438,
+    "lines": 277,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/session_runner.py",
+    "owner": "backend-core",
+    "sha256": "321c7973bcf46d9f916c924c512538ba019d5f259e38fbd9c2148c9d28892996",
+    "bytes": 25148,
+    "lines": 444,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/session_store.py",
+    "owner": "backend-core",
+    "sha256": "db72272f56f1fca59e936bca10ad88a5841931859cbd70a562d16d3673917f4d",
+    "bytes": 4656,
+    "lines": 106,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/official_agents/transport.py",
+    "owner": "backend-core",
+    "sha256": "4eb3338ad1701c82b53019c6b26a5194e7cc176dfb0c0e267fa148874cae5b1d",
+    "bytes": 10698,
+    "lines": 249,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/__init__.py",
+    "owner": "backend-core",
+    "sha256": "09b6e22733f0bac09ab0ce02aa3f63c64f0f665d68bb670f551991299df4904a",
+    "bytes": 33,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/approval_policy.py",
+    "owner": "backend-core",
+    "sha256": "fc018cf536f3daf502c43632a6a269e10e9c69a6c1012493d7263e8da53e3d2b",
+    "bytes": 3658,
+    "lines": 90,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/approval_store.py",
+    "owner": "backend-core",
+    "sha256": "620fbdb130fc0c21a0b535b629d4ac89c885f3854fe28546ff74f28b99d9806e",
+    "bytes": 8847,
+    "lines": 239,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/argv_rules.py",
+    "owner": "backend-core",
+    "sha256": "ceef3fd83beaaeabe00f0d798f873e7ab3c2971b336628a1485d6baf3d0e67e1",
+    "bytes": 22222,
+    "lines": 558,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/checker.py",
+    "owner": "backend-core",
+    "sha256": "22f7c306523c732b63d4a849d26ed90d7b7aa034137b8a5551e5d5cdfd8b48e5",
+    "bytes": 119538,
+    "lines": 2576,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/content_rules.py",
+    "owner": "backend-core",
+    "sha256": "691c27d3126dca6338f23cd8fc395e530327f9a2b9380a1bed29eeaa04f63c10",
+    "bytes": 21915,
+    "lines": 560,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/context.py",
+    "owner": "backend-core",
+    "sha256": "83b35d5695dd965266ad806167378950eab08c10ea52b316ac42f09f894b8ba4",
+    "bytes": 11614,
+    "lines": 228,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/denial_memory.py",
+    "owner": "backend-core",
+    "sha256": "3455c80fd35870dc7de3fc2e88b13c93ca2a5a5f13c0667c28d1fea435eb9380",
+    "bytes": 14787,
+    "lines": 400,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/environment_command.py",
+    "owner": "backend-core",
+    "sha256": "03c7e21ca5a9424329ba7d46b3903c54c6a0574d7ae9ad8f72aba2c0bc2b690d",
+    "bytes": 5196,
+    "lines": 106,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/environment_grants.py",
+    "owner": "backend-core",
+    "sha256": "974392edfb3dfbb1b5b7225194ac405fae79c95025d4373b2da33f826fbce0c7",
+    "bytes": 7381,
+    "lines": 156,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/environment_scope.py",
+    "owner": "backend-core",
+    "sha256": "2d599e821305ba0a91dbd8d1057d443d4ef8f549067683eb80d21fa8e2d47979",
+    "bytes": 30707,
+    "lines": 536,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/exec_policy.py",
+    "owner": "backend-core",
+    "sha256": "1db65b77ed08249f9e5d12fd3fe708d8d0b6d71d10dc966345e4bbc1dbf4498e",
+    "bytes": 18001,
+    "lines": 328,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/grants.py",
+    "owner": "backend-core",
+    "sha256": "0b47cabb173602649e25e1ae452bb0700f8e3f1d85d33c974992aba228c58d5a",
+    "bytes": 21712,
+    "lines": 434,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/native_execpolicy.py",
+    "owner": "backend-core",
+    "sha256": "7939b814600d4b61b15844088985c869a4fb2b763127b5ff040254ee174cc908",
+    "bytes": 18124,
+    "lines": 408,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/network.py",
+    "owner": "backend-core",
+    "sha256": "bdf382ffc487271256164463d111af6ea84a410f2de178d3b55facfd62fa6200",
+    "bytes": 7613,
+    "lines": 233,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/patterns.py",
+    "owner": "backend-core",
+    "sha256": "bb81a95804109e2a33c6a18672a09f212dc2cf7eae74dd6be154af5ad1560b7d",
+    "bytes": 2417,
+    "lines": 65,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/powershell_ast.py",
+    "owner": "backend-core",
+    "sha256": "7c294193feffded8466c2208cda410ce1c6524e2cdab2050a12a2c5fae380adc",
+    "bytes": 20018,
+    "lines": 561,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/profiles.py",
+    "owner": "backend-core",
+    "sha256": "bc33dcfd64ed80b9d9685a30bbbab337a8b110e07059af6b83083f57f4f1dc07",
+    "bytes": 32453,
+    "lines": 746,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/prompt.py",
+    "owner": "backend-core",
+    "sha256": "1ed8306d6cf18bb559eba0b2cf087385e6c95cf5fcf3e9fd7e0758dc97f86519",
+    "bytes": 7732,
+    "lines": 151,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/aarch64-apple-darwin/LICENSE.openai-codex",
+    "owner": "backend-core",
+    "sha256": "aa5e89edcbbd01fc3fb188a527d8bdc0da5812305cab220c84348c14ea427288",
+    "bytes": 11127,
+    "lines": 201,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/aarch64-apple-darwin/NOTICE.openai-codex",
+    "owner": "backend-core",
+    "sha256": "3c505dc54be731583470ef3584e5cb96d60df7add3e7e36294cf4dea8316a5cb",
+    "bytes": 248,
+    "lines": 6,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/aarch64-apple-darwin/THIRD_PARTY_NOTICES.txt",
+    "owner": "backend-core",
+    "sha256": "e30b47c80439fe1f4b431860443a6812586ae695b7147f6c4e53c23ec9b7519c",
+    "bytes": 2104735,
+    "lines": 40741,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/aarch64-apple-darwin/minicode-execpolicy",
+    "owner": "backend-core",
+    "sha256": "4572af11bd84482c752244a3b82125cd2b77936b4e72c61aab1a960180d130fa",
+    "bytes": 12615104,
+    "lines": null,
+    "kind": "binary",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/aarch64-apple-darwin/runtime.json",
+    "owner": "backend-core",
+    "sha256": "caae770c9649f133e589c075f3251eab50ddeb6c1d553bdd7f7624ec72592d54",
+    "bytes": 946,
+    "lines": 19,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/aarch64-apple-darwin/source-manifest.json",
+    "owner": "backend-core",
+    "sha256": "b6b5e20cb28d6a5618a9019564cdb0d1ef11d7126cb25e4dc5d78e4f93eef0ba",
+    "bytes": 11572,
+    "lines": 256,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/x86_64-pc-windows-msvc/LICENSE.openai-codex",
+    "owner": "backend-core",
+    "sha256": "aa5e89edcbbd01fc3fb188a527d8bdc0da5812305cab220c84348c14ea427288",
+    "bytes": 11127,
+    "lines": 201,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/x86_64-pc-windows-msvc/NOTICE.openai-codex",
+    "owner": "backend-core",
+    "sha256": "3c505dc54be731583470ef3584e5cb96d60df7add3e7e36294cf4dea8316a5cb",
+    "bytes": 248,
+    "lines": 6,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/x86_64-pc-windows-msvc/THIRD_PARTY_NOTICES.txt",
+    "owner": "backend-core",
+    "sha256": "c237e5acf0c741b2257a0ca4707998b425b41537587c7979bed166ed51e137bc",
+    "bytes": 2311343,
+    "lines": 43731,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/x86_64-pc-windows-msvc/minicode-execpolicy.exe",
+    "owner": "backend-core",
+    "sha256": "e0d41b7f02cfd5188d834754fb71830a6a957c9085359792814e980d0e5f0cc8",
+    "bytes": 10415616,
+    "lines": null,
+    "kind": "binary",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/x86_64-pc-windows-msvc/runtime.json",
+    "owner": "backend-core",
+    "sha256": "20e2c93a3def296a1918e180bdfc0152119c9ee9c8e81f5d982743a139603f13",
+    "bytes": 971,
+    "lines": 19,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/execpolicy/x86_64-pc-windows-msvc/source-manifest.json",
+    "owner": "backend-core",
+    "sha256": "b6b5e20cb28d6a5618a9019564cdb0d1ef11d7126cb25e4dc5d78e4f93eef0ba",
+    "bytes": 11572,
+    "lines": 256,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/permissions/LICENSE.openai-codex",
+    "owner": "backend-core",
+    "sha256": "aa5e89edcbbd01fc3fb188a527d8bdc0da5812305cab220c84348c14ea427288",
+    "bytes": 11127,
+    "lines": 201,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/permissions/NOTICE.openai-codex",
+    "owner": "backend-core",
+    "sha256": "3c505dc54be731583470ef3584e5cb96d60df7add3e7e36294cf4dea8316a5cb",
+    "bytes": 248,
+    "lines": 6,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/permissions/SOURCE.json",
+    "owner": "backend-core",
+    "sha256": "6bcaa4d6c0bb3eb8e7599d6cd328fb6bffc2153260e47818b91354448f8cf2da",
+    "bytes": 1096,
+    "lines": 15,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/permissions/approval_policy/never.md",
+    "owner": "backend-core",
+    "sha256": "f1ec1052cf999984a2ed8edca7d9b3546e5c3ada7e37b343f7ab060a7a8b5c21",
+    "bytes": 121,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/permissions/approval_policy/on_request.md",
+    "owner": "backend-core",
+    "sha256": "60b3cb1cf23220483f59c490036b49bce2d03a107a9477527725c95728ddc1c0",
+    "bytes": 3718,
+    "lines": 57,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/permissions/approval_policy/on_request_rule_request_permission.md",
+    "owner": "backend-core",
+    "sha256": "31baaf062ee9502bc995cb033009bc70bff6b02ee9e21a585069a1e1c1304076",
+    "bytes": 1758,
+    "lines": 33,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/permissions/approval_policy/unless_trusted.md",
+    "owner": "backend-core",
+    "sha256": "1a8f6f653b3873a63c68b6f4f3f46fa2ca7da8a0a7252bff0ca8b784c55e3e8a",
+    "bytes": 153,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/permissions/sandbox_mode/danger_full_access.md",
+    "owner": "backend-core",
+    "sha256": "986e1d2f9608bb4ce6e9f310247fad0bf517595bfa6d92cad17702e0f3737609",
+    "bytes": 202,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/permissions/sandbox_mode/read_only.md",
+    "owner": "backend-core",
+    "sha256": "b26128a0ee2a87413c1a79c84c5ff4106368974d18787742fb8e8680ddcdfbe9",
+    "bytes": 178,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/permissions/sandbox_mode/workspace_write.md",
+    "owner": "backend-core",
+    "sha256": "d1c6e62138fd15ca46e12709cd3fa545137aa97637ab04ca9ababd2941de4dda",
+    "bytes": 282,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/resources/permissions/source-text.json",
+    "owner": "backend-core",
+    "sha256": "0f30bd6e854bf086229d2a7ba47cdd2fb2ff16f8b9d62d2e086edbb6a123a8fd",
+    "bytes": 1341,
+    "lines": 9,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/review.py",
+    "owner": "backend-core",
+    "sha256": "9a5f3e914c459ff5f73bec37a435d6e2e6ea186683df7aaa2fe31a0239f2e07f",
+    "bytes": 4919,
+    "lines": 170,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/rules.py",
+    "owner": "backend-core",
+    "sha256": "1072dd1f19ab5089f0d43c281c0c27922de4adf949875b80affff00272681d7e",
+    "bytes": 4309,
+    "lines": 120,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/shell_ast.py",
+    "owner": "backend-core",
+    "sha256": "fb6aa44db475bc7a1be6320c91b8c908ea13a9aa5521ddbd459aa896edd366cd",
+    "bytes": 13942,
+    "lines": 393,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/permissions/windows_dangerous_commands.py",
+    "owner": "backend-core",
+    "sha256": "9b385a82bce7e75c3e8c8c2ae9fa73127cb518164233adaf6dc7a6ab3ae80d10",
+    "bytes": 22949,
+    "lines": 622,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/realtime/__init__.py",
+    "owner": "backend-core",
+    "sha256": "c7dd6b7ca9df6688711d3e25ecaa10d75cf7520f0fc2b77a9542fdcbaaafd644",
+    "bytes": 65,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/realtime/desktop_client.py",
+    "owner": "backend-core",
+    "sha256": "1600f28417d8aa2bb08aa34d430654f634d6815a4f7f5efa8f38d1ef51136cbf",
+    "bytes": 2043,
+    "lines": 43,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/realtime/prompts.py",
+    "owner": "backend-core",
+    "sha256": "dd7421f3a751699efc4a3039daeb4bb199c61d5cce187ac04e66a9f2219038ed",
+    "bytes": 3497,
+    "lines": 82,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/realtime/protocol.py",
+    "owner": "backend-core",
+    "sha256": "8d4ced7526ddca579789aea5f79b2339266fbf028b11ca7bbda278c134d4a1d9",
+    "bytes": 5842,
+    "lines": 163,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/realtime/runtime.py",
+    "owner": "backend-core",
+    "sha256": "0b163554f757a7cb1bfa49bd2220cff97c4d06176f18f658f11d8bfcf7475b1d",
+    "bytes": 20749,
+    "lines": 401,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/realtime/session.py",
+    "owner": "backend-core",
+    "sha256": "ca5589d802b27c682e6d7192f6564587e901c4d65a0e90f2e9116d981e95973c",
+    "bytes": 32534,
+    "lines": 789,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/realtime/transport.py",
+    "owner": "backend-core",
+    "sha256": "70d43b2387d68bbd2007323cf431906da15c3695aecdc140b6041da3edb7d422",
+    "bytes": 18379,
+    "lines": 310,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/Dockerfile",
+    "owner": "backend-core",
+    "sha256": "88efcbb97ecf71fb47e61475e0fe8402363d912758c4ce7649a03943253ff143",
+    "bytes": 862,
+    "lines": 32,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/__init__.py",
+    "owner": "backend-core",
+    "sha256": "88338bb55853b1efa8cdbd3d34347aadae46a515954a97d424999d496edb2553",
+    "bytes": 1345,
+    "lines": 50,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/daemon_mounts.py",
+    "owner": "backend-core",
+    "sha256": "883070fea484f9c2c13f5d4d5848fc66effcd52b71a98095fde30c2be564b00b",
+    "bytes": 14165,
+    "lines": 382,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/linux_native.py",
+    "owner": "backend-core",
+    "sha256": "df94a8987222fc1a490c6d78c9d2772b96eb3fa18a1ade38880e59a4ee1e8551",
+    "bytes": 4846,
+    "lines": 99,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/mount_targets.py",
+    "owner": "backend-core",
+    "sha256": "eae7a3ab7c6254cccc12b8632661d228597297f313bc6d2dbea5d39861122af7",
+    "bytes": 5663,
+    "lines": 145,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/permission_glob.py",
+    "owner": "backend-core",
+    "sha256": "3ec65993032f683c908c14ea4d03cc5a1d8774405746d60e3dba0092df6cb8d8",
+    "bytes": 6113,
+    "lines": 156,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/policy.py",
+    "owner": "backend-core",
+    "sha256": "56f89f0c66513f10e534465c4d4cdc5e5d4653dd455a382422fbaf15eaecce7d",
+    "bytes": 60808,
+    "lines": 1601,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/result.py",
+    "owner": "backend-core",
+    "sha256": "9277dd8b5aa74e48db40198e46e3e571402eac011c1ea0fd1f867286ab8a4ebb",
+    "bytes": 953,
+    "lines": 31,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/runner.py",
+    "owner": "backend-core",
+    "sha256": "10275d0686c69fb6e600a6219950a47c94b0423eec04ebcc5a6b29b9e247efe5",
+    "bytes": 139536,
+    "lines": 3215,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/seatbelt_defaults.py",
+    "owner": "backend-core",
+    "sha256": "2cf5bc8b78b61151ddfb65ebfec552f815b3376dda79e972689c68f5f7fc56a8",
+    "bytes": 7900,
+    "lines": 201,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/seccomp_bpf.py",
+    "owner": "backend-core",
+    "sha256": "9d7f9fdfd796fdeb129f52dbf9dced73f3ceaf8272cb851100a3789e1da8f987",
+    "bytes": 9186,
+    "lines": 268,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/sandbox/windows_native.py",
+    "owner": "backend-core",
+    "sha256": "57153079079d39c2e6c6d259e98b02a89359c443c595abdb2a771a1bbcf2cbc6",
+    "bytes": 28541,
+    "lines": 660,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/__init__.py",
+    "owner": "backend-core",
+    "sha256": "87bfb3a8fed61a7c1605d5cd7a1b8b5bead3e282002214ccaab43fe69c1b54bd",
+    "bytes": 27,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/agent_artifact_tools.py",
+    "owner": "backend-core",
+    "sha256": "1d46148af304d65d52f22b1d0dfdba9e7fd5f2edaa504e636261a0a51dd7ca2f",
+    "bytes": 26610,
+    "lines": 605,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/agent_control_plane.py",
+    "owner": "backend-core",
+    "sha256": "1e77a5d6178d1da3cba3018dcbdf0b44f5ddbec18499848db3596cde5c55f146",
+    "bytes": 34814,
+    "lines": 898,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/agent_message_board_tools.py",
+    "owner": "backend-core",
+    "sha256": "322d334aae61133f6317c0c3bf05b76d996bf31e757d7f0f6427b3ee11d574fd",
+    "bytes": 11427,
+    "lines": 165,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/agent_tools.py",
+    "owner": "backend-core",
+    "sha256": "eac761130e56f3ebd0e2b178dea561184383569de0b72ab33dd4271d95bd08a5",
+    "bytes": 276307,
+    "lines": 5214,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/agent_user_tools.py",
+    "owner": "backend-core",
+    "sha256": "2646d8fc1bd4614304f32c29e9e9e28310a4019905e55e3ae670e69f44a1d360",
+    "bytes": 17610,
+    "lines": 391,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/apply_patch.py",
+    "owner": "backend-core",
+    "sha256": "d94bc30f0b4f6a8b41a85fdbaa9b9362b9ab9ee3af31d8c768bca6b839b81cf1",
+    "bytes": 31679,
+    "lines": 756,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/apply_patch_parser.py",
+    "owner": "backend-core",
+    "sha256": "e71f3e1566f2546526bcb2609b34a7aad51d1715cc9f46371fd0f8bd4a95caca",
+    "bytes": 39886,
+    "lines": 1026,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/ast_tools.py",
+    "owner": "backend-core",
+    "sha256": "f96ea866a81c283834f9fb72320f17135282014372d620d0c33dd305305f241b",
+    "bytes": 31762,
+    "lines": 729,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/base.py",
+    "owner": "backend-core",
+    "sha256": "685d9270cc30ccc598843ae40a121cb4f0ff7537de07cb4ee6ab3c82f7b39764",
+    "bytes": 45058,
+    "lines": 1095,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/browser_approval.py",
+    "owner": "backend-core",
+    "sha256": "5d9c9f012abb1cb566c71c48df8fa07c349e7b76b7f1db7da417df995044b03a",
+    "bytes": 16005,
+    "lines": 307,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/browser_control_tool.py",
+    "owner": "backend-core",
+    "sha256": "c9ac2cbc24300ffe73b8463693d80ae314aafcbea87de5dab86d24ecb4228ff2",
+    "bytes": 56507,
+    "lines": 1027,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/browser_execution.py",
+    "owner": "backend-core",
+    "sha256": "84b311c86348385079753ee766c746a196d919dabdf91f51d8ce977a5970e130",
+    "bytes": 6958,
+    "lines": 130,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/browser_support.py",
+    "owner": "backend-core",
+    "sha256": "d19d2bc8c95ddace019d0339abd535eb951a9baadc142654d4d635723248dd53",
+    "bytes": 25248,
+    "lines": 673,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/catalog.py",
+    "owner": "backend-core",
+    "sha256": "2c1b6ef32430b057f4bc3bf9a7d841b3318861b3eb73c56e15da09c5fcd2e798",
+    "bytes": 7262,
+    "lines": 177,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/code_execution.py",
+    "owner": "backend-core",
+    "sha256": "5b1c24031c558d94383e583ad0c6b970f6135da44634cbf525da08579cabbfb9",
+    "bytes": 14453,
+    "lines": 234,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/collaboration_tools.py",
+    "owner": "backend-core",
+    "sha256": "8104eb1c7397a8634952703bb9f31bcb25a7fa999c32aadf011b86d718b46e69",
+    "bytes": 49159,
+    "lines": 1081,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/command_support.py",
+    "owner": "backend-core",
+    "sha256": "76240a0f5af89ffc9719de10071c6586b2fc0265f8a9d65d103ca8c147edfae9",
+    "bytes": 32538,
+    "lines": 815,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/command_tool.py",
+    "owner": "backend-core",
+    "sha256": "46b5322d61fb8226d5229df677aec16dcd0dc1a53cac5e32f242e26f579bfb62",
+    "bytes": 93634,
+    "lines": 1832,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/context_window_tools.py",
+    "owner": "backend-core",
+    "sha256": "7314a9ff75e5dec53f936d675fbd20b9802c733115c6682d991b87e225360641",
+    "bytes": 4803,
+    "lines": 101,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/contracts.py",
+    "owner": "backend-core",
+    "sha256": "c44e04dd5518f0af883e8a4f647cb14158c4c7712e268c80e096efcc446fb09c",
+    "bytes": 3033,
+    "lines": 98,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/edit_file.py",
+    "owner": "backend-core",
+    "sha256": "529c8367daa943c994e987ddd6f853cfbda46772ab0e666e7a87800ac8f03699",
+    "bytes": 32503,
+    "lines": 809,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/embedded_browser_service.py",
+    "owner": "backend-core",
+    "sha256": "1708ca7959a59dac0b33cb622fd0bfe6664b02ee569a7dd92a90ae4621aa2a9e",
+    "bytes": 32870,
+    "lines": 581,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/environment_policy.py",
+    "owner": "backend-core",
+    "sha256": "6815861cf3e256f186ad6757c257ac86bb5e276f93acaacaca90a228c099a52c",
+    "bytes": 864,
+    "lines": 17,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/file_tools.py",
+    "owner": "backend-core",
+    "sha256": "0b50e4be432ee2d18e5fcea5f569229ca0ab401eaea9e7010f1054f828200700",
+    "bytes": 766,
+    "lines": 21,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/file_tools_common.py",
+    "owner": "backend-core",
+    "sha256": "1968d9a02fe3ebb30207fd0edb9dcbd727a20d33ec8c8083307c6a2686a7130c",
+    "bytes": 14997,
+    "lines": 390,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/fuzzy_search_tool.py",
+    "owner": "backend-core",
+    "sha256": "c7c9f75a6f9f2942ff114c0af13f667a952e489e418f33e9b68888d43b52a191",
+    "bytes": 5997,
+    "lines": 157,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/git_support.py",
+    "owner": "backend-core",
+    "sha256": "1f6b0db92c1178365199acc8d4110eab40062673810aac05d2449f5dc3a1712b",
+    "bytes": 14561,
+    "lines": 319,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/git_tools.py",
+    "owner": "backend-core",
+    "sha256": "2bf642e65c3cb99caa7bbd08f8949d97e8e38e89ced1d37c475035c9672e9d6d",
+    "bytes": 23456,
+    "lines": 539,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/goal_tools.py",
+    "owner": "backend-core",
+    "sha256": "679d183f8048c054dcd8c71754909f1ac7b561b97e747f132736e19a6ab3d9b9",
+    "bytes": 9771,
+    "lines": 187,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/goal_update_instructions.txt",
+    "owner": "backend-core",
+    "sha256": "7182828882909c9330c704a27317815e5ed782c2772931e39ecce0627b46890f",
+    "bytes": 1550,
+    "lines": 10,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/hatch_pet_tool.py",
+    "owner": "backend-core",
+    "sha256": "9cc42e6d1cd22085e7038024930aac1a3656fa5dc1cef8ae6960d2c046a1ee99",
+    "bytes": 5072,
+    "lines": 99,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/history_notes.py",
+    "owner": "backend-core",
+    "sha256": "b2e61e511ccccb9b095b747cd9fa136c999a688c202527496e9d58e977244071",
+    "bytes": 11549,
+    "lines": 279,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/history_notes_schemas.json",
+    "owner": "backend-core",
+    "sha256": "0dff7e2f8269a3c1d9fcb1b88d8bf3d1d3f668a864469326bca61e06dae82cc6",
+    "bytes": 21619,
+    "lines": 439,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/html_sanitizer.py",
+    "owner": "backend-core",
+    "sha256": "a0d2c3d538949a8af7750e5cdbc1c0f6d8267092cf93e9fcde8a2e579e94bc9a",
+    "bytes": 7699,
+    "lines": 198,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/image_generation_io.py",
+    "owner": "backend-core",
+    "sha256": "e905d7276db04ed7a9a4e91cc740ea9cd67119781b391ef7daae36de36456126",
+    "bytes": 17107,
+    "lines": 355,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/image_generation_tool.py",
+    "owner": "backend-core",
+    "sha256": "3f0239a5e064b5ee03f19658f3835ab325cd089b1d2098f986340e662758b59a",
+    "bytes": 27232,
+    "lines": 585,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/list_files.py",
+    "owner": "backend-core",
+    "sha256": "20bc45052bd7d3a6f27cbefe51815baf0de1d0d86189df038c96b28d16b12e07",
+    "bytes": 8402,
+    "lines": 201,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/lsp_tools.py",
+    "owner": "backend-core",
+    "sha256": "bd5e44a6af7e21aea873c380a90d1149fa4f166ad151f290f1b61bc278d96aef",
+    "bytes": 24531,
+    "lines": 632,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/mcp_tools.py",
+    "owner": "backend-core",
+    "sha256": "4bb19cd6c7c4b661194f54e3a6bfff3fce3900822379b86409490baa54fc1ace",
+    "bytes": 49384,
+    "lines": 1126,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/memory_tools.py",
+    "owner": "backend-core",
+    "sha256": "787cb4643764df0e69bf616e26e3e50e669eb8b0a2a783decf8a21f78aa7df2b",
+    "bytes": 10815,
+    "lines": 278,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/monitor_tool.py",
+    "owner": "backend-core",
+    "sha256": "a09385e1945b485f67eb34766e81de3fb10a1db4d93ac8443313db4f39be8717",
+    "bytes": 34509,
+    "lines": 700,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/multi_env_copy_file.py",
+    "owner": "backend-core",
+    "sha256": "3e08aaafdd7ed1a896e87532987e9d3b8d4e67eca8421357c89d914fd77ffd76",
+    "bytes": 5175,
+    "lines": 87,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/notebook_tool.py",
+    "owner": "backend-core",
+    "sha256": "8e5b973263c9a5a127ec0b93b73b1de824bd62198ccf824ad91500e64b22b857",
+    "bytes": 16012,
+    "lines": 337,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/output_limits.py",
+    "owner": "backend-core",
+    "sha256": "f4ebfad95464e4128622fc2903601f5bbe4f8c3b6926bf34c536c7f9f6032db0",
+    "bytes": 242,
+    "lines": 8,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/path_resolution.py",
+    "owner": "backend-core",
+    "sha256": "5eeffbd0614fb0be7fb2b4cd5bf6d4f90bc7edb509df0defc86dcece89a47258",
+    "bytes": 9828,
+    "lines": 239,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/plan_tool.py",
+    "owner": "backend-core",
+    "sha256": "df9b50cde1158da05a4adc21d52ea5a0782545945a4d407cf42a81495c75b75d",
+    "bytes": 25660,
+    "lines": 560,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/plugin_install.py",
+    "owner": "backend-core",
+    "sha256": "74860fc132b567aacbdf05ecec5ae730fea83de0daa3d3364ce74667ae5011bc",
+    "bytes": 14364,
+    "lines": 311,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/preview_tool.py",
+    "owner": "backend-core",
+    "sha256": "e813001a3418fc25f11744b2733252ea5e9e5b2101bbfdb0f7a16bbdaa28b675",
+    "bytes": 20549,
+    "lines": 417,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/read_file.py",
+    "owner": "backend-core",
+    "sha256": "16d803afe396dd0bb573c538fc97cb9ec926e3f79bc78259e8586c50a9830310",
+    "bytes": 19821,
+    "lines": 485,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/realtime_tools.py",
+    "owner": "backend-core",
+    "sha256": "e218517b6ba01b6096465747e66833cfb9d25bb314dd6686e312c2bff8febd0b",
+    "bytes": 5001,
+    "lines": 92,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/registry.py",
+    "owner": "backend-core",
+    "sha256": "5d7f6594610da198ea9c6a6da824f1e4cef00a1a05de9f78f43f31430b836bb4",
+    "bytes": 49807,
+    "lines": 1088,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/request_permissions.py",
+    "owner": "backend-core",
+    "sha256": "3ce31e79bf896191e575f2466c9d817ee9a9389962362974f9d65bb24c0786f5",
+    "bytes": 9016,
+    "lines": 148,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/schedule_cron_tool.py",
+    "owner": "backend-core",
+    "sha256": "acb06852d04cd71b2871f44ab53a282d77ee8c7d51fec492b729a8f733d16b23",
+    "bytes": 10358,
+    "lines": 245,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/schema.py",
+    "owner": "backend-core",
+    "sha256": "4e585f3152f225f133dcadb922ff461486b6adc8c509eec2e9ce8273dd422c04",
+    "bytes": 8932,
+    "lines": 241,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/search_support.py",
+    "owner": "backend-core",
+    "sha256": "2f31e18c1276609455a17e5df30e1433c0236530441811f19fd0907202ddea40",
+    "bytes": 45725,
+    "lines": 1176,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/search_tools.py",
+    "owner": "backend-core",
+    "sha256": "c8899f778f7f68b2b5d7893cf0312a660e5fa18a838f55656f292c7f14bd8796",
+    "bytes": 27007,
+    "lines": 611,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/shell_snapshot.py",
+    "owner": "backend-core",
+    "sha256": "cc30a90e6b096937ee9057f144ef71cf7d2135c166b1a0611c22530c23e3890f",
+    "bytes": 17279,
+    "lines": 532,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/skill_tools.py",
+    "owner": "backend-core",
+    "sha256": "68451a4138ac9f596512ee432293e84f70d693e2812e7be3afed88464a0b9bde",
+    "bytes": 15727,
+    "lines": 389,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/sleep_tool.py",
+    "owner": "backend-core",
+    "sha256": "0ef7ea596464a0d36cd585c15657f5810c380a3753958605f7c322d5259d4952",
+    "bytes": 14207,
+    "lines": 338,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/source_search_resources/deunicode-LICENSE",
+    "owner": "backend-core",
+    "sha256": "2098e4a5792bf962e23b5ab67f87b6e4305b9ff05e71f9d8ebc9822229fd8ea6",
+    "bytes": 1538,
+    "lines": 26,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/source_search_resources/deunicode-mapping.txt",
+    "owner": "backend-core",
+    "sha256": "8cb5a957e0bf7b702accc3ba25bf01bb34c1b0cc5d5fa4f0081d36c2cb63db20",
+    "bytes": 56405,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/source_search_resources/deunicode-pointers.bin",
+    "owner": "backend-core",
+    "sha256": "f2e1772f608f050555f6bd0f1d7a2b453b929bd02300927ce2db6afb88ad500f",
+    "bytes": 419994,
+    "lines": null,
+    "kind": "binary",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/source_search_resources/stop-words-LICENSE.md",
+    "owner": "backend-core",
+    "sha256": "3e5c8474b4b47979289f1d086deee42dd25a2cc62169963089dd0845dd628d0f",
+    "bytes": 1069,
+    "lines": 21,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/source_search_resources/stopwords-en.json",
+    "owner": "backend-core",
+    "sha256": "2fd4441370da5ecfd9da0e69cfe0131f6abea92fa4cc0e647f29a9b04a5ae186",
+    "bytes": 11572,
+    "lines": 1,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/source_search_tokenizer.py",
+    "owner": "backend-core",
+    "sha256": "032055c3436bcb218b2e39d07ad4aea19e05bb35bc81ecbeaa54546820338e17",
+    "bytes": 1903,
+    "lines": 48,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/source_tool_gates.py",
+    "owner": "backend-core",
+    "sha256": "fef217581c657e6a19d675c55fa5054fe4ee670186e3b59ed7c84e3e3ea65c7d",
+    "bytes": 4902,
+    "lines": 93,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/streamed_input_preview.py",
+    "owner": "backend-core",
+    "sha256": "b6a705c34e68550b26daacea7ed7409ca61cac960b8101759c4f98a87f2b41de",
+    "bytes": 4024,
+    "lines": 101,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/subagent_catalog.py",
+    "owner": "backend-core",
+    "sha256": "f9699000668d4599e6983f8d771dc37106d65be8b7004ea9c9506fd822e80577",
+    "bytes": 5709,
+    "lines": 109,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/subagent_context.py",
+    "owner": "backend-core",
+    "sha256": "f732298580ebd7b91aebbc7d0bb2e66ae40d70e334892d88a6480b21d5c7ad41",
+    "bytes": 33018,
+    "lines": 778,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/subagent_control_tools.py",
+    "owner": "backend-core",
+    "sha256": "287e0b2af1c9bf6e40a998fd9e66e85ab6e64eae9de94ea4547315eaeeb6fbc5",
+    "bytes": 24309,
+    "lines": 545,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/subagent_result.py",
+    "owner": "backend-core",
+    "sha256": "b068e7397d01a77ceb5bfd7edf4425a7441898bcf5d7660c98ad33450fe439c4",
+    "bytes": 2791,
+    "lines": 85,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/subagent_runtime.py",
+    "owner": "backend-core",
+    "sha256": "059e3369799a89731788b931d0221443b5665fe9f4b0e340576b360580f2dfa0",
+    "bytes": 1980,
+    "lines": 46,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/subagent_support.py",
+    "owner": "backend-core",
+    "sha256": "c74994d9660be04cbc0e9862fc0abaa3368b86f22814743241c46635819f943c",
+    "bytes": 59736,
+    "lines": 1402,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/swarm_tools.py",
+    "owner": "backend-core",
+    "sha256": "d654607ac244f5b2bdbf70d8949af4a6a12a4ac2d3f6c1e3b82cf9b6e4aea44a",
+    "bytes": 52857,
+    "lines": 1155,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/terminal_tools.py",
+    "owner": "backend-core",
+    "sha256": "4825475902f3e6c217b912fd89b448ed40582d0d81b607c6b1c25ab31b95770c",
+    "bytes": 5191,
+    "lines": 133,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/thread_resource_tools.py",
+    "owner": "backend-core",
+    "sha256": "786908a3ef6cdbe78acf3337ff54bab1224bb1f7e8edba644dcbb948d97dfd74",
+    "bytes": 9573,
+    "lines": 170,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/tool_search.py",
+    "owner": "backend-core",
+    "sha256": "8ef791551b983caac3bb299a1122c2106764af8270f9b0edb1f801833dea0e70",
+    "bytes": 19715,
+    "lines": 385,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/toolset_runtime.py",
+    "owner": "backend-core",
+    "sha256": "a6153f607a5af214bb2675f043f4806bf7cd0431b78b11910c2a8fbba0077598",
+    "bytes": 2811,
+    "lines": 76,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/toolsets.py",
+    "owner": "backend-core",
+    "sha256": "e187b1c7f1e91873bf068ea2a950eb27169d723d2793353e82dcc5d55b0544ad",
+    "bytes": 33619,
+    "lines": 711,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/tree_sitter_parser.py",
+    "owner": "backend-core",
+    "sha256": "af25ac368abe9a8d136caa3ba96daabaacdf35ab8cf48de05055dcec7c074c09",
+    "bytes": 12045,
+    "lines": 352,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/untrusted.py",
+    "owner": "backend-core",
+    "sha256": "01962304952d5f603d0b63c4960d1d4d339672124abf412c3ee9cad747017dca",
+    "bytes": 3615,
+    "lines": 83,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/view_image.py",
+    "owner": "backend-core",
+    "sha256": "4246bbacd3cba3e8e19c2250ed7d2fdfdc8353b927b620b1e96ddeefbd6b92ad",
+    "bytes": 24753,
+    "lines": 652,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/wait_for_environment.py",
+    "owner": "backend-core",
+    "sha256": "c60364bc21cc3e70a52a2649a20a3fd120db8c1f774cd76065933a570cdc363c",
+    "bytes": 9268,
+    "lines": 222,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/web_support.py",
+    "owner": "backend-core",
+    "sha256": "586900a36408d6b5041265e00ee4a104adb5e14bbfd0ac7d81dca366540d3db2",
+    "bytes": 11544,
+    "lines": 326,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/web_tools.py",
+    "owner": "backend-core",
+    "sha256": "cc72f555adc7876ff82dd0572f692659849371a8db44b68dc5b6c5c0f1ee242b",
+    "bytes": 52409,
+    "lines": 1197,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/worktree_tools.py",
+    "owner": "backend-core",
+    "sha256": "118fa8114d5572bf0d4481f37812ce7875ef419d3ede71e0142537ae82beb174",
+    "bytes": 64980,
+    "lines": 1476,
+    "kind": "source-or-resource",
+    "status": "pending"
+  },
+  {
+    "path": "backend/tools/write_file.py",
+    "owner": "backend-core",
+    "sha256": "bfe2a3e374bfcdae17e8c95fcfece8c8a1c572092f1565925f231b73f91081b5",
+    "bytes": 14273,
+    "lines": 323,
+    "kind": "source-or-resource",
+    "status": "pending"
+  }
+]

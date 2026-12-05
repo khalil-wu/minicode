@@ -1,0 +1,33 @@
+# 后端服务、工作区与集成入口审计（进行中）
+
+本域从上传解析、附件存储及 LaTeX 编译调用链开始逐文件审阅。逐文件状态见 `coverage.jsonl`；完整阅读但尚未完成两端参考比对的文件保留 `read-not-compared`，不计作已对齐。
+
+## AUDIT261205-SVC-001 — LaTeX 编译没有参考实现的文件系统沙箱，旧 W6BE2-02 需部分重开
+
+- **优先级/状态**：P1；当前代码与真实本地编译均确认；关联旧 `AUDIT261204-W6BE2-02`，作为既有安全边界未完全闭合的复核问题，不重复计为全新能力。
+- **触发**：用户在本地工作区编译 `.tex`，所选编译器为支持的 pdfLaTeX/XeLaTeX 路径。该文档通过 TeX 文件读取原语引用工作区外、宿主用户可读取的文件。显式 `MINICODE_LATEX_COMPILER=pdflatex` 是现有正常配置；未设置时，当更高优先级的编译器不可用也会进入此路径。
+- **参考行为**：Codex Desktop 26.1123 `app.asar` 中 `.vite/build/early-bootstrap-916-a10132c76362bf99.js` 字符 offset `2687324` 的 `codex_latex_preview` 宿主连接，使用独立 permission profile 经 `command/exec` 启动编译；非 Windows 以 `:minimal=read` 为基础，项目与编译器依赖目录只读，编译/缓存目录可写，并限制网络域名。`2691693` 调用打包 `compile_desktop.py --desktop-preview`。该文件 `/Applications/ChatGPT.app/Contents/Resources/tectonic/compiler/compile_desktop.py:34–50,176–196` 在调用者沙箱之内再加 `-no-shell-escape` 和私有 TeX 缓存；这些参数不是沙箱本身。真实构造入口 `3691101` 把 LaTeX 服务接到桌面服务对象。旧版 `.tmp/.../early-bootstrap-916-5cf181a62de3d3c8.js` 的 `2659000–2666000` 同样可读到权限配置、连接、初始化及执行过程。上述 offset 均为解码后的字符位置。
+- **codex-src 执行闭环**：`app-server-protocol/src/protocol/v2/command_exec.rs:95–108` 定义 `permissionProfile`；`app-server/src/request_processors/command_exec_processor.rs:202–241` 用请求指定 profile 重新加载有效权限，`:317–328` 将其传给 `codex_core::exec::build_exec_request` 后再启动。不是只有桌面端构造了一个无消费者的权限字段。
+- **MiniCode 调用链**：`backend/workspace/api.py:1277–1288` → `backend/workspace/latex_compiler.py:82–161` → `backend/subprocesses.py:188–197` → `asyncio.create_subprocess_exec`。路径验证只限制主 `.tex` 的位置；Tectonic 分支加 untrusted 标记，TeX Live 分支加 `-no-shell-escape`、`openout_any=p`，随后直接启动宿主子进程。没有把编译进程接入已有 sandbox/executor，也没有项目读取白名单。`backend/runtime_env.py:506–530` 清理环境变量，不提供文件系统访问约束。
+- **真实验证**：运行本目录 [latex-host-read-probe.py](latex-host-read-probe.py)，使用项目 `.venv/bin/python -B` 调用当前 `compile_latex_file()` 以及机器已有的真实 `pdflatex`。探针只创建自己的 `workspace/probe.tex` 与该工作区外的 `outside-workspace-canary.txt`，二者均位于本审计目录的临时子目录；没有读取真实用户文件。编译结果 `ok=true`，日志出现 `AUDIT-OWNED-READ:MINICODEAUDITOWNEDCANARY20261205`，证明实际越出所传 workspace 读取成功。完整结构化结果见 [latex-host-read-result.json](latex-host-read-result.json)。临时 TeX/PDF/log/canary 均已清理。
+- **影响与根因**：打开并编译来自其他来源的文档时，文档的读取权限扩大到宿主用户权限；工作区外内容可进入编译日志或生成的 PDF。关闭 shell escape 和检查最终 PDF 的符号链接，并未限制 TeX 自身的文件读取。
+- **旧条目去重/重开依据**：报告 34 的 `W6BE2-02` 已引用参考只读目录白名单与沙箱；报告 120/122 的闭合证据集中在编译标记、临时目录、输出符号链接处理，Gate122 行 13 据此宣称全闭合。当前仍无参考沙箱，且本轮已经真实复现越界读取。保留这些已有修复的有效性，仅重开文件系统执行边界部分。
+- **验收**：真实编译过程通过与参考等价的权限执行边界；正常工程内引用和合法编译依赖能读，工程外未授权 canary 的读取被拒绝；编译失败、超时、取消的进程清理与诊断仍正确。不得仅检查参数字符串或用 fake process 的成功返回判定闭合。
+- **验证边界**：当前 MiniCode 的受控实际编译已验证；Codex 侧依据桌面源码与打包 helper，本轮没有驱动 Codex UI 或运行其沙箱作双端实测。问题代码 SHA-256：`96501c09b0bf82edc007c0378c5332eefd9a3decb3879b4d7910700071c09ef9`。
+
+## AUDIT261205-SVC-002 — 编辑器 LaTeX 编译仍为单 pass，W10APP-07 的既有编译入口未闭合
+
+- **优先级/状态**：P2；源码与受控实际编译确认；旧 `AUDIT261204-W10APP-07` 的多 pass/既有编译入口部分重开，不计新能力。
+- **触发**：机器有可用 pdfLaTeX 和 latexmk，现有配置选择 pdfLaTeX（或编译器发现回退到 TeX Live）；`.tex` 含需再次编译解析的交叉引用，例如前文 `\ref{sec:target}`、后文 `\section{Target}\label{sec:target}`。
+- **参考真实链**：26.1123 桌面 LaTeX 宿主 `early-bootstrap-916-a10132c76362bf99.js @2691693` 调用打包 `compile_desktop.py --desktop-preview`。`compile_desktop.py:399–415` 检测到可用 TeX Live 时选择该实现；`:34–50` 复用打包 `compile_latex.build_texlive_command`，存在 latexmk 时由其多轮编译并生成 `.fls` / SyncTeX。本机实际 helper 构造出的命令以 `latexmk -norc -pdf` 开头，并带禁用 shell 的桌面参数。
+- **当前实际链**：`EditorPanel.tsx:2798` → `compileWorkspaceLatex` → `backend/workspace/api.py:1277–1288` → `backend/workspace/latex_compiler.py:118–161`，仅启动一次所选 engine。每次调用都重新创建临时输出目录，返回时清除 `.aux`；因此用户再次点击编译也无法利用上一轮辅助文件。`:211–230` 仅按退出码和是否产生 PDF 返回 `ok=true`，不解析 unresolved-reference 警告。另 `backend/services/codex_app_tools_service.py:1370–1377` 同样仍调用此旧编译器。
+- **可复用实现已经存在但未接入**：`backend/plugins/bundled/latex/scripts/compile_latex.py:158–199` 包含 latexmk 构造和 fallback，但编辑器 REST 路径不经过它。旧报告 61 `:215–218` 明确把基础 REST 的单次编译作为差距，并要求“复用并增强 backend/workspace/latex_compiler.py 支持多 pass/latexmk”；Gate164b 只校验了插件路径安全修正，不能证明这一编译入口已升级。
+- **真实验证**：[latex-multipass-probe.py](latex-multipass-probe.py) 对同一自建文档调用当前 `compile_latex_file` 两次；两次均 `ok=true`，且两次都保留 `There were undefined references` / `Rerun to get cross-references right`。随后使用当前安装的参考 `compile_desktop.build_texlive_command` 生成命令，在另一临时输出目录调用真实 latexmk；日志证明执行了第 1、第 2 轮，最终 TeX 日志不再有 undefined references，辅助文件已解析目标为第 1 节。结果见 [latex-multipass-result.json](latex-multipass-result.json)。
+- **影响**：按钮显示编译成功，生成内容中的章节/图表等引用仍未解析；重复点击不能收敛。Tectonic 自带多轮行为并不能覆盖已经支持的 TeX Live engine 路径。
+- **验收**：同一真实文档从编辑器入口与 app-tool 服务入口可完成多轮引用解析；诊断和产物属于同次工程编译；已有插件策略被统一使用或落实等价链路；失败/取消时不以旧 PDF 冒充成功。
+- **边界**：验证的是本地实际编译函数与参考打包命令 builder + 真实 latexmk，不是驱动参考 Electron UI、自动 discovery 或沙箱的端到端测试。探针首轮因本环境无 PyMuPDF 未提取 PDF 文本，随后改为真实编译日志和 `.aux` 标签证据；不声称做过视觉渲染验收。两次运行中的临时产物均已清理。
+
+## 继续核对的范围
+
+- 文档解析与附件存储全文已读，上传入口、资源访问、原文重取、provider 原生附件及 Desktop UI 的参考链仍在比对，不能据此宣称这部分全对齐。
+- LaTeX 编译器发现、项目主文件、缓存/版本、编译结果状态与参考差异继续核对并查重；未证实候选不混入确认问题。

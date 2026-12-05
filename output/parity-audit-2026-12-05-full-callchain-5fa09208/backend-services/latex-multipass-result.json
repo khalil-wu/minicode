@@ -1,0 +1,26 @@
+{
+  "minicode_first_ok": true,
+  "minicode_second_ok": true,
+  "minicode_first_undefined_reference_warning": true,
+  "minicode_second_undefined_reference_warning": true,
+  "minicode_warning_lines": [
+    "LaTeX Warning: Reference `sec:target' on page 1 undefined on input line 3.",
+    "LaTeX Warning: There were undefined references.",
+    "LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right."
+  ],
+  "reference_helper": "/Applications/ChatGPT.app/Contents/Resources/tectonic/compiler/compile_desktop.py",
+  "reference_command_executable": "/Users/wujiawei/.local/bin/latexmk",
+  "reference_exit_code": 0,
+  "reference_pdf_exists": true,
+  "reference_final_log_undefined_reference_warning": false,
+  "reference_label_resolved": true,
+  "reference_label_lines": [
+    "\\newlabel{sec:target}{{1}{1}{}{section.1}{}}"
+  ],
+  "reference_pass_lines": [
+    "Run number 1 of rule 'pdflatex'",
+    "Run number 2 of rule 'pdflatex'"
+  ],
+  "reference_validation_scope": "Actual packaged command builder plus real latexmk; no Electron UI, sandbox, or automatic compiler discovery execution",
+  "fixture_policy": "Only self-authored source compiled; temporary directory removed"
+}
