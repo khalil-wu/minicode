@@ -145,6 +145,10 @@ vi.mock("../desktop/runtime", () => ({
   envDetect: vi.fn(async () => null),
   isDesktop: () => desktopModeMock(),
   openExternal: (url: string) => openExternalMock(url),
+  trustWorkspace: vi.fn(async () => ({ ok: true })),
+  setDesktopPreferences: vi.fn(async () => null),
+  pickDirectory: vi.fn(async () => null),
+  pickWorkspaceDirectory: vi.fn(async () => null),
 }));
 
 describe("SettingsCenter reasoning effort visibility", () => {
@@ -3204,10 +3208,10 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       "general", "appearance", "notifications", "voice", "config", "personalization", "pets", "shortcuts",
     ]);
     expect(Array.from(groupNodes[1].querySelectorAll("button[data-settings-panel]")).map((b) => b.dataset.settingsPanel)).toEqual([
-      "import", "archived", "storage",
+      "import", "archived", "storage", "chronicle",
     ]);
     expect(Array.from(groupNodes[3].querySelectorAll("button[data-settings-panel]")).map((b) => b.dataset.settingsPanel)).toEqual([
-      "hooks", "connections", "codeReview", "workspaceGit", "advanced", "worktrees", "gateways",
+      "hooks", "connections", "codeReview", "workspaceGit", "advanced", "worktrees", "gateways", "debug",
     ]);
 
     // GeneralTab no longer embeds Notification switches/selects
@@ -4662,7 +4666,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     fireEvent.click(screen.getByTestId("onboarding-import-continue"));
     expect(screen.getByTestId("onboarding-step-select-workspace")).toBeTruthy();
     fireEvent.click(screen.getByTestId("onboarding-start-scratch"));
-    expect(screen.getByTestId("onboarding-step-first-run")).toBeTruthy();
+    expect(await screen.findByTestId("onboarding-step-first-run")).toBeTruthy();
     fireEvent.click(screen.getByTestId("onboarding-finish"));
     await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
   });

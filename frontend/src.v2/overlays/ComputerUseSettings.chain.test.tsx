@@ -323,7 +323,7 @@ it("keeps the saved plugin state and actual runtime failure distinct from succes
   render(<Harness />);
   fireEvent.click(await screen.findByRole("switch", { name: "切换 Computer Use" }));
   expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Actual CUA runtime failed to load");
-  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("switch", { name: "切换 Computer Use" }).getAttribute("aria-checked")).toBe("true");
   expect(mocks.toast).not.toHaveBeenCalled();
 });
 
@@ -425,7 +425,7 @@ it("W8FE1-12: configures clickSound, lockedBackground, Office plugins, and Chrom
   expect(useAppStore.getState().workbenchPreferences.computerUseOfficePlugins.excel).toBe(true);
 
   // Navigate to Messages subpage, add rule, delete rule, return
-  fireEvent.click(screen.getByTestId("computer-use-open-subpage-messages"));
+  fireEvent.click(screen.getByTestId("computer-use-open-messages"));
   expect(screen.getByTestId("computer-use-subpage-messages")).toBeTruthy();
   fireEvent.change(screen.getByTestId("computer-use-rule-target-input"), { target: { value: "Alice" } });
   fireEvent.click(screen.getByTestId("computer-use-add-rule"));
@@ -436,6 +436,6 @@ it("W8FE1-12: configures clickSound, lockedBackground, Office plugins, and Chrom
   expect(screen.queryByTestId("computer-use-subpage-messages")).toBeNull();
 
   // Navigate to Chrome subpage
-  fireEvent.click(screen.getByTestId("computer-use-open-subpage-chrome"));
+  fireEvent.click(screen.getByTestId("computer-use-open-chrome"));
   expect(screen.getByTestId("computer-use-subpage-chrome")).toBeTruthy();
 });

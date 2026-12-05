@@ -8,7 +8,10 @@ vi.mock("../protocol/ws-outbox", async load => ({ ...await load<typeof import(".
   sendClientCommand: vi.fn(() => true), sendClientCommandAwaitResult: mocks.command }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "session-test" }) }));
 vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../desktop/runtime")>(), isDesktop: () => false, openPath: mocks.open }));
-vi.mock("./DialogService", () => ({ showConfirm: mocks.confirm }));
+vi.mock("./DialogService", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./DialogService")>();
+  return { ...actual, showConfirm: mocks.confirm };
+});
 vi.mock("../lib/open-preferred-target", () => ({ openPreferredWebLink: mocks.openLink }));
 import { useAppStore } from "../stores";
 import { HooksTab } from "./HooksTab";
@@ -167,18 +170,24 @@ it("opens the Source Help submenu and routes shortcuts and the documented guide"
   render(<SidebarLeft embedded />);
   fireEvent.click(screen.getByRole("button", { name: "打开个人资料菜单" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "帮助" }));
-  expect(within(screen.getByRole("menu", { name: "帮助" })).getAllByRole("menuitem").map(item => item.textContent)).toEqual(["新增内容", "键盘快捷键", "使用指南"]);
+  const helpMenu = screen.getByRole("menu", { name: "帮助" });
+  const helpLabels = within(helpMenu).getAllByRole("menuitem").map((item) => item.textContent);
+  expect(helpLabels[0]).toBe("新增内容");
+  expect(helpLabels).toContain("完整更新日志");
+  expect(helpLabels.slice(-2)).toEqual(["键盘快捷键", "使用指南"]);
+  expect(within(helpMenu).getByTestId("whats-new-timeline").querySelectorAll("[data-changelog-version]").length).toBe(3);
   fireEvent.click(screen.getByRole("menuitem", { name: "键盘快捷键" }));
   expect(useAppStore.getState().shortcutsHelpOpen).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "打开个人资料菜单" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "帮助" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "使用指南" }));
-  expect(mocks.openLink).toHaveBeenCalledExactlyOnceWith("https://learn.chatgpt.com/docs/quickstart");
+  expect(mocks.openLink).not.toHaveBeenCalled();
+  expect(screen.getByTestId("quickstart-guide-dialog")).toBeTruthy();
 });
 
 it("W8FE1-03/06/07/08/09/15 & W11SET-12: renders Chronicle carousel/consent/timeline/clear, Debug DOM isolation, GlobalDictation, Standalone Diff/Plan, Handoff, BrowserExtension & MCP settings pages", async () => {
   const { ChronicleSettingsTab } = await import("./ChronicleSettingsTab");
-  const { DebugSettingsTab, DebugModal } = await import("./DebugSettingsTab");
+  const { DebugModal } = await import("./DebugSettingsTab");
   const { GlobalDictationPage } = await import("../dictation/GlobalDictationPage");
   const { StandaloneDiffPage, StandalonePlanSummaryPage } = await import("./StandaloneDiffPlanPages");
   const { BrowserHandoffPage } = await import("./BrowserHandoffPage");
@@ -204,8 +213,8 @@ it("W8FE1-03/06/07/08/09/15 & W11SET-12: renders Chronicle carousel/consent/time
   expect(useAppStore.getState().draft).toContain("Chronicle");
   chronicleView.unmount();
 
-  // 2. W8FE1-08 Debug Settings + DebugModal
-  const debugView = render(<><DebugSettingsTab active /><DebugModal onClose={vi.fn()} /></>);
+  // 2. W8FE1-08 Debug Settings + DebugModal (DebugModal embeds DebugSettingsTab)
+  const debugView = render(<DebugModal onClose={vi.fn()} />);
   expect(screen.getByTestId("debug-settings-tab")).toBeTruthy();
   fireEvent.click(screen.getByTestId("debug-chrome-pages-toggle"));
   expect(useAppStore.getState().workbenchPreferences.debugChromePages).toBe(true);

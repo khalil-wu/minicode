@@ -295,7 +295,7 @@ export function ComputerUseSettings({
           </div>; })}
       </div>
     </section>}
-    {(data.available || data.controls.length > 0 || data.capabilities.sound_mode || data.capabilities.locked_use) && (
+    {(data.navigation_visible !== false && (data.controls.some((control) => control.installed) || Boolean((data.capabilities as { sound_mode?: boolean; locked_use?: boolean }).sound_mode || (data.capabilities as { sound_mode?: boolean; locked_use?: boolean }).locked_use))) && (
       <>
         <section className="settings-group" aria-labelledby="computer-use-behavior">
           <h3 className="settings-group-title" id="computer-use-behavior">{isEn ? "Interaction & Lock Screen" : "交互提示音与锁屏运行"}</h3>
