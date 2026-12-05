@@ -1096,6 +1096,16 @@ def _base_model(
 
 
 
+def _safe_non_negative_int(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 0 else default
+
+
 def _build_base_provider_definition(
     provider_id: str,
     settings: Mapping[str, Any],
@@ -1119,7 +1129,8 @@ def _build_base_provider_definition(
     configured_model = _clean_text(settings.get("model"))
     if configured_model and configured_model not in models:
         models.insert(0, configured_model)
-    max_tokens = int(settings.get("max_tokens") or 0)
+    max_tokens = _safe_non_negative_int(settings.get("max_tokens"), 0)
+    thinking_budget = _safe_non_negative_int(settings.get("thinking_budget"), 0)
     definition = {
         "aws": deepcopy(settings.get("aws")),
         "name": _clean_text(settings.get("display_name")) or provider_id,
@@ -1146,7 +1157,7 @@ def _build_base_provider_definition(
             settings.get("responses_reasoning_summary")
         )
         or "off",
-        "thinking_budget": int(settings.get("thinking_budget") or 0) or None,
+        "thinking_budget": thinking_budget if thinking_budget > 0 else None,
         "prompt_cache_retention": _clean_text(
             settings.get("prompt_cache_retention")
         ),

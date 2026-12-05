@@ -50,18 +50,40 @@ def _directory_size_bytes(path: Path) -> int:
     return total
 
 
+_MANAGED_SIZE_CACHE_TTL_SECONDS = 30.0
+_MANAGED_SIZE_CACHE: dict[str, tuple[float, int, int]] = {}
+
+
+def _cached_directory_size_bytes(path: Path) -> int:
+    key = str(path)
+    try:
+        st = path.stat()
+        mtime_ns = st.st_mtime_ns
+    except OSError:
+        _MANAGED_SIZE_CACHE.pop(key, None)
+        return 0
+    now = time.monotonic()
+    cached = _MANAGED_SIZE_CACHE.get(key)
+    if cached is not None and cached[1] == mtime_ns and (now - cached[0]) < _MANAGED_SIZE_CACHE_TTL_SECONDS:
+        return cached[2]
+    size = _directory_size_bytes(path)
+    _MANAGED_SIZE_CACHE[key] = (now, mtime_ns, size)
+    return size
+
+
 def managed_antigravity_info(state_dir: Path) -> dict[str, Any] | None:
     exe_path = resolve_managed_antigravity(state_dir)
     if not exe_path:
         return None
     return {
         "path": exe_path,
-        "size_bytes": _directory_size_bytes(_managed_root(state_dir)),
+        "size_bytes": _cached_directory_size_bytes(_managed_root(state_dir)),
     }
 
 
 async def uninstall_managed_antigravity(state_dir: Path) -> bool:
     root = _managed_root(state_dir)
+    _MANAGED_SIZE_CACHE.pop(str(root), None)
     if not root.exists():
         return False
     lock_file = Path(state_dir) / "official-agents" / "managed" / ".antigravity.lock"
@@ -70,6 +92,7 @@ async def uninstall_managed_antigravity(state_dir: Path) -> bool:
         if not root.exists():
             return False
         await run_blocking_io(shutil.rmtree, root, ignore_errors=True)
+    _MANAGED_SIZE_CACHE.pop(str(root), None)
     return not root.exists()
 
 

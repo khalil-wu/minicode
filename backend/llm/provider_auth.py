@@ -3,23 +3,41 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import inspect
 import json
-import tempfile
+import os
 import threading
 import weakref
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from filelock import AsyncFileLock
+from filelock import AsyncFileLock, FileLock
 
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.vault import EnvVault
 from backend.vault.store import VaultReadError
 
 
-_AUTH_LOCK_ROOT = Path(tempfile.gettempdir()) / "minicode-provider-auth-locks"
+def _auth_lock_root() -> Path:
+    state_override = os.environ.get("MINICODE_STATE_ROOT", "").strip()
+    if state_override:
+        base = Path(state_override).expanduser()
+    else:
+        from backend.config import STATE_ROOT
+
+        base = Path(STATE_ROOT)
+    return base / ".minicode" / "locks" / "provider-auth"
+
+
+def _ensure_private_lock_dir(lock_path: Path) -> None:
+    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):
+        os.chmod(lock_path.parent, 0o700)
+
+
 _ASYNC_LOCKS_GUARD = threading.Lock()
 _ASYNC_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]]" = (
     weakref.WeakKeyDictionary()
@@ -58,7 +76,7 @@ class ProviderAuthStorage:
                 "utf-8", errors="replace"
             )
         ).hexdigest()
-        return _AUTH_LOCK_ROOT / f"{digest}.lock"
+        return _auth_lock_root() / f"{digest}.lock"
 
     def _async_mutation_lock(self, provider_id: str) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -97,7 +115,7 @@ class ProviderAuthStorage:
             )
         return dict(value)
 
-    def set(self, provider_id: str, credentials: Mapping[str, Any]) -> None:
+    def _set_unlocked(self, provider_id: str, credentials: Mapping[str, Any]) -> None:
         payload = dict(credentials)
         if payload.get("type") not in {"oauth", "api_key"}:
             raise ValueError("Provider credential type must be 'oauth' or 'api_key'")
@@ -108,8 +126,25 @@ class ProviderAuthStorage:
             scope="global",
         )
 
-    def delete(self, provider_id: str) -> bool:
+    def _delete_unlocked(self, provider_id: str) -> bool:
         return self._vault.delete(_credential_name(provider_id))
+
+    def set(self, provider_id: str, credentials: Mapping[str, Any]) -> None:
+        payload = dict(credentials)
+        if payload.get("type") not in {"oauth", "api_key"}:
+            raise ValueError("Provider credential type must be 'oauth' or 'api_key'")
+        clean_id = str(provider_id or "").strip() or provider_id
+        lock_path = self._mutation_lock_path(clean_id)
+        _ensure_private_lock_dir(lock_path)
+        with FileLock(str(lock_path), timeout=60):
+            self._set_unlocked(provider_id, payload)
+
+    def delete(self, provider_id: str) -> bool:
+        clean_id = str(provider_id or "").strip() or provider_id
+        lock_path = self._mutation_lock_path(clean_id)
+        _ensure_private_lock_dir(lock_path)
+        with FileLock(str(lock_path), timeout=60):
+            return self._delete_unlocked(provider_id)
 
     async def modify(self, provider_id: str, fn: Any) -> dict[str, Any] | None:
         """Run a serialized credential read-modify-write transaction.
@@ -128,7 +163,7 @@ class ProviderAuthStorage:
         if not clean_id:
             raise ValueError("provider id must not be empty")
         lock_path = self._mutation_lock_path(clean_id)
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        await to_thread_cancel_safe(_ensure_private_lock_dir, lock_path)
         async with self._async_mutation_lock(clean_id):
             process_lock = AsyncFileLock(
                 str(lock_path),
@@ -137,7 +172,7 @@ class ProviderAuthStorage:
                 run_in_executor=True,
             )
             async with process_lock:
-                current = self.get(clean_id)
+                current = await to_thread_cancel_safe(self.get, clean_id)
                 next_value = fn(dict(current) if current is not None else None)
                 if inspect.isawaitable(next_value):
                     next_value = await next_value
@@ -146,7 +181,7 @@ class ProviderAuthStorage:
                 if not isinstance(next_value, Mapping):
                     raise ValueError("credential modifier must return a credential object")
                 payload = dict(next_value)
-                self.set(clean_id, payload)
+                await to_thread_cancel_safe(self._set_unlocked, clean_id, payload)
                 return payload
 
     async def delete_serialized(self, provider_id: str) -> bool:
@@ -156,7 +191,7 @@ class ProviderAuthStorage:
         if not clean_id:
             return False
         lock_path = self._mutation_lock_path(clean_id)
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        await to_thread_cancel_safe(_ensure_private_lock_dir, lock_path)
         async with self._async_mutation_lock(clean_id):
             process_lock = AsyncFileLock(
                 str(lock_path),
@@ -165,7 +200,7 @@ class ProviderAuthStorage:
                 run_in_executor=True,
             )
             async with process_lock:
-                return self.delete(clean_id)
+                return await to_thread_cancel_safe(self._delete_unlocked, clean_id)
 
 
 __all__ = ["ProviderAuthStorage"]

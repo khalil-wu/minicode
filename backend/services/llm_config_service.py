@@ -294,12 +294,46 @@ async def apply_llm_config_update(
     notice: CommandResultNotice | None = None
 
     if reasoning_effort:
+        import inspect
+        from backend.application_network import reload_application_config
+        from backend.async_cleanup import to_thread_cancel_safe
+
+        def _save_with_reload(delta: dict[str, Any]) -> tuple[AppConfig, dict[str, Any]]:
+            reloaded_config = None
+
+            def _reload() -> None:
+                nonlocal reloaded_config
+                reloaded_config = reload_application_config(
+                    lambda: config_mod.load_config(resolve_credentials=False)
+                )
+
+            save_fn = config_mod.save_llm_settings
+            try:
+                sig = inspect.signature(save_fn)
+                accepts_after_publish = (
+                    "after_publish" in sig.parameters
+                    or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                )
+            except (TypeError, ValueError):
+                accepts_after_publish = True
+            if accepts_after_publish:
+                save_fn(delta, after_publish=_reload)
+            else:
+                save_fn(delta)
+                _reload()
+            next_config = (
+                reloaded_config
+                if reloaded_config is not None
+                else config_mod.load_config(resolve_credentials=False)
+            )
+            return next_config, config_mod.get_llm_settings_payload()
+
         active_id = str(saved_payload.get("active_provider_id") or saved_payload.get("provider") or provider)
         target_provider = raw_provider_lower if raw_provider_lower in profiles else active_id
         if target_provider in profiles and isinstance(profiles[target_provider], dict):
             section = profiles[target_provider]
             base_bp = str(section.get("provider") or "custom").strip().lower()
-            if base_bp in {"openai", "custom"}:
+            if base_bp in {"openai", "custom", "anthropic"}:
                 declared_levels = config_mod.provider_reasoning_effort_levels(target_provider, section)
                 if reasoning_effort not in declared_levels:
                     if not from_slash_command:
@@ -317,8 +351,6 @@ async def apply_llm_config_update(
                         )
                     reasoning_effort = ""
                 else:
-                    section_copy = dict(section)
-                    section_copy["reasoning_effort"] = reasoning_effort
                     hook_result = await config_change_hook(
                         source="llm",
                         file_path=str(config_mod.SETTINGS_FILE),
@@ -328,18 +360,22 @@ async def apply_llm_config_update(
                         source="llm",
                         file_path=str(config_mod.SETTINGS_FILE),
                     )
-                    config_mod.save_llm_settings({
-                        "profile_id": target_provider,
-                        "profile_mode": "edit",
-                        base_bp: section_copy,
-                    })
-                    config = config_mod.load_config(resolve_credentials=False)
-                    saved_payload = config_mod.get_llm_settings_payload()
+                    # Pass only the reasoning_effort field delta so concurrent
+                    # changes to model/base_url/headers during config_change_hook
+                    # are preserved inside save_llm_settings' serialized lock.
+                    config, saved_payload = await to_thread_cancel_safe(
+                        _save_with_reload,
+                        {
+                            "profile_id": target_provider,
+                            "profile_mode": "edit",
+                            base_bp: {"reasoning_effort": reasoning_effort},
+                        },
+                    )
             else:
                 if not from_slash_command:
                     notice = CommandResultNotice(
                         command="effort",
-                        message="Reasoning effort applies to OpenAI-compatible providers.",
+                        message="Reasoning effort is not supported for this provider.",
                         level="warning",
                         data={
                             "reasoning_effort": reasoning_effort,
@@ -347,7 +383,7 @@ async def apply_llm_config_update(
                         },
                     )
                 reasoning_effort = ""
-        elif str(saved_payload.get("provider") or provider) in {"openai", "custom"}:
+        elif str(saved_payload.get("provider") or provider) in {"openai", "custom", "anthropic"}:
             builtin_target = str(saved_payload.get("provider") or provider)
             section = saved_payload.get(builtin_target)
             if isinstance(section, dict):
@@ -370,7 +406,6 @@ async def apply_llm_config_update(
                         )
                     reasoning_effort = ""
                 else:
-                    section["reasoning_effort"] = reasoning_effort
                     hook_result = await config_change_hook(
                         source="llm",
                         file_path=str(config_mod.SETTINGS_FILE),
@@ -380,18 +415,18 @@ async def apply_llm_config_update(
                         source="llm",
                         file_path=str(config_mod.SETTINGS_FILE),
                     )
-                    # Persist only the active provider section. Passing the
-                    # complete effective payload would refresh unrelated
-                    # provider-history entries, including environment-only
-                    # local proxy endpoints.
-                    config_mod.save_llm_settings({builtin_target: dict(section)})
-                    config = config_mod.load_config(resolve_credentials=False)
-                    saved_payload = config_mod.get_llm_settings_payload()
+                    # Persist only the reasoning_effort delta under the
+                    # serialized settings lock to avoid clobbering concurrent
+                    # edits made while config_change_hook ran.
+                    config, saved_payload = await to_thread_cancel_safe(
+                        _save_with_reload,
+                        {builtin_target: {"reasoning_effort": reasoning_effort}},
+                    )
         else:
             if not from_slash_command:
                 notice = CommandResultNotice(
                     command="effort",
-                    message="Reasoning effort applies to OpenAI-compatible providers.",
+                    message="Reasoning effort is not supported for this provider.",
                     level="warning",
                     data={
                         "reasoning_effort": reasoning_effort,

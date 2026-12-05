@@ -1183,7 +1183,7 @@ def _normalize_provider_profile_section(
     if (normalized_base == "anthropic" or wire_api == "anthropic") and max_tokens <= 0:
         max_tokens = MINICODE_CAPPED_DEFAULT_MAX_TOKENS
 
-    thinking_budget = _coerce_int(provider_data.get("thinking_budget", 0), 0)
+    thinking_budget = max(0, _coerce_int(provider_data.get("thinking_budget", 0), 0))
     models_source = str(provider_data.get("models_source") or "").strip()
     model_metadata = _coerce_model_metadata(provider_data.get("model_metadata"))
     model_labels = _coerce_model_labels(provider_data.get("model_labels"))
@@ -1195,36 +1195,27 @@ def _normalize_provider_profile_section(
         },
         model,
     )
+    reasoning_effort = str(provider_data.get("reasoning_effort") or "").strip().lower()
+    from backend.llm.reasoning_effort import reasoning_effort_levels as resolve_effort_levels
+
+    reasoning_effort_levels = list(
+        resolve_effort_levels(
+            model,
+            wire_api,
+            resolved_metadata["reasoning_effort_levels"],
+        )
+    )
+    reasoning_projection = _reasoning_effort_projection(
+        model=model,
+        wire_api=wire_api,
+        configured=reasoning_effort,
+        levels=reasoning_effort_levels,
+        default_effort=resolved_metadata["default_reasoning_effort"],
+    )
     if normalized_base == "anthropic":
-        reasoning_effort = ""
-        reasoning_effort_levels: list[str] = []
-        reasoning_projection = {
-            "configured_reasoning_effort": "",
-            "effective_reasoning_effort": "",
-            "wire_reasoning_effort": "",
-            "reasoning_effort_wire_map": {},
-            "reasoning_effort_supported": False,
-        }
         responses_reasoning_summary = "off"
         prompt_cache_retention = ""
     else:
-        reasoning_effort = str(provider_data.get("reasoning_effort") or "").strip().lower()
-        from backend.llm.reasoning_effort import reasoning_effort_levels as resolve_effort_levels
-
-        reasoning_effort_levels = list(
-            resolve_effort_levels(
-                model,
-                wire_api,
-                resolved_metadata["reasoning_effort_levels"],
-            )
-        )
-        reasoning_projection = _reasoning_effort_projection(
-            model=model,
-            wire_api=wire_api,
-            configured=reasoning_effort,
-            levels=reasoning_effort_levels,
-            default_effort=resolved_metadata["default_reasoning_effort"],
-        )
         responses_reasoning_summary = str(
             provider_data.get("responses_reasoning_summary") or "off"
         ).strip()
@@ -2116,9 +2107,12 @@ def get_anthropic_settings(settings_data: dict[str, Any] | None = None, *, resol
     )
     if max_tokens <= 0:
         max_tokens = MINICODE_CAPPED_DEFAULT_MAX_TOKENS
-    thinking_budget = _coerce_int(
-        provider_data.get("thinking_budget", os.getenv("ANTHROPIC_THINKING_BUDGET", "0")),
+    thinking_budget = max(
         0,
+        _coerce_int(
+            provider_data.get("thinking_budget", os.getenv("ANTHROPIC_THINKING_BUDGET", "0")),
+            0,
+        ),
     )
 
     available_models = _coerce_model_list(provider_data.get("available_models"))
@@ -2130,8 +2124,31 @@ def get_anthropic_settings(settings_data: dict[str, Any] | None = None, *, resol
     model_metadata = _coerce_model_metadata(provider_data.get("model_metadata"))
     model_labels = _coerce_model_labels(provider_data.get("model_labels"))
     resolved_metadata = get_provider_model_metadata(
-        {"model": model, "model_metadata": model_metadata},
+        {
+            "model": model,
+            "model_metadata": model_metadata,
+            "reasoning_effort_levels": provider_data.get("reasoning_effort_levels"),
+        },
         model,
+    )
+    reasoning_effort = str(
+        provider_data.get("reasoning_effort") or os.getenv("ANTHROPIC_REASONING_EFFORT", "")
+    ).strip().lower()
+    from backend.llm.reasoning_effort import reasoning_effort_levels as resolve_effort_levels
+
+    reasoning_effort_levels = list(
+        resolve_effort_levels(
+            model,
+            "anthropic",
+            resolved_metadata["reasoning_effort_levels"],
+        )
+    )
+    reasoning_projection = _reasoning_effort_projection(
+        model=model,
+        wire_api="anthropic",
+        configured=reasoning_effort,
+        levels=reasoning_effort_levels,
+        default_effort=resolved_metadata["default_reasoning_effort"],
     )
     image_fields = _provider_image_fields(
         "anthropic",
@@ -2151,10 +2168,10 @@ def get_anthropic_settings(settings_data: dict[str, Any] | None = None, *, resol
         "model_labels": model_labels,
         "max_tokens": max_tokens,
         "thinking_budget": thinking_budget,
+        "reasoning_effort": reasoning_effort,
+        "reasoning_effort_levels": reasoning_effort_levels,
         "proxy_mode": _provider_proxy_mode("anthropic", provider_data),
-        "configured_reasoning_effort": "",
-        "effective_reasoning_effort": "",
-        "reasoning_effort_supported": False,
+        **reasoning_projection,
         "context_window": resolved_metadata["context_window"],
         "context_window_source": resolved_metadata["context_window_source"],
         "context_window_verified": resolved_metadata["context_window_verified"],

@@ -79,6 +79,17 @@ def _get_chat_prompt_tokens(usage_obj: Any) -> int:
     return hit + miss if hit or miss else 0
 
 
+def _usage_detail_containers(usage_obj: Any, *field_names: str) -> list[Any]:
+    containers: list[Any] = []
+    if usage_obj is None:
+        return containers
+    for name in field_names:
+        candidate = usage_obj.get(name) if isinstance(usage_obj, dict) else getattr(usage_obj, name, None)
+        if candidate is not None:
+            containers.append(candidate)
+    return containers
+
+
 def _get_cached_prompt_tokens(usage_obj: Any) -> int:
     direct = _first_usage_field(
         usage_obj,
@@ -89,12 +100,15 @@ def _get_cached_prompt_tokens(usage_obj: Any) -> int:
     )
     if direct:
         return direct
-    details = None
-    if isinstance(usage_obj, dict):
-        details = usage_obj.get("prompt_tokens_details") or usage_obj.get("input_tokens_details")
-    elif usage_obj is not None:
-        details = getattr(usage_obj, "prompt_tokens_details", None) or getattr(usage_obj, "input_tokens_details", None)
-    return _get_usage_field(details, "cached_tokens", 0)
+    for details in _usage_detail_containers(
+        usage_obj,
+        "prompt_tokens_details",
+        "input_tokens_details",
+    ):
+        value = _get_usage_field(details, "cached_tokens", 0)
+        if value:
+            return value
+    return 0
 
 
 def _get_cache_creation_prompt_tokens(usage_obj: Any) -> int:
@@ -110,30 +124,36 @@ def _get_cache_creation_prompt_tokens(usage_obj: Any) -> int:
     )
     if direct:
         return direct
-    details = None
-    if isinstance(usage_obj, dict):
-        details = usage_obj.get("prompt_tokens_details") or usage_obj.get("input_tokens_details")
-    elif usage_obj is not None:
-        details = getattr(usage_obj, "prompt_tokens_details", None) or getattr(usage_obj, "input_tokens_details", None)
-    return _first_usage_field(
-        details,
-        "cache_creation_input_tokens",
-        "cache_creation_tokens",
-        "cache_write_tokens",
-        "cache_write",
-    )
+    for details in _usage_detail_containers(
+        usage_obj,
+        "prompt_tokens_details",
+        "input_tokens_details",
+    ):
+        value = _first_usage_field(
+            details,
+            "cache_creation_input_tokens",
+            "cache_creation_tokens",
+            "cache_write_tokens",
+            "cache_write",
+        )
+        if value:
+            return value
+    return 0
 
 
 def _get_reasoning_output_tokens(usage_obj: Any) -> int:
     direct = _get_usage_field(usage_obj, "reasoning_output_tokens", 0)
     if direct:
         return direct
-    details = None
-    if isinstance(usage_obj, dict):
-        details = usage_obj.get("completion_tokens_details") or usage_obj.get("output_tokens_details")
-    elif usage_obj is not None:
-        details = getattr(usage_obj, "completion_tokens_details", None) or getattr(usage_obj, "output_tokens_details", None)
-    return _get_usage_field(details, "reasoning_tokens", 0)
+    for details in _usage_detail_containers(
+        usage_obj,
+        "completion_tokens_details",
+        "output_tokens_details",
+    ):
+        value = _get_usage_field(details, "reasoning_tokens", 0)
+        if value:
+            return value
+    return 0
 
 
 def _raw_usage_metadata(usage_obj: Any) -> dict[str, Any]:

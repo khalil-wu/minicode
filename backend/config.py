@@ -535,10 +535,14 @@ def provider_reasoning_effort_levels(
         normalized = _normalize_provider(str(section.get("provider") or "custom"))
     else:
         normalized = _normalize_provider(provider)
-    if normalized == "anthropic":
-        return ()
     data = section if isinstance(section, dict) else {}
-    default_wire_api = "responses" if normalized == "openai" else "chat"
+    default_wire_api = (
+        "anthropic"
+        if normalized == "anthropic"
+        else "responses"
+        if normalized == "openai"
+        else "chat"
+    )
     wire_api = str(data.get("wire_api") or default_wire_api).strip().lower()
     if normalized != "anthropic":
         wire_api = normalize_custom_wire_api(

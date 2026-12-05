@@ -83,7 +83,13 @@ def _synchronized_store_mutation(method):
     def wrapper(self, *args, **kwargs):
         self.root.parent.mkdir(parents=True, exist_ok=True)
         with self._mutation_lock:
-            return method(self, *args, **kwargs)
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                if method.__name__ not in {"list", "active"}:
+                    from backend.plugins.manifest import invalidate_plugin_store_cache
+
+                    invalidate_plugin_store_cache(self.root)
 
     return wrapper
 

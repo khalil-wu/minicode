@@ -168,6 +168,8 @@ class AnthropicSettingsPayload(BaseModel):
     models_source: str = ""
     model_metadata: dict[str, dict[str, Any]] = Field(default_factory=dict)
     model_labels: dict[str, str] = Field(default_factory=dict)
+    reasoning_effort: str = ""
+    reasoning_effort_levels: list[str] = Field(default_factory=list)
     max_tokens: int = Field(default=8000, ge=0)
     thinking_budget: int = Field(default=0, ge=0)
     proxy_mode: Literal["inherit", "direct"] = "inherit"

@@ -887,6 +887,20 @@ def _build_next_section_for_provider(
             current_section,
             capabilities_match=capabilities_match,
         )
+        next_reasoning_levels = _coerce_model_list(
+            updates.get(
+                "reasoning_effort_levels",
+                current_section.get("reasoning_effort_levels", []) if capabilities_match else [],
+            )
+        )
+        resolved_metadata = get_provider_model_metadata(
+            {
+                "model": next_model,
+                "model_metadata": next_metadata,
+                "reasoning_effort_levels": next_reasoning_levels,
+            },
+            next_model,
+        )
         next_image = _next_image_settings("anthropic", updates, current_section)
         result = {
             "display_name": str(updates.get("display_name", current_section["display_name"])).strip(),
@@ -904,6 +918,10 @@ def _build_next_section_for_provider(
             "model_labels": _coerce_model_labels(
                 updates.get("model_labels", current_section.get("model_labels", {}))
             ),
+            "reasoning_effort": str(
+                updates.get("reasoning_effort", current_section.get("reasoning_effort", ""))
+            ).strip().lower(),
+            "reasoning_effort_levels": resolved_metadata["reasoning_effort_levels"],
             "max_tokens": max(
                 0,
                 _coerce_int(

@@ -40,11 +40,11 @@ def _responses_reasoning_summary(
         fallback = str(
             getattr(settings, "default_reasoning_summary", "") or ""
         ).strip().lower()
-        if fallback in {"auto", "detailed"}:
+        if fallback in {"auto", "concise", "detailed"}:
             summary = fallback
         else:
             return ""
-    if summary in {"auto", "detailed"}:
+    if summary in {"auto", "concise", "detailed"}:
         return summary
     return "auto"
 

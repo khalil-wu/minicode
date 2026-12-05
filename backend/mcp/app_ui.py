@@ -99,7 +99,7 @@ def _is_valid_csp_origin(domain: str) -> bool:
     if parsed.username is not None or parsed.password is not None:
         return False
     hostname = parsed.hostname
-    if not hostname or "*" in hostname:
+    if not hostname or "*" in hostname or ".." in hostname:
         return False
     # Wildcard subdomains must anchor to a real multi-label domain (e.g. *.example.com),
     # never a bare TLD or single '*' wildcard.

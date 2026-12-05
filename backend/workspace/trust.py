@@ -143,6 +143,38 @@ def trust_created_task_directory(task_directory: Path) -> None:
         atomic_write_text(TRUSTED_WORKSPACES_FILE, json.dumps(payload, ensure_ascii=False, indent=2))
 
 
+def untrust_created_task_directory(task_directory: Path) -> None:
+    """Roll back a freshly minted workspace trust entry on creation failure."""
+    directory = task_directory.expanduser().resolve()
+    normalized_directory = os.path.normcase(str(directory))
+    with file_mutation_locks([TRUSTED_WORKSPACES_FILE]):
+        if not TRUSTED_WORKSPACES_FILE.exists():
+            return
+        try:
+            payload = json.loads(TRUSTED_WORKSPACES_FILE.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return
+        roots = payload if isinstance(payload, list) else payload.get("roots") if isinstance(payload, dict) else None
+        if not isinstance(roots, list):
+            return
+        filtered = [
+            root
+            for root in roots
+            if not (
+                isinstance(root, str)
+                and os.path.normcase(str(Path(root).expanduser().resolve())) == normalized_directory
+            )
+        ]
+        if len(filtered) == len(roots):
+            return
+        if isinstance(payload, dict):
+            payload["roots"] = filtered
+            out_payload = payload
+        else:
+            out_payload = filtered
+        atomic_write_text(TRUSTED_WORKSPACES_FILE, json.dumps(out_payload, ensure_ascii=False, indent=2))
+
+
 def _trusted_workspace_values() -> list[str]:
     try:
         payload = json.loads(TRUSTED_WORKSPACES_FILE.read_text(encoding="utf-8"))

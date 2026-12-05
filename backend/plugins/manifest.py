@@ -166,7 +166,16 @@ def _store_directory_stamp(root: Path) -> tuple[int, int]:
     return (root_mtime, active_mtime)
 
 
-def _cached_plugin_store_records(root: Path) -> tuple[Any, ...]:
+def invalidate_plugin_store_cache(root: Path | None = None) -> None:
+    if root is None:
+        _STORE_LIST_CACHE.clear()
+        return
+    resolved = root.resolve() if root.exists() else root.absolute()
+    _STORE_LIST_CACHE.pop(str(resolved), None)
+    _STORE_LIST_CACHE.pop(str(root.absolute()), None)
+
+
+def _cached_plugin_store_records(root: Path, *, force_refresh: bool = False) -> tuple[Any, ...]:
     import time
     from backend.plugins.store import PluginStore
 
@@ -174,9 +183,10 @@ def _cached_plugin_store_records(root: Path) -> tuple[Any, ...]:
     key = str(resolved)
     stamp = _store_directory_stamp(resolved)
     now = time.monotonic()
-    cached = _STORE_LIST_CACHE.get(key)
-    if cached is not None and cached[1] == stamp and (now - cached[0]) <= _STORE_LIST_CACHE_TTL_SECONDS:
-        return cached[2]
+    if not force_refresh:
+        cached = _STORE_LIST_CACHE.get(key)
+        if cached is not None and cached[1] == stamp and (now - cached[0]) <= _STORE_LIST_CACHE_TTL_SECONDS:
+            return cached[2]
     records = tuple(PluginStore(root).list())
     _STORE_LIST_CACHE[key] = (now, _store_directory_stamp(resolved), records)
     return records
@@ -201,15 +211,16 @@ def _validate_versioned_store_path(
             continue
         if root.name.casefold() != "store" and not (plugin_dir / ".plugin-store.json").is_file():
             continue
-        try:
-            records = _cached_plugin_store_records(root)
-        except Exception as exc:
-            return f"invalid plugin store record: {exc}"
-        for record in records:
-            if record.path.absolute() == resolved:
-                if not record.active:
-                    return "plugin store record is not the active version"
-                return ""
+        for attempt_refresh in (False, True):
+            try:
+                records = _cached_plugin_store_records(root, force_refresh=attempt_refresh)
+            except Exception as exc:
+                return f"invalid plugin store record: {exc}"
+            for record in records:
+                if record.path.absolute() == resolved:
+                    if not record.active:
+                        return "plugin store record is not the active version"
+                    return ""
         return "plugin store record failed integrity validation"
     return ""
 
@@ -268,10 +279,18 @@ def _manifest_source_descriptor(
     if _looks_like_versioned_store(plugin_dir):
         try:
             store_root = plugin_dir.parents[2]
-            record = next(
-                (item for item in _cached_plugin_store_records(store_root) if item.path.absolute() == plugin_dir.absolute()),
-                None,
-            )
+            record = None
+            for attempt_refresh in (False, True):
+                record = next(
+                    (
+                        item
+                        for item in _cached_plugin_store_records(store_root, force_refresh=attempt_refresh)
+                        if item.path.absolute() == plugin_dir.absolute()
+                    ),
+                    None,
+                )
+                if record is not None:
+                    break
             if record is not None and isinstance(record.source, Mapping) and record.source.get("source"):
                 return dict(record.source)
         except Exception:
