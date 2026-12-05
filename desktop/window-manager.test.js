@@ -291,3 +291,185 @@ test("UI-03 & W8VIS-11: macOS trafficLightPosition and geometry tokens align wit
   preferences.init(file);
   assert.equal(preferences.getPreferences().showContextWindowUsage, false);
 });
+
+test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and IPC ensureHost never leaks adminToken or mcpToken", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const { createArtifactSessionHost } = require("./artifact-session-host");
+
+  const createdWindows = [];
+  class FakeSlideshowWindow extends EventEmitter {
+    constructor(options) {
+      super();
+      this.options = options;
+      this.destroyed = false;
+      this.sent = [];
+      this.loadedUrls = [];
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: createdWindows.length + 100,
+        send: (ch, payload) => this.sent.push({ ch, payload }),
+        setWindowOpenHandler: () => {},
+        getZoomFactor: () => 1,
+      });
+      createdWindows.push(this);
+    }
+    loadURL(url) { this.loadedUrls.push(url); return Promise.resolve(); }
+    isDestroyed() { return this.destroyed; }
+    close() { if (!this.destroyed) { this.destroyed = true; this.emit("closed"); } }
+  }
+
+  const wmBox = { exports: {} };
+  const wmSource = fs.readFileSync(path.join(__dirname, "window-manager.js"), "utf8");
+  vm.runInNewContext(wmSource, {
+    module: wmBox,
+    exports: wmBox.exports,
+    __dirname,
+    __filename: path.join(__dirname, "window-manager.js"),
+    process,
+    console,
+    Buffer,
+    URL,
+    setTimeout,
+    clearTimeout,
+    require: (name) => {
+      if (name === "electron") {
+        return {
+          BrowserWindow: FakeSlideshowWindow,
+          shell: {},
+          dialog: {},
+          screen: {
+            getAllDisplays: () => [
+              { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 25, width: 1440, height: 875 } },
+              { id: 2, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, workArea: { x: 1440, y: 0, width: 1920, height: 1080 } },
+            ],
+          },
+        };
+      }
+      return require(name);
+    },
+  });
+  const wm = wmBox.exports;
+
+  const ownerSent = [];
+  const ownerWin = {
+    isDestroyed: () => false,
+    webContents: { mainFrame: { url: "file:///minicode/index.html" }, getURL: () => "file:///minicode/index.html", send: (ch, p) => ownerSent.push({ ch, p }) },
+  };
+  const opened = wm.openPresentationSlideshowWindow({
+    sessionId: "deck-show-1",
+    title: "Board Review",
+    slides: [
+      { id: "s1", background: "#000", elements: [], speakerNotes: "Welcome" },
+      { id: "s2", background: "#fff", elements: [], speakerNotes: "Revenue breakdown" },
+    ],
+    withNotes: true,
+    fullscreen: true,
+    ownerWindow: ownerWin,
+  });
+  assert.equal(opened.stageWindowOpen, true);
+  assert.equal(opened.notesWindowOpen, true);
+  assert.equal(createdWindows.length, 2);
+  assert.equal(createdWindows[0].options.x, 1440, "stage slideshow window must target secondary display when available");
+  assert.equal(createdWindows[0].options.fullscreen, true);
+  assert.equal(createdWindows[0].options.webPreferences.sandbox, true);
+  assert.equal(createdWindows[1].options.x, 0, "presenter notes window must target primary display");
+
+  const synced = wm.syncPresentationSlideshow("deck-show-1", {
+    currentSlideIndex: 1,
+    speakerNotes: "Updated revenue notes",
+    timerAction: "pause",
+  });
+  assert.equal(synced.currentSlideIndex, 1);
+  assert.equal(synced.speakerNotes, "Updated revenue notes");
+  assert.equal(synced.timerRunning, false);
+  assert.ok(createdWindows[1].sent.some((m) => m.ch === "minicode:artifactSession:slideshowState" && m.payload.currentSlideIndex === 1));
+  assert.ok(ownerSent.some((m) => m.ch === "minicode:artifactSession:slideshowState" && m.p.speakerNotes === "Updated revenue notes"));
+
+  // Closing the stage window tears down the paired notes window cleanly
+  createdWindows[0].close();
+  assert.equal(createdWindows[1].isDestroyed(), true);
+  assert.equal(wm.getPresentationSlideshowState("deck-show-1"), null);
+
+  // Verify IPC ensureHost exposes ONLY viewerToken (never adminToken or mcpToken)
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+  const handlers = new Map();
+  const ipcBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: ipcBox,
+    exports: ipcBox.exports,
+    __dirname,
+    __filename: path.join(__dirname, "ipc-handlers.js"),
+    process,
+    console,
+    Buffer,
+    URL,
+    require: (name) => (name === "electron"
+      ? { ipcMain: { on() {}, handle: (ch, fn) => handlers.set(ch, fn) }, app: { getPath: () => os.tmpdir(), getLocale: () => "en-US" }, dialog: {}, shell: {}, Menu: {}, nativeImage: {} }
+      : require(name)),
+  });
+  ipcBox.exports.init({
+    artifactSessionHost: host,
+    getWindowForSender: () => ownerWin,
+    getWindowRecord: () => ({ windowInstanceId: "art-win-1" }),
+  });
+  ipcBox.exports.registerIpcHandlers();
+  const ev = { sender: ownerWin.webContents, senderFrame: ownerWin.webContents.mainFrame };
+  const bootstrap = await handlers.get("minicode:artifactSession:ensureHost")(ev);
+  assert.equal(bootstrap.running, true);
+  assert.ok(typeof bootstrap.viewerToken === "string" && bootstrap.viewerToken.length === 64);
+  assert.equal("adminToken" in bootstrap, false, "IPC ensureHost must NEVER leak adminToken to renderer");
+  assert.equal("mcpToken" in bootstrap, false, "IPC ensureHost must NEVER leak mcpToken to renderer");
+  assert.equal("tokens" in bootstrap, false, "IPC ensureHost must NEVER leak full token bundle to renderer");
+
+  // W10DW8-02: Slideshow windows attach presentation-slideshow-preload.js, render via safe DOM script (no innerHTML),
+  // and closePresentationSlideshowsForOwner / closeAllPresentationSlideshows leave zero orphan windows.
+  const opened2 = wm.openPresentationSlideshowWindow({
+    sessionId: "deck-show-2",
+    title: "Owner Cleanup Deck",
+    slides: [{ id: "s1", background: "#111111", elements: [{ kind: "text", text: "Hello" }], speakerNotes: "Note 1" }],
+    withNotes: true,
+    ownerWindow: ownerWin,
+  });
+  assert.equal(opened2.stageWindowOpen, true);
+  const stageWin2 = createdWindows.at(-2);
+  const notesWin2 = createdWindows.at(-1);
+  assert.ok(stageWin2.options.webPreferences.preload.endsWith("presentation-slideshow-preload.js"));
+  assert.ok(notesWin2.options.webPreferences.preload.endsWith("presentation-slideshow-preload.js"));
+  const decodedHtml = decodeURIComponent(stageWin2.loadedUrls[0].split(",")[1]);
+  assert.ok(decodedHtml.includes("__MINICODE_SLIDESHOW__.onSlideshowState"));
+  assert.equal(decodedHtml.includes("innerHTML"), false, "slideshow renderer must never use innerHTML");
+  assert.equal(wm.closePresentationSlideshowsForOwner(ownerWin), 1);
+  assert.equal(stageWin2.isDestroyed(), true);
+  assert.equal(notesWin2.isDestroyed(), true);
+  assert.equal(wm.getPresentationSlideshowState("deck-show-2"), null);
+
+  // Verify presentation-slideshow-preload exposes only read-only onSlideshowState
+  let exposedSlideshowBridge = null;
+  const preloadListeners = new Map();
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "presentation-slideshow-preload.js"), "utf8"), {
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (_k, v) => { exposedSlideshowBridge = v; } },
+      ipcRenderer: {
+        on: (ch, fn) => preloadListeners.set(ch, fn),
+        removeListener: (ch) => preloadListeners.delete(ch),
+      },
+    }),
+  });
+  assert.deepEqual(Object.keys(exposedSlideshowBridge), ["onSlideshowState"]);
+  let seenSlide = null;
+  const unsub = exposedSlideshowBridge.onSlideshowState((st) => { seenSlide = st; });
+  preloadListeners.get("minicode:artifactSession:slideshowState")({}, { currentSlideIndex: 2 });
+  assert.equal(seenSlide.currentSlideIndex, 2);
+  unsub();
+  assert.equal(preloadListeners.size, 0);
+
+  // Verify main.js wires owner/quit slideshow cleanup & relay cancel and ipc-handlers does not double-sync slideshow
+  const mainSrc = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.ok(mainSrc.includes("closePresentationSlideshowsForOwner"));
+  assert.ok(mainSrc.includes("closeAllPresentationSlideshows"));
+  assert.ok(mainSrc.includes("cancelRelaysForWindow"));
+  const ipcSrc = fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8");
+  const applyOpsBlock = ipcSrc.match(/ipcMain\.handle\("minicode:artifactSession:applyOps"[\s\S]*?\}\)\);/)[0];
+  assert.equal(applyOpsBlock.includes("syncPresentationSlideshow"), false, "applyOps must not duplicate main.js slideshow sync");
+});

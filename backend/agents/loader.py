@@ -26,7 +26,7 @@ from backend.agent.markdown_scopes import (
 )
 from backend.atomic_io import atomic_write_text, file_mutation_locks
 
-_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---", re.DOTALL)
+_FRONTMATTER_RE = re.compile(r"^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)", re.DOTALL)
 AgentSource = Literal[
     "user",
     "project",
@@ -59,7 +59,10 @@ def _agent_effort(value: Any) -> str:
 
 
 def _extract_body(raw: str) -> str:
-    return re.sub(r"^---\s*\n.*?\n---\s*\n?", "", raw, count=1, flags=re.DOTALL).strip()
+    match = _FRONTMATTER_RE.match(raw)
+    if match is None:
+        return raw.strip()
+    return raw[match.end():].strip()
 
 
 @dataclass
@@ -94,6 +97,18 @@ class AgentDefinition:
         )
 
 
+def _workspace_is_trusted(workspace_root: Path | None, *, config_stack=None) -> bool:
+    if workspace_root is None:
+        return False
+    if config_stack is not None:
+        project_trusted = getattr(config_stack, "project_trusted", None)
+        if isinstance(project_trusted, bool):
+            return project_trusted
+    from backend.workspace.trust import is_workspace_trusted
+
+    return bool(is_workspace_trusted(workspace_root))
+
+
 def _agent_search_dirs(workspace_root: Path | None = None, *, config_stack=None) -> list[Path]:
     """Return MiniCode agent scopes in managed, user, project order."""
     root = workspace_root
@@ -103,6 +118,8 @@ def _agent_search_dirs(workspace_root: Path | None = None, *, config_stack=None)
         managed_root=_get_managed_minicode_dir(),
         session_project_root=root,
     )
+    if root is not None and not _workspace_is_trusted(root, config_stack=config_stack):
+        scopes = [scope for scope in scopes if scope.source != "project"]
     if (config_stack.requirements.restricts_customization_to_plugins("agents")
             if config_stack is not None else _agents_restricted_to_plugins(root)):
         scopes = [scope for scope in scopes if scope.source == "policy"]
@@ -159,10 +176,25 @@ def discover_agent_definitions(
     for directory in _agent_search_dirs(root, config_stack=config_stack):
         if not directory.is_dir():
             continue
+        try:
+            resolved_dir = directory.resolve()
+        except OSError:
+            continue
         source = _source_for_agent_dir(directory, root)
         for md_file in sorted(
             directory.rglob("*.md"), key=lambda item: str(item).casefold()
         ):
+            try:
+                resolved_file = md_file.resolve(strict=True)
+            except OSError:
+                continue
+            if not resolved_file.is_relative_to(resolved_dir):
+                logger.warning(
+                    "Skipping agent file escaping scope directory: %s -> %s",
+                    md_file,
+                    resolved_file,
+                )
+                continue
             identity = file_identity(md_file)
             if identity is not None and identity in seen_files:
                 continue
@@ -211,6 +243,12 @@ def _parse_agent_file(
     source: AgentSource = "unknown",
     base_dir: Path | None = None,
 ) -> AgentDefinition | None:
+    if base_dir is not None:
+        try:
+            if not path.resolve(strict=True).is_relative_to(base_dir.resolve()):
+                return None
+        except OSError:
+            return None
     try:
         raw = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -351,6 +389,27 @@ def save_custom_agent(
     if source not in {"user", "project"}:
         raise ValueError("Only user and project Agent files are editable.")
 
+    root_path = (
+        Path(workspace_root).expanduser().absolute()
+        if workspace_root is not None
+        else None
+    )
+    if _agents_restricted_to_plugins(root_path):
+        raise ValueError("Custom filesystem Agents are disabled by managed policy.")
+    if source == "project":
+        if root_path is None:
+            raise ValueError("Open a workspace before creating a project agent.")
+        if not _workspace_is_trusted(root_path):
+            raise ValueError("Project folder is not trusted.")
+
+    raw_effort = (effort or "").strip()
+    if raw_effort:
+        normalized_effort = _agent_effort(raw_effort)
+        if not normalized_effort:
+            raise ValueError(f"Unsupported agent reasoning effort: {raw_effort!r}")
+    else:
+        normalized_effort = ""
+
     target_path: Path
     target_source: EditableAgentSource = source
     existing: AgentDefinition | None = None
@@ -385,7 +444,7 @@ def save_custom_agent(
         model=(model or "").strip(),
         tools=[str(t).strip() for t in (tools or []) if str(t).strip()],
         disallowed_tools=[str(t).strip() for t in (disallowed_tools or []) if str(t).strip()],
-        effort=(effort or "").strip(),
+        effort=normalized_effort,
         source_path=target_path,
         source=target_source,
         filename=target_path.stem,

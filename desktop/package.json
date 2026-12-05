@@ -37,6 +37,7 @@
     "pack:dir": "npm run version:check && npm run language:prepare && npm run github:prepare && npm run runtime:windows-sandbox && npm run runtime:execpolicy && npm run runtime:network && npm run runtime:prepare && npm run build:frontend:release && npm run native:check && chcp 65001 > nul && set ELECTRON_RUN_AS_NODE=&& electron-builder --dir --config release-build.config.cjs",
     "dist:win": "npm run version:check && npm run language:prepare && npm run github:prepare && npm run runtime:windows-sandbox && npm run runtime:execpolicy && npm run runtime:network && npm run runtime:prepare && npm run build:frontend:release && npm run native:check && chcp 65001 > nul && set ELECTRON_RUN_AS_NODE=&& electron-builder --win nsis --config release-build.config.cjs",
     "runtime:execpolicy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-execpolicy-runtime.ps1",
+    "runtime:execpolicy:build": "node scripts/build-native-execpolicy.js",
     "runtime:network": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-network-runtime.ps1"
   },
   "devDependencies": {
@@ -58,6 +59,7 @@
       "chat-search-worker.js",
       "thread-catalog-worker.js",
       "thread-catalog-store.js",
+      "artifact-template-picker-mcp.mjs",
       "sounds/codex-notification.wav",
       "sounds/codex-classic.wav"
     ],
@@ -176,6 +178,11 @@
       "orphan-reaper.js",
       "managed-network-policy.js",
       "native-browser-proxy.js",
+      "artifact-session-host.js",
+      "artifact-template-picker-mcp.mjs",
+      "presentation-slideshow-preload.js",
+      "codex-app-pipe.js",
+      "native-execpolicy.js",
       "platform-resilience.js",
       "notification-sounds.js",
       "system-settings.js",

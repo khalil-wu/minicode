@@ -332,7 +332,7 @@ class GuardianReviewService:
                 "context_mode": evidence.context_mode, "comp_hash": review_model.compaction_hash,
                 "features": config.feature_flags.flags, "context_window": supported,
                 "model_auto_compact_token_limit": config.context_window_config.model_auto_compact_token_limit if config.context_window_config is not None else None,
-                "instructions": settings.get("developer_instructions"), "config_fingerprint": parent.config.config_layer_stack.fingerprint if parent.config.config_layer_stack is not None else None,
+                "instructions": config.developer_instructions, "config_fingerprint": parent.config.config_layer_stack.fingerprint if parent.config.config_layer_stack is not None else None,
                 "root_reset": self._root_reset(evidence)}, sort_keys=True).encode()).hexdigest()
             root_version = ((evidence.root_versions[0], self._root_auth(evidence), self._root_review(evidence))
                 if context_policy.uses_root_review_version and evidence.root_versions is not None else None)

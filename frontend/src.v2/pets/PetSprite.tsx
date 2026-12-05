@@ -22,6 +22,19 @@ export function petLookFrame(direction: number) {
   return { row: 9 + Math.floor(index / 8), column: index % 8 };
 }
 
+/** Codex FPUb 16-direction clockwise gaze angle (0°=up, 90°=right, 180°=down, 270°=left). */
+export function computePetLookDirection(
+  rect: Pick<DOMRectReadOnly, "left" | "top" | "width" | "height">,
+  pointer: { x: number; y: number },
+  spriteVersionNumber = 2,
+): number | undefined {
+  if (spriteVersionNumber !== 2) return undefined;
+  const dx = pointer.x - (rect.left + rect.width / 2);
+  const dy = pointer.y - (rect.top + rect.height / 2);
+  if (Math.hypot(dx, dy) <= 1) return undefined;
+  return ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360;
+}
+
 export function PetSprite({ pet, state = "idle", size = 64, reducedMotion = false, active = true, lookDirection, loop = false }: {
   pet: DesktopPet; state?: PetAnimation; size?: number; reducedMotion?: boolean; active?: boolean; lookDirection?: number; loop?: boolean;
 }) {

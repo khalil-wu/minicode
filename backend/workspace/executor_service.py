@@ -180,7 +180,10 @@ class ExecutorWorkspaceService:
 
     @asynccontextmanager
     async def mutate(self, values: list[str | ExecutorPath]):
-        paths = sorted({self.resolve(value) if isinstance(value, str) else value for value in values}, key=lambda path: path.uri)
+        paths = sorted(
+            {self.resolve(value) if isinstance(value, str) else value for value in values},
+            key=lambda path: str(path._identity()),
+        )
         locks = _mutation_locks.setdefault(self.environment, WeakValueDictionary())
         held = [locks.setdefault(path, asyncio.Lock()) for path in paths]
         acquired = []

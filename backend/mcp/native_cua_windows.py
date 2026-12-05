@@ -5,15 +5,78 @@ Importing this module never enumerates, captures or operates a desktop.
 """
 from __future__ import annotations
 
-import base64
-import ctypes as C
+import base64, ctypes as C, io, json, os, sys, time
 from ctypes import wintypes as W
-import io
-import json
-import os
-import sys
 
 from backend.mcp.native_cua_session import NativeCuaSession
+
+_ERROR_ACCESS_DENIED, _CF_UNICODETEXT, _GMEM_MOVEABLE = 5, 13, 0x0002
+_MOUSEEVENTF_WHEEL, _MOUSEEVENTF_HWHEEL = 0x0800, 0x01000
+_KEYEVENTF_KEYUP, _KEYEVENTF_UNICODE, _WHEEL_DELTA = 0x0002, 0x0004, 120
+_MOUSE_BUTTON_FLAGS = {"left": (2, 4), "right": (8, 16), "middle": (32, 64)}
+_VK_MAP = {
+    "CTRL": 0x11, "CONTROL": 0x11, "LCTRL": 0xA2, "RCTRL": 0xA3,
+    "SHIFT": 0x10, "LSHIFT": 0xA0, "RSHIFT": 0xA1, "ALT": 0x12, "OPTION": 0x12,
+    "LALT": 0xA4, "RALT": 0xA5, "META": 0x5B, "WIN": 0x5B, "WINDOWS": 0x5B,
+    "CMD": 0x5B, "COMMAND": 0x5B, "SUPER": 0x5B, "LWIN": 0x5B, "RWIN": 0x5C, "RMETA": 0x5C,
+    "ENTER": 0x0D, "RETURN": 0x0D, "TAB": 0x09, "ESC": 0x1B, "ESCAPE": 0x1B,
+    "BACKSPACE": 0x08, "BKSP": 0x08, "DELETE": 0x2E, "DEL": 0x2E, "INSERT": 0x2D, "INS": 0x2D,
+    "LEFT": 0x25, "ARROWLEFT": 0x25, "UP": 0x26, "ARROWUP": 0x26,
+    "RIGHT": 0x27, "ARROWRIGHT": 0x27, "DOWN": 0x28, "ARROWDOWN": 0x28,
+    "HOME": 0x24, "END": 0x23, "PAGEUP": 0x21, "PGUP": 0x21, "PAGEDOWN": 0x22, "PGDN": 0x22,
+    "SPACE": 0x20, "SPACEBAR": 0x20, " ": 0x20, "CAPSLOCK": 0x14, "NUMLOCK": 0x90,
+    "SCROLLLOCK": 0x91, "PRINTSCREEN": 0x2C, "PRTSC": 0x2C, "PAUSE": 0x13, "APPS": 0x5D, "MENU": 0x5D,
+    "-": 0xBD, "MINUS": 0xBD, "=": 0xBB, "EQUAL": 0xBB, "EQUALS": 0xBB, "+": 0xBB, "PLUS": 0xBB,
+    "[": 0xDB, "LBRACKET": 0xDB, "BRACKETLEFT": 0xDB, "]": 0xDD, "RBRACKET": 0xDD, "BRACKETRIGHT": 0xDD,
+    "\\": 0xDC, "BACKSLASH": 0xDC, ";": 0xBA, "SEMICOLON": 0xBA, "'": 0xDE, "QUOTE": 0xDE, "APOSTROPHE": 0xDE,
+    ",": 0xBC, "COMMA": 0xBC, ".": 0xBE, "PERIOD": 0xBE, "/": 0xBF, "SLASH": 0xBF, "`": 0xC0, "BACKQUOTE": 0xC0, "GRAVE": 0xC0,
+    **{f"F{n}": 0x6F + n for n in range(1, 25)},
+}
+
+
+def _resolve_vk(key: str) -> int:
+    if not isinstance(key, str) or not key:
+        raise ValueError("Key name must be a non-empty string")
+    if key == " " or not key.strip():
+        return 0x20
+    t = key.strip()
+    u = t.upper()
+    if u in _VK_MAP:
+        return _VK_MAP[u]
+    if len(t) == 1 and t.isascii() and t.isalnum():
+        return ord(u)
+    raise ValueError(f"Unsupported Windows virtual key: {key!r}")
+
+
+def _parse_key_chord(key: str | list[str]) -> list[int]:
+    if isinstance(key, list):
+        if not key:
+            raise ValueError("Key sequence must not be empty")
+        return [_resolve_vk(item) for item in key]
+    if not isinstance(key, str) or not key:
+        raise ValueError("Key must be a non-empty string")
+    if key in ("+", " "):
+        return [_resolve_vk(key)]
+    tail = key.endswith("++")
+    parts = [p.strip() for p in (key[:-2] if tail else key).split("+") if p.strip()]
+    if tail:
+        parts.append("+")
+    if not parts:
+        raise ValueError(f"Unsupported Windows virtual key: {key!r}")
+    return [_resolve_vk(p) for p in parts]
+
+
+def _scroll_event(args: dict) -> INPUT:
+    if args.get("delta") is not None:
+        return INPUT(0, INPUTDATA(mi=MOUSEINPUT(0, 0, int(args["delta"]) & 0xFFFFFFFF, _MOUSEEVENTF_WHEEL)))
+    d = str(args.get("direction") or "down").strip().lower()
+    raw = args.get("pages", 1)
+    mag = max(1, int(round(abs(float(raw.get("pixels", raw.get("amount", 120)))) / 40.0 * _WHEEL_DELTA))) if isinstance(raw, dict) else max(1, int(round(abs(float(1 if raw is None else raw)) * _WHEEL_DELTA * 3)))
+    table = {"up": (_MOUSEEVENTF_WHEEL, mag), "down": (_MOUSEEVENTF_WHEEL, -mag), "right": (_MOUSEEVENTF_HWHEEL, mag), "left": (_MOUSEEVENTF_HWHEEL, -mag)}
+    if d not in table:
+        raise ValueError(f"Unsupported scroll direction: {d!r}")
+    flag, signed = table[d]
+    return INPUT(0, INPUTDATA(mi=MOUSEINPUT(0, 0, signed & 0xFFFFFFFF, flag)))
 
 
 class MOUSEINPUT(C.Structure):
@@ -69,6 +132,10 @@ class WindowsDesktop:
             (self.user, "SetPropW", [W.HWND, W.LPCWSTR, W.HANDLE], W.BOOL),
             (self.user, "GetPropW", [W.HWND, W.LPCWSTR], W.HANDLE),
             (self.user, "RemovePropW", [W.HWND, W.LPCWSTR], W.HANDLE),
+            (self.user, "OpenClipboard", [W.HWND], W.BOOL),
+            (self.user, "CloseClipboard", [], W.BOOL),
+            (self.user, "EmptyClipboard", [], W.BOOL),
+            (self.user, "SetClipboardData", [W.UINT, W.HANDLE], W.HANDLE),
             (self.gdi, "CreateCompatibleDC", [W.HDC], W.HDC),
             (self.gdi, "CreateCompatibleBitmap", [W.HDC, C.c_int, C.c_int], W.HBITMAP),
             (self.gdi, "SelectObject", [W.HDC, W.HANDLE], W.HANDLE),
@@ -79,12 +146,18 @@ class WindowsDesktop:
             (self.kernel, "OpenProcess", [W.DWORD, W.BOOL, W.DWORD], W.HANDLE),
             (self.kernel, "CloseHandle", [W.HANDLE], W.BOOL),
             (self.kernel, "GetApplicationUserModelId", [W.HANDLE, C.POINTER(W.UINT), W.LPWSTR], W.LONG),
+            (self.kernel, "GlobalAlloc", [W.UINT, C.c_size_t], W.HANDLE),
+            (self.kernel, "GlobalLock", [W.HANDLE], C.c_void_p),
+            (self.kernel, "GlobalUnlock", [W.HANDLE], W.BOOL),
+            (self.kernel, "GlobalFree", [W.HANDLE], W.HANDLE),
         )
         for library, name, args, result in declarations:
             function = getattr(library, name)
             function.argtypes, function.restype = args, result
         if not self.user.SetProcessDpiAwarenessContext(C.c_void_p(-4)):
-            raise C.WinError(C.get_last_error())
+            error = C.get_last_error()
+            if error != _ERROR_ACCESS_DENIED:
+                raise C.WinError(error)
 
     def windows(self):
         result = []
@@ -228,68 +301,131 @@ class WindowsDesktop:
             raise ValueError("Input coordinates must remain inside the selected window image")
         left, top = self.user.GetSystemMetrics(76), self.user.GetSystemMetrics(77)
         width, height = self.user.GetSystemMetrics(78), self.user.GetSystemMetrics(79)
+        if width <= 1 or height <= 1:
+            raise RuntimeError("Windows virtual screen dimensions are unavailable")
         return INPUT(0, INPUTDATA(mi=MOUSEINPUT(round((bounds["x"] + x - left) * 65535 / (width - 1)),
             round((bounds["y"] + y - top) * 65535 / (height - 1)), 0, 0xC001)))
 
+    def _set_clipboard_text(self, text: str) -> None:
+        buf = (text + "\x00").encode("utf-16-le")
+        if not self.user.OpenClipboard(None):
+            raise C.WinError(C.get_last_error())
+        h = None
+        try:
+            if not self.user.EmptyClipboard():
+                raise C.WinError(C.get_last_error())
+            h = self.kernel.GlobalAlloc(_GMEM_MOVEABLE, len(buf))
+            if not h:
+                raise C.WinError(C.get_last_error())
+            ptr = self.kernel.GlobalLock(h)
+            if not ptr:
+                raise C.WinError(C.get_last_error())
+            try:
+                C.memmove(ptr, buf, len(buf))
+            finally:
+                self.kernel.GlobalUnlock(h)
+            if not self.user.SetClipboardData(_CF_UNICODETEXT, h):
+                raise C.WinError(C.get_last_error())
+            h = None
+        finally:
+            if h:
+                self.kernel.GlobalFree(h)
+            self.user.CloseClipboard()
+
+    @staticmethod
+    def _btn(args: dict) -> tuple[int, int]:
+        name = str(args.get("mouse_button", args.get("button", "left"))).strip().lower()
+        if name not in _MOUSE_BUTTON_FLAGS:
+            raise ValueError(f"Unsupported mouse button: {name!r}")
+        return _MOUSE_BUTTON_FLAGS[name]
+
+    @staticmethod
+    def _key_events(keys: list[int], flag: int = 0) -> list[INPUT]:
+        return [INPUT(1, INPUTDATA(ki=KEYBDINPUT(k, 0, flag))) for k in keys]
+
     def input(self, hwnd, method, args, check_target):
         if method == "focus":
-            self.focus(hwnd)
-            check_target()
-            return
+            self.focus(hwnd); check_target(); return
         if method == "type_text":
-            units = args["text"].encode("utf-16-le")
-            events = [INPUT(1, INPUTDATA(ki=KEYBDINPUT(0, int.from_bytes(units[i:i + 2], "little"), flag)))
-                for i in range(0, len(units), 2) for flag in (4, 6)]
-        elif method == "keypress":
-            mapping = {"CTRL": 0x11, "SHIFT": 0x10, "ALT": 0x12, "META": 0x5B,
-                "ENTER": 0x0D, "TAB": 9, "ESC": 0x1B, "BACKSPACE": 8, "DELETE": 0x2E,
-                "LEFT": 0x25, "UP": 0x26, "RIGHT": 0x27, "DOWN": 0x28, "HOME": 0x24,
-                "END": 0x23, "PAGEUP": 0x21, "PAGEDOWN": 0x22, "SPACE": 0x20}
-            keys = [ord(key.upper()) if len(key) == 1 and key.isascii() and key.isalnum() else mapping[key.upper()]
-                for key in args["keys"]]
-            events = [INPUT(1, INPUTDATA(ki=KEYBDINPUT(key, 0, 0))) for key in keys]
-            events += [INPUT(1, INPUTDATA(ki=KEYBDINPUT(key, 0, 2))) for key in reversed(keys)]
-        else:
+            u = args["text"].encode("utf-16-le")
+            events = [INPUT(1, INPUTDATA(ki=KEYBDINPUT(0, int.from_bytes(u[i:i + 2], "little"), f)))
+                for i in range(0, len(u), 2) for f in (_KEYEVENTF_UNICODE, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP)]
+        elif method in ("keypress", "press_key"):
+            keys = _parse_key_chord(args["keys"] if method == "keypress" else args["key"])
+            down, up = self._key_events(keys), self._key_events(list(reversed(keys)), _KEYEVENTF_KEYUP)
+            dur = float(args.get("duration") or 0) if method == "press_key" else 0.0
+            if dur > 0:
+                self.send(hwnd, down, check_target); time.sleep(min(dur, 10.0)); self.send(hwnd, up, check_target); return
+            events = down + up
+        elif method == "drag":
+            down, up = self._btn(args)
+            fx, fy = args.get("from_x", args.get("x")), args.get("from_y", args.get("y"))
+            events = [self.move_event(hwnd, fx, fy), INPUT(0, INPUTDATA(mi=MOUSEINPUT(0, 0, 0, down))),
+                self.move_event(hwnd, args["to_x"], args["to_y"]), INPUT(0, INPUTDATA(mi=MOUSEINPUT(0, 0, 0, up)))]
+        elif method == "paste":
+            fmt = str(args.get("format", "text")).strip().lower()
+            if fmt not in {"text", "plain", "text/plain"}:
+                raise ValueError(f"Unsupported Windows paste format: {fmt!r}")
+            self._set_clipboard_text(str(args["text"]))
+            pk = [0x11, ord("V")]
+            events = self._key_events(pk) + self._key_events(list(reversed(pk)), _KEYEVENTF_KEYUP)
+        elif method == "click":
+            down, up = self._btn(args)
+            mods = _parse_key_chord(args["key"]) if args.get("key") else []
+            md, mu = self._key_events(mods), self._key_events(list(reversed(mods)), _KEYEVENTF_KEYUP)
+            mv, dur = self.move_event(hwnd, args["x"], args["y"]), float(args.get("duration") or 0)
+            if dur > 0:
+                self.send(hwnd, [mv, *md, INPUT(0, INPUTDATA(mi=MOUSEINPUT(0, 0, 0, down)))], check_target)
+                time.sleep(min(dur, 10.0))
+                self.send(hwnd, [INPUT(0, INPUTDATA(mi=MOUSEINPUT(0, 0, 0, up))), *mu], check_target)
+                return
+            clicks = [INPUT(0, INPUTDATA(mi=MOUSEINPUT(0, 0, 0, f))) for _ in range(max(1, int(args.get("click_count", 1)))) for f in (down, up)]
+            events = [mv, *md, *clicks, *mu]
+        elif method == "scroll":
+            events = [self.move_event(hwnd, args["x"], args["y"]), _scroll_event(args)]
+        elif method == "move":
             events = [self.move_event(hwnd, args["x"], args["y"])]
-            if method == "click":
-                down, up = {"left": (2, 4), "right": (8, 16), "middle": (32, 64)}[args.get("button", "left")]
-                events += [INPUT(0, INPUTDATA(mi=MOUSEINPUT(0, 0, 0, flag)))
-                    for _ in range(args.get("click_count", 1)) for flag in (down, up)]
-            elif method == "scroll":
-                events.append(INPUT(0, INPUTDATA(mi=MOUSEINPUT(0, 0, args["delta"] & 0xFFFFFFFF, 0x800))))
-            elif method != "move":
-                raise ValueError("Unsupported native input operation: " + method)
+        else:
+            raise ValueError("Unsupported native input operation: " + method)
         if events:
             self.send(hwnd, events, check_target)
 
 
-
 def main():
-    # This bootstrap checks the receiving interpreter, never a controlling host's platform.
     from PIL import Image
     import psutil
     del Image, psutil
     desktop = WindowsDesktop()
-    cleanups = json.loads(sys.argv[1])
-    for pin in cleanups:
-        desktop.unpin(int(pin["window_id"]), pin["target"])
-    approval_store = None
-    if sys.argv[2]:
+    raw = json.loads(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] else []
+    cleaned = 0
+    for pin in raw if isinstance(raw, list) else []:
+        if isinstance(pin, dict) and pin.get("window_id") is not None and pin.get("target"):
+            try:
+                desktop.unpin(int(pin["window_id"]), str(pin["target"]))
+                cleaned += 1
+            except Exception:
+                pass
+    store = None
+    if len(sys.argv) > 2 and sys.argv[2]:
         from backend.mcp.cua_approval_store import NativeAppApprovalStore
         from pathlib import Path
-        approval_store = NativeAppApprovalStore(Path(sys.argv[2]))
-    session = NativeCuaSession(desktop, approval_store)
-    print(json.dumps({"ready": True, "implementation": "minicode-win32", "platform": sys.platform,
-        "cleanedTargetCount": len(cleanups)}), flush=True)
+        store = NativeAppApprovalStore(Path(sys.argv[2]))
+    session = NativeCuaSession(desktop, store)
+    print(json.dumps({"ready": True, "implementation": "minicode-win32", "platform": sys.platform, "cleanedTargetCount": cleaned}), flush=True)
     try:
         for line in sys.stdin:
-            request = json.loads(line)
+            if not line.strip():
+                continue
+            rid = None
             try:
-                result = session.dispatch(request["method"], request["args"], request["owner"])
-                response = {"id": request["id"], "result": result}
-            except Exception as error:
-                response = {"id": request["id"], "error": f"{type(error).__name__}: {error}"}
-            print(json.dumps(response), flush=True)
+                req = json.loads(line)
+                if not isinstance(req, dict):
+                    raise ValueError("Request payload must be a JSON object")
+                rid = req.get("id")
+                res = {"id": rid, "result": session.dispatch(req["method"], req["args"], req["owner"])}
+            except Exception as err:
+                res = {"id": rid, "error": f"{type(err).__name__}: {err}"}
+            print(json.dumps(res), flush=True)
     finally:
         session.close()
 

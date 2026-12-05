@@ -23,8 +23,8 @@
 .personalization-memory-heading { gap: 16px; padding-bottom: 12px; }
 .personalization-memory-heading-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
 .personalization-memory-heading-copy > .settings-section-description { color: var(--text-secondary); font-size: var(--text-chrome); font-weight: 400; line-height: 18px; text-wrap: balance; }
-.personalization-memory-learn-more { display: inline-flex; color: var(--text-info); font: inherit; text-decoration: none; }
-.personalization-memory-learn-more:hover { color: var(--text-info); }
+.personalization-memory-learn-more { display: inline-flex; color: var(--codex-link-primary-text); font: inherit; text-decoration: none; }
+.personalization-memory-learn-more:hover { color: var(--codex-link-primary-text-hover, var(--codex-link-primary-text)); text-decoration: underline; }
 .personalization-host-selector { width: max-content; max-width: 100%; flex: 0 0 auto; }
 .settings-host-icon { flex-shrink: 0; width: 16px; height: 16px; }
 .mc-select-popover .mc-select-option-content:has(.settings-host-icon) { gap: 8px; }
@@ -65,8 +65,8 @@
   font: inherit;
 }
 
-.personalization-learn-more { position: relative; z-index: 1; display: inline-flex; color: var(--text-info); font: inherit; text-decoration: none; }
-.personalization-learn-more:hover { color: var(--text-info); }
+.personalization-learn-more { position: relative; z-index: 1; display: inline-flex; color: var(--codex-link-primary-text); font: inherit; text-decoration: none; }
+.personalization-learn-more:hover { color: var(--codex-link-primary-text-hover, var(--codex-link-primary-text)); text-decoration: underline; }
 
 /* The detail page owns its heading only while this exact pane is visible. */
 .settings-center-content:has(.settings-tab-pane[data-settings-tab="personalization"]:not([hidden]) .personalization-instructions-page) > .settings-page-heading { display: none; }

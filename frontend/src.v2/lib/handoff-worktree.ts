@@ -1,7 +1,12 @@
 import { pushToast } from "../overlays/ToastContainer";
 import type { HandoffWorktreeResult } from "./handoff-worktree-action";
 
-const activeHandoffs = new Map<string, Promise<HandoffWorktreeResult>>();
+interface ActiveHandoffEntry {
+  result: Promise<HandoffWorktreeResult>;
+  completed: Promise<boolean>;
+}
+
+const activeHandoffs = new Map<string, ActiveHandoffEntry>();
 
 export function handoffConversationWorktree(
   id: string,
@@ -9,9 +14,9 @@ export function handoffConversationWorktree(
   target: "local" | "worktree",
   options?: { throwOnError?: boolean },
 ): Promise<boolean> {
-  let operation = activeHandoffs.get(id);
-  if (!operation) {
-    operation = import("./handoff-worktree-action")
+  let entry = activeHandoffs.get(id);
+  if (!entry) {
+    const result = import("./handoff-worktree-action")
       .then(({ runHandoff }) => runHandoff(id, taskName, target))
       .catch((error): HandoffWorktreeResult => {
         const message = error instanceof Error ? error.message : String(error);
@@ -19,12 +24,17 @@ export function handoffConversationWorktree(
         return { ok: false, error: message };
       })
       .finally(() => activeHandoffs.delete(id));
-    activeHandoffs.set(id, operation);
+    const completed = result.then((outcome) => Boolean(outcome?.ok));
+    entry = { result, completed };
+    activeHandoffs.set(id, entry);
   }
-  return operation.then((result) => {
-    if (!result.ok && !result.cancelled && options?.throwOnError) {
-      throw new Error(result.error || "Worktree handoff failed");
-    }
-    return result.ok;
-  });
+  if (options?.throwOnError) {
+    return entry.result.then((outcome) => {
+      if (!outcome?.ok && !outcome?.cancelled) {
+        throw new Error(outcome?.error || "Worktree handoff failed");
+      }
+      return Boolean(outcome?.ok);
+    });
+  }
+  return entry.completed;
 }

@@ -1,8 +1,10 @@
 import { useI18n } from "../i18n";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Check, Folder, FolderPlus, GitBranch, Laptop, LoaderCircle, Search, X } from "../lib/icons";
+import { Check, Folder, FolderPlus, GitBranch, Laptop, LoaderCircle, MoreHorizontal, Search, X } from "../lib/icons";
 import { openWorkspaceGitView } from "../shell/codeSidebarStore";
+import { openSettings } from "../lib/settings-navigation";
+import { openCodeReview } from "../lib/code-review-navigation";
 import { Tip } from "../components/Tooltip";
 import { useAppStore } from "../stores";
 import * as workspaceFolder from "../workspace/openWorkspaceFolder";
@@ -47,6 +49,10 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
   const workspaceRoot = conversation?.executionCwd && !conversation.workspaceRoot && !conversation.worktreePath ? "" : workingDirectory;
   const [open, setOpen] = useState(false);
   const [targetOpen, setTargetOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const moreMenuId = useId();
   const [targetLoading, setTargetLoading] = useState(false);
   const [targetBusyStage, setTargetBusyStage] = useState<string | null>(null);
   const [targetError, setTargetError] = useState<string>("");
@@ -506,6 +512,24 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     document.body,
   ) : null;
 
+  useEffect(() => {
+    if (!moreOpen || !visible) return;
+    const onOutside = (event: MouseEvent) => {
+      if (event.target instanceof Node && !moreTriggerRef.current?.contains(event.target) && !moreMenuRef.current?.contains(event.target)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onOutside);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [moreOpen, visible]);
+
   const canSwitchTarget = Boolean(workspaceRoot);
   const locationLabel = localCoworkHome ? tr("此计算机") : worktree ? tr("工作树") : tr("本地");
   const location = localDesktop && (localCoworkHome || workspaceRoot)
@@ -559,5 +583,61 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     </div>
     {!localCoworkHome && location}
     {branch && <button type="button" className="composer-scope-branch" aria-label={tr("查看分支 {branch}", { branch })} title={branch} onClick={() => openWorkspaceGitView()}><GitBranch size={16} /><span>{branch}</span></button>}
+    <button
+      ref={moreTriggerRef}
+      type="button"
+      className="composer-scope-more"
+      data-testid="composer-scope-more"
+      aria-label={isEn ? "More workspace actions" : "更多工作区操作"}
+      aria-haspopup="menu"
+      aria-expanded={moreOpen && visible}
+      aria-controls={moreOpen && visible ? moreMenuId : undefined}
+      title={isEn ? "Worktrees, environments, and code review" : "工作树、本地环境与代码审查"}
+      onClick={() => { setOpen(false); setTargetOpen(false); setMoreOpen((v) => !v); }}
+    >
+      <MoreHorizontal size={15} aria-hidden="true" />
+    </button>
+    {moreOpen && visible && moreTriggerRef.current && createPortal(
+      <div
+        ref={moreMenuRef}
+        id={moreMenuId}
+        role="menu"
+        className="mc-dropdown-menu composer-project-menu"
+        style={{
+          position: "fixed",
+          left: Math.max(8, Math.min(window.innerWidth - 220, moreTriggerRef.current.getBoundingClientRect().right - 208)),
+          top: Math.max(8, moreTriggerRef.current.getBoundingClientRect().bottom + 6),
+          minWidth: 208,
+        }}
+      >
+        {canSwitchTarget && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => { setMoreOpen(false); setTargetOpen(true); }}
+          >
+            <GitBranch size={15} aria-hidden="true" />
+            <span>{isEn ? "Worktree / target…" : "切换 Worktree / 目标…"}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => { setMoreOpen(false); openSettings("workspaceGit"); }}
+        >
+          <Laptop size={15} aria-hidden="true" />
+          <span>{isEn ? "Local environments" : "本地环境设置"}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => { setMoreOpen(false); openCodeReview(); }}
+        >
+          <Folder size={15} aria-hidden="true" />
+          <span>{isEn ? "Open Code Review" : "打开代码审查工作区"}</span>
+        </button>
+      </div>,
+      document.body,
+    )}
   </div>;
 }

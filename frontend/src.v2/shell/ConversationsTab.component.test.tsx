@@ -203,9 +203,14 @@ describe('ConversationsTab project navigation', () => {
     }).mockResolvedValueOnce({
       type: 'command.result', command: 'conversation.worktree.handoff.execute', level: 'success', message: 'Other task moved', data: { completed: true },
     })
-    showConfirmMock.mockResolvedValueOnce(true).mockResolvedValueOnce(true)
     render(<ConversationsTab conversationId="conv-represented" showRecent={false} onSetConfirmDialog={vi.fn()} />)
     await clickOtherMenuAction('移到本地工作区')
+    const modal = await screen.findByTestId('thread-handoff-modal')
+    expect(within(modal).getByText('检测到未提交改动')).toBeTruthy()
+    fireEvent.click(within(modal).getByRole('button', { name: '暂存后继续' }))
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(within(modal).getByText(/Untracked files will be restored/)).toBeTruthy())
+    fireEvent.click(within(modal).getByRole('button', { name: '移动任务' }))
     await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(3))
     expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(1, {
       type: 'conversation.worktree.handoff.preflight', conversation_id: 'conv-other', target: 'local',
@@ -213,10 +218,6 @@ describe('ConversationsTab project navigation', () => {
     expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(2, {
       type: 'conversation.worktree.handoff.preflight', conversation_id: 'conv-other', target: 'local', dirty_action: 'stash',
     }, 'conversation.worktree.handoff.preflight', { silent: true, timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS })
-    expect(showConfirmMock).toHaveBeenNthCalledWith(1, expect.objectContaining({ title: '检测到未提交改动', confirmLabel: '暂存后继续', danger: true }))
-    expect(showConfirmMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      title: '将“Other isolated task”移到本地检出？', message: expect.stringContaining('Untracked files will be restored'),
-    }))
     expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(3, {
       type: 'conversation.worktree.handoff.execute', conversation_id: 'conv-other', target: 'local',
       fingerprint: 'stash-owner-fingerprint', dirty_action: 'stash',

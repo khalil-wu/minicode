@@ -3132,8 +3132,20 @@ class OpenAIAdapter(LLMAdapter):
             dict(payload),
         )
         request_payload = dict(transformed_payload)
+        base_host = (
+            urlsplit(str(self._settings.base_url or "").strip()).hostname or ""
+        ).casefold()
+        is_official_openai_host = (
+            not base_host
+            or base_host in {"api.openai.com", "chatgpt.com", "localhost", "127.0.0.1", "::1"}
+            or base_host.endswith(".openai.com")
+            or base_host.endswith(".chatgpt.com")
+            or base_host.endswith(".invalid")
+        )
         if self._settings.wire_api == "responses" and "input" in request_payload and (
-            self._settings.provider != "openai" or self._settings.aws is not None
+            self._settings.provider != "openai"
+            or self._settings.aws is not None
+            or not is_official_openai_host
         ):
             request_payload["input"] = prepare_third_party_response_items(request_payload["input"])
         if "extra_body" in request_payload:

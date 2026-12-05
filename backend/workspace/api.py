@@ -111,6 +111,71 @@ class WorkspaceLatexCompileRequest(BaseModel):
     path: str = Field(..., min_length=1)
 
 
+class WorkspacePullRequestCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1)
+    body: str = ""
+    base: str | None = None
+    head: str | None = None
+    draft: bool = False
+    reviewers: list[str] = Field(default_factory=list)
+    labels: list[str] = Field(default_factory=list)
+
+
+class WorkspacePullRequestMergeRequest(BaseModel):
+    method: Literal["merge", "squash", "rebase"] = "merge"
+    head_sha: str | None = None
+    commit_title: str | None = None
+
+
+class WorkspacePullRequestAutoMergeRequest(BaseModel):
+    enabled: bool
+    method: Literal["merge", "squash", "rebase"] = "merge"
+
+
+class WorkspacePullRequestReviewRequest(BaseModel):
+    event: Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"]
+    body: str = ""
+    head_sha: str | None = None
+    comments: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class WorkspacePullRequestStateRequest(BaseModel):
+    action: Literal["ready", "draft", "close", "reopen"]
+
+
+class WorkspacePullRequestDescriptionRequest(BaseModel):
+    body: str
+    title: str | None = None
+
+
+class WorkspacePullRequestLabelsRequest(BaseModel):
+    add: list[str] = Field(default_factory=list)
+    remove: list[str] = Field(default_factory=list)
+
+
+class WorkspacePullRequestReviewersRequest(BaseModel):
+    add: list[str] = Field(default_factory=list)
+    remove: list[str] = Field(default_factory=list)
+
+
+class WorkspacePullRequestCommentRequest(BaseModel):
+    body: str = Field(..., min_length=1)
+    path: str | None = None
+    line: int | None = None
+    inReplyTo: str | None = None
+    in_reply_to: str | None = None
+
+
+class WorkspacePullRequestResolveThreadRequest(BaseModel):
+    resolved: bool = True
+
+
+class WorkspaceGitLabMergeRequest(BaseModel):
+    method: Literal["merge", "squash", "rebase"] = "merge"
+    auto_merge: bool = False
+    commit_title: str | None = None
+
+
 def create_workspace_router() -> APIRouter:
     remote_ripgrep = RemoteRipgrep()
     @asynccontextmanager
@@ -783,14 +848,56 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         state: str = Query(default="open"),
         limit: int = Query(default=30, ge=1, le=100),
+        provider: Literal["github", "gitlab", "auto"] = Query(default="github"),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote Pull Requests lookup is unavailable.")
-        from backend.services.github_service import GitHubCommandError, list_pull_requests
+        from backend.services.github_service import (
+            GitHubCommandError,
+            github_repository_context,
+            gitlab_repository_context,
+            list_gitlab_merge_requests,
+            list_pull_requests,
+        )
+
+        root_path = _local_service(service).workspace_root_path()
+        try:
+            if provider == "gitlab":
+                return await list_gitlab_merge_requests(root_path, state=state, limit=limit)
+            if provider == "auto":
+                gh_ctx = await github_repository_context(root_path)
+                if not gh_ctx.get("eligible"):
+                    gl_ctx = await gitlab_repository_context(root_path)
+                    if gl_ctx.get("eligible"):
+                        return await list_gitlab_merge_requests(root_path, state=state, limit=limit)
+            return await list_pull_requests(root_path, state=state, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs")
+    async def workspace_github_pr_create_api(
+        request: WorkspacePullRequestCreateRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request creation is unavailable.")
+        from backend.services.github_service import GitHubCommandError, create_pull_request
 
         try:
-            return await list_pull_requests(_local_service(service).workspace_root_path(), state=state, limit=limit)
+            return await create_pull_request(
+                _local_service(service).workspace_root_path(),
+                title=request.title,
+                body=request.body,
+                base=request.base,
+                head=request.head,
+                draft=request.draft,
+                reviewers=request.reviewers,
+                labels=request.labels,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except GitHubCommandError as exc:
@@ -800,14 +907,30 @@ def create_workspace_router() -> APIRouter:
     async def workspace_github_pr_detail_api(
         number: int,
         workspace_root: str = Query(..., min_length=1),
+        provider: Literal["github", "gitlab", "auto"] = Query(default="github"),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote Pull Requests lookup is unavailable.")
-        from backend.services.github_service import GitHubCommandError, get_pull_request_detail
+        from backend.services.github_service import (
+            GitHubCommandError,
+            get_gitlab_merge_request_detail,
+            get_pull_request_detail,
+            github_repository_context,
+            gitlab_repository_context,
+        )
 
+        root_path = _local_service(service).workspace_root_path()
         try:
-            return await get_pull_request_detail(_local_service(service).workspace_root_path(), number)
+            if provider == "gitlab":
+                return await get_gitlab_merge_request_detail(root_path, number)
+            if provider == "auto":
+                gh_ctx = await github_repository_context(root_path)
+                if not gh_ctx.get("eligible"):
+                    gl_ctx = await gitlab_repository_context(root_path)
+                    if gl_ctx.get("eligible"):
+                        return await get_gitlab_merge_request_detail(root_path, number)
+            return await get_pull_request_detail(root_path, number)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except GitHubCommandError as exc:
@@ -825,6 +948,338 @@ def create_workspace_router() -> APIRouter:
 
         try:
             return await checkout_pull_request(_local_service(service).workspace_root_path(), number)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/merge")
+    async def workspace_github_pr_merge_api(
+        number: int,
+        request: WorkspacePullRequestMergeRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request merge is unavailable.")
+        from backend.services.github_service import GitHubCommandError, merge_pull_request
+
+        try:
+            return await merge_pull_request(
+                _local_service(service).workspace_root_path(),
+                number,
+                method=request.method,
+                head_sha=request.head_sha,
+                commit_title=request.commit_title,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/auto-merge")
+    async def workspace_github_pr_auto_merge_api(
+        number: int,
+        request: WorkspacePullRequestAutoMergeRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request auto-merge is unavailable.")
+        from backend.services.github_service import GitHubCommandError, set_pull_request_auto_merge
+
+        try:
+            return await set_pull_request_auto_merge(
+                _local_service(service).workspace_root_path(),
+                number,
+                enabled=request.enabled,
+                method=request.method,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/review")
+    async def workspace_github_pr_review_api(
+        number: int,
+        request: WorkspacePullRequestReviewRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request review submission is unavailable.")
+        from backend.services.github_service import GitHubCommandError, submit_pull_request_review
+
+        try:
+            return await submit_pull_request_review(
+                _local_service(service).workspace_root_path(),
+                number,
+                event=request.event,
+                body=request.body,
+                head_sha=request.head_sha,
+                comments=request.comments,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/state")
+    async def workspace_github_pr_state_api(
+        number: int,
+        request: WorkspacePullRequestStateRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request state update is unavailable.")
+        from backend.services.github_service import GitHubCommandError, update_pull_request_state
+
+        try:
+            return await update_pull_request_state(
+                _local_service(service).workspace_root_path(),
+                number,
+                action=request.action,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.patch("/github/prs/{number}/description")
+    async def workspace_github_pr_description_api(
+        number: int,
+        request: WorkspacePullRequestDescriptionRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request description update is unavailable.")
+        from backend.services.github_service import GitHubCommandError, update_pull_request_description
+
+        try:
+            return await update_pull_request_description(
+                _local_service(service).workspace_root_path(),
+                number,
+                body=request.body,
+                title=request.title,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/labels")
+    async def workspace_github_pr_labels_api(
+        number: int,
+        request: WorkspacePullRequestLabelsRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request label update is unavailable.")
+        from backend.services.github_service import GitHubCommandError, update_pull_request_labels
+
+        try:
+            return await update_pull_request_labels(
+                _local_service(service).workspace_root_path(),
+                number,
+                add=request.add,
+                remove=request.remove,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/reviewers")
+    async def workspace_github_pr_reviewers_api(
+        number: int,
+        request: WorkspacePullRequestReviewersRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request reviewer update is unavailable.")
+        from backend.services.github_service import GitHubCommandError, update_pull_request_reviewers
+
+        try:
+            return await update_pull_request_reviewers(
+                _local_service(service).workspace_root_path(),
+                number,
+                add=request.add,
+                remove=request.remove,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/comments")
+    async def workspace_github_pr_comments_api(
+        number: int,
+        request: WorkspacePullRequestCommentRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request comments are unavailable.")
+        from backend.services.github_service import GitHubCommandError, post_pull_request_comment
+
+        try:
+            return await post_pull_request_comment(
+                _local_service(service).workspace_root_path(),
+                number,
+                body=request.body,
+                path=request.path,
+                line=request.line,
+                in_reply_to=request.inReplyTo or request.in_reply_to,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/comments/{comment_id}/resolve")
+    async def workspace_github_pr_resolve_thread_api(
+        number: int,
+        comment_id: str,
+        request: WorkspacePullRequestResolveThreadRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request thread resolution is unavailable.")
+        from backend.services.github_service import GitHubCommandError, resolve_pull_request_thread
+
+        try:
+            return await resolve_pull_request_thread(
+                _local_service(service).workspace_root_path(),
+                number,
+                comment_id,
+                resolved=request.resolved,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/gitlab/mrs")
+    async def workspace_gitlab_mrs_api(
+        workspace_root: str = Query(..., min_length=1),
+        state: str = Query(default="open"),
+        limit: int = Query(default=30, ge=1, le=100),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Requests lookup is unavailable.")
+        from backend.services.github_service import GitHubCommandError, list_gitlab_merge_requests
+
+        try:
+            return await list_gitlab_merge_requests(_local_service(service).workspace_root_path(), state=state, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/gitlab/mrs/{number}")
+    async def workspace_gitlab_mr_detail_api(
+        number: int,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Request lookup is unavailable.")
+        from backend.services.github_service import GitHubCommandError, get_gitlab_merge_request_detail
+
+        try:
+            return await get_gitlab_merge_request_detail(_local_service(service).workspace_root_path(), number)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/gitlab/mrs/{number}/checkout")
+    async def workspace_gitlab_mr_checkout_api(
+        number: int,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Request checkout is unavailable.")
+        from backend.services.github_service import GitHubCommandError, checkout_gitlab_merge_request
+
+        try:
+            return await checkout_gitlab_merge_request(_local_service(service).workspace_root_path(), number)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/gitlab/mrs/{number}/comments")
+    async def workspace_gitlab_mr_comments_api(
+        number: int,
+        request: WorkspacePullRequestCommentRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Request comments are unavailable.")
+        from backend.services.github_service import GitHubCommandError, post_gitlab_merge_request_comment
+
+        try:
+            return await post_gitlab_merge_request_comment(
+                _local_service(service).workspace_root_path(),
+                number,
+                body=request.body,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/gitlab/mrs/{number}/merge")
+    async def workspace_gitlab_mr_merge_api(
+        number: int,
+        request: WorkspaceGitLabMergeRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Request merge is unavailable.")
+        from backend.services.github_service import GitHubCommandError, merge_gitlab_merge_request
+
+        try:
+            return await merge_gitlab_merge_request(
+                _local_service(service).workspace_root_path(),
+                number,
+                method=request.method,
+                auto_merge=request.auto_merge,
+                commit_title=request.commit_title,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/gitlab/mrs/{number}/state")
+    async def workspace_gitlab_mr_state_api(
+        number: int,
+        request: WorkspacePullRequestStateRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Request state update is unavailable.")
+        from backend.services.github_service import GitHubCommandError, update_gitlab_merge_request_state
+
+        try:
+            return await update_gitlab_merge_request_state(
+                _local_service(service).workspace_root_path(),
+                number,
+                action=request.action,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except GitHubCommandError as exc:

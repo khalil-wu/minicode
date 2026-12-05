@@ -250,6 +250,22 @@ describe("MenuOverlay mentions", () => {
     expect(select).toHaveBeenCalledWith("/help");
   });
 
+  it("W9FDR-04: does not hijack keyboard events from external inputs even when MenuOverlay lacks a composer wrapper", () => {
+    const select = vi.fn();
+    useAppStore.setState({ slashCommands: [{ name: "help", command: "help", label: "/help", type: "local", description: "Help" }] });
+    render(
+      <>
+        <div className="unwrapped-host">
+          <MenuOverlay open kind="slash" filter="/help" onSelect={select} />
+        </div>
+        <input aria-label="Unrelated Input" />
+      </>,
+    );
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Unrelated Input" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Unrelated Input" }), { key: "ArrowDown" });
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it.each([
     { key: "Enter", shiftKey: true },
     { key: "Enter", ctrlKey: true },

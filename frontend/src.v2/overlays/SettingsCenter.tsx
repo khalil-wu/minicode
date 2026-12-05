@@ -657,7 +657,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
             {!(activeTab === "general" && licensesOpen) && <div className="settings-page-header"><header className="settings-page-heading">
               <div className="settings-page-heading-copy">
               <div className="settings-page-heading-title-row">
-                <h1 id="settings-page-title">{gatewaysOpen ? (locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关") : activeTab === "storage" ? tr("存储空间") : activeTabMeta.label}</h1>
+                <h1 id="settings-page-title">{gatewaysOpen ? (locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关") : activeTabMeta.label}</h1>
                 {showGlobalHostSelector && selectedHost && (
                   <span
                     className="settings-active-host-badge"

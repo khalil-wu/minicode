@@ -1,33 +1,300 @@
 """Run selected environment hooks through their captured executor attachments."""
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+import copy
 from dataclasses import replace
 import json
+from typing import Any
 
 from backend.hooks.manager import HookManager
+from backend.hooks.models import (
+    HookDefinition,
+    HookEvent,
+    HookSource,
+    HookTrustStatus,
+    normalized_hook_hash,
+)
 from backend.hooks.runners import HookExecutionError, HookExecutionResult, _entry_timeout_seconds
 from backend.permissions.environment_command import EnvironmentCommandPolicy, executor_shell_argv
 from backend.sandbox.policy import PermissionProfile
 from backend.terminal.executor_runner import ExecutorCommandRunner
 from backend.workspace.executor_paths import ExecutorPath
 
+_TOOL_SCOPED_HOOK_EVENTS = frozenset({
+    HookEvent.PRE_TOOL_USE,
+    HookEvent.POST_TOOL_USE,
+    HookEvent.POST_TOOL_USE_FAILURE,
+})
 
-def with_tool_environment_hooks(context, environments):
-    parent = context.run_context.hook_manager if context.run_context is not None else None
-    sources = [environment for environment in environments if environment.config.environment_hooks]
+
+def _environment_is_windows(environment: Any) -> bool:
+    scope = getattr(environment, "permission_scope", None)
+    cwd_uri = getattr(scope, "cwd_uri", None) if scope is not None else None
+    platform_os = getattr(scope, "platform_os", None) if scope is not None else None
+    if isinstance(cwd_uri, str) and cwd_uri.strip():
+        try:
+            return ExecutorPath.parse(cwd_uri, platform_os=platform_os).convention == "windows"
+        except Exception:
+            pass
+    if isinstance(platform_os, str) and platform_os.strip():
+        return platform_os.strip().lower().startswith("win")
+    shell = getattr(environment, "shell", None)
+    if isinstance(shell, Mapping):
+        if str(shell.get("name") or "").strip().lower() in {"powershell", "cmd"}:
+            return True
+    return False
+
+
+def _deduplicate_environments(environments: Iterable[Any]) -> list[Any]:
+    seen: set[tuple[str, int]] = set()
+    unique: list[Any] = []
+    for environment in environments or ():
+        if environment is None:
+            continue
+        config = getattr(environment, "config", None)
+        if not getattr(config, "environment_hooks", None):
+            continue
+        selection = getattr(environment, "selection", None)
+        env_id = str(getattr(selection, "environment_id", "") or "")
+        env_obj = getattr(environment, "environment", environment)
+        key = (env_id, id(env_obj))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(environment)
+    return unique
+
+
+def _normalize_environment_hooks(
+    raw_hooks: Mapping[str, Any],
+    *,
+    target_windows: bool,
+) -> dict[str, list[dict[str, Any]]]:
+    """Filter strictly to `command` hooks and resolve `command_windows` for target executor OS."""
+    normalized_events: dict[str, list[dict[str, Any]]] = {}
+    if not isinstance(raw_hooks, Mapping):
+        return normalized_events
+    for raw_event, groups in raw_hooks.items():
+        if not isinstance(groups, list):
+            continue
+        cleaned_groups: list[dict[str, Any]] = []
+        for group in groups:
+            if not isinstance(group, Mapping):
+                continue
+            raw_handlers = group.get("hooks")
+            if not isinstance(raw_handlers, list):
+                continue
+            cleaned_handlers: list[dict[str, Any]] = []
+            for raw_handler in raw_handlers:
+                if not isinstance(raw_handler, Mapping):
+                    continue
+                handler_type = str(raw_handler.get("type") or "command").strip().lower()
+                if handler_type != "command":
+                    continue
+                handler = copy.deepcopy(dict(raw_handler))
+                handler["type"] = "command"
+                command = str(handler.get("command") or "").strip()
+                if target_windows:
+                    win_cmd = handler.get("commandWindows", handler.get("command_windows"))
+                    if win_cmd is not None:
+                        command = str(win_cmd).strip()
+                handler.pop("commandWindows", None)
+                handler.pop("command_windows", None)
+                if not command:
+                    continue
+                handler["command"] = command
+                cleaned_handlers.append(handler)
+            if cleaned_handlers:
+                cleaned_group = dict(group)
+                cleaned_group["hooks"] = cleaned_handlers
+                cleaned_groups.append(cleaned_group)
+        if cleaned_groups:
+            normalized_events[str(raw_event)] = cleaned_groups
+    return normalized_events
+
+
+def _hooks_disabled_by_policy(parent: HookManager | None, context: Any) -> bool:
+    if parent is not None:
+        snapshot = getattr(parent, "snapshot", None)
+        if snapshot is not None and getattr(snapshot, "disabled_reason", ""):
+            return True
+    run = getattr(context, "run_context", None) if context is not None else None
+    model_exec = getattr(run, "model_execution", None) if run is not None else None
+    config = getattr(model_exec, "config", None) if model_exec is not None else None
+    if config is not None:
+        feature_flags = getattr(config, "feature_flags", None)
+        flags_map = getattr(feature_flags, "flags", None)
+        if isinstance(flags_map, Mapping) and flags_map.get("codex_hooks") is False:
+            return True
+        stack = getattr(config, "config_layer_stack", None)
+        if stack is not None:
+            requirements = getattr(stack, "requirements", None)
+            if requirements is not None:
+                if getattr(requirements, "disable_all_hooks", None) is True:
+                    return True
+                if getattr(requirements, "allow_managed_hooks_only", None) is True:
+                    return True
+            effective_fn = getattr(stack, "effective_config", None)
+            effective = effective_fn() if callable(effective_fn) else {}
+            if isinstance(effective, Mapping):
+                if effective.get("disable_all_hooks") is True:
+                    return True
+                if effective.get("allow_managed_hooks_only") is True:
+                    return True
+    return False
+
+
+def _assemble_environment_hooks(
+    context: Any,
+    environments: Iterable[Any],
+    *,
+    parent: HookManager | None = None,
+    include_events: frozenset[HookEvent] | None = None,
+    exclude_events: frozenset[HookEvent] = frozenset(),
+    replace_env_events: frozenset[HookEvent] = frozenset(),
+) -> HookManager | None:
+    if parent is None:
+        run = getattr(context, "run_context", None) if context is not None else None
+        parent = getattr(run, "hook_manager", None) if run is not None else None
+    if _hooks_disabled_by_policy(parent, context):
+        return parent
+    sources = _deduplicate_environments(environments)
     if not sources:
         return parent
-    manager = parent.fork_for_turn(workspace_root=parent.workspace_root) if parent is not None else HookManager()
-    manager.hooks = {event: list(entries) for event, entries in manager.hooks.items()}
+    def _event_allowed(event: HookEvent) -> bool:
+        if include_events is not None and event not in include_events:
+            return False
+        return event not in exclude_events
+
+    admitted_by_env: list[tuple[Any, HookManager]] = []
     for environment in sources:
-        admitted = HookManager.from_settings({"hooks": environment.config.environment_hooks})
+        filtered = _normalize_environment_hooks(
+            environment.config.environment_hooks,
+            target_windows=_environment_is_windows(environment),
+        )
+        if not filtered:
+            continue
+        admitted = HookManager.from_settings({"hooks": filtered})
+        if any(
+            _event_allowed(event) and entries
+            for event, entries in admitted.hooks.items()
+        ):
+            admitted_by_env.append((environment, admitted))
+    if not admitted_by_env:
+        return parent
+    manager = parent.fork_for_turn(workspace_root=parent.workspace_root) if parent is not None else HookManager()
+    manager.hooks = {
+        event: [
+            entry
+            for entry in entries
+            if not (event in replace_env_events and getattr(entry, "execution_environment", None) is not None)
+        ]
+        for event, entries in manager.hooks.items()
+    }
+    for environment, admitted in admitted_by_env:
+        env_id = environment.selection.environment_id
         for event, entries in admitted.hooks.items():
-            manager.hooks.setdefault(event, []).extend(replace(entry,
-                entry_id=f"environment:{environment.selection.environment_id}:{entry.entry_id}",
-                execution_environment=environment) for entry in entries)
-    manager.bind_runtime(llm=context.llm, tool_registry=context.tool_registry, tool_context=context,
-        mcp_executor=parent._mcp_executor if parent is not None else None)
+            if not _event_allowed(event):
+                continue
+            manager.hooks.setdefault(event, []).extend(
+                replace(
+                    entry,
+                    entry_id=f"environment:{env_id}:{entry.entry_id}",
+                    execution_environment=environment,
+                )
+                for entry in entries
+                if entry.hook_type == "command"
+            )
+    manager.bind_runtime(
+        llm=getattr(context, "llm", None),
+        tool_registry=getattr(context, "tool_registry", None),
+        tool_context=context,
+        mcp_executor=parent._mcp_executor if parent is not None else None,
+    )
     return manager
+
+
+def with_environment_hooks(
+    context: Any,
+    environments: Iterable[Any],
+    *,
+    parent: HookManager | None = None,
+) -> HookManager | None:
+    """Attach turn-level lifecycle command hooks from active environments."""
+    return _assemble_environment_hooks(
+        context,
+        environments,
+        parent=parent,
+        exclude_events=_TOOL_SCOPED_HOOK_EVENTS,
+    )
+
+
+def with_tool_environment_hooks(
+    context: Any,
+    environments: Iterable[Any],
+    *,
+    parent: HookManager | None = None,
+) -> HookManager | None:
+    """Attach tool-scoped command hooks strictly for the selected tool environment(s)."""
+    tool_events = _TOOL_SCOPED_HOOK_EVENTS | {HookEvent.PERMISSION_REQUEST}
+    return _assemble_environment_hooks(
+        context,
+        environments,
+        parent=parent,
+        include_events=tool_events,
+        replace_env_events=tool_events,
+    )
+
+
+def collect_environment_hook_definitions(
+    environments: Iterable[Any],
+    *,
+    start_order: int = 0,
+) -> list[tuple[HookDefinition, str | None]]:
+    """Collect deduplicated, target-OS-resolved `command` HookDefinitions for `hooks/list`."""
+    results: list[tuple[HookDefinition, str | None]] = []
+    next_order = start_order
+    for env_obj in _deduplicate_environments(environments):
+        sel = getattr(env_obj, "selection", None)
+        env_id = str(getattr(sel, "environment_id", "") or "") or None
+        filtered = _normalize_environment_hooks(
+            env_obj.config.environment_hooks,
+            target_windows=_environment_is_windows(env_obj),
+        )
+        for raw_event, groups in filtered.items():
+            for group_idx, group in enumerate(groups):
+                matcher = group.get("matcher")
+                for handler_idx, h in enumerate(group.get("hooks") or ()):
+                    cmd = str(h.get("command") or "").strip()
+                    if not cmd:
+                        continue
+                    h_hash = normalized_hook_hash(
+                        event=str(raw_event),
+                        matcher=str(matcher) if matcher is not None else None,
+                        handler=h,
+                    )
+                    defn = HookDefinition(
+                        key=f"environment:{env_id or 'default'}:{raw_event}:{group_idx}:{handler_idx}",
+                        event=str(raw_event),
+                        handler_type="command",
+                        matcher=str(matcher) if matcher is not None else None,
+                        source_path=f"<environment:{env_id or 'default'}>",
+                        source=HookSource.MANAGED_REQUIREMENTS,
+                        display_order=next_order,
+                        command=cmd,
+                        server="",
+                        tool="",
+                        run_async=bool(h.get("async", False)),
+                        status_message=str(h.get("statusMessage") or h.get("status_message") or ""),
+                        is_managed=True,
+                        enabled=True,
+                        current_hash=h_hash,
+                        trust_status=HookTrustStatus.MANAGED,
+                    )
+                    results.append((defn, env_id))
+                    next_order += 1
+    return results
 
 
 async def execute_environment_hook(entry, *, event, json_input, event_name, runtime):

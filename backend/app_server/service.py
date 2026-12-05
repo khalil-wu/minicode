@@ -5048,67 +5048,38 @@ class AppServerService(AppServerExtendedHandlersMixin):
             self._serialize_hook_metadata(entry, disabled_reason=disabled_reason)
             for entry in getattr(snap, "entries", ())
         ]
-        # When querying a loaded thread, also include hooks bound to its active environments.
+        # When querying a loaded thread, also include hooks bound to its active environments,
+        # strictly honoring global/managed disable_all_hooks and managed-only gates.
         thread_envs = getattr(thread_runtime, "thread_environments", None) if thread_runtime is not None else None
-        if thread_envs is not None:
-            from backend.hooks.models import HookDefinition, HookSource, HookTrustStatus, normalized_hook_hash
+        effective_cfg = config_stack.effective_config() if config_stack is not None else {}
+        requirements = getattr(config_stack, "requirements", None) if config_stack is not None else None
+        env_hooks_blocked = bool(disabled_reason) or (
+            requirements is not None
+            and (
+                getattr(requirements, "disable_all_hooks", None) is True
+                or getattr(requirements, "allow_managed_hooks_only", None) is True
+            )
+        ) or (
+            isinstance(effective_cfg, Mapping)
+            and (
+                effective_cfg.get("disable_all_hooks") is True
+                or effective_cfg.get("allow_managed_hooks_only") is True
+            )
+        )
+        if thread_envs is not None and not env_hooks_blocked:
+            from backend.hooks.environment import collect_environment_hook_definitions
 
+            env_items: list[Any] = []
+            turn_envs_fn = getattr(thread_envs, "turn_environments", None)
+            if callable(turn_envs_fn):
+                env_items.extend(turn_envs_fn())
             attached = getattr(thread_envs, "attached", None)
-            env_items = list(attached.values()) if isinstance(attached, Mapping) else []
-            next_order = len(hooks_out)
-            for env_obj in env_items:
-                env_cfg = getattr(env_obj, "config", None)
-                env_hooks = getattr(env_cfg, "environment_hooks", None)
-                if not isinstance(env_hooks, Mapping) or not env_hooks:
-                    continue
-                sel = getattr(env_obj, "selection", None)
-                env_id = str(getattr(sel, "environment_id", "") or "") or None
-                for raw_event, groups in env_hooks.items():
-                    if not isinstance(groups, list):
-                        continue
-                    for group_idx, group in enumerate(groups):
-                        if not isinstance(group, Mapping):
-                            continue
-                        matcher = group.get("matcher")
-                        handlers = group.get("hooks") if isinstance(group.get("hooks"), list) else []
-                        for handler_idx, h in enumerate(handlers):
-                            if not isinstance(h, Mapping):
-                                continue
-                            h_type = str(h.get("type") or "command").strip().lower()
-                            cmd = str(h.get("command") or "").strip()
-                            srv = str(h.get("server") or "").strip()
-                            tl = str(h.get("tool") or "").strip()
-                            if h_type == "command" and not cmd:
-                                continue
-                            if h_type == "mcp_tool" and (not srv or not tl):
-                                continue
-                            h_hash = normalized_hook_hash(
-                                event=str(raw_event),
-                                matcher=str(matcher) if matcher is not None else None,
-                                handler=h,
-                            )
-                            defn = HookDefinition(
-                                key=f"environment:{env_id or 'default'}:{raw_event}:{group_idx}:{handler_idx}",
-                                event=str(raw_event),
-                                handler_type=h_type,
-                                matcher=str(matcher) if matcher is not None else None,
-                                source_path=f"<environment:{env_id or 'default'}>",
-                                source=HookSource.MANAGED_REQUIREMENTS,
-                                display_order=next_order,
-                                command=cmd,
-                                server=srv,
-                                tool=tl,
-                                run_async=bool(h.get("async", False)),
-                                status_message=str(h.get("statusMessage") or h.get("status_message") or ""),
-                                is_managed=True,
-                                enabled=True,
-                                current_hash=h_hash,
-                                trust_status=HookTrustStatus.MANAGED,
-                            )
-                            hooks_out.append(
-                                self._serialize_hook_metadata(defn, environment_id=env_id)
-                            )
-                            next_order += 1
+            if isinstance(attached, Mapping):
+                env_items.extend(attached.values())
+            for defn, env_id in collect_environment_hook_definitions(env_items, start_order=len(hooks_out)):
+                hooks_out.append(
+                    self._serialize_hook_metadata(defn, environment_id=env_id)
+                )
         return {
             "cwd": str(cwd),
             "hooks": hooks_out,

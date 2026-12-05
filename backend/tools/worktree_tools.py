@@ -891,12 +891,16 @@ class CreateWorktreeTool(BaseTool):
             _HOOK_CREATED_WORKTREES.add(str(hook_path))
             repository = _worktree_repository(context)
             if repository is not None and context.conversation_id:
-                repository.register_worktree(
-                    context.conversation_id, path=str(hook_path), backend="hook",
+                await to_thread_cancel_safe(
+                    repository.register_worktree,
+                    context.conversation_id,
+                    path=str(hook_path),
+                    backend="hook",
                     workspace_root=str(context.workspace_root or ""),
                 )
-            from backend.workspace.local_environment_lifecycle import run_context_worktree_environment
-            await run_context_worktree_environment(Path(context.workspace_root), hook_path, "setup", context)
+            if context is not None and context.workspace_root:
+                from backend.workspace.local_environment_lifecycle import run_context_worktree_environment
+                await run_context_worktree_environment(Path(context.workspace_root), hook_path, "setup", context)
             return self._success_result(
                 f"已通过 WorktreeCreate hook 创建 worktree: {hook_path}"
             )
@@ -1072,8 +1076,9 @@ class RemoveWorktreeTool(BaseTool):
         hook_mgr_result = None
         registered_hook = _is_registered_hook_worktree(normalized_path, context)
         if registered_hook:
-            from backend.workspace.local_environment_lifecycle import run_context_worktree_environment
-            await run_context_worktree_environment(Path(context.workspace_root), Path(normalized_path), "cleanup", context)
+            if context is not None and context.workspace_root:
+                from backend.workspace.local_environment_lifecycle import run_context_worktree_environment
+                await run_context_worktree_environment(Path(context.workspace_root), Path(normalized_path), "cleanup", context)
             hook_mgr_result = await _run_worktree_hook(
                 hook_manager,
                 "remove",
@@ -1088,7 +1093,7 @@ class RemoveWorktreeTool(BaseTool):
             _HOOK_CREATED_WORKTREES.discard(normalized_path)
             repository = _worktree_repository(context)
             if repository is not None and context.conversation_id:
-                repository.unregister_worktree(context.conversation_id, path=normalized_path)
+                await to_thread_cancel_safe(repository.unregister_worktree, context.conversation_id, path=normalized_path)
             return self._success_result(
                 f"已通过 WorktreeRemove hook 删除 worktree: {normalized_path}"
             )
@@ -1200,12 +1205,32 @@ async def _resolve_worktree_manager(context: "ToolExecutionContext | None"):
                 # linked checkout's metadata pointer. Keep status scoped by -C.
                 argv = [argv[0], "-C", str(launch_cwd), *argv[1:]]
                 launch_cwd = workspace
+            safe_env: dict[str, str] = {}
+            if isinstance(env, dict):
+                _SAFE_WORKTREE_ENV_KEYS = {
+                    "GIT_LFS_SKIP_SMUDGE",
+                    "GIT_TERMINAL_PROMPT",
+                    "GIT_CONFIG_PARAMETERS",
+                    "GIT_AUTHOR_NAME",
+                    "GIT_AUTHOR_EMAIL",
+                    "GIT_AUTHOR_DATE",
+                    "GIT_COMMITTER_NAME",
+                    "GIT_COMMITTER_EMAIL",
+                    "GIT_COMMITTER_DATE",
+                    "LC_ALL",
+                    "LC_MESSAGES",
+                    "LANGUAGE",
+                }
+                for key, value in env.items():
+                    if key in _SAFE_WORKTREE_ENV_KEYS and isinstance(value, str):
+                        safe_env[key] = value
             operation = asyncio.run_coroutine_threadsafe(_run_git(
                 argv, root=workspace, cwd=launch_cwd, context=context,
                 sandbox_policy=policy, write_git_metadata=not read_only,
                 worktree_write_paths=worktree_write_paths,
                 timeout=options["timeout"],
                 index_file=index_file,
+                extra_env=safe_env or None,
             ), loop)
             try:
                 result = operation.result()
@@ -1296,7 +1321,13 @@ class SnapshotWorktreeTool(BaseTool):
             return self._error_result(f"快照失败: {path_str}")
         repository = _worktree_repository(context)
         if repository is not None and context.conversation_id:
-            repository.thread_resources.add(context.conversation_id, "worktree_snapshot", record.id, record.to_dict())
+            await to_thread_cancel_safe(
+                repository.thread_resources.add,
+                context.conversation_id,
+                "worktree_snapshot",
+                record.id,
+                record.to_dict(),
+            )
         return self._success_result(
             f"已保存 worktree 快照\n"
             f"  快照 ID: {record.id}\n"
@@ -1374,7 +1405,13 @@ class RestoreWorktreeTool(BaseTool):
             return self._error_result(f"恢复失败: {result.error or snapshot_id}")
         repository = _worktree_repository(context)
         if repository is not None and context.conversation_id:
-            repository.register_worktree(context.conversation_id, path=str(result.path), backend="git", workspace_root=str(manager.repo_root))
+            await to_thread_cancel_safe(
+                repository.register_worktree,
+                context.conversation_id,
+                path=str(result.path),
+                backend="git",
+                workspace_root=str(manager.repo_root),
+            )
         return self._success_result(
             f"已从快照 {snapshot_id} 恢复 worktree\n"
             f"  路径: {result.path}\n"

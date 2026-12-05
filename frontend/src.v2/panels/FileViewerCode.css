@@ -16,6 +16,6 @@
 .mc-file-viewer-change[data-file-change-placement=after] { bottom:-5px; }
 .mc-file-viewer-line code { font:inherit; color:inherit; padding-right:20px; }
 .mc-file-viewer-line mark { background:var(--codex-editor-find-match-background); color:inherit; }
-.mc-file-viewer-line mark[data-search-current="true"] { background:var(--accent-primary); color:var(--surface-page, #fff); border-radius:2px; }
+.mc-file-viewer-line mark[data-search-current="true"] { background:var(--accent-primary); color:var(--text-on-accent); border-radius:2px; }
 :host([data-word-wrap]) .mc-file-viewer-code { width:100%; }
 :host([data-word-wrap]) .mc-file-viewer-line code { flex:1; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }

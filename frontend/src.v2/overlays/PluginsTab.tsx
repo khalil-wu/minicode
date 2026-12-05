@@ -37,6 +37,7 @@ import { fetchJsonWithStartupRetry, formatSettingsLoadError } from "./settingsLo
 import "../styles/shared-controls.css";
 import "./PluginsTab.css";
 import { consumePendingPluginDeepLink, openSettings, type PluginDeepLinkIntent } from "../lib/settings-navigation";
+import { openPluginEditor } from "../lib/plugin-editor-navigation";
 import { runtime } from "../desktop/runtime";
 import { normalizeWorkspaceRoot, workspaceRootsEqual } from "../lib/workspace-path";
 import { PluginMarketplaceDialog, type MarketplaceAddParams } from "./PluginMarketplaceDialog";
@@ -909,7 +910,9 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
               : t("插件信息不可用")}</dd></div>)}
           </dl></section>}
           {entry?.installation?.available === false && !installed && <p className="plugin-section-description" role="status">{entry.installation.reason}</p>}
-          <div className="plugin-detail-actions">{installed?.enabled && !installed.policy_managed && installed.user_config_writable !== false ? <button type="button" className="skills-text-button" disabled={busy} onClick={() => void setPluginEnabled(installed, false)}>{t("停用插件")}</button> : null}
+          <div className="plugin-detail-actions">
+            {installed && <button type="button" className="skills-text-button" data-testid="plugin-detail-edit" disabled={busy} onClick={() => openPluginEditor({ pluginId: installed.id || installed.name, pluginPath: installed.path, pluginName: name, mode: "edit" })}>{locale === "en-US" ? "Edit plugin" : "编辑插件"}</button>}
+            {installed?.enabled && !installed.policy_managed && installed.user_config_writable !== false ? <button type="button" className="skills-text-button" disabled={busy} onClick={() => void setPluginEnabled(installed, false)}>{t("停用插件")}</button> : null}
             {installed?.managed && !installed.policy_managed && <button type="button" className="skills-text-button" disabled={busy} onClick={() => void removePlugin(installed)}>{t("卸载插件")}</button>}
           </div>
           {installed && <details className="plugin-detail-location"><summary>{t("本地文件")}</summary><code>{installed.path}</code>{installed.manifest_path && <code>{installed.manifest_path}</code>}</details>}

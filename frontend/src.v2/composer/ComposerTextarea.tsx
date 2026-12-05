@@ -29,6 +29,7 @@ interface Props {
   isResponseInProgress?: boolean;
   menuOpen?: boolean;
   onDropFiles?: (files: File[]) => void;
+  onPasteText?: (text: string) => boolean;
   minimal?: boolean;
   commandMode?: boolean;
   commandLabel?: string | null;
@@ -58,6 +59,7 @@ export const ComposerTextarea = ({
   isResponseInProgress = false,
   menuOpen,
   onDropFiles,
+  onPasteText,
   minimal = false,
   commandMode = false,
   commandLabel,
@@ -161,10 +163,16 @@ export const ComposerTextarea = ({
       return;
     }
 
+    const pastedText = e.clipboardData!.getData("text");
+    if (pastedText && onPasteText?.(pastedText)) {
+      e.preventDefault();
+      return;
+    }
+
     // Keep ordinary long-form text editable. Only divert a paste when the
     // resulting draft would exceed the composer's safe editing budget.
     if (onDropFiles) {
-      const text = e.clipboardData!.getData("text");
+      const text = pastedText;
       const target = ref.current!;
       const selectionStart = target.selectionStart;
       const selectionEnd = target.selectionEnd;

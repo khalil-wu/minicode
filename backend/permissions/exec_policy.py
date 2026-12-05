@@ -186,6 +186,7 @@ class ExecPolicyOwner:
         self._state_lock = threading.Lock()
         self._update_lock = threading.Lock()
         self.revision = 0
+        self._ignored_inspection_cache: tuple[int, dict[str, Any]] | None = None
         self.load_warning: ExecPolicyLoadWarning | None = None
         # Requirements were compiled before Source loads user files. Validate
         # them separately so a malformed managed rule can never become a user
@@ -229,8 +230,31 @@ class ExecPolicyOwner:
         if not self._ignore_for_model(model):
             with self._state_lock:
                 return deepcopy(self._current_inspection["policy"])
-        return self.runtime.invoke({"operation": "inspect", **self._policy_payload(),
-            "ignore_allow_prefix_rules": self._ignore_for_model(model)})["policy"]
+        with self._state_lock:
+            cached = self._ignored_inspection_cache
+            if cached is not None and cached[0] == self.revision:
+                return deepcopy(cached[1])
+            rev = self.revision
+        policy = self.runtime.invoke({"operation": "inspect", **self._policy_payload(),
+            "ignore_allow_prefix_rules": True})["policy"]
+        with self._state_lock:
+            if self.revision == rev:
+                self._ignored_inspection_cache = (rev, deepcopy(policy))
+        return policy
+
+    async def ainspect_for_model(self, model: ModelExecutionSnapshot) -> dict[str, Any]:
+        return await to_thread_cancel_safe(self.inspect_for_model, model)
+
+    async def acommand_requirement(self, command: FrozenExecCommand, *, model: ModelExecutionSnapshot,
+        environment_sources: Sequence[ExecPolicySource] = (),
+        environment_requirements: dict[str, Any] | None = None) -> ExecPolicyDecision:
+        return await to_thread_cancel_safe(
+            self.command_requirement,
+            command,
+            model=model,
+            environment_sources=environment_sources,
+            environment_requirements=environment_requirements,
+        )
 
     def command_requirement(self, command: FrozenExecCommand, *, model: ModelExecutionSnapshot,
         environment_sources: Sequence[ExecPolicySource] = (),

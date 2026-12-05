@@ -2592,12 +2592,14 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const find = () => { void editorRef.current?.getAction?.("actions.find")?.run(); };
     const findNext = () => { void editorRef.current?.getAction?.("editor.action.nextMatchFindAction")?.run(); };
     const findPrevious = () => { void editorRef.current?.getAction?.("editor.action.previousMatchFindAction")?.run(); };
+    const goToLine = () => { void editorRef.current?.getAction?.("editor.action.gotoLine")?.run(); };
     window.addEventListener("editor:save", handleSave);
     window.addEventListener("editor:save-all", handleSaveAll);
     window.addEventListener("editor:close-tab", handleCloseTabEvent);
     window.addEventListener("editor:find", find);
     window.addEventListener("editor:find-next", findNext);
     window.addEventListener("editor:find-previous", findPrevious);
+    window.addEventListener("editor:goto-line", goToLine);
     return () => {
       window.removeEventListener("editor:save", handleSave);
       window.removeEventListener("editor:save-all", handleSaveAll);
@@ -2605,6 +2607,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       window.removeEventListener("editor:find", find);
       window.removeEventListener("editor:find-next", findNext);
       window.removeEventListener("editor:find-previous", findPrevious);
+      window.removeEventListener("editor:goto-line", goToLine);
     };
   }, [activeTabPath]);
 

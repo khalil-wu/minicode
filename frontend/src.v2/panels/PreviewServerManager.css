@@ -23,7 +23,8 @@
 .mc-preview-service-copy strong { color: var(--text-primary); font-weight: 600; }
 .mc-preview-service-copy span { color: var(--text-muted); font-size: var(--mc-font-caption); }
 .mc-preview-service-copy code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--mc-font-caption); color: var(--text-secondary); }
-.mc-preview-services-menu .mc-preview-service-url { text-align: left; overflow-wrap: anywhere; justify-content: start; padding: 0; color: var(--accent-primary); font-size: var(--mc-font-caption); }
+.mc-preview-services-menu .mc-preview-service-url { text-align: left; overflow-wrap: anywhere; justify-content: start; padding: 0; color: var(--codex-link-primary-text); font-size: var(--mc-font-caption); }
+.mc-preview-services-menu .mc-preview-service-url:hover { color: var(--codex-link-primary-text-hover, var(--codex-link-primary-text)); text-decoration: underline; }
 .mc-preview-service-http { color: var(--text-muted); font-size: var(--mc-font-caption); line-height: 1.5; overflow-wrap: anywhere; }
 .mc-preview-service-http[data-ok="true"] { color: var(--state-success); }
 .mc-preview-service-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px; }

@@ -19,7 +19,24 @@ PROVIDER = "minicode-win32"
 MACOS_PROVIDER = "minicode-macos"
 NATIVE_PROVIDER = "minicode-native"
 NATIVE_PROVIDERS = (PROVIDER, MACOS_PROVIDER, NATIVE_PROVIDER)
-_B85_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~"
+_BMP14_OFFSET = 0x4E00
+
+
+def _encode_bmp14(data: bytes) -> str:
+    """Pack bytes at 14 bits per BMP UTF-16 code unit (zero quotes/backslashes/surrogates)."""
+    chars: list[str] = []
+    buf = 0
+    bits = 0
+    for byte in data:
+        buf = (buf << 8) | byte
+        bits += 8
+        while bits >= 14:
+            bits -= 14
+            chars.append(chr(_BMP14_OFFSET + ((buf >> bits) & 0x3FFF)))
+        buf &= (1 << bits) - 1
+    if bits:
+        chars.append(chr(_BMP14_OFFSET + ((buf << (14 - bits)) & 0x3FFF)))
+    return "".join(chars)
 
 
 def _strip_py_comments(source: str) -> str:
@@ -105,16 +122,15 @@ def build_native_bootstrap(*, python, app_access, native_source=None, approval_h
         python_prefix,
         json.dumps(options, separators=(",", ":")),
     ]
-    # Pack raw sources once with NUL separators + zlib level-9 + RFC 1924 Base85
-    # (no quotes or backslashes, 1.25x vs base64 1.33x) so the remote Windows
-    # command line stays comfortably below CreateProcess's 32,767-char limit.
-    payload = base64.b85encode(zlib.compress("\x00".join(parts).encode("utf-8"), level=9)).decode("ascii")
+    # Pack raw sources once with NUL separators + zlib level-9 + 14-bit BMP
+    # UTF-16 code units (0.571x chars/byte, zero quotes/backslashes/surrogates)
+    # so the remote Windows CreateProcessW command line stays well under 32,767.
+    compressed = zlib.compress("\x00".join(parts).encode("utf-8"), level=9)
+    payload = _encode_bmp14(compressed)
     return (
-        'const A="' + _B85_ALPHABET + '",s=\'' + payload + "',"
-        "o=Buffer.alloc(Math.floor(s.length/5)*4+Math.max(0,s.length%5-1));let p=0;"
-        "for(let i=0;i<s.length;i+=5){let v=0,n=Math.min(5,s.length-i);"
-        "for(let j=0;j<5;j++)v=v*85+(j<n?A.indexOf(s[i+j]):84);"
-        "for(let j=3;j>=4-(n===5?4:n-1);j--)o[p++]=(v>>>(j*8))&255;}"
+        f"const s='{payload}',N={len(compressed)},o=Buffer.alloc(N);"
+        "let b=0,k=0,p=0;for(let i=0;i<s.length;i++){b=(b<<14)|(s.charCodeAt(i)-0x4e00);k+=14;"
+        "while(k>=8&&p<N){k-=8;o[p++]=(b>>>k)&255;b&=(1<<k)-1;}}"
         "const Z=await import('node:zlib');"
         "const [api,bridge,node,sess,recv,pfx,optStr]=Z.inflateSync(o).toString().split('\\0');"
         "const options=JSON.parse(optStr);"

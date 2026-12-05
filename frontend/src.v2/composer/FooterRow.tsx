@@ -21,7 +21,7 @@ import { sendClientCommand } from "../protocol/ws-outbox";
 import { addPickedComposerAttachments, uploadComposerFiles, uploadComposerRemoteFiles } from "./uploads";
 import type { EffortLevel, PermissionMode } from "../stores/types";
 import { formatModelLabel } from "../lib/model-label";
-import { reasoningEffortLabel } from "../lib/reasoning-effort-label";
+import { reasoningEffortEnabled, reasoningEffortLabel } from "../lib/reasoning-effort-label";
 import { UsageRing } from "../shell/UsageRing";
 import { openSettings } from "../lib/settings-navigation";
 import { selectableModelsForProvider } from "../lib/provider-models";
@@ -82,7 +82,7 @@ type EffortOption = {
 type ModelPickerView = "simple" | "advanced";
 
 const KNOWN_EFFORT_DESCRIPTIONS: Record<string, TranslationKey> = {
-  off: "关闭模型推理", minimal: "最低推理强度", low: "低推理强度", medium: "中等推理强度",
+  none: "关闭模型推理", off: "关闭模型推理", minimal: "最低推理强度", low: "低推理强度", medium: "中等推理强度",
   high: "高推理强度", xhigh: "极高推理强度", max: "最大推理强度", ultra: "Ultra 推理强度", persistent: "持久推理强度",
 };
 
@@ -473,7 +473,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       ? normalizeCapabilityEffortLevels(selectedOption.reasoningEffortLevels)
       : normalizeCapabilityEffortLevels(capabilities?.reasoning_effort_levels);
     const visibleLevels = selectedLevels.filter(level => preferences?.enabledReasoningEfforts === undefined
-      || preferences.enabledReasoningEfforts.includes(level));
+      || reasoningEffortEnabled(preferences.enabledReasoningEfforts, level));
     const hasEffort = (capabilities?.model === undefined || capabilities.model === current.currentModel)
       && capabilityBool(capabilities?.reasoning_effort_supported ?? capabilities?.reasoning_effort)
       && visibleLevels.length > 1 && visibleLevels.includes(current.effortLevel);
@@ -517,7 +517,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     const targetModel = connection.models.find(item => item.id === modelId);
     const levels = normalizeCapabilityEffortLevels(targetModel?.reasoning_efforts);
     const visibleLevels = levels.filter(level => preferences?.enabledReasoningEfforts === undefined
-      || preferences.enabledReasoningEfforts.includes(level));
+      || reasoningEffortEnabled(preferences.enabledReasoningEfforts, level));
     const preferredEffort = normalizeCapabilityEffortLevels(
       targetModel?.default_reasoning_effort ? [targetModel.default_reasoning_effort] : [],
     )[0];
@@ -657,7 +657,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     ) && modelEffortLevels.length > 0;
   const visibleReasoningEfforts = preferences?.enabledReasoningEfforts;
   const composerEffortLevels = modelEffortLevels.filter(level => visibleReasoningEfforts === undefined
-    || visibleReasoningEfforts.includes(level));
+    || reasoningEffortEnabled(visibleReasoningEfforts, level));
   const effortOptions = supportsReasoningEffort
     ? composerEffortLevels.map((level) => {
       const option = effortOption(level, tr);
@@ -706,12 +706,31 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     queueMicrotask(() => dropdownRef.current?.querySelector<HTMLButtonElement>(':scope > button')?.focus({ preventScroll: true }));
   };
 
+  const captureAppshotFromMenu = () => {
+    const api = desktop()?.appshots;
+    if (!api) {
+      pushToast(pick("应用快照仅可在桌面端使用。", "Appshot capture is available in MiniCode Desktop."), "info");
+      return;
+    }
+    void import("../desktop/AppshotsBridge")
+      .then(({ attachFrontmostAppshotWithOutcome }) => attachFrontmostAppshotWithOutcome(api, tr))
+      .then((outcome) => {
+        if (outcome === "cancelled") {
+          pushToast(pick("未检测到可截取的前台应用窗口，或已被取消。", "No frontmost application window available or capture was cancelled."), "info");
+        }
+      })
+      .catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+  };
+  const appshotMenuAvailable = isDesktop() && typeof desktop()?.appshots?.capture === "function";
+
   return (
     <div ref={footerRef} className="flex flex-col gap-0">
       {addOpen && <ComposerAddMenu key={contextSuggestions?.ownerKey} workspaceRoot={workingDirectory} planMode={agentMode === "plan"} planAvailable={!modeControlsBusy}
         showGoal={capabilityFeatureEnabled(runtimeCapabilities, "goals")} goalAvailable={!modeControlsBusy}
         onFiles={openFilePicker}
         onRemoteFiles={remoteHost ? () => void openRemoteFilePicker() : undefined}
+        onCaptureAppshot={appshotMenuAvailable ? captureAppshotFromMenu : undefined}
+        onReferenceThread={() => window.dispatchEvent(new Event("composer:open-thread-reference-picker"))}
         onGoal={() => void editGoal()} onPlan={togglePlanMode}
         onPlugin={reference => useAppStore.getState().addSelectedMention(reference)}
         query={contextSuggestions?.state?.query} source={contextSuggestions?.state?.source}
@@ -852,7 +871,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
 
         <span className="composer-footer-spacer" aria-hidden="true" />
 
-        {!minimal && (!isDesktop() || preferences?.showContextWindowUsage || Boolean(activeOfficialConnection?.quota?.windows?.length)) && (
+        {!minimal && (!isDesktop() || preferences?.showContextWindowUsage !== false || Boolean(activeOfficialConnection?.quota?.windows?.length)) && (
           <ContextUsageRing
             officialQuota={activeOfficialConnection?.quota ?? null}
             officialAccountLabel={activeOfficialConnection?.auth.label || activeOfficialConnection?.name}
@@ -893,7 +912,9 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
               </span>
               {modelOpen && activeModelView === "simple" && <span className="composer-model-open-label">{effortTitle}</span>}
             </span>
-            <PromptSourceIcon icon="model-chevron-down" />
+            <span className="composer-model-chevron" aria-hidden="true">
+              <PromptSourceIcon icon="model-chevron-down" />
+            </span>
           </button>
           {modelOpen && <ModelPickerMenu
             view={activeModelView}

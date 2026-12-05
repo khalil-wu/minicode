@@ -271,7 +271,8 @@ async def _handle_git_review_action(session, data, *, command, action, all_files
     from backend.diff.review import (
         StaleGitSnapshot,
         apply_action,
-        begin_snapshot,
+        commit_snapshot,
+        create_pending_snapshot,
         current_snapshot,
         prepare_snapshot,
         repository_state,
@@ -314,7 +315,7 @@ async def _handle_git_review_action(session, data, *, command, action, all_files
                     raise ValueError("Workspace is not a Git repository")
                 state = await repository_state(scope.workspace_root, service)
                 hide_whitespace = bool(data.get("hide_whitespace", False))
-                snapshot = begin_snapshot(session, snapshot_owner, source, hide_whitespace)
+                snapshot = create_pending_snapshot(source, hide_whitespace)
                 if source == "staged":
                     diff_result = await get_staged_diff(scope.workspace_root, service=service, hide_whitespace=hide_whitespace)
                     untracked_files = []
@@ -323,6 +324,7 @@ async def _handle_git_review_action(session, data, *, command, action, all_files
                     untracked = await get_untracked_files(scope.workspace_root, service=service)
                     untracked_files = await get_untracked_file_diffs(scope.workspace_root, untracked, service=service) if untracked else []
                 await prepare_snapshot(snapshot, scope.workspace_root, service, diff_result, untracked_files, repo_state=state)
+                commit_snapshot(session, snapshot_owner, snapshot)
                 generation = snapshot.generation
             elif snapshot is None:
                 raise StaleGitSnapshot()

@@ -110,9 +110,10 @@ def _stored_app_server_policy(conversation: Any) -> dict[str, Any] | None:
     if conversation is None:
         return None
     snapshot = getattr(conversation, "context_snapshot", None)
-    if not isinstance(snapshot, dict):
-        return None
-    stored_policy = snapshot.get("app_server_policy")
+    stored_policy = snapshot.get("app_server_policy") if isinstance(snapshot, dict) else None
+    if not isinstance(stored_policy, dict):
+        summary_policy = getattr(conversation, "app_server_policy", None)
+        stored_policy = summary_policy if isinstance(summary_policy, dict) else None
     if isinstance(stored_policy, dict) and (
         bool(str(stored_policy.get("sandbox_mode") or "").strip())
         or stored_policy.get("approval_policy") not in (None, "")
@@ -139,7 +140,7 @@ class SessionPermissionRuntimeMixin:
             context = self.ws_manager.load_conversation_execution(owner, self)
         context.thread_runtime.command_prompt_allow_rules = rules
 
-    def _app_server_policy_cache(self) -> dict[str, dict[str, Any]]:
+    def _app_server_policy_cache(self) -> dict[str, dict[str, Any] | None]:
         cache = getattr(self, "_conversation_app_server_policies", None)
         if not isinstance(cache, dict):
             cache = {}
@@ -158,15 +159,14 @@ class SessionPermissionRuntimeMixin:
         owner = str(getattr(conversation, "id", "") or "").strip()
         cache = self._app_server_policy_cache()
         has_snapshot = conversation is not None and isinstance(getattr(conversation, "context_snapshot", None), dict)
-        stored_policy = _stored_app_server_policy(conversation) if has_snapshot else None
+        has_summary_policy = conversation is not None and hasattr(conversation, "app_server_policy")
+        stored_policy = _stored_app_server_policy(conversation) if (has_snapshot or has_summary_policy) else None
         if owner:
-            if has_snapshot:
-                if stored_policy is not None:
-                    cache[owner] = deepcopy(stored_policy)
-                else:
-                    cache.pop(owner, None)
+            if has_snapshot or has_summary_policy:
+                cache[owner] = deepcopy(stored_policy) if stored_policy is not None else None
             elif stored_policy is None and owner in cache:
-                stored_policy = deepcopy(cache[owner])
+                cached_entry = cache[owner]
+                stored_policy = deepcopy(cached_entry) if isinstance(cached_entry, dict) else None
 
         config_stack = self.config.config_layer_stack
         if conversation is not None and stored_policy is not None:
@@ -308,14 +308,38 @@ class SessionPermissionRuntimeMixin:
             or DEFAULT_CONVERSATION_PERMISSION_MODE
         )
         active_owner = str(self.active_conversation_id or "").strip()
-        if mode is not None and active_owner:
-            self._app_server_policy_cache().pop(active_owner, None)
-        normalized_mode, approval_policy, sandbox_mode, requirements_source = _managed_permission_projection(
-            normalized_mode,
-            self.config.permissions.approval_policy,
-            config_stack=self.config.config_layer_stack,
-            strict=mode is not None,
-        )
+        if mode is not None:
+            normalized_mode, approval_policy, sandbox_mode, requirements_source = _managed_permission_projection(
+                normalized_mode,
+                self.config.permissions.approval_policy,
+                config_stack=self.config.config_layer_stack,
+                strict=True,
+            )
+            if active_owner:
+                self._app_server_policy_cache()[active_owner] = None
+        else:
+            cached_policy = self._app_server_policy_cache().get(active_owner) if active_owner else None
+            if isinstance(cached_policy, dict):
+                policy_view = type(
+                    "_ActivePolicyView",
+                    (),
+                    {
+                        "id": active_owner,
+                        "permission_mode": normalized_mode,
+                        "context_snapshot": {"app_server_policy": deepcopy(cached_policy)},
+                    },
+                )()
+                normalized_mode, approval_policy, sandbox_mode, requirements_source = self._project_conversation_policy(
+                    policy_view,
+                    strict=False,
+                )
+            else:
+                normalized_mode, approval_policy, sandbox_mode, requirements_source = _managed_permission_projection(
+                    normalized_mode,
+                    self.config.permissions.approval_policy,
+                    config_stack=self.config.config_layer_stack,
+                    strict=False,
+                )
         normalized_overrides = dict(session_overrides if session_overrides is not None else current.session_overrides)
         normalized_prompt_rules = tuple(
             dict.fromkeys(
@@ -428,9 +452,21 @@ class SessionPermissionRuntimeMixin:
             await target.emit_permission_rules_updated(conversation_id=conversation_id, source=source)
 
     def sync_permission_mode_with_active_conversation(self, *, source: str) -> str:
-        active = self.conversation_repo.get_conversation_summary(self.active_conversation_id) if self.active_conversation_id else None
-        if active is not None and active.permission_mode == "plan":
-            active = self.conversation_repo.get_conversation(active.id)
+        active_id = str(self.active_conversation_id or "").strip()
+        active = self.conversation_repo.get_conversation_summary(active_id) if active_id else None
+        if active is not None and (
+            active.permission_mode == "plan"
+            or (
+                not hasattr(active, "app_server_policy")
+                and not hasattr(active, "context_snapshot")
+                and active_id not in self._app_server_policy_cache()
+            )
+        ):
+            getter = getattr(self.conversation_repo, "get_conversation", None)
+            if callable(getter):
+                full = getter(active.id)
+                if full is not None:
+                    active = full
         self.permission_context = self.permission_context_for_conversation(active, source=source)
         self.session_lifecycle.schedule_runtime_capabilities(source=f"workspace.activate.{source}")
         return self.permission_context.mode

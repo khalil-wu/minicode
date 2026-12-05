@@ -15,9 +15,10 @@ def test_dependency_reference_preserves_constraint_and_inherits_marketplace() ->
     assert reference.constraint == "^2.0"
 
     inherited = parse_dependency_reference("tools@~1.1", "root@official")
-    # A single @ is the marketplace separator; the constraint form is the
-    # canonical three-part ``name@marketplace@range`` syntax.
-    assert inherited.identity == "tools@~1.1"
+    # Single-@ RHS that is a version constraint (not a valid marketplace id)
+    # inherits the declaring marketplace while preserving the constraint.
+    assert inherited.identity == "tools@official"
+    assert inherited.constraint == "~1.1"
 
 
 def test_dependency_closure_rejects_incompatible_version() -> None:

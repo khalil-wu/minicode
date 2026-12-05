@@ -13,8 +13,10 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from .identity import (
     PluginId,
     has_explicit_marketplace,
+    is_valid_identifier,
     parse_plugin_id,
     plugin_id,
+    version_constraint_is_valid,
     version_satisfies,
 )
 
@@ -58,9 +60,29 @@ def parse_dependency_reference(raw: Any, declaring_id: str) -> DependencyReferen
         return DependencyReference("")
     parsed = parse_plugin_id(text)
     constraint = str(parsed.constraint or "").strip()
-    if has_explicit_marketplace(text):
-        return DependencyReference(parsed.id, constraint)
     declaring = parse_plugin_id(declaring_id)
+
+    # Bare name + version constraint without explicit marketplace (e.g. `foo@^1.0`
+    # or `tools@~1.1`): when the single `@` RHS is not a valid marketplace name
+    # but IS a valid version constraint, treat it as a constraint and inherit
+    # the declaring plugin's marketplace (or remain bare for `inline`).
+    if not text.startswith("@") and text.count("@") == 1:
+        left, right = (part.strip() for part in text.split("@", 1))
+        if (
+            is_valid_identifier(left, "local")
+            and not is_valid_identifier(left, right)
+            and version_constraint_is_valid(right)
+        ):
+            if declaring.marketplace and declaring.marketplace.casefold() != "inline":
+                return DependencyReference(plugin_id(left, declaring.marketplace), right)
+            return DependencyReference(left, right)
+
+    if has_explicit_marketplace(text):
+        if not is_valid_identifier(parsed.name, parsed.marketplace):
+            return DependencyReference("")
+        return DependencyReference(parsed.id, constraint)
+    if not is_valid_identifier(text, "local"):
+        return DependencyReference("")
     if declaring.marketplace and declaring.marketplace.casefold() != "inline":
         return DependencyReference(plugin_id(text, declaring.marketplace), constraint)
     # ``inline`` is a synthetic marketplace.  Bare dependencies remain
@@ -90,8 +112,9 @@ async def resolve_dependency_closure(
     enabled = {plugin_id(item).casefold() for item in already_enabled if plugin_id(item)}
     allowed = {str(item).strip().casefold() for item in allowed_cross_marketplaces}
     closure: list[str] = []
-    visited: set[str] = set()
+    selected_entries: dict[str, Any] = {}
     stack: list[str] = []
+    stack_keys: list[str] = []
 
     async def call(value: str) -> Any:
         result = lookup(value)
@@ -105,7 +128,8 @@ async def resolve_dependency_closure(
         constraint: str = "",
     ) -> DependencyError | None:
         current = plugin_id(current) or current
-        if current != root and current.casefold() in enabled and not constraint:
+        current_key = current.casefold()
+        if current_key != root.casefold() and current_key in enabled and not constraint:
             return None
         marketplace = parse_plugin_id(current).marketplace.casefold()
         if marketplace != root_marketplace and marketplace not in allowed:
@@ -113,11 +137,17 @@ async def resolve_dependency_closure(
                 "cross-marketplace", dependency=current, required_by=required_by,
                 message=f"dependency {current} crosses marketplace boundary",
             )
-        if current in stack:
+        if current_key in stack_keys:
             return DependencyError("cycle", dependency=current, required_by=required_by, chain=tuple(stack + [current]))
-        if current in visited:
+        if current_key in selected_entries:
+            if constraint and _select_dependency_entry(selected_entries[current_key], constraint) is None:
+                return DependencyError(
+                    "version-mismatch",
+                    dependency=current,
+                    required_by=required_by,
+                    message=f"plugin {current} does not satisfy {constraint}",
+                )
             return None
-        visited.add(current)
         entry = await call(current)
         if entry is None:
             return DependencyError("not-found", dependency=current, required_by=required_by, message=f"missing plugin {current}")
@@ -129,6 +159,7 @@ async def resolve_dependency_closure(
                 required_by=required_by,
                 message=f"plugin {current} does not satisfy {constraint}",
             )
+        selected_entries[current_key] = selected
         entry = selected
         if isinstance(entry, Mapping):
             dependencies = entry.get("dependencies") or []
@@ -137,6 +168,7 @@ async def resolve_dependency_closure(
         if isinstance(dependencies, str):
             dependencies = [dependencies]
         stack.append(current)
+        stack_keys.append(current_key)
         for raw_dep in dependencies if isinstance(dependencies, Iterable) else ():
             reference = parse_dependency_reference(raw_dep, current)
             if not reference.identity:
@@ -145,10 +177,11 @@ async def resolve_dependency_closure(
             if error:
                 return error
         stack.pop()
+        stack_keys.pop()
         closure.append(current)
         return None
 
-    error = await walk(root, root)
+    error = await walk(root, root, root_reference.constraint)
     if error:
         return DependencyResolution(False, error=error)
     return DependencyResolution(True, closure=tuple(closure))
@@ -251,8 +284,8 @@ def verify_and_demote(plugins: Sequence[Mapping[str, Any] | Any]) -> tuple[set[s
                 dep = reference.identity
                 dep_key = dep.casefold()
                 candidate_keys: set[str] = {dep_key}
-                if not has_explicit_marketplace(raw_dep) and declaring_marketplace == "inline":
-                    candidate_keys = by_name.get(str(raw_dep).strip().casefold(), set())
+                if declaring_marketplace == "inline" and "@" not in dep:
+                    candidate_keys = by_name.get(dep_key, set())
                 satisfied = False
                 for candidate_key in candidate_keys & enabled:
                     candidates = entries_by_id.get(candidate_key, ())

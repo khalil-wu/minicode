@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from backend.artifact.store import ArtifactStore
@@ -9,7 +9,31 @@ from backend.attachments.store import AttachmentStore
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.media_types import media_type_for_path
 from backend.permissions.context import ToolExecutionContext
+from backend.security.sensitive_files import _is_dangerous_path
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema, artifact_owner_workspace_root
+
+
+_SENSITIVE_DELIVERABLE_DIRS = frozenset({
+    ".git", ".ssh", ".aws", ".gnupg", ".kube", ".minicode", ".codex", ".agents",
+})
+
+
+def _is_sensitive_deliverable_path(path: Path | PurePosixPath | PureWindowsPath, workspace_root: Path | None = None) -> bool:
+    parts = [part.casefold() for part in path.parts if part not in {"", "/", "\\"}]
+    if any(part in _SENSITIVE_DELIVERABLE_DIRS for part in parts):
+        return True
+    if isinstance(path, Path) and workspace_root is not None:
+        try:
+            rel = path.relative_to(workspace_root)
+            if _is_dangerous_path(rel):
+                return True
+        except ValueError:
+            pass
+    if parts:
+        tail = PurePosixPath(*parts[-2:]) if len(parts) >= 2 else PurePosixPath(parts[-1])
+        if _is_dangerous_path(tail):
+            return True
+    return False
 
 
 PRESENTABLE_FILE_EXTENSIONS = frozenset({
@@ -45,6 +69,7 @@ class PresentFileTool(BaseTool):
 
     name = "present_file"
     read_only = True
+    requires_execution_environment = True
     result_kind = "generic"
     activity_kind = "genericTool"
     display_label = "Present file"
@@ -90,7 +115,119 @@ class PresentFileTool(BaseTool):
         )
 
     async def execute(self, args: dict[str, Any], context: ToolExecutionContext | None = None) -> ToolResult:
+        from backend.workspace.executor_service import uses_executor_io
+
+        if uses_executor_io(context):
+            return await self._execute_executor(args, context)
         return await to_thread_cancel_safe(self._execute, args, context)
+
+    async def _execute_executor(self, args: dict[str, Any], context: ToolExecutionContext) -> ToolResult:
+        from backend.workspace.executor_paths import ExecutorPath
+        from backend.workspace.executor_service import ExecutorWorkspaceService
+
+        raw_path = str(args.get("file_path") or "").strip()
+        if not raw_path:
+            return self._error_result("Missing file_path argument")
+        try:
+            async with ExecutorWorkspaceService(context) as service:
+                resolved = service.resolve(raw_path)
+                if not service.scope.resolve_access(resolved.uri).can_read:
+                    return ToolResult(
+                        content=f"Deliverable read permission denied by sandbox policy: {resolved.native}",
+                        is_error=True,
+                        status="blocked",
+                        display_summary="Deliverable path is denied",
+                        result_kind="generic",
+                    )
+                try:
+                    canonical = service.resolve(
+                        await service.filesystem.canonicalize(resolved.uri, sandbox=service.sandbox)
+                    )
+                except FileNotFoundError:
+                    return self._error_result(f"Deliverable does not exist: {resolved.native}")
+                except PermissionError:
+                    return ToolResult(
+                        content=f"Deliverable read permission denied by sandbox policy: {resolved.native}",
+                        is_error=True,
+                        status="blocked",
+                        display_summary="Deliverable path is denied",
+                        result_kind="generic",
+                    )
+                if not service.scope.resolve_access(canonical.uri).can_read:
+                    return ToolResult(
+                        content=f"Deliverable read permission denied by sandbox policy: {canonical.native}",
+                        is_error=True,
+                        status="blocked",
+                        display_summary="Deliverable path is denied",
+                        result_kind="generic",
+                    )
+                approved_roots: list[ExecutorPath] = [service.cwd]
+                for root_uri in getattr(service.scope, "workspace_root_uris", ()) or ():
+                    try:
+                        approved_roots.append(service.resolve(root_uri))
+                    except ValueError:
+                        pass
+                if not service.context.turn_environment.is_remote:
+                    for host_root in _known_output_roots(context):
+                        try:
+                            approved_roots.append(service.resolve(str(host_root)))
+                        except ValueError:
+                            pass
+                if not any(canonical.is_relative_to(root) for root in approved_roots):
+                    return ToolResult(
+                        content=(
+                            "The deliverable is outside the active workspace and approved output folders. "
+                            "Move it to an approved output folder first."
+                        ),
+                        is_error=True,
+                        status="blocked",
+                        display_summary="Deliverable path is not approved",
+                        result_kind="generic",
+                    )
+                if _is_sensitive_deliverable_path(resolved.pure) or _is_sensitive_deliverable_path(canonical.pure):
+                    return ToolResult(
+                        content=f"Refusing to present sensitive or protected file: {canonical.native}",
+                        is_error=True,
+                        status="blocked",
+                        display_summary="Deliverable path is protected",
+                        result_kind="generic",
+                    )
+                if canonical.suffix.lower() not in PRESENTABLE_FILE_EXTENSIONS:
+                    return ToolResult(
+                        content=(
+                            f"'{canonical.name}' is not a supported user-facing deliverable type. "
+                            "Do not present source files or executable scripts."
+                        ),
+                        is_error=True,
+                        status="blocked",
+                        display_summary="Unsupported deliverable type",
+                        result_kind="generic",
+                    )
+                meta = await service.metadata(canonical)
+                if meta is None:
+                    return self._error_result(f"Deliverable does not exist: {canonical.native}")
+                if not meta.get("isFile"):
+                    return self._error_result(f"Deliverable is not a regular file: {canonical.native}")
+                label = str(args.get("label") or canonical.name).strip() or canonical.name
+                display_path = canonical.uri if service.context.turn_environment.is_remote else canonical.native
+                markdown_path = display_path.replace("\\", "/") if not display_path.startswith("file:") else display_path
+                mime_type = media_type_for_path(canonical.name)
+                output_file = {
+                    "path": display_path,
+                    "name": label,
+                    "size": int(meta.get("size") or 0),
+                    "mime_type": mime_type,
+                    "is_image": mime_type.startswith("image/"),
+                    "purpose": "output",
+                }
+                return ToolResult(
+                    content=f"Verified deliverable: [{label}](<{markdown_path}>)",
+                    display_summary=f"Ready: {label}",
+                    result_kind="generic",
+                    output_files=[output_file],
+                )
+        except Exception as exc:
+            return self._error_result(f"Unable to verify deliverable `{raw_path}`: {exc}")
 
     def _execute(self, args: dict[str, Any], context: ToolExecutionContext | None = None) -> ToolResult:
         raw_path = str(args.get("file_path") or "").strip()
@@ -102,6 +239,7 @@ class PresentFileTool(BaseTool):
                 return self._error_result("file_path must be absolute when no workspace is active")
             candidate = Path(context.workspace_root) / candidate
         resolved = candidate.resolve()
+        workspace_root = Path(context.workspace_root).resolve() if (context is not None and context.workspace_root) else None
         if not any(_is_within(resolved, root) for root in _known_output_roots(context)):
             return ToolResult(
                 content=(
@@ -113,6 +251,32 @@ class PresentFileTool(BaseTool):
                 display_summary="Deliverable path is not approved",
                 result_kind="generic",
             )
+        if _is_sensitive_deliverable_path(candidate, workspace_root=workspace_root) or _is_sensitive_deliverable_path(
+            resolved, workspace_root=workspace_root
+        ):
+            return ToolResult(
+                content=f"Refusing to present sensitive or protected file: {resolved}",
+                is_error=True,
+                status="blocked",
+                display_summary="Deliverable path is protected",
+                result_kind="generic",
+            )
+        if context is not None:
+            policy = context.sandbox_policy
+            if policy is None and workspace_root is not None and context.permission is not None:
+                from backend.sandbox.policy import sandbox_policy_for_permission_context
+
+                policy = sandbox_policy_for_permission_context(workspace_root, context.permission)
+            if policy is not None:
+                resolved_policy = policy.resolve(cwd=workspace_root or resolved.parent)
+                if not resolved_policy.resolve_access(resolved).can_read:
+                    return ToolResult(
+                        content=f"Deliverable read permission denied by sandbox policy: {resolved}",
+                        is_error=True,
+                        status="blocked",
+                        display_summary="Deliverable path is denied",
+                        result_kind="generic",
+                    )
         if resolved.suffix.lower() not in PRESENTABLE_FILE_EXTENSIONS:
             return ToolResult(
                 content=(

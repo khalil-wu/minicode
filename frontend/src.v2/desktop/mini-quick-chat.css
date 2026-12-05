@@ -24,7 +24,7 @@ html[data-minicode-window-kind="mini-quick-chat"] #root {
 .mini-quick-chat-input .composer-textarea::placeholder { color: var(--text-tertiary); }
 .mini-quick-chat-send {
   width: 28px; height: 28px; flex-shrink: 0; display: grid; place-items: center; padding: 0;
-  border: 0; border-radius: 999px; background: var(--accent-primary); color: #fff;
+  border: 0; border-radius: 999px; background: var(--accent-primary); color: var(--text-on-accent);
 }
 .mini-quick-chat-send:disabled { opacity: .4; }
 .mini-quick-chat-send:focus-visible, .mini-quick-chat-remove:focus-visible { outline: 2px solid var(--text-primary); outline-offset: 0; }

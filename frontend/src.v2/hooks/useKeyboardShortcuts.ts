@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { toggleChangesPanel } from "../lib/changes-panel";
+import { openWorkspaceReviewTab, toggleWorkspaceReviewTab, toggleWorkspaceTabsOverview } from "../desktop/workspaceTabsBridge";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
@@ -62,6 +63,18 @@ export const useKeyboardShortcuts = () => {
         e.preventDefault();
         window.dispatchEvent(new Event(match("saveAllFiles") ? "editor:save-all" : "editor:save"));
         return;
+      }
+      if (match("goToLine")) {
+        const targetEl = (e.target instanceof Element ? e.target : document.activeElement instanceof Element ? document.activeElement : null);
+        const inBrowser = Boolean(targetEl?.closest(".browser-panel, .mc-browser-panel, .mc-browser-address-input, webview"));
+        const inFileViewer = Boolean(targetEl?.closest(".mc-file-viewer"));
+        const inEditor = editorFocused || Boolean(targetEl?.closest(".editor-panel, .monaco-editor"));
+        if (!inBrowser && (inFileViewer || inEditor)) {
+          e.preventDefault();
+          e.stopPropagation();
+          window.dispatchEvent(new Event(inFileViewer ? "file-viewer:goto-line" : "editor:goto-line"));
+          return;
+        }
       }
       if (match("undoAppAction") || match("redoAppAction")) {
         const direction = match("undoAppAction") ? "undo" : "redo";
@@ -173,9 +186,19 @@ export const useKeyboardShortcuts = () => {
         announceViewMode(next);
         return;
       }
-      if (match("toggleDiff") || match("sidePanel")) {
+      if (match("toggleDiff") || match("sidePanel") || match("toggleReviewTab")) {
         e.preventDefault();
-        toggleChangesPanel();
+        toggleWorkspaceReviewTab();
+        return;
+      }
+      if (match("openReviewTab")) {
+        e.preventDefault();
+        openWorkspaceReviewTab();
+        return;
+      }
+      if (match("toggleWorkspaceTabs")) {
+        e.preventDefault();
+        toggleWorkspaceTabsOverview();
         return;
       }
       if (match("openPreview")) {

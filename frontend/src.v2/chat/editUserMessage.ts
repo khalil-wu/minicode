@@ -108,7 +108,7 @@ function resolveEditedContextRefs(
   }
 
   return {
-    mergedContextRefs: merged.length > 0 ? merged : original.contextRefs,
+    mergedContextRefs: merged.length > 0 ? merged : undefined,
     addedRefs,
   };
 }

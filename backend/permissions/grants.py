@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 def normalize_permission_profile(
     payload: dict[str, Any], *, cwd: Path, workspace_roots: tuple[Path, ...] = (),
+    user_home_uri: str | None = None,
 ) -> AdditionalPermissionProfile:
     """Resolve the Source legacy path seam, then normalize canonical entries."""
     if set(payload) - {"network", "file_system"}:
@@ -50,7 +51,7 @@ def normalize_permission_profile(
         for access in ("read", "write"):
             for path in raw_fs.get(access) or ():
                 entries.append(FileSystemSandboxEntry(
-                    _concrete_path(_resolve_legacy_path(path, cwd)),
+                    _concrete_path(_resolve_legacy_path(path, cwd, user_home_uri=user_home_uri)),
                     FileSystemAccessMode(access),
                 ))
         for raw_entry in raw_fs.get("entries", ()):
@@ -59,7 +60,7 @@ def normalize_permission_profile(
             raw_path = raw_entry["path"]
             kind = raw_path["type"]
             if kind == "path":
-                path = _concrete_path(_resolve_legacy_path(raw_path["path"], cwd))
+                path = _concrete_path(_resolve_legacy_path(raw_path["path"], cwd, user_home_uri=user_home_uri))
             elif kind == "glob_pattern":
                 path = FileSystemPath.glob(raw_path["pattern"])
             elif kind == "special":
@@ -88,9 +89,9 @@ def normalize_permission_profile(
     return AdditionalPermissionProfile(file_system=file_system, network=network)
 
 
-def _resolve_legacy_path(path: str, cwd: Path) -> Path:
+def _resolve_legacy_path(path: str, cwd: Path, *, user_home_uri: str | None = None) -> Path:
     if isinstance(cwd, ExecutorPath):
-        return ExecutorPath.resolve(path, cwd_uri=cwd.uri, platform_os=cwd.platform_os)
+        return ExecutorPath.resolve(path, cwd_uri=cwd.uri, platform_os=cwd.platform_os, user_home_uri=user_home_uri)
     candidate = Path(path).expanduser()
     return _absolute_path(candidate if candidate.is_absolute() else cwd / candidate)
 
@@ -236,12 +237,14 @@ def intersect_permission_profiles(
     requested: AdditionalPermissionProfile, granted: AdditionalPermissionProfile,
     *, cwd: Path, workspace_roots: tuple[Path, ...] = (),
     temporary_directories: tuple[Path, ...] | None = None,
+    user_home_uri: str | None = None,
 ) -> AdditionalPermissionProfile:
     if isinstance(cwd, ExecutorPath):
         from backend.permissions.environment_grants import intersect_environment_permissions
 
         return intersect_environment_permissions(requested, granted, cwd=cwd,
-            workspace_roots=workspace_roots, temporary_directories=temporary_directories)
+            workspace_roots=workspace_roots, temporary_directories=temporary_directories,
+            user_home_uri=user_home_uri)
     network = NetworkPermissions(True) if (
         requested.network is not None and requested.network.enabled is True
         and granted.network is not None and granted.network.enabled is True
@@ -305,7 +308,12 @@ class PermissionGrantResponse:
         return result
 
 
-def normalize_permission_response(requested: AdditionalPermissionProfile, payload: dict[str, Any], *, cwd: Path, workspace_roots: tuple[Path, ...] = (), temporary_directories: tuple[Path, ...] | None = None) -> PermissionGrantResponse:
+def normalize_permission_response(
+    requested: AdditionalPermissionProfile, payload: dict[str, Any], *,
+    cwd: Path, workspace_roots: tuple[Path, ...] = (),
+    temporary_directories: tuple[Path, ...] | None = None,
+    user_home_uri: str | None = None,
+) -> PermissionGrantResponse:
     scope = payload.get("scope", "turn")
     strict = payload.get("strict_auto_review", False)
     if scope not in {"turn", "session"}:
@@ -314,10 +322,16 @@ def normalize_permission_response(requested: AdditionalPermissionProfile, payloa
         raise ValueError("strict_auto_review must be boolean")
     if strict and scope == "session":
         return PermissionGrantResponse()
-    granted = normalize_permission_profile(payload["permissions"], cwd=cwd, workspace_roots=workspace_roots)
+    granted = normalize_permission_profile(payload["permissions"], cwd=cwd, workspace_roots=workspace_roots, user_home_uri=user_home_uri)
     if granted.is_empty:
         return PermissionGrantResponse(granted, scope, strict)
-    return PermissionGrantResponse(intersect_permission_profiles(requested, granted, cwd=cwd, workspace_roots=workspace_roots, temporary_directories=temporary_directories), scope, strict)
+    return PermissionGrantResponse(
+        intersect_permission_profiles(
+            requested, granted, cwd=cwd, workspace_roots=workspace_roots,
+            temporary_directories=temporary_directories, user_home_uri=user_home_uri,
+        ),
+        scope, strict,
+    )
 
 
 @dataclass

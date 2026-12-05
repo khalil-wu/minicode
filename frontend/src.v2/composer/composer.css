@@ -53,17 +53,48 @@
   position: absolute;
   inset-inline: 14px;
   top: -28px;
-  height: 28px;
+  z-index: -1;
+  height: 44px;
+  padding: 0 8px 16px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 8px;
   background: var(--surface-soft);
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  border: 0.5px solid color-mix(in oklab, var(--border-subtle) 85%, transparent);
+  border-bottom: 0;
+  border-radius: 16px 16px 0 0;
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   font-weight: var(--font-ui-weight);
   line-height: 18px;
+}
+@supports (corner-shape: superellipse(1.5)) {
+  .composer-project-scope {
+    height: 48px;
+    padding-bottom: 20px;
+    border-radius: 20px 20px 0 0;
+    corner-shape: superellipse(1.5);
+  }
+}
+.composer-scope-more {
+  margin-inline-start: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.composer-scope-more:is(:hover, [aria-expanded="true"]) {
+  background: var(--composer-ghost-hover);
+  color: var(--text-primary);
 }
 .composer-project-scope > button,
 .composer-project-trigger,
@@ -1060,7 +1091,24 @@
 .composer-model-trigger-effort { flex-shrink: 0; white-space: nowrap; color: var(--text-muted); }
 .composer-model-trigger-effort[data-effort="ultra"] { color: var(--codex-chart-purple); }
 
-.composer-model-select > svg { flex-shrink: 0; color: var(--text-muted); }
+.composer-model-select > svg,
+.composer-model-select > .composer-model-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.composer-model-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: opacity var(--transition-fast);
+}
+.composer-model-select:is(:hover, :focus-visible, [aria-expanded="true"]) > .composer-model-chevron {
+  width: auto;
+  opacity: 1;
+}
 .composer-model-controls .mc-dropdown-menu.composer-picker-menu.composer-model-menu {
   position: absolute;
   inset: auto 0 calc(100% + var(--composer-menu-side-offset)) auto;

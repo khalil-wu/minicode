@@ -40,6 +40,14 @@ _RESPONSES_MODEL_CATALOG: dict[str, ResponsesModelCatalogEntry] = {
         default_reasoning_summary="none",
         multi_agent_reasoning_effort="xhigh",
     ),
+    "gpt-6.1-terra": ResponsesModelCatalogEntry(
+        context_window=500_000,
+        max_context_window=872_000,
+        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max", "ultra"),
+        default_reasoning_effort="low",
+        default_reasoning_summary="none",
+        multi_agent_reasoning_effort="xhigh",
+    ),
     "gpt-6-sol": ResponsesModelCatalogEntry(
         context_window=272_000,
         max_context_window=872_000,

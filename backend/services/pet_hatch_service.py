@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
@@ -149,8 +151,24 @@ def publish_hatched_pet(files: dict[str, bytes]) -> dict:
         if resolution.get("severity") != "minor" or resolution.get("decision") != "accept":
             raise ValueError("Pet blind direction review has not passed.")
     destination = get_minicode_config_home_dir() / "pets" / pet_id
-    destination.mkdir(parents=True, exist_ok=False)
-    (destination / "spritesheet.webp").write_bytes(atlas_bytes)
+    if destination.is_symlink():
+        raise ValueError(f"Refusing to publish pet into symlinked directory: {destination}")
+    destination.mkdir(parents=True, exist_ok=True)
+    sheet_target = destination / "spritesheet.webp"
+    if sheet_target.is_symlink():
+        raise ValueError(f"Refusing to overwrite symlinked spritesheet: {sheet_target}")
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=".spritesheet.", suffix=".webp.tmp", dir=str(destination))
+    tmp_sheet = Path(tmp_name)
+    try:
+        with os.fdopen(tmp_fd, "wb") as fh:
+            fh.write(atlas_bytes)
+        os.replace(tmp_sheet, sheet_target)
+    except Exception:
+        try:
+            tmp_sheet.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     manifest = {"id": pet_id, "displayName": request["display_name"], "description": request["description"],
                 "spriteVersionNumber": 2, "spritesheetPath": "spritesheet.webp"}
     atomic_write_text(destination / "pet.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")

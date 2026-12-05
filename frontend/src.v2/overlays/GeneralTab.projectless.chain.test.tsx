@@ -204,3 +204,10 @@ it.each(["重置", "更改"])("retains the displayed path and reports the actual
   expect(taskRow().getByRole("button", { name: "更改" })).toHaveProperty("disabled", false);
   expect(useAppStore.getState()).toMatchObject({ draft: "保留未发送草稿", attachments: [{ id: "keep-image" }], workingDirectory: "C:/ExistingWorkspace", conversationId: "existing-chat" });
 });
+
+it("W8VIS-06: displays Codex-aligned projectless chat folder description copy", async () => {
+  bindNative();
+  renderGeneral();
+  await screen.findByText("项目外聊天文件夹");
+  expect(taskRow().getByText("选择项目外新建聊天的文件存储位置")).toBeTruthy();
+});

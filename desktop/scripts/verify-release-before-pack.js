@@ -29,6 +29,7 @@ function verifyPackagedRuntimeClosure(desktopDir = path.resolve(__dirname, "..")
     "mini-quick-chat-preload.js",
     "pet-preload.js",
     "pet-window.js",
+    "presentation-slideshow-preload.js",
     "workspace-search-worker.js",
     "chat-search-worker.js",
     "thread-catalog-worker.js",
@@ -41,6 +42,7 @@ function verifyPackagedRuntimeClosure(desktopDir = path.resolve(__dirname, "..")
     for (const candidate of [
       path.resolve(baseDir, spec),
       path.resolve(baseDir, `${spec}.js`),
+      path.resolve(baseDir, `${spec}.mjs`),
       path.resolve(baseDir, `${spec}.cjs`),
       path.resolve(baseDir, `${spec}.json`),
       path.resolve(baseDir, spec, "index.js"),
@@ -125,6 +127,24 @@ function resolveMacTargetArch(arch, ArchEnum) {
   return process.arch;
 }
 
+function inspectExecPolicyPackagingStatus({
+  platform = process.platform,
+  arch = process.arch,
+  desktopDir = path.resolve(__dirname, ".."),
+} = {}) {
+  const { resolveExecPolicyBinary, SUPPORTED_ARCH_TRIPLES } = require("../native-execpolicy");
+  const targetArchs = arch === "universal" && platform === "darwin" ? ["arm64", "x64"] : [arch];
+  const results = targetArchs.map((targetArch) => resolveExecPolicyBinary({ platform, arch: targetArch, desktopDir }));
+  return {
+    platform,
+    arch,
+    supportedArchTriples: SUPPORTED_ARCH_TRIPLES,
+    targets: results,
+    allAvailable: results.every((r) => r.available),
+    degradedFallbackAllowed: true,
+  };
+}
+
 module.exports = async context => {
   verifyPackagedRuntimeClosure();
   if (context.electronPlatformName === "darwin") {
@@ -133,6 +153,10 @@ module.exports = async context => {
     require("./prepare-appshot-runtime").prepareAppshotRuntime(targetArch);
     require("./prepare-dictation-runtime").prepareDictationRuntime(targetArch);
     require("./prepare-native-cua-runtime").prepareNativeCuaRuntime(targetArch);
+    const execPolicyStatus = inspectExecPolicyPackagingStatus({ platform: "darwin", arch: targetArch });
+    if (!execPolicyStatus.allAvailable) {
+      console.warn(`[verify-release-before-pack] native-execpolicy binary missing for darwin-${targetArch}; runtime will degrade gracefully to Python policy engine.`);
+    }
   }
   require("./prepare-official-agents").prepareOfficialAgents({ install: false });
   await require("./release-identity").beforePack(context);
@@ -140,3 +164,4 @@ module.exports = async context => {
 module.exports.verifyPackagedRuntimeClosure = verifyPackagedRuntimeClosure;
 module.exports.resolveMacTargetArch = resolveMacTargetArch;
 module.exports.isWindowsOnlyResource = isWindowsOnlyResource;
+module.exports.inspectExecPolicyPackagingStatus = inspectExecPolicyPackagingStatus;

@@ -6,6 +6,8 @@ from contextlib import nullcontext
 from dataclasses import replace
 from uuid import uuid4
 
+import anyio
+
 from backend.agent.final_tool_request import canonical_tool_request_digest
 from backend.agent.guardian.action import GuardianAction
 from backend.agent.message import AgentEvent
@@ -36,9 +38,15 @@ def browser_permission_metadata(subject, command):
     return metadata
 
 
-def browser_permission_prompt_auto_approved(context):
-    # codex-mcp/mcp/mod.rs permits Never's empty permission forms only for
-    # the actual Disabled/External/full-disk-write published profile.
+_AUTO_APPROVABLE_BROWSER_RESOURCES = frozenset({"origin", "fullCdp"})
+
+
+def browser_permission_prompt_auto_approved(context, *, resource: str | None = None):
+    # Codex Desktop app-server-host.js @2192459 permits Never + full-disk-write
+    # auto-accept strictly for origin and raw CDP prompts, never for file
+    # download/upload or browsing history access.
+    if resource is not None and resource not in _AUTO_APPROVABLE_BROWSER_RESOURCES:
+        return False
     if context.permission.approval_policy != "never":
         return False
     scope = context.permission.environment_scope
@@ -64,7 +72,7 @@ async def _approve_browser_permission(context, subject, command, *, request_id, 
     from backend.agent.tool_batch_execution import _await_approval_within_turn_deadline
     from backend.llm.base import ToolCallEvent
 
-    if browser_permission_prompt_auto_approved(context):
+    if browser_permission_prompt_auto_approved(context, resource=subject.get("resource") or ""):
         return True
     if not ApprovalPolicy.from_context(context.permission).permits("mcp_elicitations"):
         raise PermissionError("Browser Use approval is unavailable under the current approval policy.")
@@ -114,7 +122,8 @@ async def _approve_browser_permission(context, subject, command, *, request_id, 
                 cancelled = AgentEvent.approval_cancelled([request_id], reason=reason,
                     conversation_id=context.conversation_id)
                 cancelled.data["turn_id"] = context.turn_id
-                await owned.emit_event(cancelled.type, cancelled.data)
+                with anyio.CancelScope(shield=True):
+                    await owned.emit_event(cancelled.type, cancelled.data)
         if response.get("request_digest", digest) != digest:
             raise PermissionError("The Browser Use approval no longer matches the original request.")
         if response.get("action") == "cancel":

@@ -1,5 +1,6 @@
 // Host contract: Codex Desktop 26.1013.40934 main lre/fre/mre/_re.
 // The installed Source package owns native helper launch, stdio and shutdown.
+import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import process from 'node:process';
@@ -17,6 +18,7 @@ export async function createComputerUseHost(options) {
   let transport, busy = false;
   const log = error => process.stderr.write((error.stack || String(error)) + '\n');
   const send = (socket, message) => {
+    if (!socket || socket.destroyed) return;
     const bytes = Buffer.from(JSON.stringify(message), 'utf8'), frame = Buffer.alloc(4 + bytes.length);
     if (os.endianness() === 'LE') frame.writeUInt32LE(bytes.length, 0);
     else frame.writeUInt32BE(bytes.length, 0);
@@ -38,13 +40,25 @@ export async function createComputerUseHost(options) {
   const getTransport = () => transport ||= new WindowsHelperTransport({
     helperArgs: ['--parent-pid', String(process.pid)],
     helperCommand: options.helperPath,
-    helperEnv: { CODEX_HOME: options.codexHome, CODEX_CLI_PATH: options.codexCliPath },
+    helperEnv: { CODEX_HOME: options.codexHome, CODEX_CLI_PATH: options.codexCliPath, SKY_ENABLE_AUDIO: '1' },
   });
   const rejectApprovals = error => {
     for (const pending of approvals.values()) { clearTimeout(pending.timeout); pending.reject(error); }
     approvals.clear();
   };
+  const rejectSocketApprovals = (socket, error) => {
+    for (const [id, pending] of approvals) {
+      if (pending.socket !== socket) continue;
+      approvals.delete(id);
+      clearTimeout(pending.timeout);
+      pending.reject(error);
+    }
+  };
   const approve = (socket, params) => new Promise((resolve, reject) => {
+    if (!socket || socket.destroyed) {
+      reject(new Error('Computer Use native pipe client disconnected'));
+      return;
+    }
     const id = APPROVAL_PREFIX + randomUUID();
     const timeout = setTimeout(() => { approvals.delete(id); reject(new Error('Computer Use app approval timed out')); }, APPROVAL_TIMEOUT_MS);
     timeout.unref();
@@ -52,6 +66,17 @@ export async function createComputerUseHost(options) {
     send(socket, { id, jsonrpc: '2.0', method: 'requestComputerUseApproval', params });
   });
   const turnKey = ({ sessionId, turnId }) => sessionId + '\0' + turnId;
+  const parseTurnMetadata = meta => {
+    if (meta === undefined || meta === null) return { provided: false, key: null };
+    if (typeof meta !== 'object') return { provided: true, key: null };
+    const sid = typeof meta.session_id === 'string' ? meta.session_id.trim() : '';
+    const tid = typeof meta.turn_id === 'string' ? meta.turn_id.trim() : '';
+    if (!sid || !tid) return { provided: true, key: null };
+    return { provided: true, key: turnKey({ sessionId: sid, turnId: tid }) };
+  };
+  const clearTurnKey = key => {
+    for (const [s, current] of activeTurns) if (current === key) activeTurns.delete(s);
+  };
   const handle = async (socket, message) => {
     if (typeof message.id === 'string' && message.id.startsWith(APPROVAL_PREFIX)) {
       const pending = approvals.get(message.id);
@@ -73,15 +98,30 @@ export async function createComputerUseHost(options) {
       if (message.method === 'ping') result = 'pong';
       else if (message.method === 'close') { activeTurns.delete(socket); await closeTransport(); result = null; }
       else if (message.method === 'request') {
-        const { method, params, codexTurnMetadata } = message.params;
+        const { method, params, codexTurnMetadata } = message.params || {};
         if (typeof method !== 'string' || !method.trim()) throw new Error('Invalid Computer Use native pipe method');
-        if (typeof codexTurnMetadata?.session_id === 'string' && typeof codexTurnMetadata?.turn_id === 'string') {
-          activeTurns.set(socket, turnKey({ sessionId: codexTurnMetadata.session_id, turnId: codexTurnMetadata.turn_id }));
+        const meta = parseTurnMetadata(codexTurnMetadata);
+        if (method === 'end_turn') {
+          if (meta.key === null || ![...activeTurns.values()].includes(meta.key)) {
+            result = null;
+          } else {
+            try {
+              result = await getTransport().request(method, params, {
+                codexTurnMetadata, createElicitation: request => approve(socket, request),
+              });
+            } finally {
+              clearTurnKey(meta.key);
+            }
+          }
+        } else {
+          if (meta.provided && meta.key === null) {
+            throw new Error('Invalid Computer Use turn metadata: session_id and turn_id must be non-empty strings');
+          }
+          if (meta.key !== null) activeTurns.set(socket, meta.key);
+          result = await getTransport().request(method, params, {
+            codexTurnMetadata, createElicitation: request => approve(socket, request),
+          });
         }
-        result = await getTransport().request(method, params, {
-          codexTurnMetadata, createElicitation: request => approve(socket, request),
-        });
-        if (method === 'end_turn') activeTurns.delete(socket);
       } else throw new Error('Unsupported Computer Use native pipe method');
       if (!socket.destroyed) send(socket, { id: message.id, jsonrpc: '2.0', result });
     } catch (error) {
@@ -105,19 +145,26 @@ export async function createComputerUseHost(options) {
     socket.on('error', log);
     socket.on('close', () => {
       sockets.delete(socket); activeTurns.delete(socket);
+      rejectSocketApprovals(socket, new Error('Computer Use native pipe client disconnected'));
       if (sockets.size === 0) {
         rejectApprovals(new Error('Computer Use native pipe client disconnected'));
         void closeTransport().catch(log);
       }
     });
   });
+  const cleanupUnixSocket = () => {
+    if (process.platform !== 'win32' && typeof options.pipePath === 'string' && options.pipePath) {
+      try { fs.rmSync(options.pipePath, { force: true }); } catch {}
+    }
+  };
+  cleanupUnixSocket();
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(options.pipePath, () => { server.off('error', reject); resolve(); }); });
   return {
     pipePath: options.pipePath,
     async closeActiveTurn(params) {
       const key = turnKey(params);
       if (![...activeTurns.values()].includes(key)) return false;
-      for (const [socket, current] of activeTurns) if (current === key) activeTurns.delete(socket);
+      clearTurnKey(key);
       await closeTransport();
       return true;
     },
@@ -127,7 +174,11 @@ export async function createComputerUseHost(options) {
       finally {
         for (const socket of sockets) socket.destroy();
         sockets.clear(); activeTurns.clear();
-        await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        try {
+          await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        } finally {
+          cleanupUnixSocket();
+        }
       }
     },
   };
@@ -140,7 +191,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   let disposed = false;
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   lines.on('line', line => {
-    const request = JSON.parse(line);
+    if (!line || !line.trim()) return;
+    let request;
+    try { request = JSON.parse(line); }
+    catch (error) { send({ id: null, error: error.message || String(error) }); return; }
+    if (!request || typeof request !== 'object') { send({ id: null, error: 'Invalid control request' }); return; }
     void (async () => {
       try {
         let result;
