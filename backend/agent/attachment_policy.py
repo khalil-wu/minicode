@@ -245,7 +245,17 @@ def build_attachment_input_plan(
                     f"- {file_name}: native image input skipped because the file is too large; "
                     f"use {metadata_hint} for stored metadata if needed."
                 )
-        elif media_type == PDF_MEDIA_TYPE and (data or not _supports_native_pdf(mode, capability_llm)):
+        elif kind == "image":
+            metadata_hint = _attachment_source_hint(
+                artifact_id, fallback="the attachment metadata"
+            )
+            hints.append(
+                f"- {file_name}: image attachment has no inline native image bytes available; "
+                f"use {metadata_hint} for stored metadata if needed."
+            )
+        elif media_type == PDF_MEDIA_TYPE and (
+            data or (not retain_native_media and not _supports_native_pdf(mode, capability_llm))
+        ):
             text_hint = _attachment_source_hint(
                 artifact_id,
                 fallback="the extracted attachment text if available",
@@ -273,11 +283,6 @@ def build_attachment_input_plan(
                     f"- {file_name}: native media input skipped because the request already contains "
                     f"the provider maximum of {NATIVE_MEDIA_COUNT_LIMIT} media items (images/PDFs)."
                 )
-            elif not _supports_native_pdf(mode, capability_llm):
-                hints.append(
-                    f"- {file_name}: the active API format does not accept native PDF input; "
-                    f"use {text_hint} for extracted text."
-                )
             elif not within_unified_budget:
                 hints.append(
                     f"- {file_name}: native PDF input skipped because it would exceed the request's "
@@ -288,9 +293,14 @@ def build_attachment_input_plan(
                     f"- {file_name}: native PDF input skipped because it has {page_count} pages, "
                     f"above the provider maximum of {NATIVE_PDF_PAGE_LIMIT}; use {text_hint} for extracted text."
                 )
-            else:
+            elif not _fits_limit(size_bytes, NATIVE_PDF_LIMIT_BYTES):
                 hints.append(
                     f"- {file_name}: native PDF input skipped because it exceeds the safe request limit; "
+                    f"use {text_hint} for extracted text."
+                )
+            elif not retain_native_media and not _supports_native_pdf(mode, capability_llm):
+                hints.append(
+                    f"- {file_name}: the active API format does not accept native PDF input; "
                     f"use {text_hint} for extracted text."
                 )
 

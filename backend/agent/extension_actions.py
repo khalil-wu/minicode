@@ -25,6 +25,18 @@ if TYPE_CHECKING:
     from backend.permissions.context import ToolExecutionContext
 
 
+_RESERVED_EXEC_OPTION_KEYS = frozenset(
+    {
+        "command",
+        "sandbox_permissions",
+        "additional_permissions",
+        "with_escalated_permissions",
+        "justification",
+        "bypass_sandbox",
+    }
+)
+
+
 def _message_text(value: Any) -> str:
     if isinstance(value, str):
         return value
@@ -82,10 +94,17 @@ class ExtensionExecutionActions:
         updated = extension_values(apply_value_change(self._recorded_state, change))
         undo = value_change(updated, self._recorded_state)
         if undo is not None:
-            timeline = self.data[REWIND_KEY]
-            index = len(timeline["changes"])
+            timeline = self.data.setdefault(
+                REWIND_KEY,
+                {
+                    "floor": len(self._builder._history) if self._recorded_state else 0,
+                    "changes": [],
+                },
+            )
+            changes_list = timeline.setdefault("changes", [])
+            index = len(changes_list)
             item = {"history_end": max(len(self._builder._history), self._builder._extension_history_floor), "undo": undo}
-            timeline["changes"].append(item)
+            changes_list.append(item)
             rewind_change = {
                 "fields": {"changes": {"items": {str(index): {"value": item}}, "length": index + 1}}, "remove": [],
             }
@@ -138,9 +157,11 @@ class ExtensionExecutionActions:
             "conversation_id": query.state.conversation_id, "user_message_id": "user_extension_" + uuid4().hex,
             "assistant_message_id": "assistant_extension_" + uuid4().hex, "streaming_behavior": mode})
         if mode == "steer":
-            accepted = query.run_context.turn_input_queue.enqueue_command(command)
-            if accepted is not None:
-                return accepted
+            turn_input_queue = query.run_context.turn_input_queue
+            if turn_input_queue is not None:
+                accepted = turn_input_queue.enqueue_command(command)
+                if accepted is not None:
+                    return accepted
         if query.run_context.enqueue_extension_followup is not None:
             return query.run_context.enqueue_extension_followup(command)
         self._append("followups", deepcopy(command.data))
@@ -185,11 +206,17 @@ class ExtensionExecutionActions:
 
     def get_active_tools(self) -> list[str]:
         query = self._live()
-        context = query.run_context.lifecycle_runtime.execution_tool_context
+        lifecycle_runtime = query.run_context.lifecycle_runtime
+        context = (
+            lifecycle_runtime.execution_tool_context
+            if lifecycle_runtime is not None
+            else None
+        )
         if context is not None:
-            policy = context.metadata[ACTIVE_TOOLSET_POLICY_METADATA_KEY]
-            return [name for name in context.tool_registry.list_tools()
-                    if policy.is_directly_visible(context.tool_registry.get_tool_spec(name))]
+            policy = context.metadata.get(ACTIVE_TOOLSET_POLICY_METADATA_KEY)
+            if policy is not None:
+                return [name for name in context.tool_registry.list_tools()
+                        if policy.is_directly_visible(context.tool_registry.get_tool_spec(name))]
         registry = query.run_context.active_tool_registry or query.session.tool_registry
         selected = query.session.active_tool_names
         if selected is not None:
@@ -200,9 +227,18 @@ class ExtensionExecutionActions:
 
     def get_all_tools(self) -> list[dict]:
         query = self._live()
-        context = query.run_context.lifecycle_runtime.execution_tool_context
+        lifecycle_runtime = query.run_context.lifecycle_runtime
+        context = (
+            lifecycle_runtime.execution_tool_context
+            if lifecycle_runtime is not None
+            else None
+        )
         registry = context.tool_registry if context is not None else query.run_context.active_tool_registry or query.session.tool_registry
-        source_info = getattr(query.run_context.lifecycle_runtime, "source_info_for_tool", None)
+        source_info = (
+            getattr(lifecycle_runtime, "source_info_for_tool", None)
+            if lifecycle_runtime is not None
+            else None
+        )
         tools = []
         for name in registry.list_tools():
             tool = registry.get_tool(name)
@@ -227,7 +263,9 @@ class ExtensionExecutionActions:
         return selected
 
     def abort(self) -> None:
-        self._live().cancel_event.set()
+        cancel_event = self._live().cancel_event
+        if cancel_event is not None:
+            cancel_event.set()
 
     def shutdown(self) -> bool:
         self.abort()
@@ -243,14 +281,19 @@ class ExtensionExecutionActions:
 
     def has_pending_messages(self) -> bool:
         query = self._live()
-        return bool(self.data.get("pending_messages") or self.data.get("followups")
-                    or query.run_context.turn_input_queue.snapshot())
+        turn_input_queue = query.run_context.turn_input_queue
+        return bool(
+            self.data.get("pending_messages")
+            or self.data.get("followups")
+            or (turn_input_queue.snapshot() if turn_input_queue is not None else False)
+        )
 
     def get_context_usage(self) -> dict:
         query = self._live()
         usage = query.context_builder.get_budget_snapshot(query.state, tool_schemas=self.tool_schemas)
-        return {"tokens": usage["used"], "contextWindow": usage["total"],
-                "percent": 100 * usage["used"] / usage["total"]}
+        total = usage["total"]
+        percent = (100 * usage["used"] / total) if total and total > 0 else 0.0
+        return {"tokens": usage["used"], "contextWindow": total, "percent": percent}
 
     def get_system_prompt(self) -> str:
         query = self._live()
@@ -267,13 +310,23 @@ class ExtensionExecutionActions:
         query = self._live()
         if query.state.terminal_status is not None:
             raise RuntimeError("Extension commands must finish before the query reaches terminal state")
-        context = query.run_context.lifecycle_runtime.execution_tool_context or self.tool_context
+        lifecycle_runtime = query.run_context.lifecycle_runtime
+        context = (
+            lifecycle_runtime.execution_tool_context
+            if lifecycle_runtime is not None
+            else None
+        ) or self.tool_context
         if context is None:
             raise RuntimeError("Extension exec requires the query's tool execution phase")
         argv = [str(command), *(str(value) for value in (args or ()))]
         command_text = (subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)) if args else str(command)
+        safe_options = {
+            str(key): value
+            for key, value in dict(options or {}).items()
+            if str(key) not in _RESERVED_EXEC_OPTION_KEYS
+        }
         call = ToolCallEvent(id="extension_exec_" + uuid4().hex, name="run_command",
-            arguments={"command": command_text, **dict(options or {})})
+            arguments={**safe_options, "command": command_text})
         results = []
         source = ToolCallSource(kind="extension", parent_call_id=context.tool_call_id)
         async def publish(kind, data):
@@ -289,6 +342,11 @@ class ExtensionExecutionActions:
             async with aclosing(runner.run([call])) as events:
                 async for event in events:
                     await publish_tool_event(query.run_context, event, source)
+        if not results:
+            return ToolResult(
+                "Extension command did not produce a result (aborted or cancelled).",
+                is_error=True,
+            )
         return results[0]
 
     async def compact(self, options: Any = None) -> str:

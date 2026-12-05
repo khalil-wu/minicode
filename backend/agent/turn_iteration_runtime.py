@@ -429,14 +429,10 @@ class TurnIterationRuntime:
             supports_search_tool=(snapshot.model_info.supports_search_tool if snapshot is not None and snapshot.model_info is not None
                 else snapshot.config.llm.supports_search_tool if snapshot is not None
                 else getattr(getattr(self.llm, "_settings", None), "supports_search_tool", False)),
-            tool_mode=(
-                "code_mode"
-                if getattr(self.agent_session, "active_tool_names", None) is not None
-                else requested_tool_mode(
-                    default_code_mode_only=self.code_mode_only,
-                    model_execution=run_context.model_execution,
-                    llm=self.llm,
-                )
+            tool_mode=requested_tool_mode(
+                default_code_mode_only=self.code_mode_only,
+                model_execution=run_context.model_execution,
+                llm=self.llm,
             ),
         )
         loaded_deferred_tools = frozenset(

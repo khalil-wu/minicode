@@ -650,7 +650,7 @@ async def _run_turn_patch_apply(
         if service is None:
             return await _run_git_ok(workspace_root, *args, input_data=input_data)
         if check_only:
-            await _read_git(workspace_root, *args, input_data=input_data, service=service)
+            await _read_git(workspace_root, *args, service=service)
             return True
         return await _write_git(workspace_root, *args, service=service)
 

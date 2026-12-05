@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import threading
@@ -19,6 +20,8 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from backend.atomic_io import atomic_write_text, canonical_file_path_key
+from backend.async_cleanup import to_thread_cancel_safe
+from backend.agent.checkpoint import validate_storage_id
 from backend.agent.runtime_records import epoch_ms
 from backend.config import DATA_ROOT
 from filelock import FileLock
@@ -34,7 +37,7 @@ NotificationStatus = Literal["pending", "delivered", "acked", "failed"]
 # lost.
 _WRITE_LOCKS: dict[str, threading.Lock] = {}
 _WRITE_LOCKS_GUARD = threading.Lock()
-_ENQUEUE_SUBSCRIBERS: dict[int, weakref.ReferenceType[Any]] = {}
+_ENQUEUE_SUBSCRIBERS: dict[int, tuple[bool, Any]] = {}
 _ENQUEUE_SUBSCRIBERS_GUARD = threading.Lock()
 _ENQUEUE_SUBSCRIBER_SEQUENCE = 0
 _WAKE_CLAIMS: dict[str, str] = {}
@@ -72,7 +75,8 @@ def get_outbox_dir(*, base_dir: Path | None = None) -> Path:
 
 
 def get_parent_outbox_path(parent_key: str, *, base_dir: Path | None = None) -> Path:
-    safe = str(parent_key or "unknown").strip().replace("/", "_").replace("\\", "_") or "unknown"
+    raw = str(parent_key or "").strip()
+    safe = validate_storage_id(raw or "unknown", field_name="parent_key")
     return get_outbox_dir(base_dir=base_dir) / f"{safe}.json"
 
 
@@ -155,14 +159,14 @@ def subscribe_parent_notification_enqueued(
     global _ENQUEUE_SUBSCRIBER_SEQUENCE
     if not callable(callback):
         raise TypeError("callback must be callable")
-    try:
-        reference: weakref.ReferenceType[Any] = weakref.WeakMethod(callback)  # type: ignore[arg-type]
-    except TypeError:
-        reference = weakref.ref(callback)
+    if inspect.ismethod(callback):
+        entry: tuple[bool, Any] = (True, weakref.WeakMethod(callback))
+    else:
+        entry = (False, callback)
     with _ENQUEUE_SUBSCRIBERS_GUARD:
         _ENQUEUE_SUBSCRIBER_SEQUENCE += 1
         token = _ENQUEUE_SUBSCRIBER_SEQUENCE
-        _ENQUEUE_SUBSCRIBERS[token] = reference
+        _ENQUEUE_SUBSCRIBERS[token] = entry
 
     def _unsubscribe() -> None:
         with _ENQUEUE_SUBSCRIBERS_GUARD:
@@ -175,8 +179,8 @@ def _notify_parent_notification_enqueued(item: ParentNotification) -> None:
     with _ENQUEUE_SUBSCRIBERS_GUARD:
         subscribers = tuple(_ENQUEUE_SUBSCRIBERS.items())
     stale_tokens: list[int] = []
-    for token, reference in subscribers:
-        callback = reference()
+    for token, (is_weak, target) in subscribers:
+        callback = target() if is_weak else target
         if callback is None:
             stale_tokens.append(token)
             continue
@@ -250,8 +254,9 @@ class ParentNotificationOutbox:
         # Fall back to parent_run_id for pure unit tests / no-conversation paths.
         self.parent_key = self.conversation_id or self.parent_run_id or "unknown"
         self.path = get_parent_outbox_path(self.parent_key, base_dir=base_dir)
+        self._lock_path = self.path.with_name(f".{self.path.name}.mutation.lock")
         self._process_lock = FileLock(
-            str(self.path.with_name(f".{self.path.name}.mutation.lock")),
+            str(self._lock_path),
             timeout=60,
         )
 
@@ -482,6 +487,7 @@ class ParentNotificationOutbox:
             )
             notifications.append(item)
             data["notifications"] = [entry.to_dict() for entry in notifications]
+            data["acked_notifications"] = []
             self._save(data)
             return item
 
@@ -528,6 +534,7 @@ class ParentNotificationOutbox:
             if target is None:
                 return None
             data["notifications"] = [entry.to_dict() for entry in notifications]
+            data["acked_notifications"] = []
             self._save(data)
             return target
 
@@ -554,12 +561,60 @@ class ParentNotificationOutbox:
 
     def delete(self) -> bool:
         """Remove the durable outbox after its owning conversation is deleted."""
-        with self._locked():
+        key = canonical_file_path_key(self.path)
+        thread_lock = _lock_for(self.path)
+        with thread_lock:
+            with self._process_lock:
+                try:
+                    self.path.unlink()
+                    removed = True
+                except FileNotFoundError:
+                    removed = False
             try:
-                self.path.unlink()
-                return True
-            except FileNotFoundError:
-                return False
+                self._lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            with _WRITE_LOCKS_GUARD:
+                if _WRITE_LOCKS.get(key) is thread_lock:
+                    _WRITE_LOCKS.pop(key, None)
+        return removed
+
+    async def enqueue_async(
+        self,
+        *,
+        subagent_id: str,
+        session_id: str = "",
+        payload: dict[str, Any] | None = None,
+        kind: str = "subagent_completed",
+        idempotency_key: str = "",
+        notification_id: str | None = None,
+        mailbox_epoch: int = 0,
+    ) -> ParentNotification:
+        return await to_thread_cancel_safe(
+            self.enqueue,
+            subagent_id=subagent_id,
+            session_id=session_id,
+            payload=payload,
+            kind=kind,
+            idempotency_key=idempotency_key,
+            notification_id=notification_id,
+            mailbox_epoch=mailbox_epoch,
+        )
+
+    async def mark_delivered_async(self, notification_id: str) -> ParentNotification | None:
+        return await to_thread_cancel_safe(self.mark_delivered, notification_id)
+
+    async def ack_async(self, notification_id: str) -> ParentNotification | None:
+        return await to_thread_cancel_safe(self.ack, notification_id)
+
+    async def mark_failed_async(self, notification_id: str, error: str) -> ParentNotification | None:
+        return await to_thread_cancel_safe(self.mark_failed, notification_id, error)
+
+    async def replayable_async(self) -> list[ParentNotification]:
+        return await to_thread_cancel_safe(self.replayable)
+
+    async def delete_async(self) -> bool:
+        return await to_thread_cancel_safe(self.delete)
 
 
 def enqueue_parent_notification(

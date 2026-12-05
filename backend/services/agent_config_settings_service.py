@@ -70,6 +70,106 @@ class AgentConfigWriteError(ValueError):
         self.path = path
 
 
+def _split_toml_table_path(header_body: str) -> list[str]:
+    """Split a TOML table header body like `mcp_servers."my-srv".env` into unquoted segments."""
+    segments: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in header_body:
+        if quote is not None:
+            if escaped:
+                current.append(ch)
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            else:
+                current.append(ch)
+        else:
+            if ch in {'"', "'"}:
+                quote = ch
+            elif ch == ".":
+                segment = "".join(current).strip()
+                if segment:
+                    segments.append(segment)
+                current = []
+            else:
+                current.append(ch)
+    tail = "".join(current).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def _split_toml_lhs_key_path(line: str) -> list[str] | None:
+    """Return unquoted key segments on the left-hand side of a TOML assignment line."""
+    stripped = line.lstrip()
+    if not stripped or stripped.startswith(("#", "[")):
+        return None
+    lhs_chars: list[str] = []
+    quote: str | None = None
+    escaped = False
+    found_eq = False
+    for ch in stripped:
+        if quote is not None:
+            lhs_chars.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+        else:
+            if ch in {'"', "'"}:
+                quote = ch
+                lhs_chars.append(ch)
+            elif ch == "=":
+                found_eq = True
+                break
+            elif ch == "#":
+                return None
+            else:
+                lhs_chars.append(ch)
+    if not found_eq:
+        return None
+    segments = _split_toml_table_path("".join(lhs_chars))
+    return segments or None
+
+
+def _extract_toml_header_segments(line: str) -> list[str] | None:
+    stripped = line.strip()
+    if not stripped.startswith("["):
+        return None
+    is_array_table = stripped.startswith("[[")
+    open_len = 2 if is_array_table else 1
+    close_token = "]]" if is_array_table else "]"
+    quote: str | None = None
+    escaped = False
+    end_idx = -1
+    idx = open_len
+    while idx < len(stripped):
+        ch = stripped[idx]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+        else:
+            if ch in {'"', "'"}:
+                quote = ch
+            elif stripped.startswith(close_token, idx):
+                end_idx = idx
+                break
+        idx += 1
+    if end_idx < 0:
+        return None
+    return _split_toml_table_path(stripped[open_len:end_idx])
+
+
 def _locate_key_in_file(path_str: str | None, key_ref: str | None) -> tuple[int, int] | None:
     if not path_str or not key_ref:
         return None
@@ -84,7 +184,6 @@ def _locate_key_in_file(path_str: str | None, key_ref: str | None) -> tuple[int,
     if not parts:
         return None
     leaf = parts[-1]
-    section = parts[0] if len(parts) > 1 else None
     is_json = path.suffix.lower() == ".json"
     if is_json:
         key_pat = re.compile(rf'"{re.escape(leaf)}"\s*:')
@@ -93,29 +192,23 @@ def _locate_key_in_file(path_str: str | None, key_ref: str | None) -> tuple[int,
             if m is not None:
                 return idx, m.start() + 1
         return None
-    in_section = section is None
-    section_pat = re.compile(rf'^\s*\[\s*{re.escape(section)}\s*\]') if section else None
-    any_section_pat = re.compile(r'^\s*\[')
-    dotted_pat = re.compile(rf'^\s*{re.escape(".".join(parts))}\s*=')
-    leaf_pat = re.compile(rf'^\s*(?:"{re.escape(leaf)}"|{re.escape(leaf)})\s*=')
-    section_header_pat = re.compile(rf'^\s*\[\s*{re.escape(leaf)}(?:\.|\s*\])')
+    current_table: list[str] = []
+    table_header_match: tuple[int, int] | None = None
     for idx, line in enumerate(lines, start=1):
-        m_dot = dotted_pat.match(line)
-        if m_dot is not None:
-            return idx, len(line) - len(line.lstrip()) + 1
-        if section is not None:
-            if section_pat is not None and section_pat.match(line):
-                in_section = True
-                continue
-            if any_section_pat.match(line):
-                in_section = False
-                continue
-            if in_section and leaf_pat.match(line):
-                return idx, len(line) - len(line.lstrip()) + 1
-        else:
-            if leaf_pat.match(line) or section_header_pat.match(line):
-                return idx, len(line) - len(line.lstrip()) + 1
-    return None
+        col = len(line) - len(line.lstrip()) + 1
+        header_segments = _extract_toml_header_segments(line)
+        if header_segments is not None:
+            current_table = header_segments
+            if header_segments == parts and table_header_match is None:
+                table_header_match = (idx, col)
+            continue
+        lhs_segments = _split_toml_lhs_key_path(line)
+        if lhs_segments is None:
+            continue
+        full_path = current_table + lhs_segments
+        if full_path == parts or lhs_segments == parts:
+            return idx, col
+    return table_header_match
 
 
 def _build_diagnostics(payload: Mapping[str, Any]) -> list[dict[str, Any]]:

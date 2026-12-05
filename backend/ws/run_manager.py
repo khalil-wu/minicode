@@ -1322,6 +1322,19 @@ class SessionRunManager:
 
         task.add_done_callback(_discard)
 
+    def _filter_replayable_parent_notifications(
+        self,
+        notifications: list[Any],
+    ) -> bool:
+        return any(
+            str(item.status or "pending") in {"pending", "delivered", "failed"}
+            and item.starts_turn
+            and not self._notification_owned_by_other_live_session(
+                str(item.session_id or "")
+            )
+            for item in notifications
+        )
+
     def _has_replayable_parent_notification(self, conversation_id: str) -> bool:
         try:
             notifications = load_parent_outbox(
@@ -1333,14 +1346,23 @@ class SessionRunManager:
                 conversation_id,
             )
             return False
-        return any(
-            str(item.status or "pending") in {"pending", "delivered", "failed"}
-            and item.starts_turn
-            and not self._notification_owned_by_other_live_session(
-                str(item.session_id or "")
+        return self._filter_replayable_parent_notifications(notifications)
+
+    async def _has_replayable_parent_notification_async(
+        self,
+        conversation_id: str,
+    ) -> bool:
+        try:
+            notifications = await load_parent_outbox(
+                conversation_id=conversation_id,
+            ).replayable_async()
+        except Exception:
+            logger.exception(
+                "Failed to inspect parent notifications for conversation %s",
+                conversation_id,
             )
-            for item in notifications
-        )
+            return False
+        return self._filter_replayable_parent_notifications(notifications)
 
     async def _dispatch_parent_notification_wake(
         self,
@@ -1378,7 +1400,7 @@ class SessionRunManager:
             ):
                 return
 
-            if not self._has_replayable_parent_notification(conversation_id):
+            if not await self._has_replayable_parent_notification_async(conversation_id):
                 self._notification_attempt_generation[conversation_id] = requested
                 return
             if not claim_parent_notification_wake(

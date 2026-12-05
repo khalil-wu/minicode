@@ -135,6 +135,8 @@ def build_agent_loop_components(
             # inherited ceiling.
             tool_context.metadata[SESSION_TOOLSET_POLICY_METADATA_KEY] = policy
             return policy
+        metadata[SESSION_TOOLSET_POLICY_METADATA_KEY] = configured_session_policy
+        tool_context.metadata[SESSION_TOOLSET_POLICY_METADATA_KEY] = configured_session_policy
         return configured_session_policy
 
     session_toolset_policy = current_session_toolset_policy()
@@ -168,14 +170,10 @@ def build_agent_loop_components(
         ),
         hosted_cached_search=(callable(getattr(tool_context.llm, "hosted_web_search_supports_cached", None))
             and tool_context.llm.hosted_web_search_supports_cached()),
-        tool_mode=(
-            "code_mode"
-            if getattr(bootstrap.agent_session, "active_tool_names", None) is not None
-            else requested_tool_mode(
-                default_code_mode_only=settings.code_mode_only,
-                model_execution=bootstrap.run_context.model_execution,
-                llm=tool_context.llm,
-            )
+        tool_mode=requested_tool_mode(
+            default_code_mode_only=settings.code_mode_only,
+            model_execution=bootstrap.run_context.model_execution,
+            llm=tool_context.llm,
         ),
     )
     tool_context.metadata[ACTIVE_TOOLSET_POLICY_METADATA_KEY] = active_toolset_policy
