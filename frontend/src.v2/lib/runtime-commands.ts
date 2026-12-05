@@ -19,7 +19,23 @@ export type RuntimeCommandState = {
   permissionMode?: "confirm" | "plan" | "auto" | "bypass";
   availableSkills?: SkillInfo[];
   workingDirectory?: string;
-  conversations?: Array<{ id: string; title: string; isGitRepo?: boolean; gitIsolated?: boolean; archived?: boolean }>;
+  isGitRepo?: boolean;
+  gitChanges?: { isGitRepo?: boolean };
+  workspaceGit?: {
+    branch?: string;
+    isWorktree?: boolean;
+    currentPath?: string;
+    mainRepoPath?: string | null;
+  } | null;
+  conversations?: Array<{
+    id: string;
+    title: string;
+    gitBranch?: string;
+    worktreePath?: string;
+    gitIsolated?: boolean;
+    workspaceRoot?: string;
+    archived?: boolean;
+  }>;
   slashCommands?: SlashCommand[];
   skillsMarketplaceOpen?: boolean;
   setAppMode?: (mode: "cowork" | "code" | "chat") => void;
@@ -429,7 +445,9 @@ export const executeRuntimeSlashCommand = async (
   const parsed = parseRuntimeSlashInput(commandLine);
   const command = parsed?.command ?? (commandLine.match(/^(\/[a-z0-9][a-z0-9._:-]*)/i)?.[1]?.toLowerCase() ?? commandLine);
   if (command === "/project") {
-    window.dispatchEvent(new CustomEvent("composer:open-project-picker"));
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("composer:open-project-picker"));
+    }
     return result(true, "input");
   }
   if (command === "/chat") {
@@ -446,18 +464,30 @@ export const executeRuntimeSlashCommand = async (
   if (command === "/local" || command === "/worktree") {
     const state = deps.getState();
     const target: "local" | "worktree" = command === "/worktree" ? "worktree" : "local";
-    const conv = state.conversations?.find((item) => item.id === state.conversationId);
-    if (conv && conv.isGitRepo && !conv.archived) {
-      const alreadyOnTarget = (target === "worktree") === Boolean(conv.gitIsolated);
+    const conv = state.conversationId
+      ? state.conversations?.find((item) => item.id === state.conversationId)
+      : undefined;
+    const hasGitRepo = Boolean(
+      state.isGitRepo
+      || state.gitChanges?.isGitRepo
+      || state.workspaceGit?.branch
+      || state.workspaceGit?.isWorktree
+      || conv?.gitBranch
+      || conv?.worktreePath
+      || conv?.gitIsolated,
+    );
+    if (conv && hasGitRepo && !conv.archived) {
+      const convIsWorktree = Boolean(conv.gitIsolated || conv.worktreePath);
+      const alreadyOnTarget = (target === "worktree") === convIsWorktree;
       if (!alreadyOnTarget) {
         const { handoffConversationWorktree } = await import("./handoff-worktree");
         void handoffConversationWorktree(conv.id, conv.title, target);
-      } else {
-        window.dispatchEvent(new CustomEvent("composer:switch-execution-target", { detail: { target } }));
+        return result(true, "input");
       }
-      return result(true, "input");
     }
-    window.dispatchEvent(new CustomEvent("composer:switch-execution-target", { detail: { target } }));
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("composer:switch-execution-target", { detail: { target } }));
+    }
     return result(true, "input");
   }
   const isTemplate = shouldTokenizeRuntimeSlashCommand(

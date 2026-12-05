@@ -55,7 +55,11 @@ import {
   transferSelectionQuotes,
   useSelectionQuoteStore,
 } from "../chat/selectionQuoteStore";
-import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { toBackendPermissionMode } from "../protocol/permissions";
+import { fetchWorkspaceGitWorktree, switchWorkspaceGitWorktree } from "../protocol/workspace";
+import * as workspaceFolder from "../workspace/openWorkspaceFolder";
+import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { pushToast } from "../overlays/ToastContainer";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { buildContextNativeAttachments, buildContextPayload } from "./contextPayload";
@@ -248,11 +252,144 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return Boolean((conv as { ephemeral?: boolean } | undefined)?.ephemeral);
   });
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
+  const executionTargetBusyRef = useRef(false);
   useEffect(() => {
     const onOpenPicker = () => setThreadPickerOpen(true);
     window.addEventListener("composer:open-thread-reference-picker", onOpenPicker);
     return () => window.removeEventListener("composer:open-thread-reference-picker", onOpenPicker);
   }, []);
+  useEffect(() => {
+    if (minimal) return;
+    const isEn = locale === "en-US";
+    const onSwitchExecutionTarget = (event: Event) => {
+      const target = (event as CustomEvent<{ target?: "local" | "worktree" }>).detail?.target;
+      if (target !== "local" && target !== "worktree") return;
+      if (executionTargetBusyRef.current) return;
+      void (async () => {
+        executionTargetBusyRef.current = true;
+        try {
+          const state = useAppStore.getState();
+          const workspaceRoot = (state.workingDirectory || "").trim();
+          if (!workspaceRoot) {
+            pushToast(
+              isEn ? "Select a project folder before switching execution target." : "请先选择项目目录，再切换执行目标。",
+              "warning",
+            );
+            window.dispatchEvent(new CustomEvent("composer:open-project-picker"));
+            return;
+          }
+          const conv = state.conversationId
+            ? state.conversations.find((item) => item.id === state.conversationId)
+            : undefined;
+          if (conv?.archived) {
+            pushToast(
+              isEn ? "Unarchive this chat before switching its execution target." : "请先取消归档当前会话，再切换执行目标。",
+              "warning",
+            );
+            return;
+          }
+          const hasGitRepo = Boolean(
+            state.gitChanges?.isGitRepo
+            || state.workspaceGit?.branch
+            || state.workspaceGit?.isWorktree
+            || conv?.gitBranch
+            || conv?.worktreePath
+            || conv?.gitIsolated,
+          );
+          if (conv) {
+            if (target === "worktree" && !hasGitRepo) {
+              pushToast(
+                isEn ? "Current folder is not a Git repository; worktree isolation is unavailable." : "当前目录不是 Git 仓库，无法切换到隔离 Worktree。",
+                "warning",
+              );
+              return;
+            }
+            const convIsWorktree = Boolean(conv.gitIsolated || conv.worktreePath);
+            if ((target === "worktree") === convIsWorktree) {
+              pushToast(
+                target === "worktree"
+                  ? (isEn ? "This chat is already running in an isolated worktree." : "当前会话已在隔离 Worktree 中运行。")
+                  : (isEn ? "This chat is already running in the local workspace." : "当前会话已在本地工作区中运行。"),
+                "info",
+              );
+              return;
+            }
+            await handoffConversationWorktree(conv.id, conv.title || tr("新聊天"), target);
+            return;
+          }
+          if (target === "worktree") {
+            if (!hasGitRepo) {
+              pushToast(
+                isEn ? "Current folder is not a Git repository; worktree isolation is unavailable." : "当前目录不是 Git 仓库，无法创建隔离 Worktree。",
+                "warning",
+              );
+              return;
+            }
+            if (state.workspaceGit?.isWorktree) {
+              pushToast(
+                isEn ? "Already in an isolated Git worktree." : "当前已位于隔离 Git Worktree 中。",
+                "info",
+              );
+              return;
+            }
+            const created = await sendClientCommandAwaitResult(
+              {
+                type: "conversation.create",
+                conversation_type: "main",
+                git_isolated: true,
+                workspace_root: workspaceRoot,
+                permission_mode: toBackendPermissionMode(state.permissionMode),
+                ...(state.workspaceGit?.branch ? { base_branch: state.workspaceGit.branch } : {}),
+              },
+              "conversation.create",
+              { timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS, silent: true },
+            );
+            if (!commandResultSucceeded(created)) {
+              pushToast(
+                created.message || (isEn ? "Worktree setup failed" : "创建隔离 Worktree 失败"),
+                "error",
+              );
+              return;
+            }
+            pushToast(isEn ? "Isolated worktree ready" : "已切换到新隔离 Worktree", "success");
+            return;
+          }
+          if (!state.workspaceGit?.isWorktree) {
+            pushToast(
+              isEn ? "Already in the local workspace." : "当前已位于本地工作区。",
+              "info",
+            );
+            return;
+          }
+          const mainPath = state.workspaceGit.mainRepoPath
+            || (await fetchWorkspaceGitWorktree(workspaceRoot).catch(() => null))?.main_repo_path;
+          if (!mainPath || workspaceRootsEqual(mainPath, workspaceRoot)) {
+            pushToast(
+              isEn ? "Already in the local workspace." : "当前已位于本地工作区。",
+              "info",
+            );
+            return;
+          }
+          const switched = await switchWorkspaceGitWorktree(workspaceRoot, mainPath);
+          if (!switched || switched.success === false) {
+            pushToast(
+              switched?.error || (isEn ? "Unable to switch back to local checkout" : "无法切换回本地工作区"),
+              "error",
+            );
+            return;
+          }
+          await workspaceFolder.activateWorkspaceFolder(mainPath, state.appMode === "code" ? "code" : "cowork");
+          pushToast(isEn ? "Switched back to local workspace" : "已切换回本地工作区", "success");
+        } catch (reason) {
+          pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+        } finally {
+          executionTargetBusyRef.current = false;
+        }
+      })();
+    };
+    window.addEventListener("composer:switch-execution-target", onSwitchExecutionTarget);
+    return () => window.removeEventListener("composer:switch-execution-target", onSwitchExecutionTarget);
+  }, [locale, minimal, tr]);
   useEffect(() => {
     setThreadPickerOpen(false);
   }, [conversationId, activeDraftId]);

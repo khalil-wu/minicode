@@ -803,7 +803,8 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
 .session-row-hover[data-active] { background: var(--surface-page); }
 .session-row-actions,
 .session-row-pin,
-.session-row-archive {
+.session-row-archive,
+.session-row-reference {
   position: absolute;
   inset-inline-end: 8px;
   display: inline-flex;
@@ -811,7 +812,7 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
   pointer-events: none;
 }
 
-.session-row-hover:is(:hover, :has(:focus-visible), [data-menu-open]) > :is(.session-row-archive, .session-row-pin, .session-row-actions) {
+.session-row-hover:is(:hover, :has(:focus-visible), [data-menu-open]) > :is(.session-row-reference, .session-row-archive, .session-row-pin, .session-row-actions) {
   position: static;
   opacity: 1;
   pointer-events: auto;
@@ -869,7 +870,7 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
 .mc-sidebar-pinned { padding-bottom: 8px; }
 
 @media (hover: none) {
-  .session-row-actions, .session-row-pin, .session-row-archive { position: static; opacity: 1; pointer-events: auto; }
+  .session-row-actions, .session-row-pin, .session-row-archive, .session-row-reference { position: static; opacity: 1; pointer-events: auto; }
   .session-row-hover > .mc-session-unread-dot { display: none; }
 }
 

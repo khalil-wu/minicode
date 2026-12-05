@@ -3,8 +3,12 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { Ref } from "react";
 import { createPortal } from "react-dom";
 import type { DraggableAttributes } from "@dnd-kit/core";
-import { Archive, CircleAlert, Folder, GitBranch, Globe, Laptop, MoreHorizontal, RotateCcw } from "../lib/icons";
+import { Archive, CircleAlert, Folder, GitBranch, Globe, Laptop, MessageCirclePlus, MoreHorizontal, RotateCcw } from "../lib/icons";
 import type { ConversationMeta } from "../stores/types";
+import { useAppStore } from "../stores";
+import { addThreadReference } from "../lib/thread-references";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { pushToast } from "../overlays/ToastContainer";
 import { LoadingIndicator } from "../lib/codex-source-icons";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import type { ProjectAppearance } from "../lib/project-appearance";
@@ -430,6 +434,52 @@ const SessionRowComponent = ({
     hoverSummary,
     hoverStatusInfo,
   ]);
+  const isSortableRow = Boolean(dragActivatorRef);
+  const handleThreadDragStart = useCallback((event: React.DragEvent<HTMLElement>) => {
+    if (renaming || deleting || !event.dataTransfer) return;
+    event.stopPropagation();
+    event.dataTransfer.effectAllowed = "copyMove";
+    event.dataTransfer.setData(MINICODE_THREAD_DRAG_MIME, JSON.stringify({
+      threadId: c.id,
+      title: c.title,
+      hostId: currentSettingsHost().id || "local",
+      workspaceRoot: c.executionCwd || c.workspaceRoot,
+    }));
+    event.dataTransfer.setData("text/plain", `minicode://threads/${encodeURIComponent(c.id)}`);
+  }, [c.executionCwd, c.id, c.title, c.workspaceRoot, deleting, renaming]);
+  const handleAttachThreadReference = useCallback(() => {
+    if (renaming || deleting) return;
+    const state = useAppStore.getState();
+    const ownerKey = state.conversationId || state.activeConversationDraftId || "draft:default";
+    if (state.conversationId && state.conversationId === c.id) {
+      pushToast(
+        isEn ? "Cannot reference the currently active chat" : "无法在当前会话中引用自身",
+        "info",
+        1800,
+      );
+      return;
+    }
+    const added = addThreadReference(
+      ownerKey,
+      {
+        threadId: c.id,
+        hostId: currentSettingsHost().id || "local",
+        title: c.title,
+        workspaceRoot: c.executionCwd || c.workspaceRoot,
+        pinned: Boolean(c.pinned),
+        source: "drop",
+      },
+      state.conversationId,
+    );
+    window.dispatchEvent(new Event("composer:focus"));
+    pushToast(
+      added
+        ? (isEn ? `Referenced chat: ${c.title}` : `已引用会话：${c.title}`)
+        : (isEn ? "Chat is already referenced in composer" : "该会话已在输入框引用列表中"),
+      "info",
+      1800,
+    );
+  }, [c.executionCwd, c.id, c.pinned, c.title, c.workspaceRoot, deleting, isEn, renaming]);
   return (
     <div
       ref={rowRef}
@@ -439,18 +489,8 @@ const SessionRowComponent = ({
       data-active={active || undefined}
       data-unread={c.hasUnreadTurn && !active || undefined}
       data-menu-open={menuOpen || undefined}
-      draggable={!renaming && !deleting}
-      onDragStart={event => {
-        if (renaming || deleting || !event.dataTransfer) return;
-        event.dataTransfer.effectAllowed = "copyMove";
-        event.dataTransfer.setData(MINICODE_THREAD_DRAG_MIME, JSON.stringify({
-          threadId: c.id,
-          title: c.title,
-          hostId: "local",
-          workspaceRoot: c.executionCwd || c.workspaceRoot,
-        }));
-        event.dataTransfer.setData("text/plain", `minicode://threads/${encodeURIComponent(c.id)}`);
-      }}
+      draggable={!isSortableRow && !renaming && !deleting ? true : undefined}
+      onDragStart={!isSortableRow ? handleThreadDragStart : undefined}
       onPointerEnter={scheduleHoverOpen}
       onPointerLeave={scheduleHoverClose}
       onMouseEnter={scheduleHoverOpen}
@@ -593,6 +633,26 @@ const SessionRowComponent = ({
           data-dot-notification={hasDotUnread && !c.hasUnreadTurn ? "true" : undefined}
           aria-label={tr("未读")}
         />
+      )}
+      {!deleting && !renaming && (
+        <span className="session-row-reference">
+          <button
+            type="button"
+            data-testid="session-row-reference-handle"
+            className="btn-ghost mc-icon-button mc-icon-button-compact"
+            draggable
+            title={isEn ? "Drag or click to reference chat in composer" : "拖拽或点击以在输入框中引用此会话"}
+            aria-label={isEn ? `Reference ${c.title} in composer` : `在输入框中引用 ${c.title}`}
+            onPointerDown={event => { event.stopPropagation(); }}
+            onDragStart={handleThreadDragStart}
+            onClick={event => {
+              event.stopPropagation();
+              handleAttachThreadReference();
+            }}
+          >
+            <MessageCirclePlus size={14} aria-hidden="true" />
+          </button>
+        </span>
       )}
       {!deleting && <span className="session-row-archive">
         <IconAction
