@@ -26,7 +26,7 @@ import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { SETTINGS_OPTIONS, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
-import { formatShortcut, isCodeShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel } from "../lib/keyboard-shortcuts";
+import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel } from "../lib/keyboard-shortcuts";
 import { ImportSettingsTab as ImportSettingsTabComponent } from "./ImportSettingsTab";
 import { createPetChat } from "../pets/createPetChat";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
@@ -464,7 +464,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
       description: translateSettingsOptionDescription(option, tr, locale),
     })),
     ...(availableTabIds.has("shortcuts")
-      ? SHORTCUT_DEFINITIONS.filter(shortcut => appMode === "code" || !isCodeShortcut(shortcut.id)).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` }))
+      ? SHORTCUT_DEFINITIONS.filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (isDesktop() || !isDesktopOnlyShortcut(shortcut.id))).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` }))
       : []),
   ], [availableTabIds, tr, locale, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible]);
   const matchingOptions = rankSettingsSearchResults(availableTabs

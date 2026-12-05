@@ -536,4 +536,68 @@ describe("useKeyboardShortcuts modal routing", () => {
       view.unmount();
     }
   });
+
+  it("W10CHK-09: dispatches all 15 non-desktop shortcut actions to their window events in Web mode", () => {
+    window.__MINICODE_RUNTIME__ = undefined;
+    useAppStore.setState({
+      appMode: "code",
+      commandPaletteOpen: false,
+      settingsOpen: false,
+      shortcutsHelpOpen: false,
+      skillsMarketplaceOpen: false,
+      liveArtifactsOpen: false,
+      modelsOpen: false,
+      agentEditorOpen: false,
+      quickOpenVisible: false,
+      pullRequestsOpen: false,
+      taskRunnerOpen: false,
+      testExplorerOpen: false,
+      projectsOpen: false,
+      automationsOpen: false,
+      projectEditTarget: null,
+      shortcutBindings: {
+        ...DEFAULT_SHORTCUT_BINDINGS,
+        newProject: ["Alt+Shift+N"],
+        pinnedSummary: ["Alt+Shift+P"],
+        navigateForward: ["Mod+BracketRight"],
+      },
+    });
+    const isMac = navigator.platform.startsWith("Mac");
+    const mod = isMac ? { metaKey: true } : { ctrlKey: true };
+    const cases: Array<{ eventName: string; keyInit: KeyboardEventInit }> = [
+      { eventName: "new-project", keyInit: { key: "N", code: "KeyN", altKey: true, shiftKey: true } },
+      { eventName: "open-import-modal", keyInit: { key: "o", code: "KeyO", ...mod } },
+      { eventName: "close-tab", keyInit: { key: "w", code: "KeyW", ...mod } },
+      { eventName: "toggle-bottom-panel", keyInit: { key: "j", code: "KeyJ", ...mod } },
+      { eventName: "toggle-pinned-summary", keyInit: { key: "P", code: "KeyP", altKey: true, shiftKey: true } },
+      { eventName: "toggle-file-tree", keyInit: { key: "E", code: "KeyE", ...mod, shiftKey: true } },
+      { eventName: "open-browser-tab", keyInit: { key: "t", code: "KeyT", ...mod } },
+      { eventName: "find-in-thread", keyInit: { key: "f", code: "KeyF", ...mod } },
+      { eventName: "find-next-in-thread", keyInit: { key: "g", code: "KeyG", ...mod } },
+      { eventName: "find-previous-in-thread", keyInit: isMac ? { key: "G", code: "KeyG", metaKey: true, shiftKey: true } : { key: "F3", code: "F3", shiftKey: true } },
+      { eventName: "navigate-back", keyInit: { key: "[", code: "BracketLeft", ...mod } },
+      { eventName: "navigate-forward", keyInit: { key: "]", code: "BracketRight", ...mod } },
+      { eventName: "previous-thread", keyInit: { key: "[", code: "BracketLeft", ...mod, altKey: true } },
+      { eventName: "previous-tab", keyInit: { key: "[", code: "BracketLeft", ...mod, shiftKey: true } },
+      { eventName: "next-tab", keyInit: { key: "]", code: "BracketRight", ...mod, shiftKey: true } },
+    ];
+    const counts = new Map<string, number>();
+    const listeners = cases.map(({ eventName }) => {
+      const fn = () => counts.set(eventName, (counts.get(eventName) ?? 0) + 1);
+      window.addEventListener(eventName, fn);
+      return [eventName, fn] as const;
+    });
+    const view = render(<ShortcutHarness />);
+    try {
+      for (const item of cases) {
+        const event = new KeyboardEvent("keydown", { ...item.keyInit, bubbles: true, cancelable: true });
+        window.dispatchEvent(event);
+        expect(event.defaultPrevented, `expected ${item.eventName} to be handled`).toBe(true);
+        expect(counts.get(item.eventName), `expected ${item.eventName} to dispatch once`).toBe(1);
+      }
+    } finally {
+      for (const [eventName, fn] of listeners) window.removeEventListener(eventName, fn);
+      view.unmount();
+    }
+  });
 });

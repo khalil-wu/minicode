@@ -15,6 +15,7 @@ const fixture = vi.hoisted(() => ({
   read: vi.fn(),
   list: vi.fn(),
   lastModel: null as import("monaco-editor/editor/editor.api.js").editor.ITextModel | null,
+  lastWordWrap: undefined as string | undefined,
 }));
 
 vi.hoisted(() => {
@@ -58,10 +59,11 @@ vi.mock("@monaco-editor/react", async () => {
     default: function MonacoIndentSurface({ value, path, options, beforeMount, onMount }: {
       value: string;
       path: string;
-      options?: { tabSize?: number; insertSpaces?: boolean; detectIndentation?: boolean };
+      options?: { tabSize?: number; insertSpaces?: boolean; detectIndentation?: boolean; wordWrap?: string };
       beforeMount?: (api: typeof monaco) => void;
       onMount: (editor: unknown) => void;
     }) {
+      fixture.lastWordWrap = options?.wordWrap;
       const element = React.useRef<HTMLDivElement>(null);
       const model = React.useMemo(() => {
         const created = monaco.editor.getModel(monaco.Uri.parse(path))
@@ -602,6 +604,161 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
       lineHeight: Math.round(13 * 1.55),
       lineNumbersMinChars: 4,
       scrollbar: expect.objectContaining({ useShadows: true }),
+      minimap: expect.objectContaining({ maxColumn: 80, showSlider: "mouseover" }),
+      stickyScroll: expect.objectContaining({ maxLineCount: 5 }),
     });
+  });
+
+  it("W10VSC-06, W10VSC-08, W10VSC-10 & W5FE2-04: renders clickable empty watermark without empty tabbar, overflow/context menus, resizable split sash, Cursor defaults/shortcuts, and EditorConfig rules", async () => {
+    const {
+      applyEditorConfigToContent,
+      cleanJsonc,
+      matchEditorConfigGlob,
+      parseEditorConfig,
+      parseVsCodeSnippetsJsonc,
+    } = await import("./workspaceEditorConfig");
+
+    // W5FE2-04: character classes, brace DoS cap, unset override, EOL/trim/final-newline application, JSONC trailing comma + comments
+    expect(matchEditorConfigGlob("*.[ch]", "main.c")).toBe(true);
+    expect(matchEditorConfigGlob("*.[ch]", "main.h")).toBe(true);
+    expect(matchEditorConfigGlob("*.[ch]", "main.rs")).toBe(false);
+    expect(matchEditorConfigGlob("*.[!a]", "foo.b")).toBe(true);
+    expect(matchEditorConfigGlob("*.[!a]", "foo.a")).toBe(false);
+    // W10FW12B-04: leading ^ inside [...] is literal in EditorConfig, and malformed [z-a] never breaks valid sections
+    expect(matchEditorConfigGlob("[^a].txt", "^.txt")).toBe(true);
+    expect(matchEditorConfigGlob("[^a].txt", "a.txt")).toBe(true);
+    expect(matchEditorConfigGlob("[^a].txt", "b.txt")).toBe(false);
+    expect(() => matchEditorConfigGlob("[z-a].txt", "a.txt")).not.toThrow();
+    expect(matchEditorConfigGlob("[z-a].txt", "a.txt")).toBe(false);
+    // Exponential brace pattern terminates quickly without hanging
+    expect(() => matchEditorConfigGlob("{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}", "aaaaaaaaaa")).not.toThrow();
+
+    const parsedCfg = parseEditorConfig("root = true\n[*]\ntrim_trailing_whitespace = true\nend_of_line = lf\ninsert_final_newline = true\n[*.md]\ntrim_trailing_whitespace = unset\n");
+    expect(parsedCfg.root).toBe(true);
+    expect(parsedCfg.sections).toHaveLength(2);
+    expect(applyEditorConfigToContent("const a = 1;   \r\nconst b = 2;\t", {
+      endOfLine: "lf",
+      trimTrailingWhitespace: true,
+      insertFinalNewline: true,
+    })).toBe("const a = 1;\nconst b = 2;\n");
+    expect(applyEditorConfigToContent("line1\nline2\n\n", {
+      endOfLine: "crlf",
+      insertFinalNewline: false,
+    })).toBe("line1\r\nline2");
+
+    const jsoncSample = `{
+      // leading comment
+      "Log": {
+        "prefix": "log",
+        "body": [
+          "console.log('http://example.com/*keep*/', $1);", // trailing comma before comment
+        ], /* block comment before closing */
+      }, // trailing comma before root close
+    }`;
+    expect(() => JSON.parse(cleanJsonc(jsoncSample))).not.toThrow();
+    const snippets = parseVsCodeSnippetsJsonc(jsoncSample);
+    expect(snippets).toHaveLength(1);
+    expect(snippets[0].body).toContain("http://example.com/*keep*/");
+
+    // W10VSC-10: VS Code / Cursor defaults
+    expect(defaultWorkbenchPreferences.scrollBeyondLastLine).toBe(true);
+    expect(defaultWorkbenchPreferences.wordWrap).toBe(false);
+
+    // W10VSC-06: Empty code workbench hides 35px empty tabbar and renders clickable watermark shortcuts
+    act(() => {
+      useAppStore.setState({
+        appMode: "code",
+        editorTabs: [],
+        activeTabPath: null,
+        activeEditorPath: null,
+        quickOpenVisible: false,
+        commandPaletteOpen: false,
+      });
+    });
+    const { container, unmount } = render(<EditorPanel />);
+    expect(container.querySelector(".mc-editor-tabbar")).toBeNull();
+    const watermark = screen.getByTestId("editor-empty-watermark");
+    expect(watermark).toBeTruthy();
+    fireEvent.click(watermark.querySelector('[data-watermark-action="quick-open"]')!);
+    expect(useAppStore.getState().quickOpenVisible).toBe(true);
+    unmount();
+
+    // W10VSC-08: Tab context menu includes Reveal in Explorer, Compare with Saved, Reopen Closed Editor, and shortcuts; split sash supports drag/keyboard/double-click reset
+    act(() => {
+      useAppStore.setState({
+        appMode: "code",
+        workingDirectory: "/repo",
+        editorTabs: [
+          { id: "t1", path: "src/a.ts", content: "const a = 2;", original: "const a = 1;", loading: false },
+          { id: "t2", path: "src/b.ts", content: "const b = 1;", original: "const b = 1;", loading: false },
+        ],
+        closedEditorTabs: ["src/closed.ts"],
+        activeTabPath: "src/a.ts",
+        activeEditorPath: "src/a.ts",
+        fileTreeRevealRequests: [],
+      });
+    });
+    render(<EditorPanel />);
+    fireEvent.contextMenu(screen.getByRole("tab", { name: "a.ts" }));
+    const revealItem = await screen.findByRole("menuitem", { name: "在资源管理器中定位" });
+    expect(screen.getByRole("menuitem", { name: "与已保存内容对比" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /重新打开已关闭的标签/ })).toBeTruthy();
+    fireEvent.click(revealItem);
+    expect(useAppStore.getState().editorExplorerOpen).toBe(true);
+    expect(useAppStore.getState().fileTreeRevealRequests.length).toBeGreaterThanOrEqual(1);
+
+    // Split editor opens resizable sash with ArrowRight / double-click reset to 50%
+    fireEvent.contextMenu(screen.getByRole("tab", { name: "b.ts" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /在右侧拆分打开/ }));
+    const sash = await screen.findByTestId("editor-split-sash");
+    expect(sash.getAttribute("aria-valuenow")).toBe("50");
+    fireEvent.keyDown(sash, { key: "ArrowRight" });
+    expect(sash.getAttribute("aria-valuenow")).toBe("55");
+    fireEvent.doubleClick(sash);
+    expect(sash.getAttribute("aria-valuenow")).toBe("50");
+  });
+
+  it("W10FW12B-03: defaults code files to wordWrap=off while defaulting Markdown documents to wordWrap=on with per-doc toggle", async () => {
+    act(() => {
+      useAppStore.getState().setWorkbenchPreferences({ ...defaultWorkbenchPreferences });
+      useAppStore.setState({
+        appMode: "code",
+        workingDirectory: "/repo",
+        editorTabs: [
+          { id: "code-tab", path: "src/main.ts", content: "const x = 1;", original: "const x = 1;", loading: false },
+          { id: "md-tab", path: "docs/README.md", content: "# Hello\n\nLong prose paragraph.", original: "# Hello\n\nLong prose paragraph.", loading: false },
+        ],
+        activeTabPath: "src/main.ts",
+        activeEditorPath: "src/main.ts",
+      });
+    });
+
+    render(<EditorPanel />);
+    await waitFor(() => expect(fixture.lastWordWrap).toBe("off"));
+
+    // Switch to Markdown tab -> LiveMarkdownEditor defaults to wrapping=on even when code wordWrap=false
+    fireEvent.click(screen.getByRole("tab", { name: "README.md" }));
+    await waitFor(() => expect(document.querySelector(".cm-lineWrapping")).toBeTruthy());
+
+    // Open toolbar menu or direct wrap button and toggle off for Markdown -> disables wrapping on Markdown without changing code preference
+    const directWrapBtn = screen.queryByRole("button", { name: "自动换行" });
+    if (directWrapBtn) {
+      expect(directWrapBtn.getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(directWrapBtn);
+      expect(directWrapBtn.getAttribute("aria-pressed")).toBe("false");
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "更多编辑器操作" }));
+      const wrapMenuItem = await screen.findByRole("menuitemcheckbox", { name: /自动换行/ });
+      expect(wrapMenuItem.getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(wrapMenuItem);
+    }
+    await waitFor(() => expect(document.querySelector(".cm-lineWrapping")).toBeNull());
+    expect(useAppStore.getState().workbenchPreferences.wordWrap).toBe(false);
+
+    // Switching back to code tab preserves wordWrap="off", and returning to README.md preserves its per-tab off override
+    fireEvent.click(screen.getByRole("tab", { name: "main.ts" }));
+    await waitFor(() => expect(fixture.lastWordWrap).toBe("off"));
+    fireEvent.click(screen.getByRole("tab", { name: "README.md" }));
+    await waitFor(() => expect(document.querySelector(".cm-lineWrapping")).toBeNull());
   });
 });

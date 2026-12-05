@@ -22,6 +22,7 @@ import { closeArtifactEditor, useArtifactEditorRoute } from "./lib/artifact-edit
 import { attachWorkspaceTabsBridge, closeWorkspaceTabsOverview, useWorkspaceTabsOverviewOpen } from "./desktop/workspaceTabsBridge";
 import { attachAppToolsRelay } from "./desktop/appToolsRelay";
 import { registerHandoffStoreSnapshotGetter } from "./lib/thread-handoff-state";
+import { bindGitPreferencesEventListener, refreshGitBasedReviewPreference } from "./protocol/git-preferences";
 
 const CommandPalette = lazy(() => import("./overlays/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 const SpotlightPage = lazy(() => import("./overlays/SpotlightPage").then((m) => ({ default: m.SpotlightPage })));
@@ -128,6 +129,8 @@ const AppContent = () => {
   useEffect(() => { if (agentEditorOpen && agentEditorEnabled) setAgentEditorVisited(true); }, [agentEditorOpen, agentEditorEnabled]);
   useEffect(() => {
     registerHandoffStoreSnapshotGetter(() => useAppStore.getState());
+    bindGitPreferencesEventListener();
+    void refreshGitBasedReviewPreference();
     const detachWorkspaceTabs = attachWorkspaceTabsBridge();
     const detachAppToolsRelay = attachAppToolsRelay();
     return () => {

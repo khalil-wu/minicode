@@ -145,3 +145,28 @@ it("W10FW9A-04: filters desktop shortcut conflicts by candidate chord and pairs,
     window.__MINICODE_RUNTIME__ = prevRuntime;
   }
 });
+
+it("W10CHK-09: hides desktop-shell-only shortcuts in Web mode while exposing them in Desktop mode", () => {
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  const desktopOnlyIds = ["newWindow", "quit", "fullScreen", "zoomIn", "zoomOut", "zoomReset"] as const;
+  try {
+    window.__MINICODE_RUNTIME__ = undefined;
+    const webView = render(<ShortcutsTab />);
+    for (const id of desktopOnlyIds) {
+      expect(webView.container.querySelector(`[data-shortcut-id="${id}"]`)).toBeNull();
+    }
+    expect(webView.container.querySelector('[data-shortcut-id="find"]')).toBeTruthy();
+    webView.unmount();
+
+    window.__MINICODE_RUNTIME__ = {
+      desktop: { platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" } },
+    } as never;
+    const desktopView = render(<ShortcutsTab />);
+    for (const id of desktopOnlyIds) {
+      expect(desktopView.container.querySelector(`[data-shortcut-id="${id}"]`)).toBeTruthy();
+    }
+    desktopView.unmount();
+  } finally {
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
+});

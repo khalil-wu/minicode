@@ -1003,3 +1003,110 @@ it("W10FW2-05 (UI13-02): PullRequestsModal opens Create PR form on requestPullRe
     vi.unstubAllGlobals();
   }
 });
+
+it("GIT-10: PullRequestsModal guards checkout with dirty-tab confirmation, refreshes Git/tree state after checkout, and prevents stale PR filter races", async () => {
+  const { PullRequestsModal } = await import("../overlays/PullRequestsModal");
+  let resolveOpenList!: (res: Response) => void;
+  let checkoutCount = 0;
+  const openPrListPromise = new Promise<Response>((resolve) => { resolveOpenList = resolve; });
+  const requestGitChangesSpy = vi.fn();
+
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/workspace/github/prs" && url.searchParams.get("state") === "open") {
+      return openPrListPromise;
+    }
+    if (url.pathname === "/api/workspace/github/prs" && url.searchParams.get("state") === "closed") {
+      return Response.json({
+        available: true,
+        eligible: true,
+        authenticated: true,
+        items: [{ number: 99, title: "Closed PR #99", state: "CLOSED", url: "https://example.com/pr/99", headRefName: "feat/pr-99", baseRefName: "main" }],
+        message: "",
+      });
+    }
+    if (url.pathname === "/api/workspace/github/prs/99") {
+      return Response.json({ number: 99, title: "Closed PR #99", state: "CLOSED", url: "https://example.com/pr/99", headRefName: "feat/pr-99", baseRefName: "main", body: "Details" });
+    }
+    if (url.pathname === "/api/workspace/github/prs/99/checkout" && init?.method === "POST") {
+      checkoutCount += 1;
+      return Response.json({ ok: true, number: 99, output: "Switched to branch feat/pr-99" });
+    }
+    if (url.pathname === "/api/workspace/git/status") {
+      return Response.json({ is_git_repo: true, branch: "feat/pr-99", modified: [], staged: [], untracked: [] });
+    }
+    return Response.json({});
+  }));
+
+  useAppStore.setState({
+    workingDirectory: "/workspace/repo",
+    editorTabs: [{ id: "dirty-1", path: "src/app.ts", content: "dirty", original: "clean", loading: false }],
+    fileTreeVersion: 1,
+    gitOverviewInvalidation: { workspaceRoot: "", version: 0 },
+    requestGitChanges: requestGitChangesSpy,
+  });
+
+  const view = render(<PullRequestsModal open onClose={() => {}} />);
+  try {
+    // Switch filter to "closed" while "open" list request is still in-flight -> stale "open" response must NOT overwrite "closed" items
+    fireEvent.click(screen.getByRole("tab", { name: "已关闭" }));
+    expect((await screen.findAllByText(/Closed PR #99/)).length).toBeGreaterThanOrEqual(1);
+
+    resolveOpenList(Response.json({
+      available: true,
+      eligible: true,
+      authenticated: true,
+      items: [{ number: 1, title: "Stale Open PR #1", state: "OPEN", url: "https://example.com/pr/1", headRefName: "feat/stale", baseRefName: "main" }],
+      message: "",
+    }));
+    await act(async () => {});
+    expect(screen.queryByText(/Stale Open PR #1/)).toBeNull();
+    expect(screen.getAllByText(/Closed PR #99/).length).toBeGreaterThanOrEqual(1);
+
+    // Checkout shows dirty-tab confirmation dialog first; confirming runs checkout and refreshes Git branch, changes, overview, and file tree
+    fireEvent.click(await screen.findByRole("button", { name: "检出分支" }));
+    expect(await screen.findByText(/检测到未保存修改/)).toBeTruthy();
+    expect(checkoutCount).toBe(0);
+    const confirmBtns = screen.getAllByRole("button", { name: "检出分支" });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
+
+    await vi.waitFor(() => expect(checkoutCount).toBe(1));
+    await vi.waitFor(() => expect(requestGitChangesSpy).toHaveBeenCalled());
+    expect(useAppStore.getState().workspaceGit?.branch).toBe("feat/pr-99");
+    expect(useAppStore.getState().fileTreeVersion).toBe(2);
+    expect(useAppStore.getState().gitOverviewInvalidation.version).toBe(1);
+
+    // Late fetchWorkspaceGitStatus after workspace switched must NOT overwrite the new workspace's workspaceGit
+    let resolveLateStatus!: (res: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/workspace/github/prs") {
+        return Response.json({ available: true, eligible: true, authenticated: true, items: [], message: "" });
+      }
+      if (url.pathname === "/api/workspace/github/prs/99/checkout" && init?.method === "POST") {
+        return Response.json({ ok: true, number: 99, output: "ok" });
+      }
+      if (url.pathname === "/api/workspace/git/status") {
+        return new Promise<Response>((resolve) => { resolveLateStatus = resolve; });
+      }
+      return Response.json({});
+    }));
+    fireEvent.click(await screen.findByRole("button", { name: "检出分支" }));
+    const confirmBtns2 = await screen.findAllByRole("button", { name: "检出分支" });
+    fireEvent.click(confirmBtns2[confirmBtns2.length - 1]);
+    await vi.waitFor(() => expect(resolveLateStatus).toBeTypeOf("function"));
+
+    act(() => {
+      useAppStore.setState({
+        workingDirectory: "/workspace/other-repo",
+        workspaceGit: { branch: "other-main", isWorktree: false, currentPath: "/workspace/other-repo" },
+      });
+    });
+    resolveLateStatus(Response.json({ is_git_repo: true, branch: "stale-pr-branch", modified: [], staged: [], untracked: [] }));
+    await act(async () => {});
+    expect(useAppStore.getState().workspaceGit?.branch).toBe("other-main");
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});

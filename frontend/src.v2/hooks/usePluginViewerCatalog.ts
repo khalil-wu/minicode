@@ -11,8 +11,16 @@ import {
   getCachedPluginViewerCatalog,
   usePluginViewerPreferences,
 } from "../lib/plugin-viewer-store";
+import { subscribeExtensionSettingsChanges } from "../lib/extension-settings-events";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useAppStore } from "../stores";
+
+export const PLUGINS_CATALOG_CHANGED_EVENT = "minicode:plugins-changed";
+
+export function emitPluginsCatalogChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(PLUGINS_CATALOG_CHANGED_EVENT));
+}
 
 export interface PluginViewerCatalogState {
   catalog: PluginViewerCatalog;
@@ -25,6 +33,7 @@ export interface PluginViewerCatalogState {
 
 export function usePluginViewerCatalog(hostId: string, enabled = true): PluginViewerCatalogState {
   const workspaceRoot = useAppStore((s) => s.workingDirectory) || null;
+  const mcpRegistryVersion = useAppStore((s) => s.runtimeCapabilities?.mcp_registry_version ?? 0);
   const cached = getCachedPluginViewerCatalog(hostId, workspaceRoot);
   const [catalog, setCatalog] = useState<PluginViewerCatalog>(
     () => cached ?? emptyPluginViewerCatalog(hostId),
@@ -40,7 +49,25 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
   }, []);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (typeof window === "undefined") return;
+    const handlePluginsChanged = () => {
+      setReloadTick((tick) => tick + 1);
+    };
+    const unsubscribeExtensions = subscribeExtensionSettingsChanges("plugins", requestIdRef, handlePluginsChanged);
+    window.addEventListener(PLUGINS_CATALOG_CHANGED_EVENT, handlePluginsChanged);
+    return () => {
+      unsubscribeExtensions();
+      window.removeEventListener(PLUGINS_CATALOG_CHANGED_EVENT, handlePluginsChanged);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!enabled) {
+      requestIdRef.current += 1;
+      setIsFetching(false);
+      setIsPending(false);
+      return;
+    }
     const reqId = ++requestIdRef.current;
     const controller = new AbortController();
     const initialCached = getCachedPluginViewerCatalog(hostId, workspaceRoot);
@@ -72,7 +99,7 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
     return () => {
       controller.abort();
     };
-  }, [enabled, hostId, reloadTick, workspaceRoot]);
+  }, [enabled, hostId, mcpRegistryVersion, reloadTick, workspaceRoot]);
 
   return {
     catalog,

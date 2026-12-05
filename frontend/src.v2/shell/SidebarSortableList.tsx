@@ -85,13 +85,36 @@ export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabe
   });
   useLayoutEffect(() => {
     if (!virtual) return;
-    const list = listRef.current!;
-    const scroll = getScrollElement()!;
-    // Match the virtualizer's integer row and viewport measurements. Combining
-    // fractional viewport coordinates with scrollTop can otherwise feed tiny
-    // rounding differences back into this layout effect on every render.
-    setScrollMargin(Math.round(list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop));
-  });
+    const measure = () => {
+      const list = listRef.current;
+      const scroll = getScrollElement();
+      if (!list || !scroll) return;
+      // Match the virtualizer's integer row and viewport measurements. Combining
+      // fractional viewport coordinates with scrollTop can otherwise feed tiny
+      // rounding differences back into this layout effect on every render.
+      const next = Math.round(list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop);
+      setScrollMargin((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    const scroll = getScrollElement();
+    const list = listRef.current;
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver === "function" && scroll) {
+      observer = new ResizeObserver(measure);
+      observer.observe(scroll);
+      if (list?.parentElement && list.parentElement !== scroll) observer.observe(list.parentElement);
+      for (const child of Array.from(scroll.children)) {
+        if (child !== list && (!list || !child.contains(list))) {
+          observer.observe(child);
+        }
+      }
+    }
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [virtual, getScrollElement, identifiers.length]);
   const rows = virtual ? virtualizer.getVirtualItems().map(item => ({ identifier: identifiers[item.index], index: item.index, start: item.start - scrollMargin }))
     : identifiers.map((identifier, index) => ({ identifier, index, start: 0 }));
   const commitMove = async (movedId: string, before: string | null) => {

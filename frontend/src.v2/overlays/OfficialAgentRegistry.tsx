@@ -66,21 +66,21 @@ export function OfficialAgentRegistry({
   const [connectingLocal, setConnectingLocal] = useState<string>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const owner = useRef(0), activeRef = useRef(active), installation = useRef<AbortController>();
+  const owner = useRef(0), activeRef = useRef(active), mountedRef = useRef(true), installation = useRef<AbortController>();
   activeRef.current = active;
   useEffect(() => {
-    ++owner.current;
-    if (!active) {
-      installation.current?.abort();
-      installation.current = undefined;
-      setInstalling(undefined);
-      setConnectingLocal(undefined);
-    }
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       ++owner.current;
       installation.current?.abort();
       installation.current = undefined;
     };
+  }, []);
+  useEffect(() => {
+    // Only invalidate directory reads on collapse; keep in-flight installs alive
+    // so collapsing the ACP directory accordion does not silently abort a long install.
+    ++owner.current;
   }, [active]);
   useEffect(() => {
     if (!active) return;
@@ -105,12 +105,12 @@ export function OfficialAgentRegistry({
     if (!activeRef.current || installation.current) return;
     if (kind === "install" && !agent.available) return;
     if (kind === "connect-local" && !agent.local_available) return;
-    const controller = installation.current = new AbortController(), requestOwner = owner.current;
+    const controller = installation.current = new AbortController();
     if (kind === "install") setInstalling(agent.id);
     else setConnectingLocal(agent.id);
     setError("");
     setNotice("");
-    const current = () => activeRef.current && owner.current === requestOwner && installation.current === controller && !controller.signal.aborted;
+    const current = () => mountedRef.current && installation.current === controller && !controller.signal.aborted;
     try {
       const endpoint = `/api/official-agents/registry/${encodeURIComponent(agent.id)}/${kind}`;
       const response = await fetchWithTimeout(new URL(endpoint, apiBase()), {

@@ -90,7 +90,8 @@ function AppearanceSettings({ active }: { active: boolean }) {
     ...(!preferences.useFontSmoothing ? { useFontSmoothing: true } : {}),
   } : {};
   const platformChanged = Object.keys(platformReset).length > 0;
-  const canReset = separateModes || textScale !== 1 || codeScale * codeBase !== 12 || motion !== "system" || pointer || markers !== "color" || advancedThemeChanged || platformChanged;
+  const workbenchAppearanceChanged = workbenchPreferences.fullWidthPages || workbenchPreferences.smartPunctuation;
+  const canReset = separateModes || textScale !== 1 || codeScale * codeBase !== 12 || motion !== "system" || pointer || markers !== "color" || advancedThemeChanged || platformChanged || workbenchAppearanceChanged;
   const reset = async () => {
     setResetting(true);
     setResetError(null);

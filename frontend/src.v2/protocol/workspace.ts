@@ -114,8 +114,28 @@ export const readWorkspaceFile = async (path: string, workspaceRoot: string, sig
   return (await r.json()) as WorkspaceFileResponse;
 };
 
-export const readWorkspaceProjectIndex = async (workspaceRoot: string, includeDependencies = true, signal?: AbortSignal, previousRevision?: number, previousInstanceId?: string): Promise<WorkspaceProjectIndex> => {
-  const response = await fetchWithTimeout(ws("/project-index", workspaceRoot, { include_dependencies: false, include_dependency_paths: includeDependencies, previous_revision: previousRevision, previous_instance_id: previousInstanceId }), { headers: authHeaders(), signal });
+export const readWorkspaceProjectIndex = async (
+  workspaceRoot: string,
+  includeDependencies = true,
+  signal?: AbortSignal,
+  previousRevision?: number,
+  previousInstanceId?: string,
+  owner?: WorkspaceRequestOwner,
+): Promise<WorkspaceProjectIndex> => {
+  const response = await fetchWithTimeout(
+    ws(
+      "/project-index",
+      workspaceRoot,
+      {
+        include_dependencies: false,
+        include_dependency_paths: includeDependencies,
+        previous_revision: previousRevision,
+        previous_instance_id: previousInstanceId,
+      },
+      owner,
+    ),
+    { headers: authHeaders(), signal },
+  );
   if (!response.ok) throw new Error(await errorMessageFromWorkspaceResponse(response));
   return await response.json() as WorkspaceProjectIndex;
 };
@@ -142,11 +162,12 @@ export const writeWorkspaceFile = async (
   path: string,
   content: string,
   workspaceRoot: string,
+  owner?: WorkspaceRequestOwner,
 ): Promise<WorkspaceFileResponse | undefined> => {
-  const r = await fetchWithTimeout(ws("/file", workspaceRoot), {
+  const r = await fetchWithTimeout(ws("/file", workspaceRoot, {}, owner), {
     method: "PUT",
     headers: authHeaders({ "content-type": "application/json" }),
-    body: JSON.stringify({ path: workspaceRequestPath(path, workspaceRoot), content }),
+    body: JSON.stringify({ path: owner?.path_uri ?? workspaceRequestPath(path, workspaceRoot), content }),
   });
   if (!r.ok) throw new Error(await errorMessageFromWorkspaceResponse(r));
   try {
@@ -206,11 +227,15 @@ export const compareWriteWorkspaceFile = async (
   }
 };
 
-export const createWorkspaceDirectory = async (path: string, workspaceRoot: string): Promise<void> => {
-  const r = await fetchWithTimeout(ws("/directory", workspaceRoot), {
+export const createWorkspaceDirectory = async (
+  path: string,
+  workspaceRoot: string,
+  owner?: WorkspaceRequestOwner,
+): Promise<void> => {
+  const r = await fetchWithTimeout(ws("/directory", workspaceRoot, {}, owner), {
     method: "POST",
     headers: authHeaders({ "content-type": "application/json" }),
-    body: JSON.stringify({ path: workspaceRequestPath(path, workspaceRoot) }),
+    body: JSON.stringify({ path: owner?.path_uri ?? workspaceRequestPath(path, workspaceRoot) }),
   });
   if (!r.ok) throw new Error(await errorMessageFromWorkspaceResponse(r));
 };
@@ -229,8 +254,9 @@ const postWorkspacePathPair = async (
   path: string,
   newPath: string,
   workspaceRoot: string,
+  owner?: WorkspaceRequestOwner,
 ): Promise<WorkspacePathResponse | void> => {
-  const r = await fetchWithTimeout(ws(endpoint, workspaceRoot), {
+  const r = await fetchWithTimeout(ws(endpoint, workspaceRoot, {}, owner), {
     method: "POST",
     headers: authHeaders({ "content-type": "application/json" }),
     body: JSON.stringify({ path: workspaceRequestPath(path, workspaceRoot), new_path: workspaceRequestPath(newPath, workspaceRoot) }),
@@ -238,30 +264,37 @@ const postWorkspacePathPair = async (
   if (!r.ok) throw new Error(await errorMessageFromWorkspaceResponse(r));
   const raw = await r.text();
   if (!raw.trim()) return undefined;
-  return JSON.parse(raw) as WorkspacePathResponse;
+  try {
+    return JSON.parse(raw) as WorkspacePathResponse;
+  } catch {
+    return undefined;
+  }
 };
 
 export const renameWorkspacePath = async (
   path: string,
   newPath: string,
   workspaceRoot: string,
+  owner?: WorkspaceRequestOwner,
 ): Promise<WorkspacePathResponse | void> =>
-  postWorkspacePathPair("/rename", path, newPath, workspaceRoot);
+  postWorkspacePathPair("/rename", path, newPath, workspaceRoot, owner);
 
 export const copyWorkspacePath = async (
   path: string,
   newPath: string,
   workspaceRoot: string,
+  owner?: WorkspaceRequestOwner,
 ): Promise<WorkspacePathResponse | void> =>
-  postWorkspacePathPair("/copy", path, newPath, workspaceRoot);
+  postWorkspacePathPair("/copy", path, newPath, workspaceRoot, owner);
 
 export const deleteWorkspacePath = async (
   path: string,
   workspaceRoot: string,
   recursive = false,
+  owner?: WorkspaceRequestOwner,
 ): Promise<void> => {
   const r = await fetchWithTimeout(
-    ws("/path", workspaceRoot, { path, recursive }),
+    ws("/path", workspaceRoot, { path: owner?.path_uri ?? path, recursive }, owner),
     { method: "DELETE", headers: authHeaders() },
   );
   if (!r.ok) throw new Error(await errorMessageFromWorkspaceResponse(r));
@@ -401,8 +434,12 @@ const readWorkspaceGitResponse = async <T extends { error?: string | null }>(res
   return payload;
 };
 
-export const fetchWorkspaceGitWorktree = async (workspaceRoot: string, path = ""): Promise<WorkspaceGitWorktreeResponse> => {
-  const r = await fetchWithTimeout(ws("/git/worktree", workspaceRoot, { path }), { headers: authHeaders() });
+export const fetchWorkspaceGitWorktree = async (
+  workspaceRoot: string,
+  path = "",
+  owner?: WorkspaceRequestOwner,
+): Promise<WorkspaceGitWorktreeResponse> => {
+  const r = await fetchWithTimeout(ws("/git/worktree", workspaceRoot, { path }, owner), { headers: authHeaders() });
   return readWorkspaceGitResponse<WorkspaceGitWorktreeResponse>(r);
 };
 
@@ -415,8 +452,12 @@ export interface WorkspaceGitStatusResponse {
   error?: string;
 }
 
-export const fetchWorkspaceGitStatus = async (workspaceRoot: string, path = ""): Promise<WorkspaceGitStatusResponse> => {
-  const r = await fetchWithTimeout(ws("/git/status", workspaceRoot, { path }), { headers: authHeaders() });
+export const fetchWorkspaceGitStatus = async (
+  workspaceRoot: string,
+  path = "",
+  owner?: WorkspaceRequestOwner,
+): Promise<WorkspaceGitStatusResponse> => {
+  const r = await fetchWithTimeout(ws("/git/status", workspaceRoot, { path }, owner), { headers: authHeaders() });
   return readWorkspaceGitResponse<WorkspaceGitStatusResponse>(r);
 };
 
@@ -425,9 +466,10 @@ export const fetchWorkspaceGitDiff = async (
   file = "",
   path = "",
   source?: "uncommitted" | "unstaged" | "staged" | "branch" | "commit",
+  owner?: WorkspaceRequestOwner,
 ): Promise<{ is_git_repo?: boolean; diff: string; files?: Array<{ path: string; patch?: string }>; error?: string }> => {
   const r = await fetchWithTimeout(
-    ws("/git/diff", workspaceRoot, { file, path, ...(source ? { source } : {}) }),
+    ws("/git/diff", workspaceRoot, { file, path, ...(source ? { source } : {}) }, owner),
     { headers: authHeaders() },
   );
   return readWorkspaceGitResponse<{ is_git_repo?: boolean; diff: string; files?: Array<{ path: string; patch?: string }>; error?: string }>(r);
@@ -436,27 +478,24 @@ export const fetchWorkspaceGitDiff = async (
 export const switchWorkspaceGitWorktree = async (
   workspaceRoot: string,
   path: string,
+  owner?: WorkspaceRequestOwner,
 ): Promise<{ success: boolean; project?: { root_path?: string; name?: string }; error?: string } | null> => {
-  try {
-    const r = await fetchWithTimeout(ws("/git/worktree/switch", workspaceRoot), {
-      method: "POST",
-      headers: authHeaders({ "content-type": "application/json" }),
-      body: JSON.stringify({ path }),
-    });
-    if (!r.ok) return null;
-    return (await r.json()) as { success: boolean; project?: { root_path?: string; name?: string }; error?: string };
-  } catch {
-    return null;
-  }
+  const r = await fetchWithTimeout(ws("/git/worktree/switch", workspaceRoot, {}, owner), {
+    method: "POST",
+    headers: authHeaders({ "content-type": "application/json" }),
+    body: JSON.stringify({ path }),
+  });
+  return readWorkspaceGitResponse<{ success: boolean; project?: { root_path?: string; name?: string }; error?: string }>(r);
 };
 
 export const removeWorkspaceGitWorktree = async (
   workspaceRoot: string,
   path: string,
   force = false,
+  owner?: WorkspaceRequestOwner,
 ): Promise<{ removed: boolean; path: string; branch?: string; error?: string } | null> => {
   const r = await fetchWithTimeout(
-    ws("/git/worktree", workspaceRoot, { path, force }),
+    ws("/git/worktree", workspaceRoot, { path, force }, owner),
     { method: "DELETE", headers: authHeaders() },
   );
   return readWorkspaceGitResponse<{ removed: boolean; path: string; branch?: string; error?: string }>(r);

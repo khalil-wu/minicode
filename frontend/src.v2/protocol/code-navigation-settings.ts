@@ -3,13 +3,44 @@ import { currentSettingsHost, settingsRequest } from "./settings-host";
 export const CODE_NAVIGATION_SETTINGS_CHANGED_EVENT = "code-navigation:settings-changed";
 export const CODE_NAVIGATION_STATUS_REFRESH_EVENT = "code-navigation:status-refresh";
 
-export type CodeNavigationLanguageId = "python" | "yaml" | "c" | "cpp";
-export type CodeNavigationServerId = "pyright" | "yaml-language-server" | "clangd";
-export type CodeNavigationSettingsChangeReason = "update" | "stop";
+export const SUPPORTED_CODE_NAVIGATION_LANGUAGES = [
+  "python",
+  "typescript",
+  "javascript",
+  "rust",
+  "go",
+  "java",
+  "kotlin",
+  "swift",
+  "latex",
+  "yaml",
+  "c",
+  "cpp",
+] as const;
+
+export const SUPPORTED_CODE_NAVIGATION_SERVERS = [
+  "pyright",
+  "typescript-language-server",
+  "rust-analyzer",
+  "gopls",
+  "jdtls",
+  "kotlin-language-server",
+  "sourcekit-lsp",
+  "texlab",
+  "yaml-language-server",
+  "clangd",
+] as const;
+
+export type BuiltinCodeNavigationLanguageId = (typeof SUPPORTED_CODE_NAVIGATION_LANGUAGES)[number];
+export type BuiltinCodeNavigationServerId = (typeof SUPPORTED_CODE_NAVIGATION_SERVERS)[number];
+export type CodeNavigationLanguageId = BuiltinCodeNavigationLanguageId | (string & {});
+export type CodeNavigationServerId = BuiltinCodeNavigationServerId | (string & {});
+export type CodeNavigationSettingsChangeReason = "update" | "stop" | "remove";
 
 export interface CodeNavigationSettingsChangeMeta {
   reason?: CodeNavigationSettingsChangeReason;
   stopped_server_id?: CodeNavigationServerId;
+  removed_server_id?: CodeNavigationServerId;
   changed?: {
     enabled?: boolean;
     project?: boolean;
@@ -142,6 +173,31 @@ export async function stopCodeNavigationServer(
     emitCodeNavigationSettingsChanged(normalized, {
       reason: "stop",
       stopped_server_id: serverId,
+    });
+  }
+  return normalized;
+}
+
+export async function removeCodeNavigationServer(
+  serverId: CodeNavigationServerId,
+  hostId: string,
+  workspaceRoot: string,
+): Promise<CodeNavigationSnapshot> {
+  const targetHost = hostId || currentSettingsHost().id;
+  const snapshot = await settingsRequest<CodeNavigationSnapshot>(
+    targetHost,
+    "remove-code-navigation-server",
+    {
+      server_id: serverId,
+      host_id: targetHost,
+      workspace_root: workspaceRoot || "",
+    },
+  );
+  const normalized: CodeNavigationSnapshot = { ...snapshot, host_id: targetHost };
+  if (targetHost === currentSettingsHost().id) {
+    emitCodeNavigationSettingsChanged(normalized, {
+      reason: "remove",
+      removed_server_id: serverId,
     });
   }
   return normalized;

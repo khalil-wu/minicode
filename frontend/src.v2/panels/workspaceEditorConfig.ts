@@ -5,9 +5,12 @@
  * config files do not trigger repeated reads or interrupt editing.
  */
 import type { CodeSnippet } from "../lib/workbench-preferences";
+import { ApiError } from "../protocol/api";
 import { listWorkspaceTree, readWorkspaceFile } from "../protocol/workspace";
 import { normalizeWorkspacePath, workspacePathWithin } from "../lib/workspace-path";
 import { registeredSettingsEditorOwner } from "../desktop/runtime";
+
+const MAX_BRACE_EXPANSIONS = 128;
 
 export interface ResolvedEditorConfig {
   indentStyle?: "space" | "tab";
@@ -79,9 +82,13 @@ export function parseEditorConfig(source: string): ParsedEditorConfig {
   return { root, sections };
 }
 
-function expandBraces(pattern: string): string[] {
+function expandBraces(pattern: string, budget = { remaining: MAX_BRACE_EXPANSIONS }): string[] {
+  if (budget.remaining <= 0) return [pattern];
   const match = /\{([^{}]+)\}/.exec(pattern);
-  if (!match) return [pattern];
+  if (!match) {
+    budget.remaining -= 1;
+    return [pattern];
+  }
   const before = pattern.slice(0, match.index);
   const after = pattern.slice(match.index + match[0].length);
   const body = match[1];
@@ -102,9 +109,12 @@ function expandBraces(pattern: string): string[] {
 
   const expanded: string[] = [];
   for (const alt of alternatives) {
-    for (const tail of expandBraces(`${before}${alt}${after}`)) {
+    if (budget.remaining <= 0) break;
+    for (const tail of expandBraces(`${before}${alt}${after}`, budget)) {
       expanded.push(tail);
+      if (expanded.length >= MAX_BRACE_EXPANSIONS) break;
     }
+    if (expanded.length >= MAX_BRACE_EXPANSIONS) break;
   }
   return expanded;
 }
@@ -113,7 +123,10 @@ function globToRegExp(glob: string): RegExp {
   let regex = "^";
   for (let i = 0; i < glob.length; i++) {
     const ch = glob[i];
-    if (ch === "*") {
+    if (ch === "\\" && i + 1 < glob.length) {
+      i += 1;
+      regex += glob[i].replace(/[\\^$.|+()[\]{}*?]/g, "\\$&");
+    } else if (ch === "*") {
       if (glob[i + 1] === "*") {
         if (glob[i + 2] === "/") {
           regex += "(?:.*/)?";
@@ -127,14 +140,39 @@ function globToRegExp(glob: string): RegExp {
       }
     } else if (ch === "?") {
       regex += "[^/]";
-    } else if ("\\^$.|+()[]{}".includes(ch)) {
+    } else if (ch === "[") {
+      let close = i + 1;
+      if (close < glob.length && glob[close] === "!") close += 1;
+      if (close < glob.length && glob[close] === "]") close += 1;
+      while (close < glob.length && glob[close] !== "]") {
+        if (glob[close] === "\\" && close + 1 < glob.length) close += 2;
+        else close += 1;
+      }
+      if (close < glob.length && glob[close] === "]") {
+        let body = glob.slice(i + 1, close);
+        const negated = body.startsWith("!");
+        if (negated) body = body.slice(1);
+        let escapedBody = body.replace(/\\/g, "\\\\").replace(/\]/g, "\\]");
+        if (!negated && escapedBody.startsWith("^")) {
+          escapedBody = `\\${escapedBody}`;
+        }
+        regex += negated ? `[^/${escapedBody}]` : `[${escapedBody}]`;
+        i = close;
+      } else {
+        regex += "\\[";
+      }
+    } else if ("\\^$.|+()]{}".includes(ch)) {
       regex += `\\${ch}`;
     } else {
       regex += ch;
     }
   }
   regex += "$";
-  return new RegExp(regex);
+  try {
+    return new RegExp(regex);
+  } catch {
+    return /^$/;
+  }
 }
 
 /** Match an .editorconfig section pattern against a relative POSIX path. */
@@ -152,14 +190,21 @@ export function matchEditorConfigGlob(pattern: string, relativePath: string): bo
 
 function applySectionProps(target: ResolvedEditorConfig, props: Record<string, string>): void {
   const style = props.indent_style?.toLowerCase();
-  if (style === "space" || style === "tab") target.indentStyle = style;
+  if (style === "unset") delete target.indentStyle;
+  else if (style === "space" || style === "tab") target.indentStyle = style;
 
   const rawIndentSize = props.indent_size?.toLowerCase();
   const rawTabWidth = props.tab_width?.toLowerCase();
-  const parsedTabWidth = rawTabWidth ? Number.parseInt(rawTabWidth, 10) : Number.NaN;
-  if (Number.isFinite(parsedTabWidth) && parsedTabWidth > 0) target.tabWidth = parsedTabWidth;
+  if (rawTabWidth === "unset") {
+    delete target.tabWidth;
+  } else if (rawTabWidth) {
+    const parsedTabWidth = Number.parseInt(rawTabWidth, 10);
+    if (Number.isFinite(parsedTabWidth) && parsedTabWidth > 0) target.tabWidth = parsedTabWidth;
+  }
 
-  if (rawIndentSize === "tab") {
+  if (rawIndentSize === "unset") {
+    delete target.indentSize;
+  } else if (rawIndentSize === "tab") {
     target.indentSize = target.tabWidth ?? target.indentSize;
   } else if (rawIndentSize) {
     const parsedSize = Number.parseInt(rawIndentSize, 10);
@@ -167,13 +212,44 @@ function applySectionProps(target: ResolvedEditorConfig, props: Record<string, s
   }
 
   const eol = props.end_of_line?.toLowerCase();
-  if (eol === "lf" || eol === "crlf") target.endOfLine = eol;
+  if (eol === "unset") delete target.endOfLine;
+  else if (eol === "lf" || eol === "crlf") target.endOfLine = eol;
 
   const trim = props.trim_trailing_whitespace?.toLowerCase();
-  if (trim === "true" || trim === "false") target.trimTrailingWhitespace = trim === "true";
+  if (trim === "unset") delete target.trimTrailingWhitespace;
+  else if (trim === "true" || trim === "false") target.trimTrailingWhitespace = trim === "true";
 
   const finalNl = props.insert_final_newline?.toLowerCase();
-  if (finalNl === "true" || finalNl === "false") target.insertFinalNewline = finalNl === "true";
+  if (finalNl === "unset") delete target.insertFinalNewline;
+  else if (finalNl === "true" || finalNl === "false") target.insertFinalNewline = finalNl === "true";
+}
+
+/** Apply resolved .editorconfig formatting rules (trim_trailing_whitespace, end_of_line, insert_final_newline). */
+export function applyEditorConfigToContent(content: string, config: ResolvedEditorConfig): string {
+  let next = content;
+  if (config.trimTrailingWhitespace === true) {
+    next = next.replace(/[ \t]+(?=\r\n|\r|\n|$)/g, "");
+  }
+  const eolToken = config.endOfLine === "crlf"
+    ? "\r\n"
+    : config.endOfLine === "lf"
+      ? "\n"
+      : next.includes("\r\n")
+        ? "\r\n"
+        : "\n";
+  if (config.endOfLine === "crlf") {
+    next = next.replace(/\r\n|\r|\n/g, "\r\n");
+  } else if (config.endOfLine === "lf") {
+    next = next.replace(/\r\n|\r|\n/g, "\n");
+  }
+  if (config.insertFinalNewline === true) {
+    if (next.length > 0 && !next.endsWith("\n") && !next.endsWith("\r")) {
+      next += eolToken;
+    }
+  } else if (config.insertFinalNewline === false) {
+    next = next.replace(/(?:\r\n|\r|\n)+$/, "");
+  }
+  return next;
 }
 
 function toRelativePosix(filePath: string, workspaceRoot: string): string | null {
@@ -198,8 +274,12 @@ async function readParsedEditorConfig(dirRel: string, workspaceRoot: string): Pr
     const parsed = parseEditorConfig(res.content ?? "");
     editorConfigFileCache.set(key, parsed);
     return parsed;
-  } catch {
-    editorConfigFileCache.set(key, null);
+  } catch (error) {
+    const isMissing = (error instanceof ApiError && (error.status === 404 || error.status === 403))
+      || (error instanceof Error && /\b(?:404|enoent|not found)\b/i.test(error.message));
+    if (isMissing) {
+      editorConfigFileCache.set(key, null);
+    }
     return null;
   }
 }
@@ -272,7 +352,24 @@ export function cleanJsonc(raw: string): string {
     }
     if (ch === ",") {
       let j = i + 1;
-      while (j < raw.length && /\s/.test(raw[j])) j++;
+      while (j < raw.length) {
+        if (/\s/.test(raw[j])) {
+          j++;
+          continue;
+        }
+        if (raw[j] === "/" && raw[j + 1] === "/") {
+          j += 2;
+          while (j < raw.length && raw[j] !== "\n") j++;
+          continue;
+        }
+        if (raw[j] === "/" && raw[j + 1] === "*") {
+          j += 2;
+          while (j < raw.length && !(raw[j] === "*" && raw[j + 1] === "/")) j++;
+          j += 2;
+          continue;
+        }
+        break;
+      }
       if (raw[j] === "}" || raw[j] === "]") continue;
     }
     out += ch;

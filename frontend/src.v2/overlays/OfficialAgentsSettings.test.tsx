@@ -567,4 +567,29 @@ describe("OfficialAgentsSettings env credential IME composition guard", () => {
     await waitFor(() => expect(writes().filter(([u]) => u.pathname.endsWith("/env"))).toHaveLength(2));
     expect(first.value).toBe("retry-after-error");
   });
+
+  it("W5FE2-05: settles synchronous refresh verification without sticking and renders requires_action guidance message", async () => {
+    const syncRefreshed = {
+      ...connection,
+      auth: { status: "signed_out", message: "CLI login needed" },
+      operation: {
+        id: "op-sync-1",
+        type: "refresh",
+        status: "requires_action",
+        message: "请在本机终端运行 `fixture auth login`，完成后刷新连接。",
+      },
+    };
+    fixture.fetch.mockImplementation(async (url, init) => {
+      if (init?.method === "POST" && url.pathname.endsWith("/refresh")) {
+        return response({ connection: syncRefreshed });
+      }
+      return response({ providers, connections: [connection] });
+    });
+
+    render(<OfficialAgentsSettings active />);
+    await expandAccount();
+    fireEvent.click(screen.getByRole("button", { name: "验证连接" }));
+    expect(await screen.findByText("请在本机终端运行 `fixture auth login`，完成后刷新连接。")).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole("button", { name: "验证连接" })).toHaveProperty("disabled", false));
+  });
 });

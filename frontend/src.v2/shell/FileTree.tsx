@@ -174,6 +174,8 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [resizingExplorer, setResizingExplorer] = useState(false);
   const [tree, setTree] = useState<WorkspaceTreeNode | null>(null);
+  const treeRef = useRef<WorkspaceTreeNode | null>(null);
+  treeRef.current = tree;
   const [isListScrolling, setIsListScrolling] = useState(false);
   const scrollFadeTimerRef = useRef<number | null>(null);
   const scrollPersistTimerRef = useRef<number | null>(null);
@@ -671,8 +673,22 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     if (!workspaceRootsEqual(request.workspaceRoot, workingDirectory)) return true;
     const isCurrent = () => workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)
       && useAppStore.getState().fileTreeRevealRequests.includes(request);
+    const normalized = normalizeRevealFolderPath(request.path);
+    if (!normalized) return true;
+    const currentTree = treeRef.current;
+    const existingNode = currentTree ? findTreeNode(currentTree, normalized) : null;
+    const looksLikeFile = existingNode ? !existingNode.is_dir : /\.[^/\\]+$/.test(normalized.split(/[\\/]/).pop() ?? "");
+    if (looksLikeFile) {
+      const parent = parentTreePath(normalized, workingDirectory);
+      if (!parent || parent === ".") {
+        setQuery("");
+        scrollToTreePath(request.path);
+        return true;
+      }
+      return expandFolderChainAndScroll(parent, request.path, isCurrent);
+    }
     return expandFolderChainAndScroll(request.path, request.path, isCurrent);
-  }, [expandFolderChainAndScroll, workingDirectory]);
+  }, [expandFolderChainAndScroll, normalizeRevealFolderPath, scrollToTreePath, workingDirectory]);
 
   const treeReady = Boolean(tree);
 

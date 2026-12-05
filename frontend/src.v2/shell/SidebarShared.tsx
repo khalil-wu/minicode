@@ -133,9 +133,12 @@ export const ActivitySection = ({
   const childArray = Children.toArray(children)
   const childCount = childArray.length
   const canExpand = childCount > previewCount
-  const [expanded, setExpanded] = useState(initialExpanded || !canExpand)
+  // Track explicit user expansion separately from `!canExpand` so streaming
+  // sections that grow past `previewCount` after mount collapse properly.
+  const [expanded, setExpanded] = useState(initialExpanded)
   if (childCount === 0) return null
-  const visibleChildren = expanded || !canExpand
+  const isExpanded = !canExpand || expanded
+  const visibleChildren = isExpanded
     ? childArray
     : childArray.slice(0, previewCount)
 

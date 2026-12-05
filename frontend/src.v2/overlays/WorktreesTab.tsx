@@ -2,8 +2,8 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Info, Pin, SquarePen, Trash2 } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
-import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
-import { currentSettingsHost } from "../protocol/settings-host";
+import { desktop } from "../desktop/runtime";
+import { currentSettingsHost, settingsRequest } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 import { showConfirm } from "./DialogService";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
@@ -15,7 +15,7 @@ import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import "./WorktreesTab.css";
 
 type CreationPreference = "ask" | "always" | "dirty" | "never";
-type RepositoryPreference = { repository: { host_id: "local"; common_dir: string; root: string }; preference: CreationPreference | null; cwd: string | null };
+type RepositoryPreference = { repository: { host_id: string; common_dir: string; root: string }; preference: CreationPreference | null; cwd: string | null };
 const creationLabels = { ask: "需要时询问", always: "始终允许", dirty: "工作区有未提交更改时允许", never: "从不创建" } as const;
 type Preferences = { default_creation_preference: CreationPreference; confirm_before_delete: boolean; worktree_root: string; default_worktree_root: string; auto_cleanup_enabled: boolean; keep_count: number; upstream_refresh_mode: "best-effort" | "never" };
 type ManagedWorktree = {
@@ -150,10 +150,37 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
   const busy = saving || removing;
   const [loading, setLoading] = useState(active);
   const [revision, setRevision] = useState(0);
+  const [hostActionError, setHostActionError] = useState("");
+  const [openingHostWindow, setOpeningHostWindow] = useState(false);
+  const hostIdRef = useRef(hostId);
+  hostIdRef.current = hostId;
+  const hostEpochRef = useRef(0);
+  const readEpochRef = useRef(0);
   const readOperation = useRef<AbortController>();
   const removalOperation = useRef<symbol>();
   const autoCleanupConfirmOperation = useRef<symbol>();
   const pendingFocusRef = useRef<PendingFocusAction | null>(null);
+  useEffect(() => {
+    hostEpochRef.current += 1;
+    readEpochRef.current += 1;
+    readOperation.current?.abort();
+    readOperation.current = undefined;
+    removalOperation.current = undefined;
+    autoCleanupConfirmOperation.current = undefined;
+    pendingFocusRef.current = null;
+    setPreferences(null);
+    setRepositories([]);
+    setTrees([]);
+    setRoot(null);
+    setCount(null);
+    setError("");
+    setHostActionError("");
+    setSaving(false);
+    setRemoving(false);
+    setConfirmingAutoCleanupDisable(false);
+    setChatMenu(null);
+    setCollapsedRepoGroups(new Set());
+  }, [hostId]);
   useEffect(() => {
     setRemoving(false);
     setConfirmingAutoCleanupDisable(false);
@@ -172,26 +199,41 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     }
   }, [chatMenu, trees]);
   useEffect(() => {
-    if (!active || hostMismatch) {
+    if (!active) {
       readOperation.current?.abort();
       setLoading(false);
       return;
     }
-    const controller = readOperation.current = new AbortController(); setError("");
+    const capturedHostId = hostId;
+    const capturedHostEpoch = hostEpochRef.current;
+    const readEpoch = ++readEpochRef.current;
+    const controller = readOperation.current = new AbortController();
+    const isCurrent = () =>
+      !controller.signal.aborted
+      && readEpochRef.current === readEpoch
+      && hostEpochRef.current === capturedHostEpoch
+      && hostIdRef.current === capturedHostId;
+    setError("");
     setLoading(true);
-    const reads = ["/api/settings/worktrees", "/api/settings/worktrees/managed", "/api/settings/worktrees/repositories"].map(async path => {
-      const response = await fetchWithTimeout(new URL(path, apiBase()), { headers: authHeaders(), signal: controller.signal });
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      return response.json();
+    const reads = [
+      settingsRequest<Preferences>(capturedHostId, "read-worktrees", undefined, controller.signal),
+      settingsRequest<{ worktrees?: ManagedWorktree[] }>(capturedHostId, "read-worktrees-managed", undefined, controller.signal),
+      settingsRequest<{ repositories?: RepositoryPreference[] }>(capturedHostId, "read-worktrees-repositories", undefined, controller.signal),
+    ] as const;
+    void Promise.all(reads).then(([next, managed, repositoryRules]) => {
+      if (!isCurrent()) return;
+      setRepositories(Array.isArray(repositoryRules?.repositories) ? repositoryRules.repositories : []);
+      setPreferences(next);
+      setTrees(Array.isArray(managed?.worktrees) ? managed.worktrees : []);
+    }).catch(reason => {
+      if (isCurrent()) setError(describeError(reason));
     });
-    void Promise.all(reads).then(([next, managed, repositoryRules]) => { if (!controller.signal.aborted) { setRepositories(Array.isArray((repositoryRules as { repositories?: RepositoryPreference[] })?.repositories) ? (repositoryRules as { repositories: RepositoryPreference[] }).repositories : []); setPreferences(next as Preferences); setTrees(Array.isArray((managed as { worktrees?: ManagedWorktree[] })?.worktrees) ? (managed as { worktrees: ManagedWorktree[] }).worktrees : []); } })
-      .catch(reason => { if (!controller.signal.aborted) setError(describeError(reason)); });
     void Promise.allSettled(reads).then(() => {
-      if (!controller.signal.aborted) setLoading(false);
+      if (isCurrent()) setLoading(false);
       if (readOperation.current === controller) readOperation.current = undefined;
     });
     return () => controller.abort();
-  }, [active, revision, hostMismatch]);
+  }, [active, revision, hostId]);
   useEffect(() => {
     const pending = pendingFocusRef.current;
     if (!pending || removing) return;
@@ -214,33 +256,44 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     const target = neighbor ?? inventory.querySelector<HTMLElement>("[data-worktree-inventory-heading]");
     target?.focus({ preventScroll: true });
   }, [loading, removing, trees]);
-  const write = async (path: string, patch: unknown, receive: (value: unknown) => void, errorMessage: string) => {
-    if (hostMismatch) return;
+  const write = async (
+    action: "update-worktrees" | "update-worktrees-repositories",
+    patch: unknown,
+    receive: (value: unknown) => void,
+    errorMessage: string,
+  ) => {
+    const capturedHostId = hostIdRef.current;
+    const capturedHostEpoch = hostEpochRef.current;
     // A read that started before this write could land after it and revert the
-    // saved value; cancel it and reload once the write has settled.
+    // saved value; invalidate reads and reload once the write has settled.
+    readEpochRef.current += 1;
     const interrupted = readOperation.current && !readOperation.current.signal.aborted;
     readOperation.current?.abort(); setLoading(false);
     setSaving(true); setError("");
     let saved = false;
     try {
-      const response = await fetchWithTimeout(new URL(path, apiBase()), { method: "PUT", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(patch) });
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      receive(await response.json());
+      const result = await settingsRequest<unknown>(capturedHostId, action, patch);
+      if (hostIdRef.current !== capturedHostId || hostEpochRef.current !== capturedHostEpoch) return false;
+      receive(result);
       saved = true; setError("");
     } catch (reason) {
-      console.error("[worktrees] write_failed", { path, patch, reason });
+      if (hostIdRef.current !== capturedHostId || hostEpochRef.current !== capturedHostEpoch) return false;
+      console.error("[worktrees] write_failed", { action, hostId: capturedHostId, patch, reason });
       setError(errorMessage);
     }
     finally {
-      const overlapped = readOperation.current && !readOperation.current.signal.aborted;
-      readOperation.current?.abort(); readOperation.current = undefined;
-      setLoading(false); setSaving(false);
-      if (saved && (interrupted || overlapped)) setRevision(value => value + 1);
+      if (hostIdRef.current === capturedHostId && hostEpochRef.current === capturedHostEpoch) {
+        const overlapped = readOperation.current && !readOperation.current.signal.aborted;
+        readEpochRef.current += 1;
+        readOperation.current?.abort(); readOperation.current = undefined;
+        setLoading(false); setSaving(false);
+        if (saved && (interrupted || overlapped)) setRevision(value => value + 1);
+      }
     }
     return saved;
   };
   const save = (patch: Partial<Preferences>) => write(
-    "/api/settings/worktrees",
+    "update-worktrees",
     patch,
     value => {
       setPreferences(value as Preferences);
@@ -251,7 +304,7 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
   );
   const saveRepository = (row: RepositoryPreference, preference: CreationPreference | null) =>
     write(
-      "/api/settings/worktrees/repositories",
+      "update-worktrees-repositories",
       { repository: row.repository, cwd: row.cwd, preference },
       value => {
         setRepositories((value as { repositories: RepositoryPreference[] }).repositories);
@@ -260,8 +313,9 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     );
   const remove = async (tree: ManagedWorktree, trigger?: HTMLElement | null) => {
     if (!active || removalOperation.current || busy || !tree.can_remove) return;
+    const capturedHostId = hostIdRef.current;
     const operation = removalOperation.current = Symbol();
-    const current = () => removalOperation.current === operation;
+    const current = () => removalOperation.current === operation && hostIdRef.current === capturedHostId;
     const neighborPaths = collectNeighborRowPaths(trigger ?? null);
     setRemoving(true); setError("");
     const requestConfirm = async (isDirty: boolean, dirtyCounts: WorktreeDirtyCounts = tree) => {
@@ -298,14 +352,13 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     };
     const sendRemove = async (force: boolean) => {
       const payload = force ? { path: tree.path, force: true } : { path: tree.path };
-      const response = await fetchWithTimeout(new URL("/api/settings/worktrees/remove", apiBase()), {
-        method: "POST",
-        headers: authHeaders({ "content-type": "application/json" }),
-        body: JSON.stringify(payload),
-      });
+      const result = await settingsRequest<{ removed: boolean; error?: string } & WorktreeDirtyCounts>(
+        capturedHostId,
+        "remove-worktree",
+        payload,
+      );
       if (!current()) return null;
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      return await response.json() as ({ removed: boolean; error?: string } & WorktreeDirtyCounts);
+      return result;
     };
     const isLocalChangesRejection = (message?: string) =>
       message === "Worktree has local changes" || Boolean(message && /local changes|uncommitted/i.test(message));
@@ -468,27 +521,24 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     state.toggleSettings();
   };
 
-  if (hostMismatch) {
-    return (
-      <div className="settings-host-scope-banner" role="status" data-testid="worktrees-host-mismatch-banner">
-        <span className="settings-host-scope-banner-copy">
-          <span className="settings-host-scope-dot" aria-hidden="true" />
-          <span>
-            {locale === "en-US"
-              ? `Worktrees for ${selectedHost.displayName} can only be managed from a window connected to that host.`
-              : `${selectedHost.displayName} 的工作树需要在连接到该主机的窗口中管理。`}
-          </span>
-        </span>
-        <button type="button" className="settings-action-button" onClick={() => selectHost(windowHost.id)}>
-          {locale === "en-US" ? `Switch to ${windowHost.displayName}` : `切换到${windowHost.kind === "local" ? "本地" : windowHost.displayName}`}
-        </button>
-      </div>
-    );
-  }
+  const canOpenSelectedHostWindow = selectedHost.kind !== "local" && typeof desktop()?.connections?.open === "function";
+  const openSelectedHostWindow = async () => {
+    const opener = desktop()?.connections?.open;
+    if (!opener || openingHostWindow) return;
+    setOpeningHostWindow(true);
+    setHostActionError("");
+    try {
+      await opener(selectedHost.id);
+    } catch (reason) {
+      setHostActionError(describeError(reason));
+    } finally {
+      setOpeningHostWindow(false);
+    }
+  };
 
   return <>
     {selectedHost.kind !== "local" && (
-      <div className="settings-host-scope-banner" role="status" data-testid="worktrees-remote-host-banner">
+      <div className="settings-host-scope-banner" role="status" data-testid="worktrees-remote-host-banner" data-settings-host={hostId}>
         <span className="settings-host-scope-banner-copy">
           <span className="settings-host-scope-dot" aria-hidden="true" />
           <span>
@@ -497,10 +547,37 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
               : `正在管理远程主机工作树：${selectedHost.displayName}`}
           </span>
         </span>
+        {hostMismatch && canOpenSelectedHostWindow && (
+          <button type="button" className="settings-action-button" disabled={openingHostWindow} onClick={() => void openSelectedHostWindow()}>
+            {locale === "en-US" ? `Open ${selectedHost.displayName}` : `打开 ${selectedHost.displayName} 窗口`}
+          </button>
+        )}
+        {hostMismatch && (
+          <button type="button" className="settings-action-button" onClick={() => selectHost(windowHost.id)}>
+            {locale === "en-US" ? `Switch to ${windowHost.displayName}` : `切换到${windowHost.kind === "local" ? "本地" : windowHost.displayName}`}
+          </button>
+        )}
       </div>
     )}
-    {error && <p className="settings-worktrees-error" role="alert">{error}</p>}
-    <div className="settings-worktrees-content">
+    {hostActionError && <p className="settings-worktrees-error" role="alert">{hostActionError}</p>}
+    {error && (
+      <>
+        <p className="settings-worktrees-error" role="alert">{error}</p>
+        {!preferences && (
+          <div className="settings-worktrees-error-actions">
+            <button type="button" className="settings-action-button" disabled={loading} onClick={() => setRevision(value => value + 1)}>
+              {t("重试")}
+            </button>
+            {hostMismatch && (
+              <button type="button" className="settings-action-button" onClick={() => selectHost(windowHost.id)}>
+                {locale === "en-US" ? `Switch to ${windowHost.displayName}` : `切换到${windowHost.kind === "local" ? "本地" : windowHost.displayName}`}
+              </button>
+            )}
+          </div>
+        )}
+      </>
+    )}
+    <div className="settings-worktrees-content" data-settings-host={hostId}>
       <section className="settings-group"><h3 className="settings-group-title">{t("创建与清理")}</h3><div className="settings-card">
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("为编辑创建工作树")}</div><div className="settings-row-description">{t("MiniCode 可按需创建工作树，将它的编辑与你的编辑分开。")}</div></div>
           <SelectMenu ariaLabel={t("为编辑创建工作树")} className="settings-select settings-worktrees-creation-select" align="end" disabled={!preferences || busy} value={preferences?.default_creation_preference ?? "ask"} onValueChange={value => { if (value !== preferences?.default_creation_preference) void save({ default_creation_preference: value as CreationPreference }); }}>
@@ -664,13 +741,14 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
                     </div>
                   </div>
                   <div className="settings-worktrees-row-actions">
-                    <Tip content={t("在此工作树中新建聊天")}>
+                    <Tip content={hostMismatch ? (locale === "en-US" ? `Open a ${selectedHost.displayName} window to start a chat in this worktree` : `请在 ${selectedHost.displayName} 窗口中打开此工作树的聊天`) : t("在此工作树中新建聊天")}>
                       <button
                         type="button"
                         className="settings-icon-button"
                         aria-label={t("在此工作树中新建聊天")}
-                        disabled={busy}
+                        disabled={busy || hostMismatch}
                         onClick={() => {
+                          if (hostMismatch) return;
                           const state = useAppStore.getState();
                           state.startConversationDraft({ bindWorkspace: true, workspaceRoot: tree.path, appMode: "cowork" });
                         }}

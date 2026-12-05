@@ -83,16 +83,35 @@ type ThemeLoader = () => Promise<{ default: ThemeRegistrationRaw }>;
 const loadedThemes = new Map<string, Promise<LoadedCodeTheme>>();
 
 export function loadCodeTheme(id: CodeThemeId, variant: CodeThemeVariant): Promise<LoadedCodeTheme> {
-  const key = `${id}:${variant}`;
+  const resolvedId: CodeThemeId = Object.prototype.hasOwnProperty.call(registrations, id) ? id : "codex";
+  const variants = registrations[resolvedId].variants as Partial<Record<CodeThemeVariant, ThemeLoader>>;
+  const resolvedVariant: CodeThemeVariant = variants[variant]
+    ? variant
+    : variants.dark
+      ? "dark"
+      : "light";
+  const load = variants[resolvedVariant];
+  if (!load) {
+    return Promise.reject(new Error(`No code theme loader registered for ${resolvedId}:${resolvedVariant}`));
+  }
+  const key = `${resolvedId}:${resolvedVariant}`;
   if (!loadedThemes.has(key)) {
-    const load = (registrations[id].variants as Partial<Record<CodeThemeVariant, ThemeLoader>>)[variant]!;
-    loadedThemes.set(key, load().then(({ default: theme }): LoadedCodeTheme => ({
-      id, variant, registrationName: theme.name!, theme,
-      chromeSeed: id === "codex" ? codexChromeSeed(variant) : codeThemeChromeSeed(theme, variant),
-      source: ["absolutely", "codex", "linear", "lobster", "matrix", "notion", "og", "oscurange", "proof", "raycast", "sentry", "temple", "vercel", "xcode"].includes(id)
-        ? { package: "Codex desktop reference", version: "app-initial-b8e1c8014bb4" }
-        : { package: "@shikijs/themes", version: "3.23.0", license: "MIT" },
-    })));
+    const pending = Promise.resolve()
+      .then(() => load())
+      .then(({ default: theme }): LoadedCodeTheme => ({
+        id: resolvedId, variant: resolvedVariant, registrationName: theme.name!, theme,
+        chromeSeed: resolvedId === "codex" ? codexChromeSeed(resolvedVariant) : codeThemeChromeSeed(theme, resolvedVariant),
+        source: ["absolutely", "codex", "linear", "lobster", "matrix", "notion", "og", "oscurange", "proof", "raycast", "sentry", "temple", "vercel", "xcode"].includes(resolvedId)
+          ? { package: "Codex desktop reference", version: "app-initial-b8e1c8014bb4" }
+          : { package: "@shikijs/themes", version: "3.23.0", license: "MIT" },
+      }))
+      .catch((error) => {
+        if (loadedThemes.get(key) === pending) {
+          loadedThemes.delete(key);
+        }
+        throw error;
+      });
+    loadedThemes.set(key, pending);
   }
   return loadedThemes.get(key)!;
 }
