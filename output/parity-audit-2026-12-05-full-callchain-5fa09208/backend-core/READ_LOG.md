@@ -179,3 +179,29 @@
 - reference session/turn1260–1390技能选择复读，明确使用step捕获的HostSkillsSnapshot。新候选：运行中插件/技能配置刷新更新context/run_context的manager，runtime构造字段self.skill_manager仍旧，steer激活使用旧字段；目前仅源码线索，未完成动态消费者探针与全账去重，不列正式issue。
 - test_skill_turn_snapshot_chain全文读作fixture参考，test_plugins_feature_chain284–390局部；测试文件不属于当前545产品清单，不计产品覆盖。
 - 主审准备第五批提交，完成本记录后冻结backend-core写入；之后只读追查。仍12净新CORE+8旧子项。
+
+
+## 批次 22：冻结期补读与刷新后的技能激活消费者
+
+- 第五批提交前按主审要求仅追加8个同SHA累计记录，修正“后续局部复核覆盖了此前全文状态”的统计问题。第五批提交8d0e08509479b538778f43576f89d6a5cb20473a后核对分支/HEAD/暂存为空再解冻。未改变任何产品文件；后续累计只合并相同SHA，保留各次局部参考边界。
+- 冻结期间完整读取checkpoint929、prompting875、codex_prompts196、run_context375；state先1–225后补226–374，现全文374；skills/manager补371–522，与此前1–370合为522行全文。参考core/skills.rs340、ext/skills/host_snapshot.rs38、host_prompt.rs115行全文（早前口头121为误记，本记录以实际115纠正）。全文阅读仍是read-not-compared，不代表每个分支完成参考对齐。
+- loader33–205/300–455/556–615、agent_runner4020–4095、plugin_install210–265为新增局部；loop/runtime/environment/context等复读范围见coverage累计记录。permissions/context1–180作为probe构造辅助读取，不扩大为全文件覆盖。
+- CORE013确认：实际prepare已发布刷新manager，但随后steer仍用构造时旧manager，配置禁用后注入1/新manager对照0；反向启用后注入0/对照1。生产prepare/SkillLoader/SkillManager/ContextBuilder/activate_turn_skills参与；无关模型/schema/notes owners替身、输入admission前sentinel停止，限制与旧项去重均记ISSUES。第一轮内存fixture漏传AgentState.user_message造成TypeError，修正fixture后两方向通过，不当作产品问题。
+- 当前13净新CORE+8旧ID特定子项，共21条unchecked。187条有效coverage，107个最新全文路径，其中本责任域545库存内为105，另2个是跨域辅助文件；此前101等“全文路径”统计未与assigned交集区分，不能直接拿来作库存覆盖分母。仍远未完成全部文件和参考分支审计。
+
+
+## 批次 23：流式净化、终态、公开投影与交互控制
+
+- 新全文16个agent文件：max_output_recovery276、terminal_validation74、stream_sanitizer306、recovery_controller179、terminal_projection368、event_envelope145、run_events174、tool_stream_tracker60、tool_turn_runtime134、context_ledger85、public_projection685、value_utils36、lifecycle_generation115、lifecycle_observer155、control_tools87、iteration_budget15；另本责任域memory/citations全文。provider_text_projection1–140复核并累计此前相同SHA全文，不降级覆盖。
+- reference citation.rs179、inline_hidden_tag.rs344、protocol/memory_citation.rs20、request_user_input.rs163、request_user_input_spec.rs146全文；stream_events_utils1–75为已读主线复核。参考明确存在root-thread限制、模式门控、非空options与自动Other规则，未据这些功能误报差距。
+- 沿用旧W5AG2-03，新增仅记忆引用隐藏残余证据：完整开标签后的无法解析body，在闭合和EOF两路仍被公开。真实净化器→文本投影→最终item提交探针已确认，reference以任意source/y正文测试同契约；有效引用两个正控保持通过。只标本子项P2，不把旧P1四子项整组重开，不计净新CORE，也不声称秘密泄漏。probe无provider/UI/完整Agent。
+- 当前13净新CORE+9旧ID特定子项，22条unchecked；205条coverage，最新全文124路径，assigned交集122/545。除此无新确认问题；恢复与终态剩余对照边界继续保持read-not-compared。
+
+
+## 批次 24：Code Mode实际V8、控制器、共享存储与宿主协议
+
+- 全文新增agent/code_execution461、code_execution_output137、code_execution_store158、code_execution_vm.py99、code_execution_vm.js252、code_host456、code_host_protocol28、code_host_worker235与tools/code_execution234行。code_host135–285首次输出截断后独立补读，不用搜索命中替代阅读。所有产品文件保持只读。
+- reference core/tools/code_mode的output76、execute_handler260、wait_handler250及code-mode-runtime/session_runtime/mod326全文；runtime/callbacks220–290、runtime/mod310–350、cell_actor/mod365–442、session_runtime/tests90–176、cell_actor/tests650–683仅局部。参考cell自身snapshot共享store视图是明确契约，已排除“已启动cell不读后来提交值”的猜测。
+- CORE014净新：store写集合在未完成的packet已发布到session，其他cell可读；终止后仍残留。实际V8运行生产JS，生产runtime.execute/_run/wait与Store全部参与，仅以同进程适配替代worker传输，无嵌套tools/provider/UI/完整Agent。已提交baseline正控通过，running writer与cancelled writer后的读者都得到tentative，参考提交门控与测试要求保留baseline。没有假造VM packet或真实60秒等待，timer立即由terminate取消。
+- 旧报告71的W11CRT-08输出限额当前仍有相关线索，但本批未复验完整多模态/滚动输出消费者，未因此新开或整项重开。CORE014与TOOLS05/07、H-CODE控制、ENV08、W9BDR14、W11CRT08的不同根因/边界已记录。
+- 当前14净新CORE+9旧子项，共23条unchecked；214条coverage，最新全文133路径，assigned交集131/545。全文与完整参考对齐继续严格区分。

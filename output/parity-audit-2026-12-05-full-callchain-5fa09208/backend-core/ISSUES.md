@@ -17,6 +17,8 @@
 - [ ] `[AUDIT261205-CORE-010]` [P2] Responses容量错误未遵循仅有Retry-After才重试的类型/来源门控：policy_capacity_unavailable降为NETWORK，busy文案又可冒充header。
 - [ ] `[AUDIT261205-CORE-011]` [P2] final message完成后因阻塞Stop Hook或end_turn=false继续回合时，mailbox仍停在NEXT_TURN，本回合后续采样跳过已排队的协作邮件。
 - [ ] `[AUDIT261205-CORE-012]` [P2] end_turn=false保留的原生Responses message在快照导出和导入时均被白名单剔除，恢复后退化为无原生item身份的文本消息。
+- [ ] `[AUDIT261205-CORE-013]` [P2] 回合内已刷新技能目录后，steer 激活仍使用 runtime 构造时的旧 manager，已禁用技能仍注入、刚启用技能无法激活。
+- [ ] `[AUDIT261205-CORE-014]` [P2] Code Mode 的 store 写入在脚本完成前就进入会话共享存储，取消脚本后也保留，后续cell能读到未提交/已取消的值。
 
 ## 旧项重开（不计入净新项）
 
@@ -29,6 +31,7 @@
 - [ ] `[HARNESS-RETAIN-CLIENT-DEVELOPER-MESSAGES]` [P2] 重开客户端 developer 保留的入口与持久化子项：注入只标 content_metadata，压缩器检查独立字段；正确 SDK 字段又在 export/load 丢失。
 
 - [ ] `[AUDIT261204-W8RS1-14]` [P2] 仅重开回合末压缩阈值运行时子项：配置与状态计算已有，但完成回复后的调用链不消费该阈值；互参 W6BE1-06，不重复计数。
+- [ ] `[AUDIT261204-W5AG2-03]` [P2] 仅续证记忆引用隐藏子项：完整 citation 开标签后的正文不能解析时，闭合/EOF 两条路径仍将控制标签投为公开回答；有效引用与其他已修状态机子项保持通过。
 
 ## AUDIT261205-CORE-001
 
@@ -446,3 +449,68 @@
 **去重**：旧 `AUDIT261204-W9BDR-13` / STATE-02 是客户端 `thread/resume.history` 原生ResponseItem[]未经转换直接写内部history，损坏非message项；本条使用内部正确生成的LLMMessage.provider_items，普通保存/恢复即过滤message，根因与入口不同。CORE009是公开流式item合并，与此持久化白名单不同。旧客户端retain标记问题也不覆盖原生message类型，计净新CORE012。
 
 **验收**：含end_turn=false原生message的真实模型历史经过导出/导入/恢复后，provider-visible原生项及顺序保持一致；覆盖普通文本、多个message、phase、annotations及opaque字段，同时保留不合法JSON项拒绝与现有reasoning/Anthropic校验。
+
+
+## AUDIT261205-CORE-013
+
+**状态：生产 prepare、技能快照与实际激活消费者探针确认；P2，待修复。**
+
+**触发条件**：同一活动回合中技能/插件配置被刷新，下一次迭代已经为 context 与 run_context 建立新技能快照；随后输入显式 `$skill` steer。初始启用、刷新禁用时仍注入旧技能；反向由禁用变启用时也仍按旧目录漏掉激活。这里不要求仅靠文件修改即时改变一个尚未刷新的稳定回合快照。
+
+**参考期望**：`ext/skills/src/host_snapshot.rs:21–25` 明确优先选当前 step 的 HostSkillsSnapshot；`core/src/session/turn.rs:1303–1337` 从这个同一快照取可用技能、disabled_paths、显式选择并 load_skill_prompts。`core/src/skills.rs:91–143` 在环境/访问绑定变化时重建 step 快照。这里比较的是“已经准备好的当前 step 快照被实际选择消费者使用”，不声称参考对所有本地配置修改都立即刷新。
+
+**当前真实链路**：
+
+1. `loop_components.py:209–230` 构造一次 TurnIterationRuntime，`turn_iteration_runtime.py:84` 保存 `self.skill_manager`，整个 while-loop 复用此 owner。
+2. 配置通知消费者 `ws/agent_runner.py:4059–4077` 为活动 run 调 `invalidate_plugin_capabilities`；`run_context.py:219–225` 写新配置、dirty 与 revision。插件安装成功入口 `tools/plugin_install.py:243–248` 也标记 dirty。通知/安装入口本轮只做源码核验。
+3. `turn_iteration_runtime.py:193–197` 的 host-only 分支实际 snapshot(force_reload=True)，重新 bind context 并更新 run_context.skill_manager；环境分支235–260同样刷新。`environment_runtime.py:226–243,267` 使用新配置生成并发布 manager。
+4. `skills/manager.py:180–223` 构造新 manager/loader 快照，旧 manager 不被就地修改。`context.py:1080–1098` 绑定当前新快照本身正确。
+5. 随后的 `turn_iteration_runtime.py:645–648` 仍将旧 `self.skill_manager` 传入真实 `activate_turn_skills`；`skill_activation.py:88–101,204–213` 据旧目录 detect/load，向 state.prompt_context.skill_injections 注入正文。刷新后没有给 runtime 字段重新赋值。
+6. `loop.py:359–363` 虽会更新 iteration_executor.skill_manager，但发生在 admission 之后，且更新的是另一个 owner，不能补偿刚刚的 steer 激活。
+
+**探针与边界**：`probe_refreshed_skill_activation.py/.json` 执行真实 host-only prepare → SkillManager.snapshot → ContextBuilder.bind_skill_manager → activate_turn_skills。使用仓库既有 SKILL.md 作为只读数据，内存 ConfigLayerStack 在启用/禁用间切换；无关模型绑定、工具schema、history-notes 与插件工具安装为替身。激活完成后用 sentinel 停在持久输入 admission 之前，实际 prepare 的 snapshot rollback 仍执行。A：新 context/run_context 都不可见该技能，dirty=false/applied_revision=1，但旧 runtime 注入1；刷新 manager 对照0。B反向配置：新目录可见但 runtime 注入0，对照1。未运行完整 Agent、真实插件安装/RPC、模型、UI、skill脚本或工具；不声称禁用技能可绕过可执行工具权限。
+
+**用户影响**：界面配置/当前提示目录已经生效，显式 steer 的技能正文却按旧目录选择，造成禁用的流程继续进入提示或新启用流程不起作用；同一步骤的技能目录与实际内容选择不一致。
+
+**去重**：旧 H-APP-SKILL-INPUT-DROPPED 是结构化 skill 输入项未贯通，当前链已具备贯通；本例纯文本 `$skill` 即触发。HARNESS-SKILL-CATALOG-DELTAS / CTX-01 处理目录增量与消息放置，不覆盖激活 owner 的旧对象。W4MP-02 涉及 cloud_catalog 分页、失败退避、MCP resource generation 和 selected_plugins，当前探针只读本地 host 技能、无云/MCP。按新消费者断链记 CORE013。
+
+**验收**：当前迭代已发布的新技能快照被 steer 的显式选择及正文加载共同使用；启用→禁用和禁用→启用两方向、host-only与环境刷新均覆盖。保持未发生刷新时的回合快照稳定性、结构化技能路径选择和已有工具权限检查。
+
+
+## 旧 AUDIT261204-W5AG2-03：未能解析的记忆引用仍作为正文公开
+
+**状态：生产净化器、流式投影与最终item提交helper探针确认；本子项P2，不新增ID，不将旧4个子项整体重开。**
+
+**触发/期望**：模型已输出完整 `<oai-mem-citation>` 开标签，但内部body不构成可解析的MemoryCitation；例如参考自己的fixture `Answer<oai-mem-citation>source` 在EOF结束，或完整闭合但entry不合法。`utils/stream-parser/citation.rs:133–141,163–168` 明确以任意body `source`/`y` 验证隐藏并提取，`inline_hidden_tag.rs:123–139,167–180` 不依据body语义决定可见性；实际完成消息消费者 `core/src/stream_events_utils.rs:53–59` 先strip，再单独parse。无效引用可以不生成引用对象，但控制标签仍不会成为用户正文。
+
+**当前链**：`stream_sanitizer.py:137–145` 对已闭合标签先parse，失败直接visible.append完整标签/body；`:267–289` EOF只隐藏可解析body或特定内层开标签开头的截断body，普通未能解析body回退open_tag+body。真实 `provider_text_projection.py:59–65,91–103` 将feed/finish返回内容继续投影，最终选择与 `item.completed` 均保留这段控制语法。
+
+**探针**：`probe_memory_citation_projection.py/.json` 用生产ThinkingStreamSanitizer → project_provider_text_chunk → finish_provider_text_item → build_answer_commit_projection，含跨chunk开标签。两类无效body均进入最终候选和公开completed text；有效闭合/有效EOF两个正控均只显示Answer且正确提取引用。没有provider、完整Agent、UI或记忆检索，不宣称任何真实用户秘密泄漏，只证明协议控制语法污染正文。
+
+**去重与边界**：旧报告26的W5AG2-03明确覆盖EOF无条件隐藏契约，报告106验证的是有效/特定截断body。本条是该引用子项的残余边界，因此沿用旧ID；自闭合think、CommonMark状态、有效EOF引用和特殊token流式进度的已修结果不据此推翻。闭合与EOF两个表现同属parse与可见性错误耦合，不拆两项。
+
+**验收**：完整隐藏标签确定后，正文是否被成功解析为MemoryCitation独立于可见文本投影；未完整的开标签前缀保持参考原文语义，已有有效引用正控继续通过。
+
+
+## AUDIT261205-CORE-014
+
+**状态：实际V8 CodeVM、生产CodeExecutionRuntime与Store消费者探针确认；P2，待修复。**
+
+**触发条件**：脚本A调用 `store("shared","tentative")` 后yield并继续等待，在A尚未完成时启动脚本B读取同一key；或随后terminate A，再启动脚本C读取。如果此前已提交baseline，B/C均错误读到tentative。
+
+**参考期望**：`code-mode-runtime/src/runtime/callbacks.rs:250–257` 只写当前isolate的stored_values与stored_value_writes；`runtime/mod.rs:321–344` 在Result携带写集合。`cell_actor/mod.rs:387–421` 若已终止/取消则不提交，否则调用 `commit_completion`；`session_runtime/mod.rs:286–303` 把取消门控、完成发布与写集合扩展绑定。该文件46–48、170行还明确新cell只快照会话已提交值。`session_runtime/tests.rs:100–168` 专门证明终止拒绝等待中的store提交，下一cell load得到undefined；这不是推测的事务语义。
+
+**MiniCode调用链**：
+
+1. 模型工具 `tools/code_execution.py:188–206,230–234` 进入真实runtime.execute/wait，terminate参数确实到达runtime。
+2. `agent/code_execution_vm.js:163–168` 把store写入当前isolate并立刻加入updates；`:244–247` 每次drain随packet取出updates。
+3. `agent/code_execution.py:369–375` 在每个packet上先对updates调用会话 `self.store.put`，然后才检查done；yield、等待工具或timer期间已提交，而非等完成。`code_execution_store.py:150–158` 直接改全会话values。
+4. 新cell启动 `code_execution.py:335` 从self.store.values快照，故立刻看到A的未完成写入。`:420–450` 取消/清理只处理任务、VM、输出receipt，没有撤回或拒绝先前写入。
+
+**探针**：`probe_code_store_completion.py/.json` 使用真实V8 CodeVM加载生产JS、真实CodeExecutionRuntime.execute/_run/wait、真实Store和空ToolRegistry；仅把worker传输替换为同进程CodeVM adapter，无任何嵌套工具或模拟VM packet。正常完成writer先写baseline作正控；A写tentative、输出stored、yield后等待一个会立即取消的timer。A仍running时会话值与B输出已为tentative；真实wait(terminate=true)返回cancelled后C仍输出tentative。引用范围内的参考Rust源码/测试只读，未声称已编译运行参考crate。未运行worker子进程、provider、UI或完整Agent，未改任何文件型用户数据。
+
+**影响与边界**：脚本组合流程会消费尚未完成或已被取消步骤的中间数据；用户停止脚本后，后续计算仍受残留store值影响。本条只要求会话JSON存储服从完成门控，不要求撤销已经执行的外部工具效果，也不把所有异常结果都视作必须回滚（参考普通error Result也可完成提交）。
+
+**去重**：旧TOOLS-05是wait等待/steer；TOOLS-07和H-CODE-EXIT/NOTIFY/YIELD是VM控制与通知；W9BDR-14是terminate时输出segments错误报告running；ENV-08是worker隔离/CPU/清理；报告71的运行时BoundedOutput项是输出收集限额。均不覆盖store写入提交时点或取消后的共享值，因此计净新CORE014。
+
+**验收**：store写集合到正常完成发布时才对新cell可见；终止赢得完成竞争时不得提交，已有baseline保持；正常完成后的load、同cell内先store后load与既有cell的快照视图保持正确。

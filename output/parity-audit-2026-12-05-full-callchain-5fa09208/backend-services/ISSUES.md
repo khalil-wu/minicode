@@ -97,6 +97,15 @@
 - **影响/旧验收**：已命名后，用户按同一可见预览寻找会话会漏项。旧Batch130的测试只覆盖有名标题和无名预览，没有“有名但只命中预览”；纯标题、provider及分页修复仍有效。验收应保留合法字段的联合语义，覆盖标题仅命中、预览仅命中、二者均命中与默认占位标题；实际其他输入规范按真实参考核对。
 - **验证边界**：共用上方真实handler/serializer内存探针，preview_only_matches=0、title_matches_control=1。未驱动桌面UI，没有截图或完整RPC声明。当前service/repository/directory SHA记录在JSON中。
 
+## AUDIT261205-SVC-010 · P2 · 可视化状态的数值 JSON 序列化改变预算判断
+
+- **状态/触发**：净新差距，真实生产保存函数与现装原版模块内存对照确认。组件保存含小数/科学计数数值、大小靠近16KiB限制的合法状态时，HTTP JSON到Python解析后重新序列化，尺寸已不同于原版；合法状态可能保存失败，也可能放过原版超限的状态。
+- **实际链**：[visualization-host-handlers.ts](/Volumes/D/MiniCode/frontend/src.v2/chat/visualizations/visualization-host-handlers.ts:165)的updateWidgetState调用saveVisualizationState；[visualization-service.ts](/Volumes/D/MiniCode/frontend/src.v2/chat/visualizations/visualization-service.ts:129)通过JSON.stringify发送；[routes_visualizations.py](/Volumes/D/MiniCode/backend/api/routes_visualizations.py:108)将解析后的state交给VisualizationStateStore.save。[visualization_state.py](/Volumes/D/MiniCode/backend/conversations/visualization_state.py:49)的_json_text使用json.dumps，68行按其UTF-8大小验16KiB；同文件84–85行的交互状态预算也按Python pretty JSON判定32K UTF-16单位。
+- **参考**：现装26.1123 `webview.asar:webview/assets/async/400187.2ef54b8a93.js`，SHA-256 `90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55`。完整D6SK模块从Unicode字符8923641开始，f校验用JSON.stringify+TextEncoder，h0/T→S→持久store实际消费；SKgO字符2232659–2232893以JSON.stringify(value,null,2).length验证32K，D6SK.xs→m→S消费它。1e-7在JS为`1e-7`，Python为`1e-07`；JS的0.000001被Python缩为`1e-06`，所以误拒和误放均存在，不能以字符串/emoji预算测试证明数值边界一致。
+- **受控复现**：[probe_visualization_number_budget.py](probe_visualization_number_budget.py)与[结果](probe_visualization_number_budget.json)读取现装D6SK/SKgO完整模块并执行其真实保存入口，仅schema构造使用仓库Zod、atom/storage为内存替身；本地真实VisualizationSave解析与store.save只替换文件I/O。含1e-7的16384字节状态原版写入1次，本地重算16385并拒绝；含0.000001的16387字节状态原版拒绝，本地缩到16384并写入。整数正控两端一致。
+- **交互边界**：同根因还在interaction端点复现32768→32769误拒和32771→32768误放；后者原版/当前前端follow-up schema都会先拒，因此只作协议负控，不宣称当前UI会发送它。当前saveVisualizationInteraction缺实际产品调用，另沿设计调优链核对，不把这一独立接线问题混入尺寸问题。
+- **去重/验收**：旧W4GD-13覆盖损坏JSON读取、自愈与绝对路径；未覆盖数值序列化预算。本次表及两份旧总账按数值/JSON/预算关键词核对没有同根因条目。验收须以与JS相同的数值、Unicode、对象预算语义判断，保存/加载/投影一致；保留非法JSON、imageIds和整数/emoji正控。未运行Electron、HTTP服务器或真实会话，不附虚构截图。
+
 ## 继续核对的范围
 
 - 文档解析与附件存储全文已读，上传入口、资源访问、原文重取、provider 原生附件及 Desktop UI 的参考链仍在比对，不能据此宣称这部分全对齐。

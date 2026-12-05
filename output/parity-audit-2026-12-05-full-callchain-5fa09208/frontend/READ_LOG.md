@@ -158,3 +158,19 @@
 - 两个可重复的受控探针及JSON只写本目录：Python AST原样production提交函数/validator配命令记录桩，验证A/B SHA生成相同Approve、UI path-only评论失去锚点、line正控保留commit_id；Node内存转译production navigation/protocol+原样synthetic/onMerge片段，复现GitLabB/17变成workspace GitHubA/17 HTTP目标。所有HTTP/gh皆内存捕获，无真实网络、远端写、shell、应用导入或完整UI运行。Python首次因系统3.9类型注解执行失败，补用原源码future annotations语义后通过，没有把首轮失败称为产品错误。
 - 新读原版worker仅字符743700–744300/746100–747700/1102500–1104350；webview461191仅54000–55000等明确片段。FE019补主进程ho账号host与PR身份检查证据，不将worker整文件计已读。后端github_service.py340–393新增局部读取，未碰主审域coverage。
 - 本批追加3个新全读及4个既有消费者续证后138记录/120唯一：113 read-not-compared、1 compared、6 partial，114完整阅读，2166中2046无记录。前端21个子问题均未修复。下一队列继续真实PR pending review持久化与Linked Chat/RPC调用；产品未改，无测试套件/构建/Git写操作。
+
+## 批次 FE-17 · 待提交 PR 评论生命周期与关联聊天实际执行
+
+- 第五批提交冻结期间仅继续只读；主审确认8d0e085解冻后才补本域日志与issue。保留用户后续明确授权：逐文件、真实调用链对照并记录issue；产品只读，只有本域审计可写。未执行Git写操作。
+- FE022追实原版Start your review → rW pending → 实际diff位置/rh → gh-pr-comment → hs/hl远程GraphQL pending review创建/读取，确认本地React state草稿在切换PR或卸载时丢失。限定PR pending生命周期，不把本地Git Diff的其他评论语义混入。原版212937新读字符336400–340300、380620–382946及rh调用邻域；worker741000–746100/1102394–1105894只读片段。
+- FE023追实原版关联聊天新建与继续分支。纠正跨上下文摘要的模块别名：q.CodexComposerAdapter来自Tqg2，而非旁边的uEYj。读取948044的19500–26500/35000–48000（先前冻结期范围，重要消费37800–44300重核）、333642的3400–4500/17100–19800/24600–28600、852088的527670–541000、992177的6258–14500，实际到runtime.startConversation与first-turn/持久thread绑定。没有把bundle检索/局部片段声称全文件已读。
+- 新增2个完整阅读：review-history.ts184与review-history.test.ts179；前者完整读取历史turn归属、工具patch/权威聚合与deferred投影，后者只阅读测试设计，未执行。原版历史分支尚未全面反查，两项保持read-not-compared。本轮重核CodeReviewPage/App/CodeReview.chain.test既有完整读取SHA一致，再补本批具体消费证据。
+- 本批coverage已追加2个新全读及3个既有消费者续证，143记录/122唯一：115 read-not-compared、1 compared、6 partial，即116完整阅读，2166项中2044项仍无记录。前端登记23处未修复子问题；全量覆盖远未完成，不将全读等同compared。下一队列继续SideChatPanel/openSideChat、Review历史实际参考及PR文件Diff消费。
+
+## 批次 FE-18 · SideChat 生命周期、实际提交与斜杠菜单回执
+
+- 完整阅读7文件：openSideChat519、SideChatPanel1040、SideChatPanel.css208、SideChatPanel.admission.chain.test392、SideChatPanel.test906、runtime-commands583、sendChatMessage877。均按连续分段完整输出，测试仅阅读未运行，SHA读后采集并在入账时复核。SideChat真实创建/恢复/关闭/失败保留、父归属、队列、附件/富文本、审批替换、滚动、查找、模型设置及实际提交消费已逐行读；参考尚未全部反查，保持read-not-compared。
+- FE024限定菜单execute入口的迟到清新草稿，普通submit已有capturedInput保护。原版真实Compact注册→SmSR菜单select→yJ3w同步清suggestion→runtime.compactThread已追实；另读/rename匹配当前文本及失败恢复作为正控。受控探针原样提取production handler和ASAR yJ3w，以内存transport/editor复现两边时序；未运行React/UI、后台compact或模型，不把fragment探针冒充端到端。
+- 参考新读852088@232800–234900、430100–441000及380007等gw邻域、333642@19800–24650、391101@74816–81500、220329@42744邻域/44520–46620/116333–122333、346082@124908–132908、47960@73983–81983、148321@6651–8551。全包关键词搜索只用于定位；部分广泛命中输出被截断，不计完整；上面引用的关键consumer都已单独完整读到。原版巨型bundle不标全读。codex-src仅搜索了TUI composer位置，未把搜索命中记成阅读或桌面行为依据。
+- 排除首次侧聊Parent chat前缀候选：主审追实sendChatMessage573–577同时发送原display_content，dispatcher1804–1811保留该字段、2140–2145读取slash_input且只要求content.endsWith，2199–2273实际dispatch_slash，不要求content以/开头；因此不登记issue。过期重建只携带plain draft、context owner等其他线索尚待参考和旧账核对。
+- 本批已追加7个全读记录至coverage，共150记录/129唯一：122 read-not-compared、1 compared、6 partial，即123完整阅读；2166项中2037项仍无记录。前端确认24处，仍未修复。全部仅本域output写入；产品代码、Git、构建和测试套件无写操作。继续后续参考消费者与剩余文件，不宣称全量覆盖。

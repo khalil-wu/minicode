@@ -161,3 +161,34 @@
 - DESK012确认旧SKL04校验helper子项未闭合。跨域layout139/source_agent_manifest47全文、manifest1–115/484–585、package115–240、plugin_settings_service975–1045、PluginsTab160–275实际显示。沿创建按钮→显式skill→helper与真实安装validator双端链核对，内存执行完整Python模块证实unsupported版本/非法name误PASS与可选description误FAIL。探针不写真实插件或读取个人配置，原版Rust未执行。
 - 原版参考实际显示：plugin_namespace1–240；agent_plugin_manifest全文235；manifest160–280、manifest_cache1–115；旧Desktop49792 Unicode2450000–2451500、2521300–2522700仅为成功前缀消费/产物统计，未误写为安装准入。旧18/159/159b核对去重，先前宽grep截断不算完整报告阅读。
 - 继续剩余native/windows sandbox、source-shell、tests以及skills/imagegen、bundled hatch-pet与资源；本批只写desktop审计目录。167/383全文并不等价于167个文件完成参考核对，更不能宣布所有功能已覆盖。
+
+## 批次 18：imagegen 与 hatch-pet 全文补齐（冻结期间只读）
+
+- 主审第五批提交 8d0e08509479b538778f43576f89d6a5cb20473a 后通知解冻；落档前复核目录、任务分支、HEAD、暂存区为空，本域先前记录 SHA 无漂移。补记真实已显示内容，未把未读文件算入。
+- 新全文38文件：imagegen SKILL306、yaml6、network6、API89、CLI238、prompting111、samples422、image_gen1030、remove_chroma_key449；hatch-pet全部29文件（SKILL/yaml/4 references、17 scripts、4 tests、NOTICE/LICENSE）。其中LICENSE与NOTICE作为2个文本资源审查，其余36标read-not-compared。累计205文件全文显示，参考功能/消费仍未全部核完。
+- hatch脚本覆盖：combine57、validate_direction99、cardinal compose43/extract117、previews78、derive153、validate_atlas308、compose_atlas169、contact114、direction_qa172/blind177、continuity208、extract_strip411、inspect270、assemble595、prepare1101、despill311；4测试199/147/181/45。assemble470–488聚合截断后已单独补读。
+- imagegen两脚本与codex-src对应脚本规范化相等。安装版hatch-pet原脚本位于/Applications/ChatGPT.app/Contents/Resources/skills/skills/.curated/hatch-pet/scripts；已显示derive/validate_atlas/contact/direction_qa/continuity/combine/validate_direction/prepare/despill差异，assemble/cardinal compose/extract/previews/compose_atlas/blind规范化相等。等值比较不冒称独立全文显示原文件或整体工作流已核完。
+- 需继续真实消费：derive取消native-alpha入口检查，但下游extract/validate仍可能拒绝不透明源，未认定用户可交付错误图集；v2 neutral(0,6)与原版相同，不误报为unused-cell差异。prepare主要命名、路径与生成入口适配及同文件复制保护；despill仅废弃说明。本批无新增确认issue，未调用图像生成或宠物发布工作流。
+
+## 批次 19：Windows原生启动与构建补丁、shell基础解析全文阅读
+
+- 新全文12文件：native-windows-sandbox Cargo21、owner_identity181、owner_identity_tests104、desktop_pty148、environment_transport220、main371；prepare-windows-sandbox-runtime145与patch-windows-sandbox-source722；source-shell Cargo28/lib14/bash562/powershell291。累计217文件全文显示，其中215 read-not-compared、2 resource-reviewed；剩6 partial、160尚未记录，未宣称对齐完成。
+- main58–133首次聚合截断后完整补读。已追踪CLI启动/owner绑定/大参数环境分块/离线proxy与临时目录/PTY控制转发；补丁的owner命名空间、ACL权限与继承、setup凭据、WFP/filter/firewall、原版wrapper注入、生成源指纹与旧本地修改保护均已实际显示。尚待真实codex-src对应consumer逐分支对照；没有执行Windows setup、ACL/firewall变更或真实子进程。
+- Windows transport测试候选：environment_transport207–209使用“值”.repeat(12000)，needs_environment按UTF-16单位>24000，现断言不足以验证阈值；仅记录测试边界疑点，未把它提升成已确认生产功能缺陷。已告知backend-core，避免重复登记NAT-07。
+- source-shell/bash与powershell读取含完整测试。前期已核过vendor来源差异，这批全文阅读不将“原文件等值”当作上层实际审批消费正确。继续shell_detect/command_safety和原版调用链。
+- DESK012经主审独立复核收录第五批主表；补齐coverage issue关联，保留真实读取范围，不扩大成后端导入失守。只写本desktop审计文档，无产品或Git写入。
+
+## 批次 20：shell安全模块全文与缺原生策略回退的真实执行消费者
+
+- 补记前一上下文已实际全文显示的10个主分配文件：source-shell的shell_detect508、source_test_environment48、command_safety/mod9、is_dangerous_command332、powershell_tree_sitter482、powershell_tree_sitter_tests37、powershell_parser.rs373、powershell_parser.ps1281、fixtures/powershell_lowering.json70、windows_dangerous_commands849。累计227全文（225 read-not-compared、2 resource-reviewed）、6 partial、150未记录；已记录主分配SHA漂移0。仍未将完整阅读等同于完成参考行为核对。
+- 跨域全文native_execpolicy408、exec_policy328、final_tool_request152、permissions/rules120，其他command_tool/checker/command_support/tool_execution/policy/context/test按coverage实际范围记录。先前长聚合截断未作为新增阅读证明；相关关键capture/execute/runner片段重新分段显示。旧Gate122全文24行、报告16 NAT03相关95–145行用于去重；没有假称旧报告全集都全文复审。
+- DESK013确认NAT03回退语义子项未闭合。真实生产模块导入与freeze→capture→owner/runtime→PermissionChecker→execute→foreground均执行，只在最终runner替换为内存捕获，并阻断全部subprocess；未使用测试setup创建用户目录。6例正反控制确认批准前缀后复合命令漏掉managed禁止子段，整段无审批进入禁用沙箱的runner；可信source禁止规则在never下也被忽略。allow_unsandboxed=false仍挡住runner，严格列出边界。探针/结果为references/desk013-memory-probe.py及desk013-memory-result.json。
+- 参考原版exec_policy.rs342–515、772–1020，executable_identity全文106，shell-command/bash1–205实际显示。真实当前Rust native消费者lib102–180、source_requirement80–250重读，原本全文件状态保持read-not-compared。原版Rust行为为源码推导，未运行原生命令、shell、网络、系统设置或真实UI；CLI语义无需伪造截图。
+- 恢复时已向主审确认用户指令的实际顺序：早先“你别改你看所有的issue是否覆盖完整遵守agentmd”，随后要求“一个个仔细去看去核对，从前端后端一字不漏看，还有哪里没有对齐，记录issue，必要时提供图片参考”，再后要求“一字不漏注意对比codexsrc和codex桌面端源码行为功能交互”。当前据后续明确授权只写本desktop审计目录，仍禁止产品/测试修改和Git写操作。源码WIP未动；全量审计继续，未宣称完成。
+
+## 批次 21：剩余桌面构建脚本与native策略测试全文阅读
+
+- 新全文25文件：desktop/scripts剩余21文件，native-execpolicy/vendor/execpolicy/tests/basic1086，以及language-services的README22、package9、lock255。完整路径/SHA/ranges见coverage，lock按resource-reviewed；累计252全文（249 read-not-compared、3 resource-reviewed）、6 partial、125未记录。setup/dictation C#第一次聚合截断后单独两段补齐，未把截断当全文。
+- 真实脚本覆盖release identity源文件/资源双端hash、发布闭包扫描、Windows owner/source/binary一致性、native execpolicy build与cold验收、network/PTY验证、Python/clangd/gh固定版本下载准备、official agent SDK安装检查、dictation Win32 hook/输入目标/快捷键冲突、沙箱交互用户owner核对、图标与第三方notice汇集。只读代码，没有执行脚本、编译、安装、下载、系统配置或真实输入。
+- DESK013补强可达性：verify-release-before-pack130–146状态里degradedFallbackAllowed=true，156–158缺mac架构产物只警告Python回退，非启动偶发故障才触发。原native验证脚本实际测分段/bypass/危险命令；未验证Python回退等价性。本批没有新增独立issue。
+- basic测试覆盖Starlark多来源、严格决策优先、多个命令、host_executable身份、绝对路径amendment与canonical unicode；当前tests源码已全文，不冒称测试执行通过或参考完整比较。继续桌面测试/资源与剩余unicode表、参考逆向功能对账。

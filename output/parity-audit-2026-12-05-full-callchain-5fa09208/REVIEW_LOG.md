@@ -110,3 +110,22 @@
 - 提交校验发现核心域8个同SHA全文记录被后续局部核验覆盖，责任agent已补累计记录，保留每次片段的参考边界；未合并不同版本、未把read-not-compared升级为compared。检查器初次误要求非必填batch字段，按AUDIT_PLAN实际7个必填字段修正后通过，不是产品缺陷。
 - 全部最新源码SHA、JSONL字段/状态/行范围、JSON与159个真实Markdown本地链接校验通过；本批3个核心、2个桌面、2个前端受控探针经主审读后复跑，结果一致。thread/list探针沿前一上下文实际执行记录，不无故重复；均明确内存边界，未宣称真机或端到端。
 - 三域写入已冻结后精确暂存；同目录30个审计文件为本批提交范围，包括16个默认被ignore的新探针/结果。已有产品、旧账本、其他任务测试及运行数据不纳入；仅文档/探针无产品构建要求，不推送、不创建PR。
+
+## 第六批独立复核
+
+- CORE013：独立读iteration runtime84/193–197/235–260/645–648、manager180–223、context1080–1098、activation87–101/208–213及loop359–363；参考host_snapshot全文38行、turn1280–1345、skills85–150。完整probe读后复跑，刷新后context/run_context已用新快照且dirty=false，实际激活仍读runtime旧对象；启用→禁用与反向均复现，新manager正控有效。比较已发布step快照的一致消费，不要求任意配置修改立即刷新。
+- CORE014：独立读code_execution324–450（截断关键369–375及420–450补齐）、store140–165、VM153–174/230–255；参考callbacks238–265、runtime308–350、cell_actor380–425、session_runtime275–310及tests90–175。完整probe读后复跑真实V8/生产runtime：baseline完成正控，A写tentative后仍running，B已读tentative；terminate A后C仍tentative。仅worker传输换同进程，未嵌套工具/网络/worker进程；不把既有cell快照或普通error Result可提交语义误报。
+- W5AG2-03无效引用：完整probe读后复跑生产sanitizer→stream projection→answer commit。无效闭合与EOF body进入公开正文，合法两组只显示Answer。参考citation133–141/163–168、inline_hidden_tag123–139/167–180与实际stream_events_utils53–59先隐藏再parse，已确认可见性不应依赖解析成功。仅续证旧引用子项，不重开旧项其他已修分支。
+- FE022/023：复核CodeReviewPage130–153/232–246/305–327/382–426/1128–1187及App294–304；此前已核参考212937/rW→rh、46119147800–49700、worker hs/hl真实pending创建，及94804437800–44300、333642的Tqg2、852088关联thread保存/创建、992177/lqHG实际runtime提交。本轮再次读取现装94804437800–41010与46119147800–49700。组件pending只有setComments，关联聊天只有setLinkedMessages与setDraft；实际关闭卸载，不是远程pending持久化或turn提交。未挂载UI/操作PR或模型。
+- FE024：独立读SideChatPanel345–550/913–953、sendChatMessage605–675/840–880、runtime commands384起；参考现装346082124908–129900、148321完整yJ3w6651–6989、852088232800–234900真实compact action。读后复跑原样AST handlers与原版dispatcher：native completed/model accepted都清掉后输入draft/richDraft，refused/unknown/普通发送正控保留；原版同步清命令范围后，异步完成不清新草稿。未挂载React或执行compact。
+- DESK013：前一上下文已独立读实际fallback/owner/capture/checker/execute/foreground/sandbox链、参考Rust逐段all allow与source加载，完整probe读后复跑六例一致。本轮另读release-before-pack130–163确认缺mac原生产物只warn且degradedFallbackAllowed=true。已批准echo前缀后的printf禁令/未批准段仍整段AUTO并升级；source-only禁令在never仍到达受限runner。最终runner只捕获内存参数，禁止任何shell执行，明确独立deny/strict/denied-read/allow_unsandboxed=false仍可阻止。
+- SVC010：两端数值预算probe完整阅读后复跑，现装D6SK/SKgO实际保存入口配内存atom/storage，本地真实request model/store只替换I/O。JS16384字节合法状态变Python16385而拒；JS16387超限变Python16384而放；整数正控一致。交互32K同根因，但超限交互当前前端schema已拒，仅协议负控。追host-handlers165–170→service57–68/123–142→routes108–121→state49–89/157–182确认预算发生在真实保存消费者。没有真实HTTP、用户会话或UI。
+
+以上8项加入主表；可视化变体/interaction接线、侧聊重建/附件恢复以及短路径命令文案仍在追证，不混入这批确认数。产品代码只读；审计写入依据用户后续明确“记录issue”，没有因早先“别改”而停下文档记录。
+
+## 第六批提交前校验
+
+- 主表70处与四域61个本次编号、9个旧编号子项一一对应：22旧遗漏、1漏子场景、47旧项部分重开；4 P1、65 P2、1 P3。待修/待重新验收，没有在只读审计中把问题写成已修。
+- 稳定快照coverage：frontend129路径（122 read-not-compared、1 compared、6 partial）；backend-core150（133 read-not-compared、17 partial）；backend-services103（91 read-not-compared、12 partial）；desktop307（267 read-not-compared、3 resource-reviewed、37 partial）。跨域去重659路径，包含参考和跨域片段，不能当作659个已完全对齐文件。desktop主分配383中252全文、6partial、125未记录，其余域亦有大量待审。
+- 最新记录SHA、必填字段、状态与JSON解析通过；182个真实Markdown本地链接存在。行范围校验发现desktop域permissions/context.py记录sed请求上界235，但实际EOF228，交责任agent按实际范围修正；这不是新增产品问题。六个新受控探针均完整读后复跑，FE022/023为源码验证，保留边界。
+- 三域短暂冻结写入以稳定本批快照，冻结期继续阅读的文件暂不混入上述数字。精确提交本审计目录14个既有文件及12个被ignore的新探针/结果；不暂存已有产品修改、旧账本、其他任务测试或运行数据。不推送、不创建PR，纯审计不执行无关产品构建。

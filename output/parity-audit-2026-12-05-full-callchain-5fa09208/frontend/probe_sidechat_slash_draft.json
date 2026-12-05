@@ -1,0 +1,49 @@
+{
+  "boundary": "No React mount, live store, network, model, command execution or product-file mutation. Exact AST-extracted local handlers run against a deferred transport fixture. Exact installed Codex yJ3w action dispatcher runs against an editor/action fixture.",
+  "source_sha256": {
+    "frontend/src.v2/panels/SideChatPanel.tsx": "a6589a0183e349603bdac1c942bfa020c7bc71de70afc752e31f86b9a5960292"
+  },
+  "local_cases": [
+    {
+      "outcome": "completed",
+      "normal_send_positive_control": false,
+      "dispatched": { "conversationId": "fixture-side", "backendContent": "/compact", "awaitAdmission": true },
+      "final_draft": "",
+      "retained_new_rich_document": false
+    },
+    {
+      "outcome": "model",
+      "normal_send_positive_control": false,
+      "dispatched": { "conversationId": "fixture-side", "backendContent": "/compact", "awaitAdmission": true },
+      "final_draft": "",
+      "retained_new_rich_document": false
+    },
+    {
+      "outcome": "refused",
+      "normal_send_positive_control": false,
+      "dispatched": { "conversationId": "fixture-side", "backendContent": "/compact", "awaitAdmission": true },
+      "final_draft": "newer unsent side input",
+      "retained_new_rich_document": true
+    },
+    {
+      "outcome": "unknown",
+      "normal_send_positive_control": false,
+      "dispatched": { "conversationId": "fixture-side", "backendContent": "/compact", "awaitAdmission": true },
+      "final_draft": "newer unsent side input",
+      "retained_new_rich_document": true
+    },
+    {
+      "outcome": "completed",
+      "normal_send_positive_control": true,
+      "final_draft": "newer unsent side input",
+      "retained_new_rich_document": true
+    }
+  ],
+  "reference": {
+    "member": "webview/assets/async/148321.d73e49d297.js",
+    "sha256": "4232630da3497293d97c2bce33792d5650f745efcaba7445b326d81cdf3e1cbc",
+    "module_char_range": [6651, 6989],
+    "cleared_before_action_completion": true,
+    "final_draft": "newer unsent side input"
+  }
+}
