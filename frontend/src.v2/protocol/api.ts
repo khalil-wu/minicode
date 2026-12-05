@@ -986,6 +986,8 @@ export interface ConversationSearchOccurrencesResponse {
   nextCursor: string | null;
 }
 
+export const MAX_CONVERSATION_SEARCH_OCCURRENCES_LIMIT = 200;
+
 export const searchConversationOccurrences = async (
   conversationId: string,
   options: {
@@ -1003,7 +1005,10 @@ export const searchConversationOccurrences = async (
   if (options.caseSensitive) url.searchParams.set("case_sensitive", "true");
   if (options.cursor) url.searchParams.set("cursor", options.cursor);
   if (typeof options.limit === "number" && options.limit > 0) {
-    url.searchParams.set("limit", String(Math.min(Math.floor(options.limit), 250)));
+    url.searchParams.set(
+      "limit",
+      String(Math.max(1, Math.min(Math.floor(options.limit), MAX_CONVERSATION_SEARCH_OCCURRENCES_LIMIT))),
+    );
   }
   const res = await fetchWithTimeout(url, {
     headers: authHeaders(),

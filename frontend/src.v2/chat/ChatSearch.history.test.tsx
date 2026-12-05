@@ -821,7 +821,7 @@ describe("loaded transcript search", () => {
     await waitFor(() => expect(rpc).toHaveBeenCalledWith("thread/searchOccurrences", expect.objectContaining({
       threadId: "A",
       searchTerm: "needle",
-      limit: 250,
+      limit: 200,
     })));
     const historyHit = await waitFor(() => view.getByText("earlier historic needle match"));
     fireEvent.click(historyHit);
@@ -877,8 +877,15 @@ describe("loaded transcript search", () => {
     expect(requestedUrl.pathname).toBe("/api/conversations/A/search-occurrences");
     expect(requestedUrl.searchParams.get("session_id")).toBe("sess-occ-1");
     expect(requestedUrl.searchParams.get("query")).toBe("tool output");
-    expect(requestedUrl.searchParams.get("limit")).toBe("250");
+    expect(requestedUrl.searchParams.get("limit")).toBe("200");
+    expect(Number(requestedUrl.searchParams.get("limit"))).toBeLessThanOrEqual(200);
     expect(completeSpy).not.toHaveBeenCalled();
+
+    // Direct API helper also clamps explicit limit > 200 down to backend max 200.
+    const { searchConversationOccurrences } = await import("../protocol/api");
+    await searchConversationOccurrences("A", { sessionId: "sess-occ-1", query: "clamp", limit: 250 });
+    const clampedUrl = new URL(String(fetchSpy.mock.calls[1][0]));
+    expect(clampedUrl.searchParams.get("limit")).toBe("200");
 
     // Clicking a hit with only { turnId, itemId } (no messageId) resolves against later-loaded assistant/tool message.
     const hitBtn = await waitFor(() => view.getByText("tool output match without messageId"));
@@ -903,7 +910,7 @@ describe("loaded transcript search", () => {
     // 404 fallback must NEVER auto-call loadCompleteConversationMessages and must stay silent.
     fetchSpy.mockResolvedValueOnce({ ok: false, status: 404, statusText: "Not Found", text: async () => "" } as unknown as Response);
     fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "fallback-404" } });
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(3));
     expect(completeSpy).not.toHaveBeenCalled();
     expect(view.queryByRole("alert")).toBeNull();
 

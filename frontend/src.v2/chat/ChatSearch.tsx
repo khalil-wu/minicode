@@ -14,7 +14,7 @@ import { resolveRevealedMessage, revealConversationMessage } from "./revealConve
 import "./ChatSearch.css";
 
 export const MAX_DOM_SEARCH_MATCHES = 250;
-export const MAX_HISTORY_SEARCH_OCCURRENCES = 250;
+export const MAX_HISTORY_SEARCH_OCCURRENCES = 200;
 const EMPTY_MESSAGES: readonly ChatMessage[] = [];
 
 export type FindTargetScope = "chat" | "diff" | "file" | "browser";
@@ -129,16 +129,17 @@ export async function searchThreadOccurrences(options: {
   if (!sessionId) {
     return { occurrences: [], nextCursor: null, capped: false };
   }
+  const boundedLimit = Math.max(1, Math.min(Math.floor(limit), MAX_HISTORY_SEARCH_OCCURRENCES));
   const response = await searchConversationOccurrences(conversationId, {
     sessionId,
     query: trimmed,
     caseSensitive,
     cursor,
-    limit,
+    limit: boundedLimit,
     signal,
   });
   signal?.throwIfAborted();
-  return normalizeOccurrenceItems(response.data, limit, response.nextCursor);
+  return normalizeOccurrenceItems(response.data, boundedLimit, response.nextCursor);
 }
 
 type SearchSpan = { node: Text; start: number; end: number };
