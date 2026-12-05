@@ -25,8 +25,10 @@ describe("child provider failure evidence", () => {
     const view = render(<HistoryCellRenderer cell={cells[0]} conversationId="child-parent" />);
     expect(view.container.textContent).toContain("提供商请求失败");
     expect(view.container.textContent).toContain(detail);
-    expect(screen.getByRole("alert")).toBeTruthy();
-    expect(screen.queryByRole("button")).toBeNull();
+    const alert = screen.getByRole("alert");
+    expect(alert).toBeTruthy();
+    expect(alert.querySelector("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: /重试|Retry/ })).toBeNull();
   });
 
   it("hydrates and renders the actual retry error while excluding normal provider handshakes", () => {

@@ -4,8 +4,16 @@ import type { RealtimeCapability, RealtimeEvent, RealtimePhase } from "../protoc
 import { pushToast } from "../overlays/ToastContainer";
 import type { RealtimeAudio } from "./realtime-audio";
 import { desktop, type DesktopVoiceClaim } from "../desktop/runtime";
+import { dictationController } from "./dictation-controller";
 
-type StartOptions = { transferId?: string; context?: string; signal?: AbortSignal };
+const REALTIME_LOCK_KEY = "minicode.realtime.activeCallLock";
+const REALTIME_LOCK_CHANNEL = "minicode.realtime.voice.lock";
+const REALTIME_LOCK_TTL_MS = 15_000;
+const REALTIME_WINDOW_OWNER = `rt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+type RealtimeWindowLock = { ownerId: string; conversationId: string | null; updatedAt: number };
+
+type StartOptions = { transferId?: string; context?: string; signal?: AbortSignal; voice?: string };
 
 type RealtimeState = {
   phase: RealtimePhase;
@@ -13,10 +21,11 @@ type RealtimeState = {
   microphoneMuted: boolean;
   outputMuted: boolean;
   level: number;
+  otherWindowCallActive: boolean;
 };
 
 export class RealtimeController {
-  private state: RealtimeState = { phase: "inactive", conversationId: null, microphoneMuted: false, outputMuted: false, level: 0 };
+  private state: RealtimeState = { phase: "inactive", conversationId: null, microphoneMuted: false, outputMuted: false, level: 0, otherWindowCallActive: false };
   private listeners = new Set<() => void>();
   private generation = 0;
   private audio: RealtimeAudio | null = null;
@@ -30,7 +39,92 @@ export class RealtimeController {
   private activating: Promise<void> | null = null;
   private transferId: string | undefined;
   private unwatch: (() => void) | null = null;
-  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  private lockChannel: BroadcastChannel | null = null;
+  private lockHeartbeat: ReturnType<typeof setInterval> | null = null;
+  private lockWatching = false;
+
+  private readExternalLock(): RealtimeWindowLock | null {
+    try {
+      const raw = localStorage.getItem(REALTIME_LOCK_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<RealtimeWindowLock>;
+      if (!parsed || typeof parsed.ownerId !== "string" || typeof parsed.updatedAt !== "number") return null;
+      if (Date.now() - parsed.updatedAt > REALTIME_LOCK_TTL_MS) return null;
+      return {
+        ownerId: parsed.ownerId,
+        conversationId: typeof parsed.conversationId === "string" ? parsed.conversationId : null,
+        updatedAt: parsed.updatedAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private syncOtherWindowLock = () => {
+    const lock = this.readExternalLock();
+    const activeElsewhere = Boolean(lock && lock.ownerId !== REALTIME_WINDOW_OWNER);
+    if (this.state.otherWindowCallActive !== activeElsewhere) {
+      this.publish({ otherWindowCallActive: activeElsewhere });
+    }
+  };
+
+  private ensureLockWatcher() {
+    if (this.lockWatching || typeof window === "undefined") return;
+    this.lockWatching = true;
+    this.syncOtherWindowLock();
+    window.addEventListener("storage", (event) => {
+      if (event.key === REALTIME_LOCK_KEY) this.syncOtherWindowLock();
+    });
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        const channel = new BroadcastChannel(REALTIME_LOCK_CHANNEL);
+        channel.onmessage = () => this.syncOtherWindowLock();
+        this.lockChannel = channel;
+      }
+    } catch {
+      // BroadcastChannel unavailable in some environments.
+    }
+  }
+
+  private writeWindowLock(conversationId: string | null) {
+    try {
+      const payload: RealtimeWindowLock = { ownerId: REALTIME_WINDOW_OWNER, conversationId, updatedAt: Date.now() };
+      localStorage.setItem(REALTIME_LOCK_KEY, JSON.stringify(payload));
+      this.lockChannel?.postMessage({ type: "lock", payload });
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  private startLockHeartbeat(conversationId: string | null) {
+    this.stopLockHeartbeat(false);
+    this.writeWindowLock(conversationId);
+    this.lockHeartbeat = setInterval(() => this.writeWindowLock(this.state.conversationId), 5_000);
+  }
+
+  private stopLockHeartbeat(releaseStorage = true) {
+    if (this.lockHeartbeat) {
+      clearInterval(this.lockHeartbeat);
+      this.lockHeartbeat = null;
+    }
+    if (releaseStorage) {
+      try {
+        const current = this.readExternalLock();
+        if (current?.ownerId === REALTIME_WINDOW_OWNER) {
+          localStorage.removeItem(REALTIME_LOCK_KEY);
+          this.lockChannel?.postMessage({ type: "unlock" });
+        }
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+  }
+
+  subscribe = (listener: () => void) => {
+    this.ensureLockWatcher();
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
   getSnapshot = () => this.state;
   getDesktopClaim = () => this.nativeClaim;
   getStartTransferId = () => this.transferId;
@@ -90,7 +184,9 @@ export class RealtimeController {
       } finally {
         this.nativeClaim = null;
         this.transferId = undefined;
+        this.stopLockHeartbeat(true);
         this.publish({ phase: "inactive", conversationId: null, level: 0, microphoneMuted: false, outputMuted: false });
+        this.syncOtherWindowLock();
       }
     })();
     this.retiring = work;
@@ -100,10 +196,20 @@ export class RealtimeController {
   }
 
   async start(capability: RealtimeCapability, options: StartOptions = {}) {
+    this.ensureLockWatcher();
+    this.syncOtherWindowLock();
     if (this.state.phase !== "inactive") return;
+    if (this.state.otherWindowCallActive) {
+      pushToast("另一个窗口正在进行实时语音通话，请先结束该通话后再试。", "warning");
+      return;
+    }
+    if (dictationController.isActive()) {
+      dictationController.cancelActive();
+    }
     options.signal?.throwIfAborted();
     const generation = ++this.generation;
     this.transferId = options.transferId;
+    this.startLockHeartbeat(null);
     this.publish({ phase: "starting" });
     const cancel = () => { if (generation === this.generation) void this.stop(); };
     options.signal?.addEventListener("abort", cancel, { once: true });
@@ -111,6 +217,7 @@ export class RealtimeController {
       const conversationId = await useAppStore.getState().ensureComposerConversation();
       if (generation !== this.generation) return;
       if (!conversationId) { await this.retire(); return; }
+      this.startLockHeartbeat(conversationId);
       this.publish({ conversationId });
       this.unwatch = useAppStore.subscribe((state, previous) => {
         if (this.state.phase === "starting" && (state.conversationId !== previous.conversationId

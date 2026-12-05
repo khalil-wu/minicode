@@ -77,6 +77,33 @@ import { useI18n } from "../../i18n";
 import { activityKindFromToolRecord } from "../../lib/turn-projection";
 import { McpToolCallCell } from "./McpToolCallCell";
 
+const isPublicFaviconHost = (host: string): boolean => {
+  const clean = host.trim().toLowerCase();
+  if (!clean || clean === "localhost" || clean.endsWith(".local")) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(clean) || clean.includes(":")) return false;
+  return clean.includes(".");
+};
+
+function WebSourceFavicon({ host }: { host: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed || !isPublicFaviconHost(host)) {
+    return <Globe size={12} aria-hidden="true" />;
+  }
+  return (
+    <img
+      src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32`}
+      alt=""
+      aria-hidden="true"
+      width={12}
+      height={12}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      style={{ width: 12, height: 12, borderRadius: 2, flexShrink: 0 }}
+    />
+  );
+}
+
 type ActivityCellProps = { cell: ActivityCellState; conversationId?: string; workspaceRoot?: string };
 
 export const ActivityCell = memo(function ActivityCell(props: ActivityCellProps) {
@@ -578,7 +605,7 @@ const GenericActivityCell = memo(function GenericActivityCell({
                     maxWidth: 240,
                   }}
                 >
-                  <Globe size={12} aria-hidden="true" />
+                  <WebSourceFavicon host={source.host} />
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {source.title !== source.host ? `${source.title} · ${source.host}` : source.host}
                   </span>

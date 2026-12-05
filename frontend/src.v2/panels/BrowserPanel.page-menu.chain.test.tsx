@@ -155,4 +155,43 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
     view.rerender(<PanelVisibilityContext.Provider value={false}><BrowserPanel /></PanelVisibilityContext.Provider>);
     expect(menu()).toBeNull(); expect(trigger().getAttribute("aria-expanded")).toBe("false");
   });
+
+  it("W4FE2-06/07/16/18: exposes reversible bookmarks bar menu, inspector toggle, address-bar permission prompt, and safe empty tablist navigation", async () => {
+    render(<BrowserPanel />); await ready();
+
+    // W4FE2-16: Console/Network inspector is reachable via toolbar button and closes cleanly
+    const inspectorBtn = screen.getByTestId("browser-inspector-toggle");
+    fireEvent.click(inspectorBtn);
+    expect(await screen.findByRole("region", { name: "页面诊断" })).toBeTruthy();
+    fireEvent.click(inspectorBtn);
+    expect(screen.queryByRole("region", { name: "页面诊断" })).toBeNull();
+
+    // W4FE2-07: Non-blocking address-bar site permission prompt bar renders and dismisses on decision
+    const decided = vi.fn();
+    window.addEventListener("browser:permission-prompt-decision", decided);
+    try {
+      act(() => {
+        window.dispatchEvent(new CustomEvent("browser:permission-prompt", {
+          detail: { tabId: "owner-a-first", conversationId: "owner-a", origin: "https://example.com", permission: "camera" },
+        }));
+      });
+      expect(await screen.findByTestId("browser-permission-prompt")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("browser-permission-allow-once"));
+      expect(screen.queryByTestId("browser-permission-prompt")).toBeNull();
+      expect(decided).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener("browser:permission-prompt-decision", decided);
+    }
+
+    // W4FE2-06: BrowserPageActions exposes Bookmarks bar visibility and Page Inspector entries
+    await open();
+    expect(screen.getByRole("menuitem", { name: "书签栏" })).toBeTruthy();
+    expect(screen.getByRole("menuitemcheckbox", { name: "页面诊断" })).toBeTruthy();
+    fireEvent.keyDown(menu()!, { key: "Escape" });
+
+    // W4FE2-18: ArrowLeft on tablist with unfocused tab does not throw and focuses last tab
+    const tablist = screen.getByRole("tablist", { name: "浏览器标签页" });
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    expect(() => fireEvent.keyDown(tablist, { key: "ArrowLeft" })).not.toThrow();
+  });
 });

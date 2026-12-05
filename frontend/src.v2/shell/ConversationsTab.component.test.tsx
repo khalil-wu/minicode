@@ -1167,12 +1167,14 @@ describe('ConversationsTab project navigation', () => {
   it('W14A-HOLD-11 (W11UI-19): isolates Local from disconnected pill, renders remote Reconnect action, and binds remoteHostId on New chat', async () => {
     const today = new Date().toISOString()
     const connectMock = vi.fn(async () => {})
+    const openMock = vi.fn(async () => {})
     desktopBridgeRef.current = {
       connections: {
         list: vi.fn(async () => [
           { id: 'ssh-prod', displayName: 'Prod Box', kind: 'ssh', status: 'disconnected', disconnectReason: 'TCP reset' },
         ]),
         connect: connectMock,
+        open: openMock,
         onChanged: vi.fn(() => () => {}),
       },
     }
@@ -1199,9 +1201,10 @@ describe('ConversationsTab project navigation', () => {
       fireEvent.click(reconnectBtn)
       expect(connectMock).toHaveBeenCalledWith('ssh-prod')
 
-      // New chat on remote host binds remoteHostId in extended draft metadata.
+      // New chat on remote host binds remoteHostId in extended draft metadata and invokes desktop().connections.open(id).
       const newChatBtn = screen.getByRole('button', { name: /在 Prod Box 新建聊天|New chat on Prod Box/i })
       fireEvent.click(newChatBtn)
+      expect(openMock).toHaveBeenCalledWith('ssh-prod')
       const activeDraftId = useAppStore.getState().activeConversationDraftId
       expect(activeDraftId).toBeTruthy()
       expect(getDraftExtendedOptions(activeDraftId)).toMatchObject({ remoteHostId: 'ssh-prod' })

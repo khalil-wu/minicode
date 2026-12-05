@@ -466,6 +466,7 @@ export function ProfileAccountMenu({
     saveEnvSecrets,
     saveProviderEnvSecrets,
     verify,
+    getLatestError,
     refreshQuota,
     logout,
     remove,
@@ -698,7 +699,8 @@ export function ProfileAccountMenu({
     if (!latest) {
       pendingVerifyRef.current.delete(conn.id);
       setVerifyingIds(prev => { const next = { ...prev }; delete next[conn.id]; return next; });
-      const fallback = t("验证失败：{reason}", { reason: accountsError || t("连接失败") });
+      const liveError = getLatestError?.() || accountsError;
+      const fallback = t("验证失败：{reason}", { reason: liveError || t("连接失败") });
       setVerifyFeedback(prev => ({ ...prev, [conn.id]: { tone: "error", text: fallback } }));
       pushToast(fallback, "error");
     } else if (!latest.operation || latest.operation.status !== "pending") {

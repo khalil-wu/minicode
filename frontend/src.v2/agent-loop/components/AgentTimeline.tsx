@@ -321,7 +321,9 @@ function CollapsibleThinkingCell({ cell, renderCell }: { cell: Extract<AgentLoop
   const elapsedMs = cell.isStreaming
     ? Math.max(0, now - cell.createdAt)
     : cell.durationMs ?? (cell.completedAt != null && cell.completedAt >= cell.createdAt ? cell.completedAt - cell.createdAt : undefined);
-  const formattedElapsed = elapsedMs != null && elapsedMs >= 1000 ? formatCellDuration(elapsedMs) : "";
+  const formattedElapsed = elapsedMs != null && elapsedMs >= 1000
+    ? formatCellDuration(elapsedMs)
+    : (!cell.isStreaming && elapsedMs != null && elapsedMs > 0 ? "<1s" : "");
   const elapsedLabel = formattedElapsed
     ? (cell.isStreaming
       ? (locale === "en-US" ? `Thinking · ${formattedElapsed}` : `正在思考 · ${formattedElapsed}`)

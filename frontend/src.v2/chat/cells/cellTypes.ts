@@ -149,6 +149,7 @@ export interface HookProcessMetadata {
 export interface ExecCellState {
   kind: "exec";
   id: string;
+  commandId?: string;
   automaticApprovalReviews?: import("../../protocol/guardian-types").GuardianAssessment[];
   guardianDeclined?: boolean;
   command: string;

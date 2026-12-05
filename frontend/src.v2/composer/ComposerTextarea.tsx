@@ -129,6 +129,28 @@ export const ComposerTextarea = ({
           textarea.focus({ preventScroll: true });
         }
       },
+      insertTextAtCursor: text => {
+        if (!text) return false;
+        if (rich) {
+          return (ref.current as RichComposerInputHandle | null)?.insertTextAtCursor?.(text) ?? false;
+        }
+        const textarea = input as HTMLTextAreaElement;
+        const start = Number.isFinite(textarea.selectionStart) ? textarea.selectionStart : selectionMemory.current.start;
+        const end = Number.isFinite(textarea.selectionEnd) ? textarea.selectionEnd : selectionMemory.current.end;
+        const safeStart = Math.max(0, Math.min(start, textarea.value.length));
+        const safeEnd = Math.max(safeStart, Math.min(end, textarea.value.length));
+        const beforeChar = safeStart > 0 ? textarea.value[safeStart - 1] : "";
+        const afterChar = safeEnd < textarea.value.length ? textarea.value[safeEnd] : "";
+        const needsLeadingSpace = Boolean(beforeChar && !/\s/.test(beforeChar) && !/^[\s.,!?;:，。！？；：)]/.test(text));
+        const needsTrailingSpace = Boolean(afterChar && !/\s/.test(afterChar) && !/\s$/.test(text) && !/^[.,!?;:，。！？；：)]/.test(afterChar));
+        const inserted = `${needsLeadingSpace ? " " : ""}${text}${needsTrailingSpace ? " " : ""}`;
+        textarea.setRangeText(inserted, safeStart, safeEnd, "end");
+        const selection = { start: textarea.selectionStart, end: textarea.selectionEnd };
+        selectionMemory.current = selection;
+        latestChange.current(textarea.value, selection);
+        textarea.focus({ preventScroll: true });
+        return true;
+      },
     });
   }, [conversationId, documentKey, rich, workspaceRoot]);
   useLayoutEffect(notifyComposerPromptInputActivity, [visible, draftsReady]);

@@ -5,7 +5,13 @@ import { isMcpAppReceipt } from "../protocol/mcp-app-types";
 import { isMcpToolSource } from "../protocol/mcp-tool-source";
 import { isMcpToolResult } from "../protocol/mcp-tool-result";
 import { isRealtimeItem } from "../protocol/realtime-types";
-import { isTerminalToolCallStatus, normalizeToolDiff, isToolDelegations, type ToolCallRecord } from "../lib/tool-call-reducer";
+import {
+  isTerminalToolCallStatus,
+  isToolDelegations,
+  normalizeTerminalInteractions,
+  normalizeToolDiff,
+  type ToolCallRecord,
+} from "../lib/tool-call-reducer";
 import { workspacePathComparisonKey } from "../lib/workspace-path";
 import {
   isHiddenProviderReasoning,
@@ -501,7 +507,13 @@ export const toToolCallRecord = (value: unknown): ToolCallRecord | null => {
     seq: numberValue(tool.seq),
     scopeMigrationCount: numberValue(tool.scopeMigrationCount ?? tool.scope_migration_count),
     callSource: (tool.callSource ?? tool.call_source) as ToolCallRecord["callSource"],
+    commandId: typeof tool.commandId === "string"
+      ? tool.commandId
+      : typeof tool.command_id === "string"
+        ? tool.command_id
+        : undefined,
     commandActions: (tool.commandActions ?? tool.command_actions) as ToolCallRecord["commandActions"],
+    terminalInteractions: normalizeTerminalInteractions(tool.terminalInteractions ?? tool.terminal_interactions),
     streamingAnnouncement: (tool.streamingAnnouncement ?? tool.streaming_announcement) as boolean | undefined,
     commandPresentation: (tool.commandPresentation ?? tool.command_presentation) as ToolCallRecord["commandPresentation"],
     executionStartedAt: numberValue(tool.executionStartedAt ?? tool.execution_started_at),

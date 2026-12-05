@@ -228,4 +228,21 @@ describe("PDF viewer integration", () => {
       window.getSelection()?.removeAllRanges();
     }
   });
+
+  it("W10APP-14: toggles collapsible PDF page thumbnails sidebar and jumps pages on click", async () => {
+    render(<PdfAttachmentPreview url="http://localhost/report.pdf" name="Report" />);
+    const toggle = screen.getByTestId("pdf-thumbnails-toggle") as HTMLButtonElement;
+    await waitFor(() => expect(toggle.disabled).toBe(false));
+    expect(screen.queryByTestId("pdf-thumbnails-sidebar")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("pdf-thumbnails-sidebar")).toBeTruthy();
+    const page5 = screen.getByTestId("pdf-thumbnail-5");
+    fireEvent.click(page5);
+    expect(pdf.viewer.currentPageNumber).toBe(5);
+    expect(page5.getAttribute("aria-current")).toBe("page");
+
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId("pdf-thumbnails-sidebar")).toBeNull();
+  });
 });

@@ -1,52 +1,262 @@
-import { useSyncExternalStore, type ReactNode } from "react";
-import { AudioLines, LoaderCircle, Mic, MicOff, Volume2, VolumeX } from "../lib/icons";
+import { lazy, Suspense, useState, useSyncExternalStore, type ReactNode } from "react";
+import { AudioLines, LoaderCircle, Mic, MicOff, Sparkles, Volume2, VolumeX, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
 import { dictationController } from "./dictation-controller";
 import { realtimeController } from "./realtime-controller";
 import { VoiceInput } from "./VoiceInput";
+import { getDraftExtendedOptions } from "../stores/conversation-drafts";
 import "./realtime.css";
 
+const RealtimeVoiceOnboardingModal = lazy(() => import("./RealtimeVoiceOnboardingModal"));
+
+function hasCompletedRealtimeOnboarding(): boolean {
+  try {
+    return localStorage.getItem("minicode.realtime.onboardingCompleted") === "true";
+  } catch {
+    return true;
+  }
+}
+
+function isRemoteWorkspaceContext(
+  conversationId: string | null,
+  activeDraftId: string | null,
+  conversations: Array<{ id: string; environment?: string; workspaceRoot?: string }>,
+): boolean {
+  if (typeof window !== "undefined" && window.__MINICODE_RUNTIME__?.remoteHost) return true;
+  if (activeDraftId) {
+    const ext = getDraftExtendedOptions(activeDraftId);
+    if (ext?.remoteHostId) return true;
+  }
+  if (conversationId) {
+    const conv = conversations.find((item) => item.id === conversationId);
+    const env = String(conv?.environment || "").trim().toLowerCase();
+    if (env && env !== "local" && env !== "worktree") return true;
+  }
+  return false;
+}
+
 export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const pick = (zh: string, en: string) => (isEn ? en : zh);
   const call = useSyncExternalStore(realtimeController.subscribe, realtimeController.getSnapshot);
   const dictation = useSyncExternalStore(dictationController.subscribe, dictationController.getSnapshot);
   const conversationId = useAppStore(state => state.conversationId);
+  const activeDraftId = useAppStore(state => state.activeConversationDraftId);
+  const conversations = useAppStore(state => state.conversations);
+  const isStreaming = useAppStore(state => state.isStreaming);
+  const effortLevel = useAppStore(state => state.effortLevel);
+  const setEffortLevel = useAppStore(state => state.setEffortLevel);
+  const requestConversationSwitch = useAppStore(state => state.requestConversationSwitch);
   const capability = useAppStore(state => state.runtimeCapabilities?.realtime);
   const hasMessage = useAppStore(state => !!state.draft.trim() || !!state.attachments.length
     || !!state.quotedMessage || !!state.selectedMentions.length || !!state.selectedSkills.length);
   const blocked = useAppStore(state => !state.isConnected || !!state.pendingConversationSwitchId
     || !!state.pendingConversationCreateId || state.isStreaming || !!state.draft.trim() || !!state.attachments.length
     || !!state.quotedMessage || !!state.selectedMentions.length || !!state.selectedSkills.length || state.goalMode);
+
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [latencyBannerDismissed, setLatencyBannerDismissed] = useState(false);
+
+  const isRemoteProject = isRemoteWorkspaceContext(conversationId, activeDraftId, conversations);
   const ownsCall = call.phase !== "inactive" && (!call.conversationId || call.conversationId === conversationId);
+  const callActiveInOtherThread = call.phase !== "inactive" && Boolean(call.conversationId) && call.conversationId !== conversationId;
+
   if (ownsCall) {
     const micLabel = call.microphoneMuted ? t("取消麦克风静音") : t("麦克风静音");
     const outputLabel = call.outputMuted ? t("取消扬声器静音") : t("扬声器静音");
-    return <div className="composer-realtime-controls" data-phase={call.phase}>
-      <button type="button" className="composer-voice-btn" aria-label={micLabel} title={micLabel}
-        aria-pressed={call.microphoneMuted} disabled={call.phase !== "active"} onClick={realtimeController.toggleMicrophone}>
-        {call.microphoneMuted ? <MicOff size={16} /> : <Mic size={16} />}
-      </button>
-      <button type="button" className="composer-voice-btn" aria-label={outputLabel} title={outputLabel}
-        aria-pressed={call.outputMuted} disabled={call.phase !== "active"} onClick={realtimeController.toggleOutput}>
-        {call.outputMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-      </button>
-      <button type="button" className="composer-realtime-end" aria-label={t("结束语音聊天")} title={t("结束语音聊天")}
-        onClick={() => { void realtimeController.stop(); }}>
-        {call.phase === "active" ? <AudioLines size={18} style={{ opacity: .5 + Math.min(1, call.level * 4) / 2 }} /> : <LoaderCircle size={16} className="animate-spin" />}
-        <span>{call.phase === "starting" ? t("取消") : t("结束")}</span>
-      </button>
-      {call.phase === "active" && hasMessage ? sendButton : null}
-    </div>;
+    const highReasoning = effortLevel === "high" || effortLevel === "xhigh";
+    const showReasoningSuggestion = call.phase === "active" && highReasoning && !latencyBannerDismissed;
+
+    return (
+      <div className="composer-realtime-controls" data-phase={call.phase} style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        {showReasoningSuggestion && (
+          <div
+            data-testid="realtime-reasoning-banner"
+            role="status"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "2px 8px",
+              borderRadius: 999,
+              border: "1px solid var(--border-subtle)",
+              background: "var(--surface-soft)",
+              fontSize: 11,
+              color: "var(--text-secondary)",
+            }}
+          >
+            <Sparkles size={12} aria-hidden="true" />
+            <span>{pick("当前高强度推理可能增加语音延迟", "High reasoning may increase voice latency")}</span>
+            <button
+              type="button"
+              className="btn-ghost"
+              data-testid="realtime-switch-light-reasoning"
+              style={{ fontSize: 11, padding: "0 4px", fontWeight: 600, color: "var(--accent-primary)" }}
+              onClick={() => {
+                setEffortLevel("low");
+                setLatencyBannerDismissed(true);
+              }}
+            >
+              {pick("切换轻量推理", "Switch to Light reasoning")}
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              aria-label={pick("忽略延迟建议", "Dismiss latency suggestion")}
+              onClick={() => setLatencyBannerDismissed(true)}
+            >
+              <X size={11} />
+            </button>
+          </div>
+        )}
+        {call.phase === "active" && isStreaming && (
+          <div
+            data-testid="realtime-delegated-task-card"
+            role="status"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "2px 8px",
+              borderRadius: 999,
+              border: "1px solid var(--border-subtle)",
+              background: "var(--surface-soft)",
+              fontSize: 11,
+              color: "var(--text-secondary)",
+            }}
+          >
+            <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />
+            <span>{pick("后台委派编码任务执行中", "Delegated coding task running")}</span>
+          </div>
+        )}
+        <button
+          type="button"
+          className="composer-voice-btn"
+          aria-label={micLabel}
+          title={micLabel}
+          aria-pressed={call.microphoneMuted}
+          disabled={call.phase !== "active"}
+          onClick={realtimeController.toggleMicrophone}
+        >
+          {call.microphoneMuted ? <MicOff size={16} /> : <Mic size={16} />}
+        </button>
+        <button
+          type="button"
+          className="composer-voice-btn"
+          aria-label={outputLabel}
+          title={outputLabel}
+          aria-pressed={call.outputMuted}
+          disabled={call.phase !== "active"}
+          onClick={realtimeController.toggleOutput}
+        >
+          {call.outputMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+        </button>
+        <button
+          type="button"
+          className="composer-realtime-end"
+          aria-label={t("结束语音聊天")}
+          title={t("结束语音聊天")}
+          onClick={() => { void realtimeController.stop(); }}
+        >
+          {call.phase === "active" ? <AudioLines size={18} style={{ opacity: .5 + Math.min(1, call.level * 4) / 2 }} /> : <LoaderCircle size={16} className="animate-spin" />}
+          <span>{call.phase === "starting" ? t("取消") : t("结束")}</span>
+        </button>
+        {call.phase === "active" && hasMessage ? sendButton : null}
+      </div>
+    );
   }
-  const available = capability?.enabled && capability.configured && capability.transports.includes("websocket")
-    && call.phase === "inactive" && dictation.phase === "idle" && !blocked
+
+  const capable = Boolean(
+    capability?.enabled
+    && capability.configured
+    && capability.transports.includes("websocket")
     && typeof navigator.mediaDevices?.getUserMedia === "function"
-    && typeof AudioContext !== "undefined" && typeof AudioWorkletNode !== "undefined";
+    && typeof AudioContext !== "undefined"
+    && typeof AudioWorkletNode !== "undefined",
+  );
+  const guardReason = call.otherWindowCallActive
+    ? { testId: "realtime-guard-other-window", message: pick("其他窗口正在进行实时语音通话", "A realtime voice call is active in another window") }
+    : isRemoteProject
+      ? { testId: "realtime-guard-remote", message: pick("实时语音暂不支持远程主机工作区", "Realtime voice is not supported in remote workspaces") }
+      : null;
+
+  const available = capable
+    && call.phase === "inactive"
+    && dictation.phase === "idle"
+    && !blocked;
   const label = conversationId ? t("开始语音聊天") : t("开始新的语音聊天");
-  return <><VoiceInput />{available
-    ? <button type="button" className="composer-voice-btn composer-realtime-start" aria-label={label}
-        title={label}
-        onClick={() => { void realtimeController.start(capability); }}><AudioLines size={18} /></button>
-    : sendButton}</>;
+
+  const startCallWithOnboardingCheck = () => {
+    if (!capability || guardReason) return;
+    if (!hasCompletedRealtimeOnboarding()) {
+      setOnboardingOpen(true);
+      return;
+    }
+    void realtimeController.start(capability);
+  };
+
+  return (
+    <>
+      {callActiveInOtherThread && call.conversationId && (
+        <button
+          type="button"
+          className="btn-ghost"
+          data-testid="realtime-return-to-call"
+          onClick={() => void requestConversationSwitch?.(call.conversationId!)}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            padding: "2px 8px",
+            borderRadius: 999,
+            border: "1px solid var(--accent-primary)",
+            fontSize: 11,
+            color: "var(--accent-primary)",
+          }}
+        >
+          <AudioLines size={13} aria-hidden="true" />
+          <span>{pick("返回进行中的语音对话", "Return to active voice call")}</span>
+        </button>
+      )}
+      <VoiceInput />
+      {available ? (
+        guardReason ? (
+          <button
+            type="button"
+            className="composer-voice-btn composer-realtime-start"
+            data-testid={guardReason.testId}
+            aria-label={guardReason.message}
+            title={guardReason.message}
+            disabled
+          >
+            <AudioLines size={18} style={{ opacity: 0.45 }} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="composer-voice-btn composer-realtime-start"
+            aria-label={label}
+            title={label}
+            onClick={startCallWithOnboardingCheck}
+          >
+            <AudioLines size={18} />
+          </button>
+        )
+      ) : sendButton}
+      {onboardingOpen && capability && (
+        <Suspense fallback={null}>
+          <RealtimeVoiceOnboardingModal
+            open={onboardingOpen}
+            onClose={() => setOnboardingOpen(false)}
+            onComplete={({ voice }) => {
+              setOnboardingOpen(false);
+              void realtimeController.start(capability, { voice });
+            }}
+          />
+        </Suspense>
+      )}
+    </>
+  );
 }

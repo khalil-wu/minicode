@@ -1,6 +1,92 @@
 import { afterAll, afterEach, beforeEach, vi } from "vitest";
 import "fake-indexeddb/auto";
 
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  const target = (typeof Storage !== "undefined" ? Object.create(Storage.prototype) : {}) as Storage;
+  Object.defineProperties(target, {
+    length: {
+      configurable: true,
+      get() {
+        return store.size;
+      },
+    },
+    clear: {
+      configurable: true,
+      writable: true,
+      value() {
+        store.clear();
+      },
+    },
+    getItem: {
+      configurable: true,
+      writable: true,
+      value(key: string) {
+        return store.has(String(key)) ? store.get(String(key))! : null;
+      },
+    },
+    key: {
+      configurable: true,
+      writable: true,
+      value(index: number) {
+        return Array.from(store.keys())[index] ?? null;
+      },
+    },
+    removeItem: {
+      configurable: true,
+      writable: true,
+      value(key: string) {
+        store.delete(String(key));
+      },
+    },
+    setItem: {
+      configurable: true,
+      writable: true,
+      value(key: string, value: string) {
+        store.set(String(key), String(value));
+      },
+    },
+  });
+  return target;
+}
+
+function isWorkingStorage(candidate: unknown): candidate is Storage {
+  const storage = candidate as Partial<Storage> | undefined;
+  return Boolean(
+    storage
+    && typeof storage.getItem === "function"
+    && typeof storage.setItem === "function"
+    && typeof storage.clear === "function",
+  );
+}
+
+function ensureFunctionalStorage(name: "localStorage" | "sessionStorage"): void {
+  const winStorage = typeof window !== "undefined" ? (window as unknown as Record<string, unknown>)[name] : undefined;
+  if (isWorkingStorage(winStorage)) {
+    if (!isWorkingStorage((globalThis as Record<string, unknown>)[name])) {
+      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: winStorage });
+    }
+    return;
+  }
+  const globalStorage = (globalThis as Record<string, unknown>)[name];
+  if (isWorkingStorage(globalStorage)) {
+    if (typeof window !== "undefined") {
+      Object.defineProperty(window, name, { configurable: true, writable: true, value: globalStorage });
+    }
+    return;
+  }
+  const fallback = createMemoryStorage();
+  Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: fallback });
+  if (typeof window !== "undefined") {
+    Object.defineProperty(window, name, { configurable: true, writable: true, value: fallback });
+  }
+}
+
+if (typeof window !== "undefined") {
+  ensureFunctionalStorage("localStorage");
+  ensureFunctionalStorage("sessionStorage");
+}
+
 // JSDOM has no module Worker. Component tests exercise the real tokenizer;
 // the worker transport has separate tests and real Electron verification.
 vi.mock("../src.v2/lib/code-highlighting-worker-client", () => ({

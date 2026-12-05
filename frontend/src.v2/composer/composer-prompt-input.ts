@@ -6,6 +6,7 @@ export interface ComposerPromptInput {
   isPrimaryComposer: boolean;
   isInputActive(): boolean;
   appendPromptText(text: string): void;
+  insertTextAtCursor?(text: string): boolean;
 }
 
 const inputs = new Map<HTMLElement, ComposerPromptInput>();
@@ -47,6 +48,16 @@ export function appendPromptTextToActiveComposer(text: string): boolean {
   if (!owner) return false;
   owner.appendPromptText(text);
   return true;
+}
+
+export function insertTextAtActiveComposerCursor(text: string, options?: { primaryOnly?: boolean }): boolean {
+  const owner = getActiveComposerPromptInput();
+  if (!owner) return false;
+  if (options?.primaryOnly && !owner.isPrimaryComposer) return false;
+  if (typeof owner.insertTextAtCursor === "function") {
+    return owner.insertTextAtCursor(text);
+  }
+  return false;
 }
 
 const subscribe = (listener: () => void) => {

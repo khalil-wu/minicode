@@ -178,8 +178,16 @@ export const activityKindFromToolRecord = (record: ToolCallRecord): TurnActivity
   // The operation name is the canonical discriminator for this one built-in,
   // so it must win before the broad declaration is accepted.
   if (name === "list_files" || name === "ls") return "workspaceList";
-  // Monitoring an existing process is not executing a new shell command.
-  if (name === "monitor") return "genericTool";
+  // Monitoring an existing process is not executing a new shell command,
+  // except interactive stdin injection (`monitor(action="write_stdin")`) which
+  // projects onto the command execution lane with terminal interactions.
+  if (name === "monitor") {
+    const action = String(record.args?.action || "").trim().toLowerCase();
+    if (action === "write_stdin" || Boolean(record.terminalInteractions?.length)) {
+      return "commandExecution";
+    }
+    return "genericTool";
+  }
   if (declared && declared !== "genericTool" && ACTIVITY_KINDS.has(declared as TurnActivityKind)) {
     return declared as TurnActivityKind;
   }
@@ -204,9 +212,9 @@ export const activityKindFromToolRecord = (record: ToolCallRecord): TurnActivity
   // same built-in lifecycle and must not degrade into a generic row.
   if (["read_file", "read_artifact", "read"].includes(name)) return "fileRead";
   if (["grep_files", "glob_files", "search_files", "grep", "glob"].includes(name)) return "workspaceSearch";
-  if (["web_fetch", "webfetch", "web_search", "websearch"].includes(name)) return "webSearch";
+  if (["web_fetch", "webfetch", "web_search", "websearch", "open_page", "find_in_page"].includes(name)) return "webSearch";
   if (["browser_control", "browser", "computer"].includes(name)) return "browser";
-  if (["run_command", "shell_command", "bash", "commandexecution"].includes(name)) return "commandExecution";
+  if (["run_command", "exec_command", "shell_command", "bash", "write_stdin", "commandexecution"].includes(name)) return "commandExecution";
   if (["write_file", "edit_file", "apply_patch", "filechange", "edit", "write", "multiedit", "notebookedit"].includes(name)) return "fileChange";
   if (name === "mcptoolcall") return "mcpToolCall";
   return "genericTool";

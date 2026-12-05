@@ -6,7 +6,7 @@ import { activeDraftStorageKey, conversationDraftTargetKey, draftSelectionView, 
 
 import { createUISlice } from "./ui-slice";
 import { createWorkspaceSlice } from "./workspace-slice";
-import { createChatSlice } from "./chat-slice";
+import { createChatSlice, cleanupEvictedConversationMaps, stripInactiveTranscriptBase64Images } from "./chat-slice";
 import { createComposerSlice } from "./composer-slice";
 import { createAgentSlice } from "./agent-slice";
 import { createApprovalSlice } from "./approval-slice";
@@ -308,16 +308,28 @@ useAppStore.subscribe(
       .slice(0, inactive.length - MAX_INACTIVE_CONVERSATION_TRANSCRIPTS);
     if (!evict.length) return;
 
-    const next = { ...state.conversationMessages };
-    const historyPages = { ...useAppStore.getState().conversationHistoryPages };
+    const fullState = useAppStore.getState();
+    const patch = cleanupEvictedConversationMaps(fullState, evict, { preserveDrafts: true });
+    const prunedMessages = patch.conversationMessages ?? { ...fullState.conversationMessages };
+    let strippedAny = false;
+    const compactedMessages: typeof prunedMessages = { ...prunedMessages };
+    for (const [id, messages] of Object.entries(compactedMessages)) {
+      if (id === state.conversationId || state.conversationStreaming[id]) continue;
+      const compacted = stripInactiveTranscriptBase64Images(messages);
+      if (compacted !== messages) {
+        compactedMessages[id] = compacted;
+        strippedAny = true;
+      }
+    }
     for (const id of evict) {
-      delete next[id];
-      delete historyPages[id];
       conversationTranscriptAccess.delete(id);
     }
     pruningConversationTranscripts = true;
     try {
-      useAppStore.setState({ conversationMessages: next, conversationHistoryPages: historyPages });
+      useAppStore.setState({
+        ...patch,
+        conversationMessages: strippedAny ? compactedMessages : (patch.conversationMessages ?? fullState.conversationMessages),
+      });
     } finally {
       pruningConversationTranscripts = false;
     }

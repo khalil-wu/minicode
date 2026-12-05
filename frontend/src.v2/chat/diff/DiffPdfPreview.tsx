@@ -2,7 +2,7 @@ import { Component, useEffect, useRef, useState, type FormEvent, type ReactNode 
 import { AnnotationMode, GlobalWorkerOptions, PasswordResponses, getDocument, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { useI18n } from "../../i18n";
-import { ChevronLeft, ChevronRight } from "../../lib/icons";
+import { ChevronLeft, ChevronRight, PanelLeft } from "../../lib/icons";
 import { Tip } from "../../components/Tooltip";
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -83,6 +83,7 @@ function PdfSide({ url, side, loading }: { url: string | undefined; side: "befor
   const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
   const [documentError, setDocumentError] = useState(false);
   const [pageNumber, setPageNumber] = useState(1);
+  const [thumbnailsOpen, setThumbnailsOpen] = useState(false);
   const [passwordRequest, setPasswordRequest] = useState<{
     reason: number;
     submit: (password: string) => void;
@@ -145,7 +146,32 @@ function PdfSide({ url, side, loading }: { url: string | undefined; side: "befor
   const showPager = totalPages !== null && totalPages > 1;
   return <div className="group/pdf-preview relative min-w-0" data-diff-pdf-side={side}>
     <div className="flex min-h-40 min-w-0 flex-col">
-      <div className="flex flex-1 items-center justify-center overflow-auto p-3 text-sm">
+        <div className="flex flex-1 min-w-0">
+        {thumbnailsOpen && document !== null && totalPages !== null && totalPages > 1 && (
+          <aside
+            data-testid="diff-pdf-thumbnails-strip"
+            aria-label={locale === "zh-CN" ? "PDF 页面缩略图" : "PDF page thumbnails"}
+            className="flex w-16 shrink-0 flex-col gap-1.5 overflow-y-auto border-r border-border-soft bg-surface-soft p-1.5"
+          >
+            {Array.from({ length: Math.min(totalPages, 60) }, (_, idx) => {
+              const num = idx + 1;
+              const active = num === pageNumber;
+              return (
+                <button
+                  key={num}
+                  type="button"
+                  data-testid={`diff-pdf-thumb-${side}-${num}`}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => setPageNumber(num)}
+                  className={`rounded border px-1 py-1.5 text-xs tabular-nums ${active ? "border-accent-primary bg-surface-active text-accent-primary font-semibold" : "border-border-soft bg-surface-base text-text-secondary hover:bg-surface-hover"}`}
+                >
+                  {num}
+                </button>
+              );
+            })}
+          </aside>
+        )}
+        <div className="flex flex-1 items-center justify-center overflow-auto p-3 text-sm">
         {loading ? <span className="text-text-secondary">{locale === "zh-CN" ? "正在加载预览…" : "Loading preview…"}</span>
           : url === undefined ? <span className="text-text-secondary">{empty}</span>
           : <div ref={widthRef} className="w-full max-w-full">
@@ -181,9 +207,18 @@ function PdfSide({ url, side, loading }: { url: string | undefined; side: "befor
               </PdfPreviewBoundary> : null}
           </div>}
       </div>
+      </div>
     </div>
     {showPager && <div className="pointer-events-none absolute right-0.5 top-0.5 z-20 flex items-center gap-0.5 rounded-full px-0.5 py-0.5 opacity-0 shadow-sm ring-1 ring-border-soft transition-opacity group-hover/pdf-preview:pointer-events-auto group-hover/pdf-preview:opacity-100 group-focus-within/pdf-preview:pointer-events-auto group-focus-within/pdf-preview:opacity-100"
       style={{ backgroundColor: "color-mix(in srgb, var(--surface-soft) 90%, transparent)" }}>
+      <Tip content={locale === "zh-CN" ? "页面缩略图" : "Page thumbnails"}><button type="button"
+        data-testid={`diff-pdf-thumbnails-toggle-${side}`}
+        aria-label={locale === "zh-CN" ? "页面缩略图" : "Page thumbnails"}
+        aria-pressed={thumbnailsOpen}
+        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-text-secondary hover:bg-surface-hover"
+        onClick={() => setThumbnailsOpen((open) => !open)}>
+        <PanelLeft size={12} />
+      </button></Tip>
       <Tip content={t("上一页")}><button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-full text-text-secondary hover:bg-surface-hover disabled:opacity-40"
         aria-label={t("上一页")} disabled={pageNumber <= 1} onClick={() => setPageNumber((current) => current > 1 ? current - 1 : current)}>
         <ChevronLeft size={12} />

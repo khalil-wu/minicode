@@ -148,6 +148,9 @@ interface ChangesNavigationState {
 const ChangesNavigationContext = createContext<ChangesNavigationState | null>(null);
 const DiffOpenPreferencesContext = createContext<{ preferences: DesktopPreferences | null; targets: DesktopPreferenceTargets | null }>({ preferences: null, targets: null });
 const FileWorkspaceReviewContext = createContext<FileWorkspaceDiffContentSource | null>(null);
+const isGitIndexLockError = (message?: string | null): boolean =>
+  Boolean(message && /index\.lock|Unable to create .*\.git\/index\.lock|Another git process seems to be running/i.test(message));
+
 const NO_CHANGE_FILES: GitChangeFile[] = [];
 const sourceLabels = {
   branch: "此分支", uncommitted: "未提交", unstaged: "未暂存", staged: "已暂存", commit: "提交",
@@ -786,6 +789,7 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
           {visibleScope === "history" && <HistoryTab turn={historyTurn} turnNumber={historySources.length} viewMode={diffViewMode} />}
           {visibleScope === "git" && <GitChangesTab key={ownerKey} comparison={comparison} selection={selection} viewMode={diffViewMode}
             filterGeneratedFiles={filterGeneratedFiles} omitUntrackedActive={omitUntrackedActive} untrackedPathSet={untrackedPathSet}
+            onRetry={() => { requestGitComparison(selection); setRefresh(value => value + 1); }}
             onGitInitialized={() => {
               useAppStore.getState().requestGitChanges();
               useAppStore.getState().invalidateGitOverview(workspaceRoot);
@@ -846,16 +850,21 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
   }, [owner, connected, optionsKey]);
   const [hideWhitespace] = useDiffViewPreference("hideWhitespace");
   const [comparisonState, setComparisonState] = useState<{ key: string; data?: FileWorkspaceComparison; error?: string }>();
+  const [lastValidComparison, setLastValidComparison] = useState<{ scope: string; data: FileWorkspaceComparison } | null>(null);
+  const comparisonScopeKey = JSON.stringify([route, selection, hideWhitespace]);
   const comparisonKey = JSON.stringify([route, selection, refresh, version, hideWhitespace]);
-  const comparison = comparisonState?.key === comparisonKey ? comparisonState.data : undefined;
+  const currentComparison = comparisonState?.key === comparisonKey ? comparisonState.data : undefined;
   const comparisonError = comparisonState?.key === comparisonKey ? comparisonState.error : undefined;
-  const loading = connected && !comparison && !comparisonError && !(selection.source === "commit" && !selection.commitSha);
+  const staleComparison = comparisonError && lastValidComparison?.scope === comparisonScopeKey ? lastValidComparison.data : undefined;
+  const comparison = currentComparison ?? staleComparison;
+  const loading = connected && !currentComparison && !comparisonError && !(selection.source === "commit" && !selection.commitSha);
   useEffect(() => {
     if (!connected || selection.source === "commit" && !selection.commitSha) return;
     const operation = new AbortController();
     void readFileWorkspaceChanges(owner, selection, hideWhitespace, operation.signal, comparisonRoot).then(data => {
       if (!operation.signal.aborted) {
         setComparisonState({ key: comparisonKey, data });
+        setLastValidComparison({ scope: comparisonScopeKey, data });
         publishFileWorkspaceReviewProjection(route, owner, comparisonRoot, selection, data.files);
       }
     }, error => { if (!operation.signal.aborted) setComparisonState({ key: comparisonKey, error: error.message }); });
@@ -1045,8 +1054,47 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
           </div>
         )}
         <div className="mc-diff-file-sections mc-diff-git-sections">
-          {comparisonError ? <div className="mc-diff-file-loading" role="alert">{comparisonError}</div>
-            : loading ? <div className="mc-diff-file-loading" role="status">{tr("正在加载 Git 更改...")}</div>
+          {comparisonError && staleComparison && (
+            <div className="mc-diff-safety-banner" role="alert" data-testid="diff-stale-snapshot-banner" title={comparisonError}>
+              <div className="mc-diff-safety-banner-copy">
+                <AlertTriangle size={15} aria-hidden="true" />
+                <span>
+                  {isGitIndexLockError(comparisonError)
+                    ? (locale === "en-US"
+                      ? "Git index is locked (.git/index.lock). Showing the previous diff."
+                      : "Git 仓库索引已锁定（.git/index.lock），正在显示上次成功的差异快照。")
+                    : (locale === "en-US"
+                      ? "Couldn't refresh changes. Showing the previous diff."
+                      : "刷新更改失败，正在显示上次成功的差异快照。")}
+                </span>
+              </div>
+              <div className="mc-diff-safety-banner-actions">
+                <button type="button" className="mc-diff-banner-btn" data-testid="diff-stale-retry-btn" onClick={() => setRefresh(value => value + 1)}>
+                  <RefreshCw size={13} aria-hidden="true" />
+                  <span>{tr("重试")}</span>
+                </button>
+              </div>
+            </div>
+          )}
+          {comparisonError && !staleComparison ? (
+            isGitIndexLockError(comparisonError) ? (
+              <div className="mc-diff-file-loading" role="alert" data-testid="diff-index-lock-error" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span>{locale === "en-US" ? "Git repository index is locked (.git/index.lock)" : "Git 仓库索引已锁定（.git/index.lock）"}</span>
+                </div>
+                <span style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", textAlign: "center", maxWidth: 420 }}>
+                  {locale === "en-US"
+                    ? "Another Git process may be running or left a stale lock file. Wait for it to finish or remove .git/index.lock, then retry."
+                    : "可能有其他 Git 进程正在运行，或上次操作残留了锁文件。请等待完成或移除 .git/index.lock 后重试。"}
+                </span>
+                <button type="button" className="mc-diff-banner-btn" data-testid="diff-index-lock-retry" onClick={() => setRefresh(value => value + 1)}>
+                  <RefreshCw size={13} aria-hidden="true" />
+                  <span>{tr("重试")}</span>
+                </button>
+              </div>
+            ) : <div className="mc-diff-file-loading" role="alert">{comparisonError}</div>
+          ) : loading ? <div className="mc-diff-file-loading" role="status">{tr("正在加载 Git 更改...")}</div>
             : comparison?.isGitRepo === false ? (
               <GitRepoInitEmptyState
                 workspaceRoot={comparisonRoot}
@@ -2330,6 +2378,7 @@ const GitChangesTab = ({
   filterGeneratedFiles = false,
   omitUntrackedActive = false,
   untrackedPathSet,
+  onRetry,
   onGitInitialized,
 }: {
   viewMode: DiffViewMode;
@@ -2338,6 +2387,7 @@ const GitChangesTab = ({
   filterGeneratedFiles?: boolean;
   omitUntrackedActive?: boolean;
   untrackedPathSet?: ReadonlySet<string>;
+  onRetry?: () => void;
   onGitInitialized?: () => void;
 }) => {
   const { t: tr, locale } = useI18n();
@@ -2350,14 +2400,23 @@ const GitChangesTab = ({
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [patchFailure, setPatchFailure] = useState<PatchFailureDetails | null>(null);
   const pendingActionRef = useRef<string | null>(null);
-  const rawFiles = comparison?.files ?? [];
+  const selectionScopeKey = JSON.stringify([selection.source, selection.baseBranch ?? "", selection.commitSha ?? ""]);
+  const lastValidRef = useRef<{ scope: string; comparison: GitComparisonState } | null>(null);
+  if (comparison && !comparison.error && !comparison.loading && (comparison.files.length > 0 || comparison.snapshot)) {
+    lastValidRef.current = { scope: selectionScopeKey, comparison };
+  }
+  const staleComparison = comparison?.error && lastValidRef.current?.scope === selectionScopeKey
+    ? lastValidRef.current.comparison
+    : undefined;
+  const effectiveComparison = staleComparison ?? comparison;
+  const rawFiles = effectiveComparison?.files ?? [];
   const files = useMemo(() => rawFiles.filter((file) => {
     if (omitUntrackedActive && untrackedPathSet?.has(file.path)) return false;
     if (filterGeneratedFiles && isGeneratedDiffFile(file.path)) return false;
     return true;
   }), [rawFiles, omitUntrackedActive, untrackedPathSet, filterGeneratedFiles]);
   const source = selection.source;
-  const snapshot = comparison?.snapshot;
+  const snapshot = effectiveComparison?.snapshot;
   const deleteUntrackedFile = async (filePath: string) => {
     if (!workspaceRoot || pendingActionRef.current) return;
     const { showConfirm } = await import("../overlays/DialogService");
@@ -2438,7 +2497,51 @@ const GitChangesTab = ({
   return <div className="mc-diff-git-layout" data-expanded={expanded ? "true" : undefined}>
     {patchFailure && <PatchFailureDetailsDialog details={patchFailure} workspaceRoot={workspaceRoot} onClose={() => setPatchFailure(null)} />}
     <div className="mc-diff-file-sections mc-diff-git-sections">
-    {comparison?.error ? <div className="mc-diff-file-loading" role="alert">{comparison.error}</div>
+    {comparison?.error && staleComparison && (
+      <div className="mc-diff-safety-banner" role="alert" data-testid="diff-stale-snapshot-banner" title={comparison.error}>
+        <div className="mc-diff-safety-banner-copy">
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>
+            {isGitIndexLockError(comparison.error)
+              ? (isEn
+                ? "Git index is locked (.git/index.lock). Showing the previous diff."
+                : "Git 仓库索引已锁定（.git/index.lock），正在显示上次成功的差异快照。")
+              : (isEn
+                ? "Couldn't refresh changes. Showing the previous diff."
+                : "刷新更改失败，正在显示上次成功的差异快照。")}
+          </span>
+        </div>
+        {onRetry && (
+          <div className="mc-diff-safety-banner-actions">
+            <button type="button" className="mc-diff-banner-btn" data-testid="diff-stale-retry-btn" onClick={onRetry}>
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>{tr("重试")}</span>
+            </button>
+          </div>
+        )}
+      </div>
+    )}
+    {comparison?.error && !staleComparison ? (
+      isGitIndexLockError(comparison.error) ? (
+        <div className="mc-diff-file-loading" role="alert" data-testid="diff-index-lock-error" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+            <AlertTriangle size={16} aria-hidden="true" />
+            <span>{isEn ? "Git repository index is locked (.git/index.lock)" : "Git 仓库索引已锁定（.git/index.lock）"}</span>
+          </div>
+          <span style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", textAlign: "center", maxWidth: 420 }}>
+            {isEn
+              ? "Another Git process may be running or left a stale lock file. Wait for it to finish or remove .git/index.lock, then retry."
+              : "可能有其他 Git 进程正在运行，或上次操作残留了锁文件。请等待完成或移除 .git/index.lock 后重试。"}
+          </span>
+          {onRetry && (
+            <button type="button" className="mc-diff-banner-btn" data-testid="diff-index-lock-retry" onClick={onRetry}>
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>{tr("重试")}</span>
+            </button>
+          )}
+        </div>
+      ) : <div className="mc-diff-file-loading" role="alert">{comparison.error}</div>
+    )
       : comparison?.status === "expected" ? <div className="mc-diff-file-loading">{tr(comparison.reason === "default_branch_unavailable" ? "没有可用的默认基准分支" : "无法找到所选分支的共同祖先")}</div>
       : source === "commit" && !selection.commitSha ? <div className="mc-diff-file-loading">{tr("选择提交以查看更改")}</div>
       : comparison?.loading && !files.length ? <div className="mc-diff-file-loading" role="status">{tr("正在加载 Git 更改...")}</div>

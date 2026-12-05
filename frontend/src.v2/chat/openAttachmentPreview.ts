@@ -374,14 +374,14 @@ export const openWorkspaceFileLink = (target: WorkspaceFilePreviewTarget,
     && desktop()?.embeddedBrowser && !runtime()?.remoteHost) {
     const browserConversationId = owner.conversationId ?? browserOwnerId(state);
     void Promise.all([embeddedBrowserGetSettings(""), embeddedBrowserFileUrl(absolute)]).then(([settings, url]) => {
-      const current = useAppStore.getState();
-      if (current.conversationId !== conversationId || current.activeConversationDraftId !== draftId || current.pendingConversationSwitchId) return;
       if (settings?.browserEnabled) {
         const fileUrl = new URL(url);
         fileUrl.hash = target.urlFragment == null ? "" : `#${target.urlFragment}`;
         openLocalFileInBrowser(fileUrl.toString(), browserConversationId);
         return;
       }
+      const current = useAppStore.getState();
+      if (current.conversationId !== conversationId || current.activeConversationDraftId !== draftId || current.pendingConversationSwitchId) return;
       openWorkspaceFilePreview(preview);
     }).catch((error: unknown) => {
       const current = useAppStore.getState();

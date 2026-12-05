@@ -176,19 +176,22 @@ describe(`real EditorPanel controls on ${fixture.platform}`, () => {
     expect(nativeMarkdown().state.selection.main.head - nativeMarkdown().state.doc.line(5).from).toBe(2);
     fireEvent.click(status()); await waitFor(() => expect(gotoInput()).toBeTruthy()); preserved();
   });
-  it("shows the same actual goto binding in compact overflow and omits the unbound replacement hint", async () => {
+  it("shows the same actual goto and replace bindings in compact overflow", async () => {
     fixture.width = 220; await ready("chat"); await open("readme.md");
     expect(screen.queryByRole("button", { name: "跳转到行", exact: true })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "更多编辑器操作" }));
     expect(screen.getByRole("menuitem", { name: /^跳转到行/ }).textContent).toBe(`跳转到行${expectedGoto()}`);
-    expect(screen.getByRole("menuitem", { name: /^查找并替换/ }).textContent).toBe("查找并替换");
-    fireEvent.click(screen.getByRole("menuitem", { name: /^查找并替换/ })); await settle();
+    const expectedReplace = formatShortcutForDisplay(fixture.platform.startsWith("Mac") ? "Mod+Alt+F" : "Mod+H");
+    expect(screen.getByRole("menuitem", { name: /查找并替换/ }).textContent?.trim()).toBe(`查找并替换${expectedReplace}`);
+    fireEvent.click(screen.getByRole("menuitem", { name: /查找并替换/ })); await settle();
     const replace = document.querySelector<HTMLInputElement>('.cm-search input[name="replace"]')!;
     expect(replace).toBeTruthy(); expect(replace.closest<HTMLElement>(".live-md-replace-part")?.hidden).toBe(false);
     expect(document.querySelector('.cm-search')?.contains(document.activeElement)).toBe(true); preserved();
   });
   it("keeps Mod+G as real find-next without modifying the Markdown document", async () => {
-    await ready("chat"); await open("readme.md"); fireEvent.click(screen.getByRole("button", { name: "查找", exact: true }));
+    await ready("chat"); await open("readme.md");
+    act(() => useAppStore.setState({ appMode: "chat" })); await settle();
+    fireEvent.click(screen.getByRole("button", { name: "查找", exact: true }));
     const search = document.querySelector<HTMLInputElement>('.cm-search input[name="search"]')!;
     fireEvent.change(search, { target: { value: "needle" } });
     for (const line of [1, 3, 5]) {

@@ -167,4 +167,50 @@ describe("conversation transcript renderer cache", () => {
       expect(useAppStore.getState().conversationMessages["recent-2"]).toBeUndefined();
     } finally { clock.mockRestore(); }
   });
+
+  it("PERF-04: evicts turnDiffs, conversationAgentStates, hydration, control-plane maps, and strips re-fetchable Base64 image payloads on LRU eviction while preserving authored drafts", () => {
+    const bigDataUrl = "data:image/png;base64," + "A".repeat(12_000);
+    const ids = Array.from({ length: 11 }, (_, index) => `perf-${index}`);
+    const conversations: ConversationMeta[] = ids.map((id, index) => ({
+      id,
+      title: id,
+      updatedAt: new Date(2026, 0, index + 1).toISOString(),
+    }));
+    const withImage = (id: string): ChatMessage => ({
+      ...message(id),
+      attachmentRefs: [
+        { name: "refetchable.png", type: "image/png", artifactId: `art-${id}`, dataUrl: bigDataUrl },
+        { name: "local-only.png", type: "image/png", dataUrl: bigDataUrl },
+      ],
+    });
+    useAppStore.setState({
+      conversationId: "perf-0",
+      conversations,
+      messages: [withImage("perf-0")],
+      isStreaming: false,
+      conversationStreaming: {},
+      conversationMessages: Object.fromEntries(ids.map((id) => [id, [withImage(id)]])),
+      turnDiffs: Object.fromEntries(ids.map((id) => [id, { threadId: id, turnId: `t-${id}`, diff: "+line", updatedAt: 1 }])),
+      conversationAgentStates: Object.fromEntries(ids.map((id) => [id, { plan: [], todos: [], subagents: {}, agentProgress: [] }])),
+      conversationHydration: Object.fromEntries(ids.map((id) => [id, { conversationId: id, isHydrating: false, updatedAt: 1 }])),
+      conversationWorkbenchStates: {
+        "perf-1": { draft: "", attachments: [], selectedMentions: [], selectedSkills: [], allowedRemoteImageDomains: [] } as never,
+        "perf-2": { draft: "unsent authored draft", attachments: [], selectedMentions: [], selectedSkills: [], allowedRemoteImageDomains: [] } as never,
+      },
+    });
+
+    const state = useAppStore.getState();
+    // perf-1 and perf-2 are oldest inactive -> evicted from messages, turnDiffs, agentStates, hydration
+    expect(state.conversationMessages["perf-1"]).toBeUndefined();
+    expect(state.turnDiffs["perf-1"]).toBeUndefined();
+    expect(state.conversationAgentStates["perf-1"]).toBeUndefined();
+    expect(state.conversationHydration["perf-1"]).toBeUndefined();
+    // Draftless workbench state evicted; authored draft preserved!
+    expect(state.conversationWorkbenchStates["perf-1"]).toBeUndefined();
+    expect(state.conversationWorkbenchStates["perf-2"]?.draft).toBe("unsent authored draft");
+    // Retained inactive session perf-5 has re-fetchable Base64 stripped while keeping local-only dataUrl
+    const retainedAtts = state.conversationMessages["perf-5"]?.[0]?.attachmentRefs ?? [];
+    expect(retainedAtts[0]?.dataUrl).toBeUndefined();
+    expect(retainedAtts[1]?.dataUrl).toBe(bigDataUrl);
+  });
 });

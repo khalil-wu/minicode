@@ -1806,9 +1806,34 @@ export const handleSessionEvent = (
             conversationAgentStates: Object.fromEntries(
               Object.entries(state.conversationAgentStates ?? {}).filter(([id]) => knownConversationIds.has(id)),
             ),
-            conversationWorkbenchStates: state.conversationWorkbenchStates,
+            conversationWorkbenchStates: Object.fromEntries(
+              Object.entries(state.conversationWorkbenchStates).filter(([id, wb]) => knownConversationIds.has(id) || Boolean(
+                wb.draft?.trim() || (wb.attachments?.length ?? 0) > 0 || wb.quotedMessage || wb.queuedEdit || wb.retainedInputEdit,
+              )),
+            ),
             conversationRecallTruncations: Object.fromEntries(
               Object.entries(state.conversationRecallTruncations ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            conversationHydration: Object.fromEntries(
+              Object.entries(state.conversationHydration ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            permissionRulesByConversation: Object.fromEntries(
+              Object.entries(state.permissionRulesByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            checkpointsByConversation: Object.fromEntries(
+              Object.entries(state.checkpointsByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            runCheckpointsByConversation: Object.fromEntries(
+              Object.entries(state.runCheckpointsByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            checkpointResumeByConversation: Object.fromEntries(
+              Object.entries(state.checkpointResumeByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            guidelineReloadsByConversation: Object.fromEntries(
+              Object.entries(state.guidelineReloadsByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            providerOAuthFlowsByConversation: Object.fromEntries(
+              Object.entries(state.providerOAuthFlowsByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
             ),
             turnDiffs: Object.fromEntries(
               Object.entries(state.turnDiffs).filter(([id]) => knownConversationIds.has(id) || Boolean(state.sideChats[id])),

@@ -554,4 +554,76 @@ describe("W10ICO-06: Automations unread dot and HeaderBar 3-state sidebar collap
       screen.getByRole("button", { name: "打开左侧栏" }).querySelector("svg")?.getAttribute("data-source-icon"),
     ).toBe("sidebar-hidden-light-16");
   });
+
+  it("W4FE2-08: useOfficialAccounts isolates per-connection refresh, preserves in-flight loginIntent, and does not falsely delete on aborted DELETE", async () => {
+    const { useOfficialAccounts } = await import("../hooks/useOfficialAccounts");
+    let resolveConnA!: (res: Response) => void;
+    let resolveLogin!: (res: Response) => void;
+    let rejectDelete!: (err: unknown) => void;
+    const requestedPaths: string[] = [];
+    const baseConnections = [
+      { id: "conn-a", provider: "codex", name: "Codex A", enabled: true, can_run: true, state: "ready", auth: { status: "authenticated" }, models: [] },
+      { id: "conn-b", provider: "codex", name: "Codex B", enabled: true, can_run: true, state: "ready", auth: { status: "authenticated" }, models: [] },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), window.location.origin);
+      requestedPaths.push(`${init?.method || "GET"} ${url.pathname}`);
+      if (url.pathname === "/api/official-agents" && (!init?.method || init.method === "GET")) {
+        return Response.json({ providers: [], connections: baseConnections });
+      }
+      if (url.pathname === "/api/official-agents/conn-a" && (!init?.method || init.method === "GET")) {
+        return new Promise<Response>((resolve) => { resolveConnA = resolve; });
+      }
+      if (url.pathname === "/api/official-agents/conn-b" && (!init?.method || init.method === "GET")) {
+        return Response.json({ connection: { ...baseConnections[1], name: "Codex B Refreshed" } });
+      }
+      if (url.pathname === "/api/official-agents/conn-a/login") {
+        return new Promise<Response>((resolve) => { resolveLogin = resolve; });
+      }
+      if (url.pathname === "/api/official-agents/conn-b" && init?.method === "DELETE") {
+        return new Promise<Response>((_resolve, reject) => {
+          rejectDelete = reject;
+          init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+        });
+      }
+      return Response.json({ providers: [], connections: baseConnections });
+    }));
+
+    let api!: ReturnType<typeof useOfficialAccounts>;
+    function Probe() {
+      api = useOfficialAccounts(true);
+      return null;
+    }
+    const view = render(<Probe />);
+    await waitFor(() => expect(api.connections).toHaveLength(2));
+
+    // Concurrent refresh(conn-b) must NOT be dropped behind in-flight refresh(conn-a).
+    const pA = api.refresh("conn-a");
+    const pB = api.refresh("conn-b");
+    await pB;
+    expect(requestedPaths).toContain("GET /api/official-agents/conn-b");
+    await act(async () => {
+      resolveConnA(Response.json({ connection: baseConnections[0] }));
+      await pA;
+    });
+
+    // Repeated loginConnection while in-flight must NOT overwrite loginIntent.id.
+    const login1 = api.loginConnection("conn-a");
+    const firstIntentId = api.loginIntent?.id;
+    expect(firstIntentId).toBeTypeOf("number");
+    const login2 = api.loginConnection("conn-a");
+    expect(api.loginIntent?.id).toBe(firstIntentId);
+    await act(async () => {
+      resolveLogin(Response.json({ connection: baseConnections[0] }));
+      await Promise.all([login1, login2]);
+    });
+
+    // Aborted DELETE must NOT return true or drop conn-b from connections.
+    const removePromise = api.remove("conn-b");
+    await waitFor(() => expect(typeof rejectDelete).toBe("function"));
+    view.unmount();
+    const removed = await removePromise;
+    expect(removed).toBe(false);
+    expect(api.connections.some((c) => c.id === "conn-b")).toBe(true);
+  });
 });

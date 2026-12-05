@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { Ref } from "react";
 import { createPortal } from "react-dom";
 import type { DraggableAttributes } from "@dnd-kit/core";
-import { Archive, CircleAlert, Folder, GitBranch, Globe, Laptop, MessageCirclePlus, MoreHorizontal, RotateCcw } from "../lib/icons";
+import { Archive, CircleAlert, Folder, GitBranch, Globe, Laptop, MessageCirclePlus, Mic, MoreHorizontal, RotateCcw } from "../lib/icons";
 import type { ConversationMeta } from "../stores/types";
 import { useAppStore } from "../stores";
 import { addThreadReference } from "../lib/thread-references";
@@ -40,6 +40,7 @@ export type SessionRowProps = {
   waitingProgress?: number | null;
   hasError?: boolean;
   hasDotUnread?: boolean;
+  dictationPhase?: "recording" | "transcribing" | "error" | null;
   onSwitch: (id: string, rowId: string) => void;
   onSetMenuFor: (id: string | null) => void;
   onStartRename: (id: string, title: string, rowId?: string) => void;
@@ -142,6 +143,7 @@ const SessionRowComponent = ({
   waitingProgress,
   hasError,
   hasDotUnread,
+  dictationPhase,
   onSwitch,
   onSetMenuFor,
   onStartRename,
@@ -606,6 +608,36 @@ const SessionRowComponent = ({
           loading={pullRequestStatus?.loading}
           error={pullRequestStatus?.error}
         />
+      )}
+      {!deleting && dictationPhase && (
+        <span
+          className="mc-session-status-icon"
+          data-testid="session-row-dictation-badge"
+          data-dictation-phase={dictationPhase}
+          role="status"
+          aria-label={
+            dictationPhase === "recording"
+              ? (isEn ? "Dictation recording" : "正在语音听写")
+              : dictationPhase === "transcribing"
+                ? (isEn ? "Transcribing dictation" : "正在转写语音")
+                : (isEn ? "Dictation needs attention" : "听写待重试")
+          }
+          title={
+            dictationPhase === "recording"
+              ? (isEn ? "Dictation recording" : "正在语音听写")
+              : dictationPhase === "transcribing"
+                ? (isEn ? "Transcribing dictation" : "正在转写语音")
+                : (isEn ? "Dictation needs attention" : "听写待重试")
+          }
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            color: dictationPhase === "error" ? "var(--state-danger)" : "var(--accent-primary)",
+            flexShrink: 0,
+          }}
+        >
+          <Mic size={13} aria-hidden="true" />
+        </span>
       )}
       {!deleting && sessionStatus === "running" && (
         <LoadingIndicator

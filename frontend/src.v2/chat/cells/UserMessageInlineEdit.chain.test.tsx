@@ -304,15 +304,11 @@ describe("ordinary user-message inline edit through the real input and admission
       const bubble = mounted.container.querySelector(".user-cell-bubble")!;
       expect(bubble.querySelector("strong, em")).toBeNull();
       expect(bubble.textContent).toContain(`**${literal}** and _literal emphasis_ &amp;`);
-      const inline = bubble.querySelector("code.user-cell-plain-inline-code")!;
-      expect(inline.textContent).toBe(inlineCode);
-      expect(inline.querySelector("a, button")).toBeNull();
-      const fence = bubble.querySelector("pre.user-cell-plain-code-block")!;
-      expect(fence.getAttribute("data-markdown-copy")).toBe("code-block");
-      expect(fence.getAttribute("dir")).toBe("ltr");
-      expect(fence.querySelector("code")!.getAttribute("data-language")).toBe("ts");
-      expect(fence.querySelector("code")!.textContent).toBe(fencedCode);
-      expect(fence.querySelector("a, button")).toBeNull();
+      // W7FE1-04: plain user messages preserve literal code delimiters while preventing links inside code spans/fences.
+      expect(bubble.textContent).toContain(`\`${inlineCode}\``);
+      expect(bubble.textContent).toContain(`\`\`\`ts\n${fencedCode}\n\`\`\``);
+      expect(bubble.querySelector('a[href="https://example.com/inside-code"]')).toBeNull();
+      expect(bubble.querySelector('a[href="https://example.com/fenced-code"]')).toBeNull();
       expect(bubble.textContent).toContain("existing-authored.ts");
       expect(bubble.textContent).not.toContain(`[existing-authored.ts](${f.root}/existing-authored.ts)`);
       expect(bubble.textContent).toContain("[Docs](https://example.com/inline-edit-docs)");

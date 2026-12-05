@@ -116,8 +116,18 @@ const outputLines = (value: string | undefined): string[] =>
 
 const commandFor = (record: ToolCallRecord): string => {
   if (record.commandPresentation) return record.commandPresentation.command;
-  const command = record.args?.command;
+  const command = record.args?.command ?? record.args?.cmd;
   if (typeof command === "string" && command.trim()) return command;
+  const name = String(record.name || "").trim().toLowerCase();
+  const isStdinTool = name === "write_stdin"
+    || (name === "monitor" && String(record.args?.action || "").trim().toLowerCase() === "write_stdin");
+  if (isStdinTool) {
+    const targetId = record.commandId
+      ?? (typeof record.args?.command_id === "string" ? record.args.command_id.trim() : "")
+      ?? (typeof record.args?.process_id === "string" ? record.args.process_id.trim() : "")
+      ?? (typeof record.args?.session_id === "string" ? record.args.session_id.trim() : "");
+    return record.inputSummary || (targetId ? `write_stdin (${targetId})` : "write_stdin");
+  }
   // A pending tool call may arrive before its streamed arguments. displayHint is
   // the tool's label ("Run"), not a command, and printing it in the command slot
   // claims the agent is running a command called "Run".
@@ -155,54 +165,81 @@ const execCell = (record: ToolCallRecord, item?: TurnActivityItem): ExecCellStat
   const stderr = record.stderrPreview || "";
   const exitCode = exitCodeFor(record);
   const terminalInteractions: Array<{ stdin: string; processId?: string; timestamp?: number }> = [];
-  const rawStdin = typeof record.args?.stdin === "string"
-    ? record.args.stdin
-    : typeof record.args?.chars === "string"
-      ? record.args.chars
-      : "";
-  if (rawStdin) {
-    terminalInteractions.push({
-      stdin: rawStdin,
-      processId: typeof record.args?.process_id === "string"
-        ? record.args.process_id
-        : typeof record.args?.session_id === "string"
-          ? record.args.session_id
-          : undefined,
-      timestamp: record.startedAt,
-    });
+  const pushInteraction = (stdin: string, processId?: string, timestamp?: number) => {
+    if (!stdin) return;
+    const normalizedPid = processId?.trim() || undefined;
+    const exists = terminalInteractions.some(
+      (existing) => existing.stdin === stdin
+        && existing.processId === normalizedPid
+        && (timestamp === undefined || existing.timestamp === undefined || existing.timestamp === timestamp),
+    );
+    if (!exists) {
+      terminalInteractions.push({
+        stdin,
+        ...(normalizedPid ? { processId: normalizedPid } : {}),
+        ...(timestamp !== undefined ? { timestamp } : {}),
+      });
+    }
+  };
+  const topLevelInteractions = record.terminalInteractions
+    ?? ((record as ToolCallRecord & { terminal_interactions?: unknown }).terminal_interactions);
+  if (Array.isArray(topLevelInteractions)) {
+    for (const entry of topLevelInteractions) {
+      if (entry && typeof entry === "object" && typeof (entry as { stdin?: unknown }).stdin === "string") {
+        const obj = entry as { stdin: string; processId?: string; process_id?: string; timestamp?: number };
+        pushInteraction(
+          obj.stdin,
+          typeof obj.processId === "string" ? obj.processId : typeof obj.process_id === "string" ? obj.process_id : undefined,
+          typeof obj.timestamp === "number" ? obj.timestamp : undefined,
+        );
+      }
+    }
   }
   const extraInteractions = (record.args as Record<string, unknown> | undefined)?.terminal_interactions;
   if (Array.isArray(extraInteractions)) {
     for (const entry of extraInteractions) {
       if (entry && typeof entry === "object" && typeof (entry as { stdin?: unknown }).stdin === "string") {
-        const obj = entry as { stdin: string; process_id?: string; timestamp?: number };
-        if (obj.stdin) {
-          terminalInteractions.push({
-            stdin: obj.stdin,
-            processId: typeof obj.process_id === "string" ? obj.process_id : undefined,
-            timestamp: typeof obj.timestamp === "number" ? obj.timestamp : undefined,
-          });
-        }
+        const obj = entry as { stdin: string; processId?: string; process_id?: string; timestamp?: number };
+        pushInteraction(
+          obj.stdin,
+          typeof obj.processId === "string" ? obj.processId : typeof obj.process_id === "string" ? obj.process_id : undefined,
+          typeof obj.timestamp === "number" ? obj.timestamp : undefined,
+        );
       }
+    }
+  }
+  if (terminalInteractions.length === 0) {
+    const rawStdin = typeof record.args?.stdin === "string"
+      ? record.args.stdin
+      : typeof record.args?.chars === "string"
+        ? record.args.chars
+        : record.args?.close_stdin === true
+          ? "[EOF]"
+          : "";
+    if (rawStdin) {
+      const pid = record.commandId
+        ?? (typeof record.args?.command_id === "string" ? record.args.command_id : undefined)
+        ?? (typeof record.args?.process_id === "string" ? record.args.process_id : undefined)
+        ?? (typeof record.args?.session_id === "string" ? record.args.session_id : undefined);
+      pushInteraction(rawStdin, pid, record.startedAt);
     }
   }
   for (const review of item?.automaticApprovalReviews ?? []) {
     const action = review.action;
     if (action?.type === "write_stdin" && action.stdin) {
-      const exists = terminalInteractions.some(
-        (existing) => existing.stdin === action.stdin && existing.processId === action.process_id,
-      );
-      if (!exists) {
-        terminalInteractions.push({
-          stdin: action.stdin,
-          processId: action.process_id,
-        });
-      }
+      pushInteraction(action.stdin, action.process_id);
     }
   }
+  const resolvedCommandId = record.commandId
+    ?? (typeof record.args?.command_id === "string" && record.args.command_id.trim()
+      ? record.args.command_id.trim()
+      : typeof record.args?.process_id === "string" && record.args.process_id.trim()
+        ? record.args.process_id.trim()
+        : undefined);
   return {
     kind: "exec",
     id: record.id,
+    ...(resolvedCommandId ? { commandId: resolvedCommandId } : {}),
     command: commandFor(record),
     commandActions: record.commandPresentation && record.executionStartedAt == null
       && record.status !== "pending" && record.status !== "running" ? undefined : record.commandActions,
@@ -513,7 +550,7 @@ const processCells = (
     });
     entries.set(item.id, { item, messageId: message.id, timestamp: message.timestamp, workspaceRoot, images, projection });
     processItemCache.set(anchor, entries);
-    cells.push(...projection.cells.map(cell => {
+    const projectedForItem = projection.cells.map(cell => {
       if (cell.kind === "error" && cell.source === "agent") return { ...cell, recoverable: message.failureRecoverable ?? false };
       if (!item.automaticApprovalReviews || (cell.kind !== "exec" && cell.kind !== "activity")) return cell;
       const guardianDeclined = item.records?.some(record => record.errorKind === "approval_rejected")
@@ -524,7 +561,45 @@ const processCells = (
       // model-facing receipt in its record; the actual review owns this detail.
       return cell.kind === "exec" && guardianDeclined ? { ...withReviews,
         commandActions: undefined, stdoutPreview: [], stderrPreview: [], stdoutFull: "", stderrFull: "" } : withReviews;
-    }));
+    });
+    const isStdinFollowupItem = Boolean(
+      item.records?.length === 1
+      && (
+        String(item.records[0].name || "").trim().toLowerCase() === "write_stdin"
+        || (
+          String(item.records[0].name || "").trim().toLowerCase() === "monitor"
+          && String(item.records[0].args?.action || "").trim().toLowerCase() === "write_stdin"
+        )
+      ),
+    );
+    let mergedIntoHostExec = false;
+    if (isStdinFollowupItem && projectedForItem.length === 1 && projectedForItem[0].kind === "exec") {
+      const incomingExec = projectedForItem[0];
+      if (incomingExec.commandId && incomingExec.terminalInteractions?.length) {
+        for (let idx = cells.length - 1; idx >= 0; idx -= 1) {
+          const candidate = cells[idx];
+          if (candidate.kind !== "exec" || candidate.commandId !== incomingExec.commandId) continue;
+          const combined = [...(candidate.terminalInteractions ?? [])];
+          for (const interaction of incomingExec.terminalInteractions) {
+            const exists = combined.some(
+              (existing) => existing.stdin === interaction.stdin
+                && existing.processId === interaction.processId
+                && (existing.timestamp === undefined || interaction.timestamp === undefined || existing.timestamp === interaction.timestamp),
+            );
+            if (!exists) combined.push(interaction);
+          }
+          cells[idx] = {
+            ...candidate,
+            terminalInteractions: combined,
+          };
+          mergedIntoHostExec = true;
+          break;
+        }
+      }
+    }
+    if (!mergedIntoHostExec) {
+      cells.push(...projectedForItem);
+    }
     if (projection.diff) diffCells.push(projection.diff);
   }
   const overallDiff = aggregateDiffCells(diffCells, message.id, workspaceRoot);

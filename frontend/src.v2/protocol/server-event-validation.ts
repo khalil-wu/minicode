@@ -1500,9 +1500,20 @@ const hasValidSemanticPayload = (
       ["artifact_kind", 64],
       ["artifact_media_type", 128],
     ] as const;
+    const isTerminalInteraction = (entry: unknown): boolean => isRecord(entry)
+      && isBoundedString(entry.stdin, MAX_COMMAND_OUTPUT_CHARS, { allowEmpty: true })
+      && (!("process_id" in entry) || entry.process_id == null || isBoundedString(entry.process_id, 256))
+      && (!("processId" in entry) || entry.processId == null || isBoundedString(entry.processId, 256))
+      && (!("timestamp" in entry) || entry.timestamp == null || (typeof entry.timestamp === "number" && Number.isFinite(entry.timestamp)));
     valid = valid
       && (!("mcp_result" in value) || isMcpToolResult(value.mcp_result))
       && hasCommandActionPayload(value)
+      && (!("command_id" in value) || value.command_id == null || isBoundedString(value.command_id, 256))
+      && (!("terminal_interactions" in value) || (
+        Array.isArray(value.terminal_interactions)
+        && value.terminal_interactions.length <= 256
+        && value.terminal_interactions.every(isTerminalInteraction)
+      ))
       // Tool summaries carry the requested command/monitor output, including
       // views above 64 KiB. Apply the existing output budget, not the short
       // progress-label budget; complete output remains in its owned spool.

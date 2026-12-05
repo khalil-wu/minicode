@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { cloneElement, lazy, memo, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { cloneElement, lazy, memo, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   Archive,
@@ -17,6 +17,7 @@ import {
   X,
 } from "../lib/icons";
 import { desktop, type RemoteDesktopConnection } from "../desktop/runtime";
+import { dictationController } from "../composer/dictation-controller";
 import { startExtendedConversationDraft } from "../stores/conversation-drafts";
 import { projectSourceFolders } from "../lib/project-registry";
 import { getGlobalBrowserMediaActivities, subscribeGlobalBrowserMediaActivities, type BrowserMediaActivityEntry } from "../stores/browser-workbench";
@@ -352,6 +353,19 @@ export const ConversationsTab = memo(function ConversationsTab({
     return () => window.removeEventListener("sidebar:toggle-activity-view", onToggleActivity);
   }, [activityViewProp]);
   const [remoteConnections, setRemoteConnections] = useState<RemoteDesktopConnection[]>([]);
+  const dictationRowBadgeKey = useSyncExternalStore(
+    dictationController.subscribe,
+    () => {
+      const snap = dictationController.getSnapshot();
+      if (!snap.activeConversationId || snap.phase === "idle") return "";
+      const status = snap.phase === "recording" || snap.phase === "checking"
+        ? "recording"
+        : snap.phase === "transcribing"
+          ? "transcribing"
+          : "error";
+      return `${snap.activeConversationId}:${status}`;
+    },
+  );
   useEffect(() => {
     const api = desktop()?.connections;
     if (!api) return;
@@ -1465,6 +1479,11 @@ export const ConversationsTab = memo(function ConversationsTab({
       waitingProgress={conversation.waitingProgress}
       hasError={conversation.hasError}
       hasDotUnread={dotUnreadConversationIds.has(conversation.id)}
+      dictationPhase={
+        dictationRowBadgeKey.startsWith(`${conversation.id}:`)
+          ? (dictationRowBadgeKey.slice(conversation.id.length + 1) as "recording" | "transcribing" | "error")
+          : null
+      }
       onSwitch={handleSwitch}
       onSetMenuFor={setMenuFor}
       onStartRename={startRename}
@@ -1514,7 +1533,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     renameConversationInline,
     startRename,
     setPinned, setReadState, setProject, projectOptions, projectMemberships, projectNameById, projectAppearanceById, sections, sectionByThread, pullRequestStatuses,
-    moveToSection, createSectionForThread, dotUnreadConversationIds,
+    moveToSection, createSectionForThread, dotUnreadConversationIds, dictationRowBadgeKey,
   ]);
 
   const selectSortMode = async (mode: SidebarSortMode) => {
@@ -2068,6 +2087,13 @@ export const ConversationsTab = memo(function ConversationsTab({
                       className="mc-workspace-new-session"
                       aria-label={isEn ? `New chat on ${hostGroup.label}` : `在 ${hostGroup.label} 新建聊天`}
                       onClick={() => {
+                        const activeRuntimeHostId = window.__MINICODE_RUNTIME__?.remoteHost?.id;
+                        const connApi = desktop()?.connections;
+                        if (hostGroup.isRemote && hostGroup.connectionId && hostGroup.connectionId !== activeRuntimeHostId && connApi?.open) {
+                          void connApi.open(hostGroup.connectionId).catch((err) => {
+                            pushToast(err instanceof Error ? err.message : String(err), "error");
+                          });
+                        }
                         startExtendedConversationDraft({
                           bindWorkspace: Boolean(hostGroup.workspaceRoot),
                           ...(hostGroup.workspaceRoot ? { workspaceRoot: hostGroup.workspaceRoot } : {}),
