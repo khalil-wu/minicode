@@ -17,12 +17,14 @@ const {
   availableDownloadPathIn,
   assertNavigationUrl,
   getBrowserSettings,
+  getSitePolicy,
   init,
   isAllowedNavigationUrl,
   makeNetworkLogEntry,
   normalizeBrowserSettings,
   normalizeViewBounds,
   setBrowserSettings,
+  setSitePolicy,
   assessNavigationTarget,
   assessNavigationTargetForRequest,
   actualPeerNavigationError,
@@ -3716,4 +3718,88 @@ test("W10DW7-01: transferred view handoff blocks cross-conversation hijacking, c
   assert.equal(loadUrlCalls.length, beforeLoads + 1, "mismatched URL must execute real loadURL after navigation check");
   assert.equal(loadUrlCalls.at(-1).url, "https://example.org/different-destination");
   manager.disposeAll();
+});
+
+test("W11SET-06 / W5FE2-06: supports all 21 Codex SITE_CATEGORIES natively and exposes enterprise/network BrowserUseSettings policy fields", () => {
+  const root = makeTestDirectory(path.join(os.tmpdir(), "minicode-browser-21cat-policy-"));
+  const settingsFile = path.join(root, "browser-settings.json");
+  init({
+    browserSettingsPath: settingsFile,
+    getBrowserUseRequirements: () => ({ allowGlobalPersistentApproval: true, allowFullCdp: true }),
+    getManagedBlockedHosts: () => new Set(),
+  });
+
+  const initialPolicy = getSitePolicy();
+  assert.equal(initialPolicy.categories.length, 21);
+  const expectedExtended = [
+    ["localNetwork", "permissions", "ask", "block", "allow"],
+    ["loopbackNetwork", "additionalPermissions", "ask", "block", "allow"],
+    ["cookies", "content", "block", "allow", "allow"],
+    ["ads", "additionalContent", "block", "allow", "allow"],
+    ["backgroundSync", "additionalContent", "allow", "block", "block"],
+    ["embeddedContent", "additionalContent", "allow", "block", "block"],
+    ["handlers", "additionalContent", "ask", "block", "allow"],
+  ];
+  for (const [id, group, defaultSetting, nextDefault, siteSetting] of expectedExtended) {
+    const def = initialPolicy.categories.find((item) => item.id === id);
+    assert.ok(def, `missing category ${id}`);
+    assert.equal(def.group, group);
+    assert.equal(initialPolicy.defaults[id], defaultSetting);
+
+    const afterDefault = setSitePolicy({ category: id, setting: nextDefault });
+    assert.equal(afterDefault.defaults[id], nextDefault);
+
+    const afterSite = setSitePolicy({ origin: "https://extended.example", category: id, setting: siteSetting });
+    assert.equal(
+      afterSite.sites.find((site) => site.origin === "https://extended.example")?.settings[id],
+      siteSetting,
+    );
+
+    const afterReset = setSitePolicy({ origin: "https://extended.example", category: id, setting: "default" });
+    assert.equal(
+      afterReset.sites.find((site) => site.origin === "https://extended.example")?.settings[id],
+      undefined,
+    );
+  }
+
+  // Unmanaged BrowserUseSettings emits explicit false / [] defaults.
+  const unmanaged = getBrowserSettings().browserUse;
+  assert.equal(unmanaged.managedByPolicy, false);
+  assert.equal(unmanaged.fullCdpBlockedByPolicy, false);
+  assert.deepEqual(unmanaged.blockingRules, []);
+  assert.equal(unmanaged.networkBlocked, false);
+
+  // Managed enterprise requirements + managed network blocked hosts surface real policy metadata and per-site flags.
+  setBrowserSettings({
+    browserUse: {
+      operation: "site",
+      origin: "https://restricted.corp",
+      values: { origin: "ask" },
+    },
+  });
+  init({
+    browserSettingsPath: settingsFile,
+    getBrowserUseRequirements: () => ({ allowGlobalPersistentApproval: false, allowFullCdp: false }),
+    getManagedBlockedHosts: () => new Set(["restricted.corp"]),
+  });
+  try {
+    const managed = getBrowserSettings().browserUse;
+    assert.equal(managed.managedByPolicy, true);
+    assert.equal(managed.fullCdpBlockedByPolicy, true);
+    assert.match(managed.fullCdpBlockedReason, /enterprise policy/i);
+    assert.equal(managed.networkBlocked, true);
+    assert.match(managed.networkBlockedReason, /restricted\.corp/);
+    assert.ok(managed.blockingRules.some((rule) => rule.resource === "fullCdp" && rule.managed === true));
+    assert.ok(managed.blockingRules.some((rule) => rule.origin === "restricted.corp" && rule.networkBlocked === true));
+    const restrictedSite = managed.sites.find((site) => site.origin === "https://restricted.corp");
+    assert.ok(restrictedSite);
+    assert.equal(restrictedSite.networkBlocked, true);
+    assert.match(restrictedSite.blockedReason, /managed network policy/i);
+  } finally {
+    init({
+      browserSettingsPath: settingsFile,
+      getBrowserUseRequirements: () => ({ allowGlobalPersistentApproval: true, allowFullCdp: true }),
+      getManagedBlockedHosts: () => new Set(),
+    });
+  }
 });

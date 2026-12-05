@@ -73,12 +73,19 @@ const SITE_CATEGORIES = [
   { id: "geolocation", group: "permissions", defaultSetting: "ask", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
   { id: "notifications", group: "permissions", defaultSetting: "ask", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
   { id: "clipboard-read", group: "permissions", defaultSetting: "ask", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+  { id: "localNetwork", group: "permissions", defaultSetting: "ask", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+  { id: "loopbackNetwork", group: "additionalPermissions", defaultSetting: "ask", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
   { id: "automaticDownloads", group: "additionalPermissions", defaultSetting: "ask", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
   { id: "usb", group: "additionalPermissions", defaultSetting: "ask", allowedSettings: ["ask", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
   { id: "javascript", group: "content", defaultSetting: "allow", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
   { id: "images", group: "content", defaultSetting: "allow", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
   { id: "popups", group: "content", defaultSetting: "block", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
   { id: "sound", group: "content", defaultSetting: "allow", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+  { id: "cookies", group: "content", defaultSetting: "block", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+  { id: "ads", group: "additionalContent", defaultSetting: "block", allowedSettings: ["allow", "block"], defaultSettings: ["block", "allow"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+  { id: "backgroundSync", group: "additionalContent", defaultSetting: "allow", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+  { id: "embeddedContent", group: "additionalContent", defaultSetting: "allow", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+  { id: "handlers", group: "additionalContent", defaultSetting: "ask", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
   { id: "pdfDocuments", group: "additionalContent", defaultSetting: "open-in-browser", allowedSettings: ["open-in-browser", "download"], defaultSettings: ["open-in-browser", "download"], supportsDefaultChoice: true, supportsSiteExceptions: false, prefKey: "plugins.always_open_pdf_externally" },
   { id: "insecureContent", group: "additionalContent", defaultSetting: "block", allowedSettings: ["allow", "block"], defaultSettings: ["block"], supportsDefaultChoice: false, supportsSiteExceptions: true },
   { id: "mediaKeySystem", group: "additionalContent", defaultSetting: "allow", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
@@ -105,8 +112,9 @@ let browserPersonalData = null;
 
 const browserText = (english, chinese) => /^zh(?:[-_](?:cn|sg|hans.*))?$/i.test(getLocale()) ? chinese : english;
 const PERMISSION_LABELS = { camera: ["camera", "摄像头"], microphone: ["microphone", "麦克风"], geolocation: ["location", "位置"],
-  notifications: ["notifications", "通知"], "clipboard-read": ["clipboard", "剪贴板"], automaticDownloads: ["automatic downloads", "自动下载多个文件"],
-  mediaKeySystem: ["protected content IDs", "受保护内容 ID"], usb: ["USB devices", "USB 设备"] };
+  notifications: ["notifications", "通知"], "clipboard-read": ["clipboard", "剪贴板"], localNetwork: ["local network", "本地网络"],
+  loopbackNetwork: ["apps on this device", "设备上的应用"], automaticDownloads: ["automatic downloads", "自动下载多个文件"],
+  handlers: ["protocol handlers", "协议处理程序"], mediaKeySystem: ["protected content IDs", "受保护内容 ID"], usb: ["USB devices", "USB 设备"] };
 const getActiveDownloadIds = () => [...downloadItems.keys()];
 const MAX_DOWNLOAD_RECORDS = 200;
 const DOWNLOAD_PROGRESS_BROADCAST_MS = 120;
@@ -1009,6 +1017,70 @@ function loadBrowserSettings() {
   browserSettingsLoaded = true;
 }
 
+function buildBrowserUseSettingsSnapshot(document, requirements = getBrowserUseRequirements(), managedBlockedHosts = getManagedBlockedHosts()) {
+  const base = browserUseState(document, requirements);
+  const section = requirements?.browserUse ?? requirements?.browser_use ?? requirements ?? {};
+  const allowGlobalPersistentApproval = section.allowGlobalPersistentApproval !== false
+    && section.allow_global_persistent_approval !== false;
+  const allowFullCdp = section.allowFullCdp !== false
+    && section.allow_full_cdp !== false
+    && section.allow_full_cdp_access !== false;
+  const fullCdpBlockedByPolicy = !allowFullCdp;
+  const managedByPolicy = Boolean(
+    section.managedByPolicy === true
+    || section.managed_by_policy === true
+    || !allowGlobalPersistentApproval,
+  );
+  const blockedHosts = Array.isArray(managedBlockedHosts)
+    ? managedBlockedHosts.filter((host) => typeof host === "string" && host.trim())
+    : (managedBlockedHosts instanceof Set
+      ? Array.from(managedBlockedHosts).filter((host) => typeof host === "string" && host.trim())
+      : []);
+  const networkBlocked = blockedHosts.length > 0;
+  const blockingRules = [];
+  if (!allowGlobalPersistentApproval) {
+    blockingRules.push({
+      reason: "Global persistent Browser Use approvals are disabled by enterprise policy.",
+      managed: true,
+    });
+  }
+  if (fullCdpBlockedByPolicy) {
+    blockingRules.push({
+      resource: "fullCdp",
+      reason: "Full CDP access is disabled by enterprise policy.",
+      managed: true,
+    });
+  }
+  for (const host of blockedHosts) {
+    blockingRules.push({
+      origin: host,
+      reason: `Blocked by managed network policy (${host}).`,
+      managed: true,
+      networkBlocked: true,
+    });
+  }
+  const sites = base.sites.map((site) => {
+    if (networkBlocked && isManagedBlockedUrl(site.origin, blockedHosts)) {
+      return {
+        ...site,
+        networkBlocked: true,
+        blockedReason: "Blocked by managed network policy.",
+      };
+    }
+    return site;
+  });
+  return {
+    ...base,
+    sites,
+    managedByPolicy,
+    fullCdpBlockedByPolicy,
+    ...(fullCdpBlockedByPolicy ? { fullCdpBlockedReason: "Full CDP access is disabled by enterprise policy." } : {}),
+    blockingRules,
+    networkBlocked,
+    ...(networkBlocked ? { networkBlockedReason: `Managed network policy blocks ${blockedHosts.join(", ")}.` } : {}),
+  };
+}
+
 function saveBrowserSettings(settings) {
   atomicWriteTextSync(settingsPath(), `${JSON.stringify(settings, null, 2)}\n`);
   if (canonicalJson(permissionDocument(browserSettings)) !== canonicalJson(permissionDocument(settings))) browserUseSessionGrants.clear();
@@ -1016,7 +1088,7 @@ function saveBrowserSettings(settings) {
   const requirements = getBrowserUseRequirements();
   const extensionsEnabled = Boolean(browserSettings.managedExtensions?.some(item => item.enabled !== false));
   for (const window of getMainWindows()) {
-    window.webContents.send("minicode:embeddedBrowser:settingsChanged", { ...browserSettings, browserUse: browserUseState(permissionDocument(browserSettings), requirements), extensions: { enabled: extensionsEnabled } });
+    window.webContents.send("minicode:embeddedBrowser:settingsChanged", { ...browserSettings, browserUse: buildBrowserUseSettingsSnapshot(permissionDocument(browserSettings), requirements), extensions: { enabled: extensionsEnabled } });
   }
 }
 
@@ -1033,7 +1105,7 @@ function getBrowserSettings(url = "") {
   const extensionsEnabled = Boolean(browserSettings.managedExtensions?.some(item => item.enabled !== false));
   return { downloadDirectory: browserSettings.downloadDirectory, browserEnabled: browserSettings.browserEnabled,
     promptForDownloadLocation: browserSettings.promptForDownloadLocation,
-    deviceToolbarAlwaysOnNewTabs: browserSettings.deviceToolbarAlwaysOnNewTabs, browserUse: browserUseState(permissionDocument(browserSettings), getBrowserUseRequirements()), extensions: { enabled: extensionsEnabled }, origin, permissions: allowed };
+    deviceToolbarAlwaysOnNewTabs: browserSettings.deviceToolbarAlwaysOnNewTabs, browserUse: buildBrowserUseSettingsSnapshot(permissionDocument(browserSettings), getBrowserUseRequirements()), extensions: { enabled: extensionsEnabled }, origin, permissions: allowed };
 }
 
 function resolveBrowserExtensionApi(explicitSession = null) {
@@ -1448,7 +1520,7 @@ function permissionCategories(permission, details) {
     const types = details.mediaTypes ?? (details.mediaType && details.mediaType !== "unknown" ? [details.mediaType] : ["video", "audio"]);
     return types.map(type => type === "video" ? "camera" : "microphone");
   }
-  return SITE_CATEGORIES.some(item => item.id === permission && !["sound", "images", "javascript", "popups", "pdfDocuments", "insecureContent", "automaticDownloads"].includes(permission)) ? [permission] : [];
+  return SITE_CATEGORIES.some(item => item.id === permission && !["sound", "images", "javascript", "popups", "cookies", "ads", "backgroundSync", "embeddedContent", "pdfDocuments", "insecureContent", "automaticDownloads"].includes(permission)) ? [permission] : [];
 }
 
 function requestGuestPermission(contents, permission, callback, details) {

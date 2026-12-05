@@ -56,25 +56,40 @@ export function useDiffAnnotations({ lines, rawPatch, filePath, workspaceRoot, c
   const suppressClick = useRef(false);
   const approval = approvalComments !== undefined;
   const ownerId = approval ? `${baseOwnerId}::approval` : baseOwnerId;
-  const activeDiffReview = useAppStore((state) => (approval ? state.diffReview : null));
-  const activeDraftStore = snapshot.drafts;
+  const approvalRequestKey = approval ? sourceKey.split(":").slice(0, 2).join(":") : "";
+  const [approvalDrafts, setApprovalDrafts] = useState<Record<string, DiffCommentDraft>>({});
+  const approvalDraftsRef = useRef(approvalDrafts);
+  approvalDraftsRef.current = approvalDrafts;
+  useEffect(() => {
+    if (!approval) return;
+    setApprovalDrafts({});
+    approvalDraftsRef.current = {};
+  }, [approval, scope, approvalRequestKey]);
+  const activeDraftStore = approval ? approvalDrafts : snapshot.drafts;
   const writeDraft = (draft: DiffCommentDraft) => {
+    if (approval) {
+      setApprovalDrafts((current) => {
+        const next = { ...current, [draft.key]: draft };
+        approvalDraftsRef.current = next;
+        return next;
+      });
+      return;
+    }
     setDiffCommentDraft(scope, draft);
   };
   const deleteDraft = (key: string) => {
+    if (approval) {
+      setApprovalDrafts((current) => {
+        if (!Object.prototype.hasOwnProperty.call(current, key)) return current;
+        const next = { ...current };
+        delete next[key];
+        approvalDraftsRef.current = next;
+        return next;
+      });
+      return;
+    }
     removeDiffCommentDraft(scope, key);
   };
-  useEffect(() => {
-    if (!approval) return;
-    if (!activeDiffReview || activeDiffReview.status === "approved" || activeDiffReview.status === "rejected") {
-      const current = readDiffCommentState(scope).drafts;
-      for (const draft of Object.values(current)) {
-        if (draft.ownerId === ownerId) {
-          removeDiffCommentDraft(scope, draft.key);
-        }
-      }
-    }
-  }, [approval, activeDiffReview, ownerId, scope]);
   const comments: DiffComment[] = approval ? approvalComments.map(comment => ({
     type: "comment", content: [{ content_type: "text", text: comment.content }], position: comment.position,
     localDiffHunk: comment.localDiffHunk, localWorkspaceRoot: comment.localWorkspaceRoot,
@@ -103,7 +118,8 @@ export function useDiffAnnotations({ lines, rawPatch, filePath, workspaceRoot, c
       return;
     }
     const key = `${ownerId}:${workspaceKey}:${filePath}:${endpointKey(position)}`;
-    if (readDiffCommentState(scope).drafts[key]) return;
+    const existingDrafts = approval ? approvalDraftsRef.current : readDiffCommentState(scope).drafts;
+    if (existingDrafts[key]) return;
     writeDraft({ key, ownerId, position, text: "", localWorkspaceRoot: sourceWorkspaceRoot,
       localDiffHunk: diffCommentHunk(rawPatch, position) });
   };
