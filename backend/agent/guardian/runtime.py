@@ -1,6 +1,7 @@
 """Private Guardian sessions use the existing QueryEngine and real OS sandbox."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
@@ -46,6 +47,23 @@ def conversation_history_tools_enabled(config: Any) -> bool:
         flags.enabled("guardian_conversation_history_tools", False)
         and flags.enabled("apps", False)
     )
+
+
+def _guardian_recorded_items_enabled(parent_context: Any, fallback_config: Any) -> bool:
+    parent_exec = getattr(parent_context, "model_execution", None)
+    for cfg in (getattr(parent_exec, "config", None), fallback_config):
+        flags = getattr(cfg, "feature_flags", None)
+        if flags is not None and callable(getattr(flags, "enabled", None)):
+            return bool(flags.enabled("guardian_recorded_items", False))
+    return False
+
+
+def _strip_executed_tool_calls(item: dict[str, Any]) -> dict[str, Any]:
+    """Mirror `raw_item.clear_executed_tool_calls()` before observer forwarding."""
+    sanitized = deepcopy(item)
+    for key in ("executed_tool_calls", "executedToolCalls"):
+        sanitized.pop(key, None)
+    return sanitized
 
 
 class GuardianConversationHistoryTool(BaseTool):
@@ -632,8 +650,70 @@ class GuardianRuntime:
         self.session.agent_settings = replace(self.config.agent, max_turn_seconds=effective_limit)
         terminal = None
         reply = ""
+        review_started_at_ms = int(time.time() * 1000)
+        forward_private_events = (
+            _guardian_recorded_items_enabled(parent_context, self.config)
+            and callable(getattr(parent_context, "emit_event", None))
+        )
+        aborted_emitted = False
+
+        async def _emit_private_event(payload_type: str, **extra: Any) -> None:
+            nonlocal aborted_emitted
+            if not forward_private_events:
+                return
+            emit_fn = getattr(parent_context, "emit_event", None)
+            if not callable(emit_fn):
+                return
+            if payload_type == "turn_aborted":
+                if aborted_emitted:
+                    return
+                aborted_emitted = True
+            payload: dict[str, Any] = {
+                "thread_id": self.id,
+                "parent_thread_id": self.conversation_id,
+                "turn_id": metadata["run_id"],
+                "parent_turn_id": getattr(parent_context, "turn_id", "") or "",
+                "payload_type": payload_type,
+                "conversation_id": getattr(parent_context, "conversation_id", "") or self.conversation_id,
+                "message_id": (getattr(parent_context, "metadata", None) or {}).get("assistant_message_id", ""),
+                **extra,
+            }
+            try:
+                maybe = emit_fn("private_session_event", payload)
+                if hasattr(maybe, "__await__"):
+                    await asyncio.shield(maybe)
+            except BaseException:
+                pass
+
+        def _turn_aborted_payload(reason_text: str) -> dict[str, Any]:
+            completed_at_ms = int(time.time() * 1000)
+            return {
+                "root_turn_id": metadata.get("_source_responses_metadata", {}).get("root_turn_id"),
+                "reason": reason_text,
+                "error": {"message": reason_text} if reason_text and reason_text != "interrupted" else None,
+                "started_at": review_started_at_ms,
+                "completed_at": completed_at_ms,
+                "duration_ms": max(0, completed_at_ms - review_started_at_ms),
+            }
+
         try:
             async for event in QueryEngine().submit(QuerySubmission(user_message=prompt.text, session=self.session, state=state, runtime=runtime)):
+                if forward_private_events:
+                    if event.type == "item.completed" and isinstance(event.data, dict):
+                        raw_item = event.data.get("item")
+                        if isinstance(raw_item, dict):
+                            await _emit_private_event("recorded_item", item=_strip_executed_tool_calls(raw_item))
+                    elif event.type == "tool_result" and isinstance(event.data, dict):
+                        await _emit_private_event(
+                            "recorded_item",
+                            item={
+                                "id": str(event.data.get("id") or event.data.get("tool_call_id") or ""),
+                                "type": "toolResult",
+                                "name": str(event.data.get("name") or event.data.get("tool_name") or ""),
+                                "status": str(event.data.get("status") or "completed"),
+                                "isError": bool(event.data.get("is_error")),
+                            },
+                        )
                 if event.type == "item.completed" and isinstance(event.data, dict):
                     item = event.data.get("item")
                     if isinstance(item, dict) and item.get("type") == "agentMessage" and item.get("phase") != "commentary":
@@ -644,14 +724,22 @@ class GuardianRuntime:
                     reply = str(event.data.get("content") or reply)
                 if event.type == "done":
                     terminal = event.data
+                    if forward_private_events and (terminal or {}).get("status") not in {"completed", "success"}:
+                        reason_text = str((terminal or {}).get("reason") or "interrupted")
+                        await _emit_private_event("turn_aborted", aborted=_turn_aborted_payload(reason_text))
+        except asyncio.CancelledError:
+            await _emit_private_event("turn_aborted", aborted=_turn_aborted_payload("interrupted"))
+            raise
         finally:
             self.session.agent_settings = previous_settings
         if self.context_builder.checkpoint_recovery_requested:
             raise GuardianCheckpointRecoveryNeeded()
         if terminal is None or terminal.get("status") not in {"completed", "success"}:
             if cancel_event.is_set():
+                await _emit_private_event("turn_aborted", aborted=_turn_aborted_payload("interrupted"))
                 raise GuardianReviewError("cancelled")
             reason = str((terminal or {}).get("reason") or "guardian review did not complete")
+            await _emit_private_event("turn_aborted", aborted=_turn_aborted_payload(reason))
             if reason == "max_turn_seconds":
                 raise GuardianReviewError("timeout", "guardian review exceeded its wall-clock deadline")
             raise GuardianReviewError("session", reason)

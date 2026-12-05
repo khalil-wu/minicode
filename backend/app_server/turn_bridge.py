@@ -107,6 +107,9 @@ class ActiveTurn:
     flush_persistence: Callable[[], Awaitable[None]] | None = None
     apply_dynamic_tools: Callable[[list[dict[str, Any]]], None] | None = None
     pending_patch_approvals: dict[str, tuple[str, asyncio.Future[dict[str, Any]], asyncio.Task[Any] | None]] = field(default_factory=dict)
+    pending_network_approvals: dict[str, tuple[str, asyncio.Future[dict[str, Any]], asyncio.Task[Any] | None]] = field(default_factory=dict)
+    pending_elicitations: dict[str, tuple[str, asyncio.Future[dict[str, Any]], asyncio.Task[Any] | None]] = field(default_factory=dict)
+    resolved_rpc_request_ids: set[str] = field(default_factory=set)
     initial_input_state: dict[str, Any] = field(default_factory=dict)
 
 
@@ -4199,8 +4202,14 @@ async def run_thread_turn(
             req_task = asyncio.create_task(req_coro)
             cancel_task = asyncio.create_task(active_turn.cancel_event.wait())
             is_patch_approval = method == "item/fileChange/requestApproval"
+            is_network_approval = (spec[0] == "network_access" or "networkApprovalContext" in req_params)
+            is_elicitation_request = method == "mcpServer/elicitation/request"
             if is_patch_approval:
                 active_turn.pending_patch_approvals[request_id] = (turn_id, fut, req_task)
+            if is_network_approval:
+                active_turn.pending_network_approvals[request_id] = (rpc_request_id, fut, req_task)
+            if is_elicitation_request:
+                active_turn.pending_elicitations[request_id] = (rpc_request_id, fut, req_task)
             try:
                 done, _ = await asyncio.wait(
                     {req_task, cancel_task},
@@ -4234,10 +4243,20 @@ async def run_thread_turn(
                 if not cancel_task.done():
                     cancel_task.cancel()
                     await asyncio.gather(cancel_task, return_exceptions=True)
+                if is_network_approval:
+                    current_net = active_turn.pending_network_approvals.get(request_id)
+                    if current_net is not None and current_net[1] is fut:
+                        active_turn.pending_network_approvals.pop(request_id, None)
+                if is_elicitation_request:
+                    current_elicit = active_turn.pending_elicitations.get(request_id)
+                    if current_elicit is not None and current_elicit[1] is fut:
+                        active_turn.pending_elicitations.pop(request_id, None)
                 active_flags_count[active_flag] = max(0, active_flags_count.get(active_flag, 0) - 1)
                 if not completed_emitted and active_turn.termination_reason != "deleted":
                     await _notify_thread_status({"type": "active", "activeFlags": _current_active_flags()})
-                await _safe_notify("serverRequest/resolved", {"threadId": thread_id, "requestId": rpc_request_id})
+                if rpc_request_id not in active_turn.resolved_rpc_request_ids:
+                    active_turn.resolved_rpc_request_ids.add(rpc_request_id)
+                    await asyncio.shield(_safe_notify("serverRequest/resolved", {"threadId": thread_id, "requestId": rpc_request_id}))
             if decision.get("abort_turn") is True:
                 if is_patch_approval:
                     # Codex Op::CancelPatchApproval parity (handlers.rs:228-239):
@@ -5160,6 +5179,119 @@ async def run_thread_turn(
                 "message": msg,
             })
 
+        async def _resolve_rpc_request_once(rpc_req_id: str) -> None:
+            clean_rpc_id = str(rpc_req_id or "").strip()
+            if not clean_rpc_id or clean_rpc_id in active_turn.resolved_rpc_request_ids:
+                return
+            active_turn.resolved_rpc_request_ids.add(clean_rpc_id)
+            await _safe_notify("serverRequest/resolved", {"threadId": thread_id, "requestId": clean_rpc_id})
+
+        async def _handle_network_approval_resolved(event_data: Mapping[str, Any]) -> None:
+            approval_id = str(
+                event_data.get("approval_id")
+                or event_data.get("approvalId")
+                or event_data.get("request_id")
+                or ""
+            ).strip()
+            if not approval_id:
+                return
+            pending = active_turn.pending_network_approvals.pop(approval_id, None)
+            if pending is None:
+                return
+            rpc_req_id, fut, req_task = pending
+            if not fut.done():
+                fut.set_result({"action": "reject", "decision": "abort"})
+            if req_task is not None and not req_task.done():
+                req_task.cancel()
+            await _resolve_rpc_request_once(rpc_req_id)
+
+        async def _handle_elicitation_abandoned(event_data: Mapping[str, Any]) -> None:
+            server_name = str(event_data.get("server_name") or event_data.get("serverName") or "").strip() or "mcp"
+            raw_req_id = event_data.get("request_id")
+            if raw_req_id is None:
+                raw_req_id = event_data.get("id")
+            req_id = str(raw_req_id if raw_req_id is not None else "").strip()
+            reason = str(event_data.get("reason") or "abandoned").strip() or "abandoned"
+            resolve_mcp = getattr(service, "resolve_abandoned_elicitation", None)
+            if callable(resolve_mcp) and req_id:
+                await resolve_mcp(server_name, req_id, thread_id=thread_id, reason=reason)
+            if req_id:
+                pending = active_turn.pending_elicitations.pop(req_id, None)
+                if pending is not None:
+                    rpc_req_id, fut, req_task = pending
+                    if not fut.done():
+                        fut.set_result({"action": "reject", "elicitation_action": "cancel"})
+                    if req_task is not None and not req_task.done():
+                        req_task.cancel()
+                    await _resolve_rpc_request_once(rpc_req_id)
+
+        async def _notify_patch_apply_updated(event_data: Mapping[str, Any], *, fallback_item_id: str = "") -> None:
+            if completed_emitted or active_turn.termination_reason == "deleted":
+                return
+            call_id = str(
+                event_data.get("call_id")
+                or event_data.get("id")
+                or event_data.get("tool_call_id")
+                or fallback_item_id
+            ).strip()
+            prior = active_tool_items.get(call_id) or {}
+            if prior.get("hidden") or _is_hidden_visibility(event_data):
+                return
+            changes = event_data.get("changes")
+            if not call_id or not isinstance(changes, list) or not changes:
+                return
+            await _safe_notify("item/fileChange/patchUpdated", {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "itemId": call_id,
+                "changes": copy.deepcopy(changes),
+            })
+
+        async def _notify_private_session_event(event_data: Mapping[str, Any]) -> None:
+            if active_turn.termination_reason == "deleted":
+                return
+            private_tid = str(event_data.get("thread_id") or event_data.get("threadId") or "").strip()
+            if not private_tid:
+                return
+            private_turn_id = str(event_data.get("turn_id") or event_data.get("turnId") or turn_id).strip()
+            payload_type = str(event_data.get("payload_type") or event_data.get("payloadType") or "").strip()
+            if payload_type == "recorded_item":
+                raw_item = event_data.get("item")
+                if not isinstance(raw_item, Mapping):
+                    return
+                item_copy = copy.deepcopy(dict(raw_item))
+                item_copy.pop("executed_tool_calls", None)
+                item_copy.pop("executedToolCalls", None)
+                await _safe_notify("rawResponseItem/completed", {
+                    "threadId": private_tid,
+                    "turnId": private_turn_id,
+                    "item": item_copy,
+                })
+            elif payload_type == "turn_aborted":
+                aborted = event_data.get("aborted") if isinstance(event_data.get("aborted"), Mapping) else {}
+                # Notify private observers without completing or clearing the parent's turn.
+                turn_obj: dict[str, Any] = {
+                    "id": private_turn_id,
+                    "items": [],
+                    "status": "interrupted",
+                    "error": copy.deepcopy(aborted.get("error")) if aborted.get("error") is not None else None,
+                }
+                root_tid = aborted.get("root_turn_id") or aborted.get("rootTurnId")
+                if root_tid is not None:
+                    turn_obj["rootTurnId"] = root_tid
+                for src_snake, src_camel, dst in (
+                    ("started_at", "startedAt", "startedAt"),
+                    ("completed_at", "completedAt", "completedAt"),
+                    ("duration_ms", "durationMs", "durationMs"),
+                ):
+                    val = aborted.get(src_snake) if aborted.get(src_snake) is not None else aborted.get(src_camel)
+                    if val is not None:
+                        turn_obj[dst] = val
+                await _safe_notify("turn/completed", {
+                    "threadId": private_tid,
+                    "turn": turn_obj,
+                })
+
         async def _notify_hook_lifecycle(event_type: str, event_data: Mapping[str, Any]) -> None:
             if completed_emitted or active_turn.termination_reason == "deleted":
                 return
@@ -5233,6 +5365,23 @@ async def run_thread_turn(
                 return
             if event_type == "guardian_warning":
                 await _notify_guardian_warning(event_data)
+                return
+            if event_type == "network_approval_resolved":
+                await _handle_network_approval_resolved(event_data)
+                return
+            if event_type == "elicitation_abandoned":
+                await _handle_elicitation_abandoned(event_data)
+                return
+            if event_type == "approval.cancelled":
+                for cancelled_id in event_data.get("request_ids") or ():
+                    if str(cancelled_id) in active_turn.pending_network_approvals:
+                        await _handle_network_approval_resolved({"approval_id": str(cancelled_id)})
+                return
+            if event_type == "patch_apply_updated":
+                await _notify_patch_apply_updated(event_data)
+                return
+            if event_type == "private_session_event":
+                await _notify_private_session_event(event_data)
                 return
             if event_type in {"hook.started", "hook.completed"}:
                 await _notify_hook_lifecycle(event_type, event_data)
@@ -5602,6 +5751,10 @@ async def run_thread_turn(
                                     "itemId": call_id,
                                     "changes": patch_changes,
                                 })
+                elif etype == "patch_apply_updated":
+                    await _notify_patch_apply_updated(data, fallback_item_id=item_id)
+                elif etype == "private_session_event":
+                    await _notify_private_session_event(data)
                 elif etype == "tool_result":
                     call_id = str(data.get("id") or data.get("tool_call_id") or item_id)
                     prior = active_tool_items.pop(call_id, None) or {}
@@ -5859,6 +6012,14 @@ async def run_thread_turn(
                     await _notify_guardian_assessment(data)
                 elif etype == "guardian_warning":
                     await _notify_guardian_warning(data)
+                elif etype == "network_approval_resolved":
+                    await _handle_network_approval_resolved(data)
+                elif etype == "elicitation_abandoned":
+                    await _handle_elicitation_abandoned(data)
+                elif etype == "approval.cancelled":
+                    for cancelled_id in data.get("request_ids") or ():
+                        if str(cancelled_id) in active_turn.pending_network_approvals:
+                            await _handle_network_approval_resolved({"approval_id": str(cancelled_id)})
                 elif etype in {"hook.started", "hook.completed"}:
                     await _notify_hook_lifecycle(etype, data)
                 elif etype in {"auth_recovery.started", "auth_recovery.completed"}:

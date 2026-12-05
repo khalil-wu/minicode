@@ -72,8 +72,8 @@ class ExtensionExecutionActions:
             "get_active_tools", "get_all_tools", "set_active_tools", "exec", "shutdown",
         )}
         self.context_actions = {name: getattr(self, name) for name in (
-            "compact", "get_context_usage", "has_pending_messages", "abort", "is_idle", "is_project_trusted",
-            "get_system_prompt", "get_system_prompt_options",
+            "compact", "get_context_usage", "has_pending_messages", "abort", "interrupt_if_no_pending_input",
+            "is_idle", "is_project_trusted", "get_system_prompt", "get_system_prompt_options",
         )}
         self.context_actions["session_manager"] = lambda: self
 
@@ -287,6 +287,54 @@ class ExtensionExecutionActions:
             or self.data.get("followups")
             or (turn_input_queue.snapshot() if turn_input_queue is not None else False)
         )
+
+    def interrupt_if_no_pending_input(self, turn_id: str | None = None) -> bool:
+        """Atomically interrupt the active query iff turn_id matches and no input/mailbox is queued."""
+        query = self._live()
+        if getattr(query.state, "terminal_status", None) is not None:
+            return False
+        active_turn_id = str(query.metadata.get("run_id") or "").strip()
+        expected_turn_id = str(turn_id or active_turn_id).strip()
+        if not expected_turn_id or (active_turn_id and active_turn_id != expected_turn_id):
+            return False
+        if self.data.get("pending_messages") or self.data.get("followups"):
+            return False
+
+        def _has_pending_mailbox() -> bool:
+            cid = str(getattr(query.state, "conversation_id", "") or "").strip()
+            if not cid:
+                return False
+            try:
+                from backend.agent.runtime import get_agent_runtime
+
+                rt = get_agent_runtime()
+                rc = query.run_context
+                agent_id = (
+                    str(getattr(rc, "subagent_id", "") or getattr(rc, "agent_id", "") or "").strip()
+                    or "parent"
+                )
+                return bool(
+                    rt.has_pending_agent_input(
+                        agent_id=agent_id,
+                        conversation_id=cid,
+                        trigger_turn_only=False,
+                    )
+                )
+            except Exception:
+                return False
+
+        turn_input_queue = query.run_context.turn_input_queue
+        if turn_input_queue is not None:
+            accepted = turn_input_queue.try_begin_interrupt_if_no_pending(
+                expected_turn_id,
+                has_pending_mailbox=_has_pending_mailbox,
+            )
+            if not accepted:
+                return False
+        elif _has_pending_mailbox():
+            return False
+        self.abort()
+        return True
 
     def get_context_usage(self) -> dict:
         query = self._live()

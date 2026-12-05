@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import inspect
 import itertools
 import json
 import logging
@@ -16,7 +17,7 @@ import math
 import os
 import sys
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -1210,6 +1211,7 @@ class MCPClient:
         on_tools_changed: Callable[[str], Awaitable[None]] | None = None,
         on_progress: Callable[[str, dict[str, Any]], Awaitable[None] | None] | None = None,
         on_server_notification: Callable[[str, str, dict[str, Any]], Awaitable[None] | None] | None = None,
+        on_elicitation_abandoned: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None,
         tool_input_schema_max_bytes: int | None = None,
         startup_timeout: float | None = None,
         request_timeout: float | None = None,
@@ -1279,6 +1281,7 @@ class MCPClient:
         self._on_tools_changed = on_tools_changed
         self._on_progress = on_progress
         self._on_server_notification = on_server_notification
+        self._on_elicitation_abandoned = on_elicitation_abandoned
         self._tool_input_schema_max_bytes = (
             int(tool_input_schema_max_bytes)
             if isinstance(tool_input_schema_max_bytes, int)
@@ -3104,6 +3107,9 @@ class MCPClient:
         if active_handle is not None:
             payload["_mcp_server_cancel_event"] = active_handle.cancel_event
             payload["_mcp_server_cancel_reason_getter"] = lambda: active_handle.cancel_reason
+        handler_started = False
+        answered = False
+        abandon_reason = ""
         try:
             elicitations = owner.get("elicitation_service")
             session = self._session
@@ -3114,6 +3120,7 @@ class MCPClient:
                 and isinstance(session, _LifecycleClientSession)
                 else None
             )
+            handler_started = True
             with ExitStack() as stack:
                 if elicitations is not None:
                     stack.enter_context(elicitations.register())
@@ -3121,7 +3128,14 @@ class MCPClient:
                     stack.enter_context(request_clock.register())
                 result = await self._elicitation_handler(payload)
             if active_handle is not None and active_handle.cancelled:
+                abandon_reason = str(active_handle.cancel_reason or "mcp_elicitation_cancelled")
                 raise _ServerRequestCancelled(active_handle.cancel_reason)
+            if isinstance(result, Mapping) and result.get("abandoned") is True:
+                abandon_reason = str(
+                    result.get("reason") or result.get("error") or "mcp_elicitation_abandoned"
+                )
+            else:
+                answered = True
             action = str(result.get("action") or "cancel")
             if action == "submit":
                 result = {"action": "accept", "content": result.get("response") or {}}
@@ -3134,14 +3148,53 @@ class MCPClient:
                 "content": result.get("content") if result["action"] == "accept" and payload.get("mode", "form") == "form" else None,
                 "_meta": result.get("_meta"),
             })
+        except _ServerRequestCancelled as exc:
+            abandon_reason = str(getattr(exc, "reason", "") or abandon_reason or "mcp_elicitation_cancelled")
+            raise
+        except asyncio.CancelledError:
+            abandon_reason = abandon_reason or "mcp_elicitation_cancelled"
+            raise
         except PermissionError as exc:
+            abandon_reason = str(exc) or "request_rejected"
             return types.ErrorData(code=-32003, message=str(exc) or "request rejected")
         except ValidationError:
+            abandon_reason = "invalid_elicitation_schema_or_response"
             logger.warning("[MCP:%s] invalid elicitation schema or response", self.server_name, exc_info=True)
             return types.ErrorData(code=types.INVALID_REQUEST, message="Invalid MCP form schema or response")
         except Exception:
+            abandon_reason = "client_request_failed"
             logger.debug("[MCP:%s] elicitation callback failed", self.server_name, exc_info=True)
             return types.ErrorData(code=types.INTERNAL_ERROR, message="client request failed")
+        finally:
+            if handler_started and not answered:
+                final_reason = abandon_reason or (
+                    str(active_handle.cancel_reason)
+                    if active_handle is not None and active_handle.cancelled
+                    else "mcp_elicitation_abandoned"
+                )
+                abandon_payload: dict[str, Any] = {
+                    "server_name": self.server_name,
+                    "id": context.request_id,
+                    "request_id": str(context.request_id),
+                    "reason": final_reason,
+                    "conversation_id": str(owner.get("conversation_id") or ""),
+                    "turn_id": str(owner.get("turn_id") or ""),
+                }
+                emit_fn = owner.get("emit_event")
+                if callable(emit_fn):
+                    try:
+                        maybe_coro = emit_fn("elicitation_abandoned", dict(abandon_payload))
+                        if inspect.isawaitable(maybe_coro):
+                            await asyncio.shield(maybe_coro)
+                    except BaseException:
+                        pass
+                if callable(self._on_elicitation_abandoned):
+                    try:
+                        maybe_cb = self._on_elicitation_abandoned(dict(abandon_payload))
+                        if inspect.isawaitable(maybe_cb):
+                            await asyncio.shield(maybe_cb)
+                    except BaseException:
+                        pass
 
     async def _sdk_message_handler(self, message: Any) -> None:
         if isinstance(message, Exception):

@@ -140,6 +140,7 @@ FEATURE_SPECS: dict[str, FeatureSpec] = {
         _spec("guardian_node_repl_transcript_images", "underDevelopment", False),
         _spec("guardian_conversation_history_tools", "underDevelopment", False),
         _spec("guardian_native_multi_agent_history", "underDevelopment", False),
+        _spec("guardian_recorded_items", "underDevelopment", False),
         # --- Desktop in-app, browser & power ---
         _spec("browser_use", "stable", True),
         _spec("browser_use_full_cdp_access", "stable", True),

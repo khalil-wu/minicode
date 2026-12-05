@@ -433,6 +433,31 @@ class TurnInputQueue:
                 return None
             return self._steering.popleft()
 
+    def try_begin_interrupt_if_no_pending(
+        self,
+        expected_turn_id: str,
+        *,
+        has_pending_mailbox: Callable[[], bool] | None = None,
+        has_other_pending: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Atomically seal this turn queue and permit abort iff no input/mailbox is queued."""
+        normalized = str(expected_turn_id or "").strip()
+        if not normalized:
+            return False
+        with self._lock:
+            if self._phase is MailboxDeliveryPhase.SEALED:
+                return False
+            if self._turn_id and self._turn_id != normalized:
+                return False
+            if self._steering or self._message_board_notifications:
+                return False
+            if callable(has_other_pending) and has_other_pending():
+                return False
+            if callable(has_pending_mailbox) and has_pending_mailbox():
+                return False
+            self._phase = MailboxDeliveryPhase.SEALED
+            return True
+
     def pending_count(self) -> int:
         with self._lock:
             return len(self._steering)

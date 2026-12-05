@@ -520,6 +520,7 @@ class StreamAttemptState:
     private_tool_call_ids: set[str] = field(default_factory=set)
     partial_tool_names: dict[str, str] = field(default_factory=dict)
     partial_tool_previews: dict[str, StreamedInputPreviewConsumer | None] = field(default_factory=dict)
+    partial_patch_consumers: dict[str, Any] = field(default_factory=dict)
     provider_activities: dict[str, ProviderActivityEvent] = field(
         default_factory=dict
     )
@@ -642,6 +643,7 @@ class StreamAttemptState:
         for tool_id, _ in abandoned:
             self.partial_tool_names.pop(tool_id, None)
             self.partial_tool_previews.pop(tool_id, None)
+            self.partial_patch_consumers.pop(tool_id, None)
         return abandoned
 
     def reset_provider_payload(self) -> None:
@@ -663,6 +665,7 @@ class StreamAttemptState:
         self.partial_tool_names.clear()
         self.private_tool_call_ids.clear()
         self.partial_tool_previews.clear()
+        self.partial_patch_consumers.clear()
         self.provider_activities.clear()
 
     @property

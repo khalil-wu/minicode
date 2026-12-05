@@ -1261,6 +1261,23 @@ class AppBootstrap:
                 notification_claims={request_id: notification_claim},
             )
 
+        async def emit_abandoned_notice(reason: str) -> None:
+            abandoned_payload: dict[str, Any] = {
+                "type": "elicitation_abandoned",
+                "server_name": server_name,
+                "id": params.get("_mcp_request_id") or request_id,
+                "request_id": request_id,
+                "conversation_id": cancel_owner,
+                "reason": reason,
+            }
+            for key in ("message_id", "turn_id", "task_id"):
+                if key in owner:
+                    abandoned_payload[key] = owner[key]
+            try:
+                await session.send_payload(abandoned_payload, log_context="mcp:elicitation_abandoned")
+            except BaseException:
+                pass
+
         try:
             # Send event to client. A disconnected owner must fail immediately
             # instead of leaving an unreachable prompt registered for five
@@ -1270,7 +1287,8 @@ class AppBootstrap:
                 wait_state.remove_waiter(request_id)
                 wait_state.pending_approval_payloads.pop(request_id, None)
                 await emit_cancel_notice("mcp_elicitation_delivery_failed")
-                response = {"action": "cancel", "error": "MCP elicitation could not be delivered"}
+                await emit_abandoned_notice("mcp_elicitation_delivery_failed")
+                response = {"action": "cancel", "abandoned": True, "error": "MCP elicitation could not be delivered"}
             else:
                 result = await self._await_mcp_owner_operation(
                     future,
@@ -1300,17 +1318,20 @@ class AppBootstrap:
                 str(cancel_reason_getter() or "") if callable(cancel_reason_getter) else ""
             ) or "mcp_elicitation_server_cancelled"
             await emit_cancel_notice(cancel_reason)
-            return {"action": "cancel", "error": "Interaction cancelled by MCP server"}
+            await emit_abandoned_notice(cancel_reason)
+            return {"action": "cancel", "abandoned": True, "reason": cancel_reason, "error": "Interaction cancelled by MCP server"}
         except TimeoutError:
             wait_state.remove_waiter(request_id)
             wait_state.pending_approval_payloads.pop(request_id, None)
             await emit_cancel_notice("mcp_elicitation_timeout")
-            response = {"action": "cancel", "error": "User response timed out"}
+            await emit_abandoned_notice("mcp_elicitation_timeout")
+            response = {"action": "cancel", "abandoned": True, "reason": "mcp_elicitation_timeout", "error": "User response timed out"}
         except PermissionError as exc:
             wait_state.remove_waiter(request_id)
             wait_state.pending_approval_payloads.pop(request_id, None)
             await emit_cancel_notice("mcp_elicitation_owner_cancelled")
-            response = {"action": "cancel", "error": str(exc)}
+            await emit_abandoned_notice("mcp_elicitation_owner_cancelled")
+            response = {"action": "cancel", "abandoned": True, "reason": "mcp_elicitation_owner_cancelled", "error": str(exc)}
         except asyncio.CancelledError:
             wait_state.remove_waiter(request_id)
             wait_state.pending_approval_payloads.pop(request_id, None)
@@ -1318,12 +1339,17 @@ class AppBootstrap:
                 await asyncio.shield(emit_cancel_notice("mcp_elicitation_cancelled"))
             except BaseException:
                 pass
+            try:
+                await asyncio.shield(emit_abandoned_notice("mcp_elicitation_cancelled"))
+            except BaseException:
+                pass
             raise
         except Exception as exc:
             wait_state.remove_waiter(request_id)
             wait_state.pending_approval_payloads.pop(request_id, None)
             await emit_cancel_notice("mcp_elicitation_failed")
-            response = {"action": "cancel", "error": str(exc) or "MCP elicitation failed"}
+            await emit_abandoned_notice("mcp_elicitation_failed")
+            response = {"action": "cancel", "abandoned": True, "reason": "mcp_elicitation_failed", "error": str(exc) or "MCP elicitation failed"}
         finally:
             wait_state.remove_waiter(request_id)
             wait_state.pending_approval_payloads.pop(request_id, None)

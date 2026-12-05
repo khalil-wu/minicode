@@ -1535,6 +1535,79 @@ class SessionRunManager:
         # event here produced a second, run-id-less completion after DONE.
         self._session.session_lifecycle.schedule_task_runtime_update()
 
+    def interrupt_turn_if_no_pending_input(
+        self,
+        conversation_id: str,
+        turn_id: str,
+    ) -> bool:
+        """Atomically interrupt `turn_id` only if no steer, queued follow-up, or mailbox input exists."""
+        cid = str(conversation_id or "").strip()
+        target_turn_id = str(turn_id or "").strip()
+        if not cid or not target_turn_id:
+            return False
+        task = self.run_tasks.get(cid)
+        stream = getattr(self._session, "_conversation_streams", {}).get(cid) or {}
+        active_turn_id = str(stream.get("turn_id") or "").strip()
+        if (
+            task is None
+            or task.done()
+            or stream.get("terminal_fenced")
+            or (active_turn_id and active_turn_id != target_turn_id)
+        ):
+            return False
+
+        def _has_pending_mailbox() -> bool:
+            try:
+                from backend.agent.runtime import get_agent_runtime
+
+                rt = get_agent_runtime()
+                run_ctx = self._run_contexts.get(cid)
+                agent_id = (
+                    str(getattr(run_ctx, "subagent_id", "") or getattr(run_ctx, "agent_id", "") or "").strip()
+                    or "parent"
+                )
+                return bool(
+                    rt.has_pending_agent_input(
+                        agent_id=agent_id,
+                        conversation_id=cid,
+                        trigger_turn_only=False,
+                    )
+                )
+            except Exception:
+                return False
+
+        def _has_other_pending() -> bool:
+            return bool(self.queued_user_messages(cid) or self._durable_turn_inputs.get(cid))
+
+        queue = self._turn_input_queues.get(cid)
+        if queue is not None:
+            accepted = queue.try_begin_interrupt_if_no_pending(
+                target_turn_id,
+                has_pending_mailbox=_has_pending_mailbox,
+                has_other_pending=_has_other_pending,
+            )
+            if not accepted:
+                return False
+        elif _has_other_pending() or _has_pending_mailbox():
+            return False
+
+        run_ctx = self._run_contexts.get(cid)
+        if run_ctx is not None and not getattr(run_ctx, "cancel_reason", ""):
+            run_ctx.cancel_reason = "user_interrupted"
+        cancel_event = self.cancel_events.get(cid)
+        if isinstance(cancel_event, asyncio.Event):
+            cancel_event.set()
+        if not task.done() and not task.cancelling():
+            try:
+                current_task = asyncio.current_task()
+            except RuntimeError:
+                current_task = None
+            if task is current_task:
+                asyncio.get_running_loop().call_soon(task.cancel)
+            else:
+                task.cancel()
+        return True
+
     async def cancel(
         self,
         *,

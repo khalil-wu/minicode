@@ -3286,6 +3286,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._queued_messages: dict[str, list[dict[str, Any]]] = self._load_persisted_queues()
         self._post_turn_dispatch_tasks: dict[str, asyncio.Task[Any]] = {}
         self._elicitation_counts: dict[str, int] = {}
+        self._pending_mcp_elicitations: dict[tuple[str, str], dict[str, Any]] = {}
         self._realtime_sessions: dict[str, dict[str, Any]] = {}
         self._environments: dict[str, dict[str, Any]] = {}
         self._import_histories: list[dict[str, Any]] = []
@@ -3578,15 +3579,52 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         return _AppServerTimeProvider()
 
+    async def resolve_abandoned_elicitation(
+        self,
+        server_name: str,
+        request_id: str | int,
+        *,
+        thread_id: str = "",
+        reason: str = "abandoned",
+    ) -> bool:
+        """Dismiss an unresolved MCP elicitation popup when upstream abandons it."""
+        key = (str(server_name or "").strip() or "mcp", str(request_id))
+        entry = self._pending_mcp_elicitations.pop(key, None)
+        if entry is None:
+            return False
+        req_task = entry.get("req_task")
+        if isinstance(req_task, asyncio.Task) and not req_task.done():
+            req_task.cancel()
+        if entry.get("resolved"):
+            return True
+        entry["resolved"] = True
+        session = entry.get("session")
+        rpc_id = entry.get("rpc_request_id")
+        target_tid = str(entry.get("thread_id") or thread_id or "")
+        if session is not None and rpc_id:
+            try:
+                await asyncio.shield(
+                    session.notify(
+                        "serverRequest/resolved",
+                        {"threadId": target_tid, "requestId": rpc_id},
+                    )
+                )
+            except BaseException:
+                pass
+        return True
+
     async def _handle_mcp_elicitation(self, params: dict[str, Any]) -> dict[str, Any]:
         """Bridge MCP server `elicitation/create` requests to Codex `mcpServer/elicitation/request`."""
         server_name = str(params.get("_mcp_server_name") or params.get("serverName") or "").strip() or "mcp"
         thread_id = str(params.get("conversation_id") or params.get("thread_id") or params.get("threadId") or "").strip()
         turn_id: str | None = str(params.get("turn_id") or params.get("turnId") or "").strip() or None
         target_session: JsonRpcSession | None = None
+        matched_active: ActiveTurn | None = None
         if thread_id:
             for (active_tid, active_turn_id), active in list(self._active_turns.items()):
                 if active_tid == thread_id:
+                    if turn_id is None or turn_id == active_turn_id:
+                        matched_active = active
                     if turn_id is None:
                         turn_id = active_turn_id
                     if active.session is not None:
@@ -3601,6 +3639,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             for (active_tid, active_turn_id), active in list(self._active_turns.items()):
                 if active.session is not None:
                     target_session = active.session
+                    matched_active = matched_active or active
                     if not thread_id:
                         thread_id = active_tid
                     if turn_id is None:
@@ -3609,7 +3648,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if target_session is None and self._sessions:
             target_session = next(iter(self._sessions))
         if target_session is None:
-            return {"action": "cancel", "error": "MCP elicitation has no active app-server client session"}
+            return {"action": "cancel", "abandoned": True, "error": "MCP elicitation has no active app-server client session"}
+
+        server_cancel_event = params.get("_mcp_server_cancel_event")
+        cancel_reason_getter = params.get("_mcp_server_cancel_reason_getter")
+        if isinstance(server_cancel_event, asyncio.Event) and server_cancel_event.is_set():
+            cancel_reason = (
+                str(cancel_reason_getter() or "") if callable(cancel_reason_getter) else ""
+            ) or "mcp_elicitation_server_cancelled"
+            return {"action": "cancel", "abandoned": True, "reason": cancel_reason}
+        if matched_active is not None and matched_active.cancel_event.is_set():
+            return {"action": "cancel", "abandoned": True, "reason": "mcp_elicitation_owner_cancelled"}
 
         mode = str(params.get("mode") or "form").strip() or "form"
         message = str(params.get("message") or params.get("prompt") or "")
@@ -3649,7 +3698,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         by_alias=True, exclude_none=True
                     )
                 except ValidationError:
-                    return {"action": "cancel", "error": f"Invalid MCP elicitation form schema from {server_name}"}
+                    return {"action": "cancel", "abandoned": True, "error": f"Invalid MCP elicitation form schema from {server_name}"}
                 req_payload["requestedSchema"] = validated
             else:
                 req_payload["requestedSchema"] = copy.deepcopy(dict(raw_schema))
@@ -3665,20 +3714,82 @@ class AppServerService(AppServerExtendedHandlersMixin):
         else:
             rpc_request_id = f"elicit_{uuid.uuid4().hex[:12]}"
             coro = target_session.send_request("mcpServer/elicitation/request", req_payload)
+
+        mcp_request_id = str(
+            params.get("_mcp_request_id")
+            or params.get("elicitationId")
+            or params.get("elicitation_id")
+            or rpc_request_id
+        )
+        pending_key = (server_name, mcp_request_id)
+        req_task = asyncio.create_task(coro)
+        entry: dict[str, Any] = {
+            "thread_id": thread_id,
+            "rpc_request_id": rpc_request_id,
+            "session": target_session,
+            "req_task": req_task,
+            "resolved": False,
+        }
+        self._pending_mcp_elicitations[pending_key] = entry
+        waiters: set[asyncio.Task[Any]] = set()
+        server_cancel_task = (
+            asyncio.create_task(server_cancel_event.wait())
+            if isinstance(server_cancel_event, asyncio.Event)
+            else None
+        )
+        turn_cancel_task = (
+            asyncio.create_task(matched_active.cancel_event.wait())
+            if matched_active is not None
+            else None
+        )
+        for wt in (server_cancel_task, turn_cancel_task):
+            if wt is not None:
+                waiters.add(wt)
+        response: Any = None
         try:
-            response = await coro
-        except Exception:
-            return {"action": "cancel"}
-        finally:
-            try:
-                await target_session.notify(
-                    "serverRequest/resolved",
-                    {"threadId": thread_id, "requestId": rpc_request_id},
+            if waiters:
+                done, _ = await asyncio.wait(
+                    {req_task, *waiters},
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
-            except Exception:
-                pass
+                if req_task not in done:
+                    req_task.cancel()
+                    await asyncio.gather(req_task, return_exceptions=True)
+                    reason = "mcp_elicitation_owner_cancelled"
+                    if server_cancel_task is not None and server_cancel_task in done:
+                        reason = (
+                            str(cancel_reason_getter() or "") if callable(cancel_reason_getter) else ""
+                        ) or "mcp_elicitation_server_cancelled"
+                    return {"action": "cancel", "abandoned": True, "reason": reason}
+            response = await req_task
+        except asyncio.CancelledError:
+            if not req_task.done():
+                req_task.cancel()
+                await asyncio.gather(req_task, return_exceptions=True)
+            raise
+        except Exception as exc:
+            return {"action": "cancel", "abandoned": True, "reason": "mcp_elicitation_failed", "error": str(exc)}
+        finally:
+            for wt in waiters:
+                if not wt.done():
+                    wt.cancel()
+            if waiters:
+                await asyncio.gather(*waiters, return_exceptions=True)
+            if self._pending_mcp_elicitations.get(pending_key) is entry:
+                self._pending_mcp_elicitations.pop(pending_key, None)
+            if not entry["resolved"]:
+                entry["resolved"] = True
+                try:
+                    await asyncio.shield(
+                        target_session.notify(
+                            "serverRequest/resolved",
+                            {"threadId": thread_id, "requestId": rpc_request_id},
+                        )
+                    )
+                except BaseException:
+                    pass
         if not isinstance(response, Mapping):
-            return {"action": "cancel"}
+            return {"action": "cancel", "abandoned": True, "reason": "mcp_elicitation_invalid_response"}
         action = str(response.get("action") or "cancel").strip().lower()
         if action not in {"accept", "decline", "cancel"}:
             action = "cancel"
@@ -4305,6 +4416,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "turn/start": self.handle_turn_start,
             "turn/steer": self.handle_turn_steer,
             "turn/interrupt": self.handle_turn_interrupt,
+            "turn/interruptIfNoPendingInput": self.handle_turn_interrupt_if_no_pending_input,
             "turn/suspendAndShutdown": self.handle_turn_suspend_and_shutdown,
             "turn/recover": self.handle_turn_recover,
             "thread/dynamicTools/replace": self.handle_thread_replace_dynamic_tools,
@@ -9361,6 +9473,90 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, "threadId and id are required")
         cancelled = self.cancel_patch_approval(tid, aid, expected_turn_id=exp_turn)
         return {"cancelled": cancelled}
+
+    async def interrupt_turn_if_no_pending_input(
+        self,
+        thread_id: str,
+        turn_id: str,
+    ) -> bool:
+        """Atomically interrupt `turn_id` only if no pending/mailbox input is queued.
+
+        Mirrors Codex `Op::InterruptIfNoPendingInput` (`extension_interruption.rs:62-97`):
+        never blocks on joining the cancelled task so in-turn callbacks can await the decision.
+        """
+        tid = str(thread_id or "").strip()
+        target_turn_id = str(turn_id or "").strip()
+        if not tid or not target_turn_id:
+            return False
+        target_active: ActiveTurn | None = None
+        for active in self._all_active_turns_for(tid):
+            if active.turn_id == target_turn_id:
+                target_active = active
+                break
+        if target_active is None or target_active.finalizing or target_active.completed_event.is_set():
+            return False
+
+        def _has_pending_mailbox() -> bool:
+            try:
+                from backend.agent.runtime import get_agent_runtime
+
+                rt = get_agent_runtime()
+                rc = target_active.run_context
+                agent_id = (
+                    str(getattr(rc, "subagent_id", "") or getattr(rc, "agent_id", "") or "").strip()
+                    or "parent"
+                )
+                return bool(
+                    rt.has_pending_agent_input(
+                        agent_id=agent_id,
+                        conversation_id=tid,
+                        trigger_turn_only=False,
+                    )
+                )
+            except Exception:
+                return False
+
+        accepted = target_active.turn_input_queue.try_begin_interrupt_if_no_pending(
+            target_turn_id,
+            has_pending_mailbox=_has_pending_mailbox,
+            has_other_pending=lambda: bool(target_active.steer_queue),
+        )
+        if not accepted:
+            return False
+
+        target_active.interrupt_requested = True
+        target_active.accepting_steer = False
+        target_active.termination_reason = target_active.termination_reason or "cancelled"
+        if target_active.run_context is not None and not str(
+            getattr(target_active.run_context, "cancel_reason", "") or ""
+        ).strip():
+            target_active.run_context.cancel_reason = "user_interrupted"
+        target_active.cancel_event.set()
+        if (
+            target_active.task is not None
+            and not target_active.task.done()
+            and not target_active.interrupt_dispatched
+            and not target_active.finalizing
+        ):
+            target_active.interrupt_dispatched = True
+            current_task = asyncio.current_task()
+            if target_active.task is current_task:
+                asyncio.get_running_loop().call_soon(target_active.task.cancel)
+            else:
+                target_active.task.cancel()
+        return True
+
+    async def handle_turn_interrupt_if_no_pending_input(
+        self,
+        params: dict[str, Any],
+        _session: JsonRpcSession,
+    ) -> dict[str, Any]:
+        tid = str(params.get("threadId") or "").strip()
+        turn_id = str(params.get("turnId") or "").strip()
+        if not tid or not turn_id:
+            raise JsonRpcError(INVALID_PARAMS, "threadId and turnId are required")
+        interrupted = await self.interrupt_turn_if_no_pending_input(tid, turn_id)
+        return {"interrupted": interrupted}
 
     async def suspend_turn_and_shutdown(
         self,

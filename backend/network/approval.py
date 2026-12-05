@@ -288,11 +288,32 @@ class NetworkApprovalRegistration:
                 for amendment in amendments],
             "available_decisions": decisions, "request_digest": review.authorization_digest,
             "policy_identity": "network_access"})
+        resolved_payload = {
+            "approval_id": review.tool_call_id,
+            "execution_id": self.execution_id,
+            "host": host,
+            "protocol": _WIRE_PROTOCOLS[key.protocol],
+            "port": key.port,
+            "reason": self._finish_reason or "resolved",
+        }
+        cancelled_payload = {
+            "request_ids": [review.tool_call_id],
+            "reason": self._finish_reason or "resolved",
+        }
         try:
             return await review.approval_handler(review.tool_call_id)
         finally:
-            await self._emit(review, "approval.cancelled", {"request_ids": [review.tool_call_id],
-                "reason": self._finish_reason or "resolved"})
+            reason = self._finish_reason or "resolved"
+            resolved_payload["reason"] = reason
+            cancelled_payload["reason"] = reason
+            for ev_type, ev_data in (
+                ("network_approval_resolved", resolved_payload),
+                ("approval.cancelled", cancelled_payload),
+            ):
+                try:
+                    await asyncio.shield(self._emit(review, ev_type, ev_data))
+                except BaseException:
+                    pass
 
     async def _wait_for_review(self, review):
         owner = asyncio.current_task()
