@@ -42,10 +42,52 @@ def aws_settings(value: Mapping) -> dict:
     return result
 
 
+_PROFILE_ONLY_CREDENTIAL_PROVIDERS = frozenset({
+    "assume-role",
+    "assume-role-with-web-identity",
+    "sso",
+    "shared-credentials-file",
+    "login",
+    "custom-process",
+    "config-file",
+})
+
+
+def _restrict_session_to_profile_credentials(session) -> None:
+    """Restrict a botocore session to profile-scoped providers only.
+
+    Aligns with ``codex-rs/aws-auth`` ``ProfileFileCredentialsProvider``: an
+    explicitly selected AWS profile must never be hijacked by ambient
+    ``AWS_ACCESS_KEY_ID``/``AWS_SECRET_ACCESS_KEY`` environment variables or
+    silently fall back to EC2/ECS instance metadata (IMDS / container roles).
+    """
+    original_factory = session._create_credential_resolver
+
+    def _create_profile_only_credential_resolver():
+        resolver = original_factory()
+        resolver.providers = [
+            provider
+            for provider in resolver.providers
+            if getattr(provider, "METHOD", "") in _PROFILE_ONLY_CREDENTIAL_PROVIDERS
+        ]
+        for provider in resolver.providers:
+            if getattr(provider, "METHOD", "") == "assume-role-with-web-identity":
+                provider._disable_env_vars = True
+        return resolver
+
+    session._components.lazy_register_component(
+        "credential_provider",
+        _create_profile_only_credential_resolver,
+    )
+
+
 def aws_session(config: Mapping, *, proxy_mode: str = "inherit", base_url: str = "", network_policy=None):
     from botocore.session import Session
     from botocore.config import Config
-    session = Session(profile=config.get("profile"))
+    profile = str(config.get("profile") or "").strip() or None
+    session = Session(profile=profile)
+    if profile is not None:
+        _restrict_session_to_profile_credentials(session)
     from backend.application_network import application_network_policy
     policy = network_policy if network_policy is not None else application_network_policy()
     if policy.managed:
@@ -85,14 +127,29 @@ def bedrock_base_url(config: Mapping) -> str:
 def discover_bedrock() -> dict:
     """Source discovery reads names and credential presence without resolving secrets."""
     profiles = aws_session({}).full_config.get("profiles", {})
+    selected_profile = (
+        os.environ.get("AWS_PROFILE", "").strip()
+        or os.environ.get("AWS_DEFAULT_PROFILE", "").strip()
+        or "default"
+    )
     environment = []
-    region = os.environ.get("AWS_REGION", "").strip() or None
+    region = (
+        os.environ.get("AWS_REGION", "").strip()
+        or os.environ.get("AWS_DEFAULT_REGION", "").strip()
+        or None
+    )
     if os.environ.get("AWS_ACCESS_KEY_ID", "").strip() and os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip():
         environment.append({"type": "accessKeys", "region": region})
     if os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "").strip():
         environment.append({"type": "bedrockApiKey", "region": region})
-    return {"profiles": [{"name": name, "region": data.get("region")} for name, data in sorted(profiles.items())],
-        "environmentCredentials": environment}
+    sorted_profiles = sorted(
+        profiles.items(),
+        key=lambda item: (item[0] != selected_profile, item[0]),
+    )
+    return {
+        "profiles": [{"name": name, "region": data.get("region")} for name, data in sorted_profiles],
+        "environmentCredentials": environment,
+    }
 
 
 class BedrockRequestAuth(httpx.Auth):

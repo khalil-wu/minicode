@@ -3829,8 +3829,12 @@ class SessionAgentRunnerMixin:
             store_id = await to_thread_cancel_safe(self.conversation_repo.store_instance_id)
             thread = self.ws_manager.execution_contexts.thread_runtime(store_id, conversation_id)
             config = replace(config, memories=thread.capture_memory_settings(config.memories))
-        from backend.memory.settings import memory_policy_snapshot
+        from backend.memory.settings import apply_conversation_memory_overrides, memory_policy_snapshot
         from backend.tools.memory_tools import memory_tools_for_run
+        config = replace(
+            config,
+            memories=apply_conversation_memory_overrides(config.memories, conversation),
+        )
         memory_policy = memory_policy_snapshot(config)
         run_memory_manager = getattr(self, "memory_manager", None) if memory_policy["enabled"] and memory_policy["use_memories"] else None
         if memory_policy["enabled"] and memory_policy["use_memories"]:
@@ -5174,10 +5178,14 @@ class SessionAgentRunnerMixin:
             getattr(self, "_conversation_streams", {}).pop(conversation.id, None)
             return
 
-        from backend.memory.settings import memory_policy_snapshot
+        from backend.memory.settings import apply_conversation_memory_overrides, memory_policy_snapshot
         from backend.tools.memory_tools import memory_tools_for_run
         if run_context.environment_thread_runtime is not None:
             run_config = replace(run_config, memories=run_context.environment_thread_runtime.capture_memory_settings(run_config.memories))
+        run_config = replace(
+            run_config,
+            memories=apply_conversation_memory_overrides(run_config.memories, conversation),
+        )
         run_memory_policy = memory_policy_snapshot(run_config)
         run_metadata["memory_settings"] = run_memory_policy
         run_memory_manager = request_snapshot.memory_manager if run_memory_policy["enabled"] and run_memory_policy["use_memories"] else None

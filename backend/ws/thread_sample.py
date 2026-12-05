@@ -92,10 +92,16 @@ async def generate_sample(session, params: SampleParams, cancel: asyncio.Event, 
     model_runtime = host._model_runtime_for_conversation(params.thread_id)
     config, definition, model_info = sample_model_config(request, model_runtime, params)
     from backend.memory.manager import MemoryManager
-    from backend.memory.settings import memory_policy_snapshot
+    from backend.memory.settings import apply_conversation_memory_overrides, memory_policy_snapshot
     from backend.tools.memory_tools import memory_tools_for_run
 
-    config = replace(config, memories=thread.capture_memory_settings(config.memories))
+    config = replace(
+        config,
+        memories=apply_conversation_memory_overrides(
+            thread.capture_memory_settings(config.memories),
+            record,
+        ),
+    )
     sample_memory_policy = memory_policy_snapshot(config)
     sample_memory_manager = (
         await asyncio.to_thread(

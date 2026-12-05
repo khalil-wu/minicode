@@ -161,17 +161,29 @@ def _responses_function_call_output_item(message: LLMMessage) -> dict[str, Any]:
         return {"type": "tool_search_output", "call_id": call_id,
             "status": "completed", "execution": "client", "tools": deepcopy(message.tool_search_output)}
     if message.native_tool_output is not None:
-        return {"type": "function_call_output", "call_id": call_id,
-            "output": deepcopy(message.native_tool_output)}
+        raw_out = deepcopy(message.native_tool_output)
+        if isinstance(raw_out, list):
+            from backend.llm.audio_preparation import prepare_output_content_items
+
+            raw_out = prepare_output_content_items(raw_out)
+        return {"type": "function_call_output", "call_id": call_id, "output": raw_out}
     if message.history_notes_output is not None:
         return {"type": "function_call_output", "call_id": call_id,
             "output": deepcopy(message.history_notes_output)}
     if message.code_mode_output is not None:
-        return {"type": "function_call_output", "call_id": call_id,
-            "output": deepcopy(message.code_mode_output)}
+        raw_out = deepcopy(message.code_mode_output)
+        if isinstance(raw_out, list):
+            from backend.llm.audio_preparation import prepare_output_content_items
+
+            raw_out = prepare_output_content_items(raw_out)
+        return {"type": "function_call_output", "call_id": call_id, "output": raw_out}
     if message.mcp_output is not None:
-        return {"type": "function_call_output", "call_id": call_id,
-            "output": deepcopy(message.mcp_output)}
+        raw_out = deepcopy(message.mcp_output)
+        if isinstance(raw_out, list):
+            from backend.llm.audio_preparation import prepare_output_content_items
+
+            raw_out = prepare_output_content_items(raw_out)
+        return {"type": "function_call_output", "call_id": call_id, "output": raw_out}
     output = str(message.content or "")
     status = ""
     match = _FUNCTION_CALL_RESULT_RE.match(output)

@@ -1432,6 +1432,8 @@ def project_public_conversation(
     for key in ("memory_polluted", "archived", "git_isolated", "pinned", "has_unread_turn"):
         if isinstance(source.get(key), bool):
             projected[key] = bool(source.get(key))
+    if bool(source.get("ephemeral")):
+        projected["ephemeral"] = True
     from backend.conversations.read_state import initial_read_state
     if source.get("id"):
         projected["read_state"] = deepcopy(source.get("read_state") or initial_read_state(

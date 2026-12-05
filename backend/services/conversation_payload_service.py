@@ -41,6 +41,8 @@ class ConversationCreateRequest:
     base_branch: str | None = None
     include_uncommitted: bool = False
     environment_name: str | None = None
+    ephemeral: bool = False
+    use_memories: bool | None = None
     workspace_required_error: AgentEvent | None = None
     error_event: AgentEvent | None = None
 
@@ -509,6 +511,32 @@ def parse_conversation_create_request(data: dict[str, Any]) -> ConversationCreat
                     )
                 else:
                     base_branch = cleaned_base
+    raw_ephemeral = data.get("ephemeral", False)
+    ephemeral = False
+    if not isinstance(raw_ephemeral, bool):
+        permission_mode_error = permission_mode_error or AgentEvent.error(
+            "Invalid ephemeral flag: must be a boolean.",
+            recoverable=True,
+            error_type="validation",
+            error_code="invalid_ephemeral",
+        )
+    else:
+        ephemeral = raw_ephemeral
+    raw_use_memories = data.get("use_memories")
+    use_memories: bool | None = None
+    if raw_use_memories is not None:
+        if not isinstance(raw_use_memories, bool):
+            permission_mode_error = permission_mode_error or AgentEvent.error(
+                "Invalid use_memories flag: must be a boolean.",
+                recoverable=True,
+                error_type="validation",
+                error_code="invalid_use_memories",
+            )
+        else:
+            use_memories = raw_use_memories
+    if ephemeral:
+        memory_mode = "disabled"
+        use_memories = False
     raw_environment_name = data.get("environment_name")
     environment_name: str | None = None
     if raw_environment_name is not None:
@@ -539,6 +567,8 @@ def parse_conversation_create_request(data: dict[str, Any]) -> ConversationCreat
         base_branch=base_branch,
         include_uncommitted=include_uncommitted,
         environment_name=environment_name,
+        ephemeral=ephemeral,
+        use_memories=use_memories,
         git_isolated=git_isolated,
         activate=activate,
         workspace_required_error=workspace_required_error,

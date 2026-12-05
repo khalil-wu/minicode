@@ -3869,10 +3869,16 @@ async def run_thread_turn(
 
         from backend.memory.manager import MemoryManager
         from backend.memory.pollution import pollution_sources_from_tool_calls
-        from backend.memory.settings import memory_policy_snapshot
+        from backend.memory.settings import apply_conversation_memory_overrides, memory_policy_snapshot
         from backend.tools.memory_tools import memory_tools_for_run
 
-        config = replace(config, memories=thread_runtime.capture_memory_settings(config.memories))
+        config = replace(
+            config,
+            memories=apply_conversation_memory_overrides(
+                thread_runtime.capture_memory_settings(config.memories),
+                record,
+            ),
+        )
         run_memory_policy = memory_policy_snapshot(config)
         run_memory_manager = (
             await to_thread_cancel_safe(

@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import replace
+from collections import OrderedDict
+from dataclasses import dataclass, replace
+import hashlib
 from io import BytesIO
+import math
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from PIL import Image
@@ -23,6 +27,13 @@ VIEW_IMAGE_UNSUPPORTED_MESSAGE = "view_image is not allowed because you do not s
 VIEW_IMAGE_INVALID_MESSAGE = "image could not be decoded as a supported image"
 VALID_IMAGE_DETAILS = frozenset({"high", "original"})
 
+PROMPT_IMAGE_PATCH_SIZE = 32
+HIGH_DETAIL_LIMITS: tuple[int, int] = (2048, 2_500)
+ORIGINAL_DETAIL_LIMITS: tuple[int, int] = (6000, 10_000)
+MAX_IMAGE_CACHE_BYTES = 64 * 1024 * 1024
+MAX_IMAGE_CACHE_ENTRIES = 32
+
+_PRESERVABLE_PIL_FORMATS = frozenset({"PNG", "JPEG", "JPG", "WEBP"})
 _PIL_FORMAT_TO_MEDIA_TYPE: dict[str, str] = {
     "PNG": "image/png",
     "JPEG": "image/jpeg",
@@ -35,6 +46,21 @@ _PIL_FORMAT_TO_MEDIA_TYPE: dict[str, str] = {
     "HEIC": "image/heic",
     "ICO": "image/x-icon",
 }
+
+
+@dataclass(frozen=True)
+class PreparedPromptImage:
+    bytes: bytes
+    media_type: str
+    source_width: int
+    source_height: int
+    width: int
+    height: int
+
+
+_PREPARED_IMAGE_CACHE: OrderedDict[tuple[bytes, str], PreparedPromptImage] = OrderedDict()
+_PREPARED_IMAGE_CACHE_BYTES = 0
+_PREPARED_IMAGE_CACHE_LOCK = Lock()
 
 
 def normalize_view_image_detail(raw_detail: Any) -> str | None:
@@ -131,6 +157,243 @@ def verify_and_classify_image(
         if guessed.startswith("image/"):
             return guessed
     return "image/png"
+
+
+def _prompt_image_dimensions_fit(
+    width: int,
+    height: int,
+    *,
+    max_dimension: int,
+    max_patches: int,
+) -> bool:
+    patches_wide = (width + PROMPT_IMAGE_PATCH_SIZE - 1) // PROMPT_IMAGE_PATCH_SIZE
+    patches_high = (height + PROMPT_IMAGE_PATCH_SIZE - 1) // PROMPT_IMAGE_PATCH_SIZE
+    return (
+        width <= max_dimension
+        and height <= max_dimension
+        and (patches_wide * patches_high) <= max_patches
+    )
+
+
+def prompt_image_output_dimensions(
+    width: int,
+    height: int,
+    *,
+    detail: str = "high",
+) -> tuple[int, int]:
+    """Compute target dimensions matching ``codex-rs/utils/image`` resize limits."""
+    max_dimension, max_patches = (
+        ORIGINAL_DETAIL_LIMITS if detail == "original" else HIGH_DETAIL_LIMITS
+    )
+    w = max(1, int(width))
+    h = max(1, int(height))
+    if _prompt_image_dimensions_fit(
+        w, h, max_dimension=max_dimension, max_patches=max_patches
+    ):
+        return w, h
+
+    max_dim_scale = min(1.0, float(max_dimension) / float(max(w, h)))
+    w = max(1, int(round(float(w) * max_dim_scale)))
+    h = max(1, int(round(float(h) * max_dim_scale)))
+    if _prompt_image_dimensions_fit(
+        w, h, max_dimension=max_dimension, max_patches=max_patches
+    ):
+        return w, h
+
+    patch_size = float(PROMPT_IMAGE_PATCH_SIZE)
+    scale = math.sqrt(
+        patch_size * patch_size * float(max_patches) / float(w) / float(h)
+    )
+    scaled_patches_wide = float(w) * scale / patch_size
+    scaled_patches_high = float(h) * scale / patch_size
+    scale *= min(
+        math.floor(scaled_patches_wide) / scaled_patches_wide,
+        math.floor(scaled_patches_high) / scaled_patches_high,
+    )
+    return (
+        max(1, int(math.floor(float(w) * scale))),
+        max(1, int(math.floor(float(h) * scale))),
+    )
+
+
+def _extract_safe_image_metadata(img: Image.Image) -> tuple[bytes | None, bytes | None]:
+    """Keep only RGB ICC profiles (bytes 16..20 == b'RGB ') and EXIF metadata."""
+    raw_icc = img.info.get("icc_profile")
+    icc_profile: bytes | None = None
+    if isinstance(raw_icc, (bytes, bytearray)):
+        icc_bytes = bytes(raw_icc)
+        if len(icc_bytes) >= 20 and icc_bytes[16:20] == b"RGB ":
+            icc_profile = icc_bytes
+    raw_exif = img.info.get("exif")
+    exif = bytes(raw_exif) if isinstance(raw_exif, (bytes, bytearray)) and raw_exif else None
+    return icc_profile, exif
+
+
+def _encode_prompt_image(
+    img: Image.Image,
+    *,
+    preferred_format: str | None,
+    icc_profile: bytes | None,
+    exif: bytes | None,
+) -> tuple[bytes, str]:
+    target_format = (
+        "JPEG"
+        if preferred_format in {"JPEG", "JPG"}
+        else "WEBP"
+        if preferred_format == "WEBP"
+        else "PNG"
+    )
+    save_kwargs: dict[str, Any] = {}
+    if icc_profile is not None:
+        save_kwargs["icc_profile"] = icc_profile
+    if exif is not None:
+        save_kwargs["exif"] = exif
+
+    if target_format == "JPEG":
+        converted = img.convert("RGB")
+        save_kwargs["quality"] = 85
+        media_type = "image/jpeg"
+    elif target_format == "WEBP":
+        converted = img.convert("RGBA")
+        save_kwargs["lossless"] = True
+        media_type = "image/webp"
+    else:
+        converted = img.convert("RGBA")
+        media_type = "image/png"
+
+    # Pillow copies source ``info`` (including non-RGB ICC profiles) through
+    # ``resize``/``convert``; strip inherited metadata so only vetted metadata
+    # in ``save_kwargs`` is written.
+    converted.info.pop("icc_profile", None)
+    converted.info.pop("exif", None)
+
+    buf = BytesIO()
+    try:
+        converted.save(buf, format=target_format, **save_kwargs)
+    except Exception:
+        # Retry without EXIF if the source carried malformed EXIF metadata.
+        save_kwargs.pop("exif", None)
+        buf = BytesIO()
+        converted.save(buf, format=target_format, **save_kwargs)
+    return buf.getvalue(), media_type
+
+
+def _cache_prepared_image(
+    key: tuple[bytes, str],
+    prepared: PreparedPromptImage,
+) -> None:
+    global _PREPARED_IMAGE_CACHE_BYTES
+    entry_size = len(prepared.bytes)
+    if entry_size > MAX_IMAGE_CACHE_BYTES:
+        return
+    with _PREPARED_IMAGE_CACHE_LOCK:
+        existing = _PREPARED_IMAGE_CACHE.pop(key, None)
+        if existing is not None:
+            _PREPARED_IMAGE_CACHE_BYTES -= len(existing.bytes)
+        _PREPARED_IMAGE_CACHE[key] = prepared
+        _PREPARED_IMAGE_CACHE_BYTES += entry_size
+        while (
+            len(_PREPARED_IMAGE_CACHE) > MAX_IMAGE_CACHE_ENTRIES
+            or _PREPARED_IMAGE_CACHE_BYTES > MAX_IMAGE_CACHE_BYTES
+        ):
+            _, evicted = _PREPARED_IMAGE_CACHE.popitem(last=False)
+            _PREPARED_IMAGE_CACHE_BYTES -= len(evicted.bytes)
+
+
+def prepare_image_for_prompt(
+    image_bytes: bytes,
+    *,
+    detail: str = "high",
+) -> PreparedPromptImage:
+    """Validate, resize, transcode non-standard formats to PNG, and strip non-RGB ICC profiles.
+
+    Mirrors ``codex-rs/utils/image/src/lib.rs::load_for_prompt_bytes``:
+    - ``high`` enforces ``2048px / 2500 patches`` (32x32 patches);
+    - ``original`` enforces ``6000px / 10000 patches``;
+    - preserves source bytes only for unresized PNG/JPEG/WebP;
+    - transcodes BMP/TIFF/GIF/ICO/HEIF/HEIC and other formats to PNG;
+    - retains only RGB ICC profiles and EXIF metadata on re-encode;
+    - caches prepared outputs in a 64 MiB SHA-1 LRU cache.
+    """
+    if not image_bytes:
+        raise ValueError(VIEW_IMAGE_INVALID_MESSAGE)
+
+    normalized_detail = "original" if detail == "original" else "high"
+    cache_key = (hashlib.sha1(image_bytes).digest(), normalized_detail)
+    with _PREPARED_IMAGE_CACHE_LOCK:
+        cached = _PREPARED_IMAGE_CACHE.get(cache_key)
+        if cached is not None:
+            _PREPARED_IMAGE_CACHE.move_to_end(cache_key)
+            return cached
+
+    try:
+        with Image.open(BytesIO(image_bytes)) as loaded:
+            pil_format = str(loaded.format or "").strip().upper()
+            icc_profile, exif = _extract_safe_image_metadata(loaded)
+            loaded.load()
+            source_width, source_height = loaded.size
+            if source_width <= 0 or source_height <= 0:
+                raise ValueError(VIEW_IMAGE_INVALID_MESSAGE)
+
+            target_width, target_height = prompt_image_output_dimensions(
+                source_width,
+                source_height,
+                detail=normalized_detail,
+            )
+            preservable = pil_format in _PRESERVABLE_PIL_FORMATS
+            needs_resize = (target_width, target_height) != (source_width, source_height)
+
+            if needs_resize:
+                resized = loaded.resize(
+                    (target_width, target_height),
+                    Image.Resampling.BILINEAR,
+                )
+                out_bytes, media_type = _encode_prompt_image(
+                    resized,
+                    preferred_format=pil_format if preservable else None,
+                    icc_profile=icc_profile,
+                    exif=exif,
+                )
+                prepared = PreparedPromptImage(
+                    bytes=out_bytes,
+                    media_type=media_type,
+                    source_width=source_width,
+                    source_height=source_height,
+                    width=target_width,
+                    height=target_height,
+                )
+            elif preservable:
+                media_type = _PIL_FORMAT_TO_MEDIA_TYPE.get(pil_format, "image/png")
+                prepared = PreparedPromptImage(
+                    bytes=image_bytes,
+                    media_type=media_type,
+                    source_width=source_width,
+                    source_height=source_height,
+                    width=source_width,
+                    height=source_height,
+                )
+            else:
+                out_bytes, media_type = _encode_prompt_image(
+                    loaded,
+                    preferred_format=None,
+                    icc_profile=icc_profile,
+                    exif=exif,
+                )
+                prepared = PreparedPromptImage(
+                    bytes=out_bytes,
+                    media_type=media_type,
+                    source_width=source_width,
+                    source_height=source_height,
+                    width=source_width,
+                    height=source_height,
+                )
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(VIEW_IMAGE_INVALID_MESSAGE) from exc
+
+    _cache_prepared_image(cache_key, prepared)
+    return prepared
 
 
 class ViewImageTool(BaseTool):
@@ -340,15 +603,16 @@ class ViewImageTool(BaseTool):
             image_name = resolved_path.name
 
         try:
-            media_type = await to_thread_cancel_safe(
-                verify_and_classify_image,
+            prepared = await to_thread_cancel_safe(
+                prepare_image_for_prompt,
                 image_bytes,
-                fallback_path=display,
+                detail=effective_detail,
             )
         except ValueError as exc:
             return ToolResult(str(exc), is_error=True)
 
-        encoded = base64.b64encode(image_bytes).decode("ascii")
+        media_type = prepared.media_type
+        encoded = base64.b64encode(prepared.bytes).decode("ascii")
         return ToolResult(
             content=f"Loaded image: {display}",
             display_summary=display,
@@ -358,7 +622,7 @@ class ViewImageTool(BaseTool):
                     "path": display,
                     "name": image_name,
                     "mime_type": media_type,
-                    "size": len(image_bytes),
+                    "size": len(prepared.bytes),
                     "is_image": True,
                 }
             ],
@@ -378,7 +642,11 @@ class ViewImageTool(BaseTool):
                     "path": display,
                     "detail": effective_detail,
                     "media_type": media_type,
-                    "size": len(image_bytes),
+                    "size": len(prepared.bytes),
+                    "width": prepared.width,
+                    "height": prepared.height,
+                    "source_width": prepared.source_width,
+                    "source_height": prepared.source_height,
                 },
             },
         )

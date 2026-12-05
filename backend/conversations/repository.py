@@ -240,7 +240,10 @@ class ConversationRepository:
         reuse_existing: bool = False,
         creation_command_id: str = "",
         sidebar_section_id: str | None = None,
+        ephemeral: bool = False,
     ) -> ConversationRecord:
+        if not isinstance(ephemeral, bool):
+            raise ValueError("ephemeral must be boolean")
         requested_id = str(conversation_id or "").strip()
         initial_transcript = project_public_transcript(transcript or [])
         normalized_pollution_sources = list(
@@ -251,7 +254,9 @@ class ConversationRepository:
             )
         )
         normalized_conversation_type = normalize_conversation_type(conversation_type)
-        if memory_mode is None and normalized_conversation_type == "main":
+        if ephemeral:
+            memory_mode = "disabled"
+        elif memory_mode is None and normalized_conversation_type == "main":
             from backend.memory.settings import memory_settings_for_workspace
             memory_settings = memory_settings_for_workspace(workspace_root)
             memory_mode = "enabled" if memory_settings.generate_memories else "disabled"
@@ -372,6 +377,7 @@ class ConversationRepository:
                 git_branch=git_branch,
                 worktree_path=worktree_path,
                 git_isolated=git_isolated,
+                ephemeral=bool(ephemeral),
                 parent_conversation_id=str(parent_conversation_id or ""),
                 parent_message_index=parent_message_index,
                 fork_id=str(fork_id or ""),

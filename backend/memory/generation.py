@@ -461,6 +461,11 @@ class MemoryGenerationCoordinator:
 
     @staticmethod
     def _generation_mode(conversation: Any) -> str:
+        snapshot = getattr(conversation, "context_snapshot", None)
+        if bool(getattr(conversation, "ephemeral", False)) or (
+            isinstance(snapshot, dict) and snapshot.get("ephemeral") is True
+        ):
+            return "disabled"
         explicit = str(getattr(conversation, "memory_mode", "") or "").strip().lower()
         if bool(getattr(conversation, "memory_polluted", False)):
             return "polluted"

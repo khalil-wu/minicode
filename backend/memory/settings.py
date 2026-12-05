@@ -1,7 +1,7 @@
 """The memory policy captured with each application/run configuration."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from typing import Any, Mapping, MutableMapping
 
@@ -165,6 +165,32 @@ def memory_settings_from_config(settings: Mapping[str, Any], *, enabled: bool = 
         consolidation_service_tier=_normalize_consolidation_service_tier(
             values.get("consolidation_service_tier")
         ),
+    )
+
+
+def apply_conversation_memory_overrides(
+    settings: MemorySettings,
+    conversation: Any,
+) -> MemorySettings:
+    """Apply per-conversation ``ephemeral`` and ``use_memories`` overrides."""
+    if conversation is None:
+        return settings
+    snapshot = getattr(conversation, "context_snapshot", None)
+    snapshot_dict = snapshot if isinstance(snapshot, Mapping) else {}
+    is_ephemeral = bool(getattr(conversation, "ephemeral", False)) or snapshot_dict.get("ephemeral") is True
+    raw_use_memories = snapshot_dict.get("use_memories")
+    use_memories = (
+        False
+        if is_ephemeral
+        else (raw_use_memories if isinstance(raw_use_memories, bool) else settings.use_memories)
+    )
+    generate_memories = False if is_ephemeral else settings.generate_memories
+    if use_memories == settings.use_memories and generate_memories == settings.generate_memories:
+        return settings
+    return replace(
+        settings,
+        use_memories=use_memories,
+        generate_memories=generate_memories,
     )
 
 

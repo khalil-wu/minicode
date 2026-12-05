@@ -134,7 +134,11 @@ async def setup_bedrock(request: BedrockSetupRequest):
         if policy.managed:
             validation_session._application_transport.bind_loop()
         def validate_profile():
-            credentials = validation_session.get_credentials()
+            from botocore.exceptions import ProfileNotFound
+            try:
+                credentials = validation_session.get_credentials()
+            except ProfileNotFound as exc:
+                raise ValueError(f"AWS profile `{profile}` was not found") from exc
             if credentials is None:
                 raise ValueError("The selected AWS profile has no credentials")
             credentials.get_frozen_credentials()

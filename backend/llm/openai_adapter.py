@@ -848,12 +848,21 @@ def _openai_chat_messages(messages: list[LLMMessage]) -> list[dict[str, Any]]:
                     media_parts.append({"type": "image_url", "image_url": {
                         "url": item["image_url"], "detail": item["detail"]}})
                 elif item["type"] == "input_audio":
-                    metadata, data = item["audio_url"].split(",", 1)
+                    from backend.llm.audio_preparation import (
+                        UNSUPPORTED_AUDIO_FORMAT_PLACEHOLDER,
+                        prepare_audio_url,
+                    )
+
+                    canonical_url, placeholder = prepare_audio_url(item.get("audio_url"))
+                    if placeholder is not None or canonical_url is None:
+                        media_parts.append({"type": "text", "text": placeholder or UNSUPPORTED_AUDIO_FORMAT_PLACEHOLDER})
+                        continue
+                    metadata, data = canonical_url.split(",", 1)
                     media_type = metadata[5:].split(";", 1)[0].lower()
-                    audio_format = {"audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
-                        "audio/vnd.wave": "wav", "audio/mpeg": "mp3", "audio/mp3": "mp3"}.get(media_type)
+                    audio_format = {"audio/wav": "wav", "audio/mpeg": "mp3"}.get(media_type)
                     if audio_format is None:
-                        raise ValueError(f"Chat Completions does not support native {media_type} audio tool output; use Responses")
+                        media_parts.append({"type": "text", "text": UNSUPPORTED_AUDIO_FORMAT_PLACEHOLDER})
+                        continue
                     media_parts.append({"type": "input_audio", "input_audio": {"data": data, "format": audio_format}})
             if media_parts:
                 tool_images.append({"role": "user", "content": media_parts})
@@ -6240,6 +6249,9 @@ class OpenAIAdapter(LLMAdapter):
 
         if deferred_tool_notes:
             result.extend(deferred_tool_notes)
+        from backend.llm.audio_preparation import prepare_response_items
+
+        result = prepare_response_items(result)
         return prepare_content_item_kinds(result, enabled=self._content_item_kinds_enabled)
 
     def _responses_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:

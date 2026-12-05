@@ -839,6 +839,13 @@ async def handle_conversation_create(
         git_branch = await asyncio.to_thread(session.git_branch_for, Path(workspace_root)) if workspace_root and not request.git_isolated else ""
 
     try:
+        initial_context_snapshot: dict[str, Any] = {}
+        if request.environment_name:
+            initial_context_snapshot["local_environment_name"] = request.environment_name
+        if request.ephemeral:
+            initial_context_snapshot["ephemeral"] = True
+        if request.use_memories is not None:
+            initial_context_snapshot["use_memories"] = request.use_memories
         creation_fields = dict(
             conversation_id=request.conversation_id,
             title=request.title,
@@ -852,11 +859,7 @@ async def handle_conversation_create(
             permission_mode=request.permission_mode,
             agent_mode=request.agent_mode,
             summary="",
-            context_snapshot=(
-                {"local_environment_name": request.environment_name}
-                if request.environment_name
-                else {}
-            ),
+            context_snapshot=initial_context_snapshot,
             workspace_root=workspace_root,
             execution_cwd=execution_cwd,
             projectless_base=request.projectless_base,
@@ -864,6 +867,7 @@ async def handle_conversation_create(
             sidebar_section_id=request.sidebar_section_id,
             git_branch=git_branch,
             git_isolated=request.git_isolated,
+            ephemeral=request.ephemeral,
             model_selection=(
                 {"provider": session.provider, "model": session.selected_model,
                  "reasoning_effort": str(session.config.llm.reasoning_effort or "")}
@@ -6271,6 +6275,12 @@ async def _run_owner_scoped_side_query(
                 side_config,
                 memories=thread_runtime.capture_memory_settings(side_config.memories),
             )
+        from backend.memory.settings import apply_conversation_memory_overrides
+
+        side_config = replace(
+            side_config,
+            memories=apply_conversation_memory_overrides(side_config.memories, target),
+        )
         side_memory_policy = memory_policy_snapshot(side_config)
         side_memory_manager = (
             await to_thread_cancel_safe(
