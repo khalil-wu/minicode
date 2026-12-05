@@ -19,7 +19,7 @@ import { sendClientCommand } from "../protocol/ws-outbox";
 import { normalizeWorkspaceRoot, workspaceRootsEqual } from "../lib/workspace-path";
 import { addInspectorPayload } from "./inspectorEntries";
 import { invalidateMountedWorkspaceIndex } from "../panels/workspaceIndexRegistry";
-import { publishSchedulerChange } from "../lib/automations-navigation";
+import { publishSchedulerChange, reconcileThreadAutomationEditors } from "../lib/automations-navigation";
 
 const terminalEventConversationId = (event: ServerEvent): string => {
   const value = (event as unknown as { conversation_id?: unknown }).conversation_id;
@@ -442,6 +442,12 @@ export const handlePeripheralEvent = (e: ServerEvent): boolean => {
     }
     case "scheduler.list": {
       const ev = e as SchedulerListEvent;
+      if (ev.tasks) {
+        reconcileThreadAutomationEditors(ev.tasks, {
+          workspaceRoot: ev.workspace_root,
+          conversationId: ev.conversation_id,
+        });
+      }
       if (!eventTargetsActiveWorkspace(e)) return true;
       if (ev.tasks) s.setScheduledTasks(ev.tasks);
       if (ev.runs) {

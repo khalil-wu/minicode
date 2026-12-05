@@ -133,16 +133,20 @@ const toolTimelineItemsForMessage = (message: ChatMessage): TimelineItem[] => {
 
 export const ToolCallTimeline = ({ limit = 40 }: { limit?: number } = {}) => {
   const { t } = useI18n();
+  const conversationId = useAppStore((s) => s.conversationId);
   const messages = useAppStore((s) => s.messages);
   const agentProgress = useAppStore((s) => s.agentProgress);
   const isStreaming = useAppStore((s) => s.isStreaming);
   // The inspector's live view follows ownership too. Replay/export helpers
   // continue to use the unchanged raw records and their original timestamps.
-  const allItems = useMemo(() => buildRunTimelineItems(
-    messages.map(presentedTimelineMessage),
-    agentProgress.map(entry => !isStreaming && entry.status === "running"
-      ? { ...entry, status: "partial" } : entry),
-  ), [messages, agentProgress, isStreaming]);
+  const allItems = useMemo(() => {
+    const scopedProgress = agentProgress
+      .filter((entry) => !conversationId || !entry.conversationId || entry.conversationId === conversationId)
+      .map((entry) => (!isStreaming && entry.status === "running"
+        ? { ...entry, status: "partial" as const }
+        : entry));
+    return buildRunTimelineItems(messages.map(presentedTimelineMessage), scopedProgress);
+  }, [conversationId, messages, agentProgress, isStreaming]);
   const items = limit > 0 && allItems.length > limit ? allItems.slice(-limit) : allItems;
 
   if (items.length === 0) {
@@ -153,9 +157,16 @@ export const ToolCallTimeline = ({ limit = 40 }: { limit?: number } = {}) => {
     );
   }
 
-  const startedAt = Math.min(...items.map((item) => item.startedAt));
-  const finishedAt = Math.max(...items.map((item) => item.finishedAt ?? item.startedAt + 500));
-  const span = Math.max(1, finishedAt - startedAt);
+  let startedAt = Number.POSITIVE_INFINITY;
+  let finishedAt = Number.NEGATIVE_INFINITY;
+  for (const item of items) {
+    if (Number.isFinite(item.startedAt) && item.startedAt < startedAt) startedAt = item.startedAt;
+    const itemFinish = item.finishedAt ?? (Number.isFinite(item.startedAt) ? item.startedAt + 500 : Number.NaN);
+    if (Number.isFinite(itemFinish) && itemFinish > finishedAt) finishedAt = itemFinish;
+  }
+  const span = Number.isFinite(startedAt) && Number.isFinite(finishedAt)
+    ? Math.max(1, finishedAt - startedAt)
+    : 1;
   const grouped = groupTimelineItems(items);
 
   return (
@@ -348,9 +359,19 @@ export function buildRunReplaySummary(events: RunReplayEvent[]): RunReplaySummar
   const failedOrBlocked = events.filter((event) => event.status === "failed" || event.status === "blocked" || event.status === "partial" || event.status === "timeout" || event.status === "cancelled").length;
   const running = events.filter((event) => event.status === "running").length;
   const pending = events.filter((event) => event.status === "pending" || event.status === "pending_approval").length;
-  const firstStartedAt = Math.min(...events.map((event) => event.started_at));
-  const finishedValues = events.map((event) => event.finished_at ?? event.started_at).filter((value) => Number.isFinite(value));
-  const lastFinishedAt = finishedValues.length > 0 ? Math.max(...finishedValues) : null;
+  let minStart = Number.POSITIVE_INFINITY;
+  let maxFinish = Number.NEGATIVE_INFINITY;
+  for (const event of events) {
+    if (Number.isFinite(event.started_at) && event.started_at < minStart) {
+      minStart = event.started_at;
+    }
+    const finishCandidate = event.finished_at ?? event.started_at;
+    if (Number.isFinite(finishCandidate) && finishCandidate > maxFinish) {
+      maxFinish = finishCandidate;
+    }
+  }
+  const firstStartedAt = Number.isFinite(minStart) ? minStart : null;
+  const lastFinishedAt = Number.isFinite(maxFinish) ? maxFinish : null;
   return {
     events: events.length,
     phases,
@@ -360,7 +381,7 @@ export function buildRunReplaySummary(events: RunReplayEvent[]): RunReplaySummar
     pending,
     firstStartedAt,
     lastFinishedAt,
-    spanMs: lastFinishedAt != null ? Math.max(0, lastFinishedAt - firstStartedAt) : null,
+    spanMs: firstStartedAt != null && lastFinishedAt != null ? Math.max(0, lastFinishedAt - firstStartedAt) : null,
     outcome: running > 0 ? "running" : failedOrBlocked > 0 ? "needs_attention" : pending > 0 ? "pending" : "completed",
   };
 }

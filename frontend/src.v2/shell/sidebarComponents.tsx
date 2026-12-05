@@ -87,7 +87,6 @@ export const MenuItem = ({
       lineHeight: 1.45,
       textAlign: "left",
       opacity: disabled ? 0.55 : 1,
-      pointerEvents: disabled ? "none" : "auto",
     }}
   >
     {icon}

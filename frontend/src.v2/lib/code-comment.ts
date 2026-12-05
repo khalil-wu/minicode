@@ -1,4 +1,4 @@
-import { normalizeWorkspacePath } from "./workspace-path";
+import { isAbsoluteWorkspacePath, normalizeWorkspacePath } from "./workspace-path";
 
 export interface CodeReviewComment {
   file: string;
@@ -20,9 +20,36 @@ function commentPath(file: string, workspaceRoot: string): string {
   const comparedPath = windows ? path.toLowerCase() : path;
   const comparedRoot = windows ? root.toLowerCase() : root;
   if (root && comparedPath.startsWith(`${comparedRoot}/`)) return path.slice(root.length + 1);
+  if (!root) return path;
   const folder = `${comparedRoot.split("/").at(-1)}/`;
-  const index = root ? comparedPath.indexOf(folder) : -1;
-  return index >= 0 && (index === 0 || comparedPath[index - 1] === "/") ? path.slice(index + folder.length) : path;
+  if (!folder || folder === "/") return path;
+  if (comparedPath.startsWith(folder)) {
+    return path.slice(folder.length);
+  }
+  if (isAbsoluteWorkspacePath(path)) {
+    const index = comparedPath.indexOf(`/${folder}`);
+    if (index >= 0) return path.slice(index + folder.length + 1);
+  }
+  return path;
+}
+
+/** CommonMark fenced code block step: backtick info strings forbid backticks; closing fences forbid trailing non-whitespace. */
+function stepCodeFence(line: string, fence: string | undefined): { nextFence: string | undefined; isFenceLine: boolean } {
+  if (fence) {
+    const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+    if (closeMatch && closeMatch[1][0] === fence[0] && closeMatch[1].length >= fence.length) {
+      return { nextFence: undefined, isFenceLine: true };
+    }
+    return { nextFence: fence, isFenceLine: false };
+  }
+  const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!openMatch) return { nextFence: undefined, isFenceLine: false };
+  const marker = openMatch[1];
+  const info = openMatch[2];
+  if (marker[0] === "`" && info.includes("`")) {
+    return { nextFence: undefined, isFenceLine: false };
+  }
+  return { nextFence: marker, isFenceLine: true };
 }
 
 /** Line-start directives with required text; the end line defaults to the start line. */
@@ -32,13 +59,9 @@ export function parseCodeComments(markdown: string, workspaceRoot: string): Code
   for (const line of markdown.split(/\r?\n/)) {
     // A directive quoted inside a code fence stays literal text in the rendered
     // message, so it is not a finding either.
-    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-    if (marker) {
-      if (fence && marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
-      else if (!fence) fence = marker;
-      continue;
-    }
-    if (fence) continue;
+    const stepped = stepCodeFence(line, fence);
+    fence = stepped.nextFence;
+    if (stepped.isFenceLine || fence) continue;
     const directive = directiveLine.exec(line);
     if (!directive) continue;
     const attrs: Record<string, string> = {};
@@ -59,12 +82,9 @@ export function withoutCodeCommentDirectives(markdown: string): string {
   let fence: string | undefined;
   return markdown.split(/(?<=\n)/).filter(raw => {
     const line = raw.replace(/\r?\n$/, "");
-    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-    if (marker) {
-      if (fence && marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
-      else if (!fence) fence = marker;
-      return true;
-    }
+    const stepped = stepCodeFence(line, fence);
+    fence = stepped.nextFence;
+    if (stepped.isFenceLine) return true;
     return Boolean(fence) || !directiveLine.test(line);
   }).join("");
 }

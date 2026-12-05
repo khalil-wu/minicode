@@ -10,7 +10,7 @@ import { showConfirm } from "./DialogService";
 import { SelectMenu } from "../components/SelectMenu";
 import { reportCommandFailure } from "./commandFeedback";
 import { workspaceRootsEqual } from "../lib/workspace-path";
-import { openAutomations, subscribeSchedulerChanges, useAutomationSettingsIntent, useThreadAutomationEditors, type ThreadAutomationEditor } from "../lib/automations-navigation";
+import { openAutomations, removeThreadAutomationEditor, subscribeSchedulerChanges, useAutomationSettingsIntent, useThreadAutomationEditors, type ThreadAutomationEditor } from "../lib/automations-navigation";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
 import { ThreadAutomationPanel } from "./ThreadAutomationPanel";
 import { formatScheduledTimestamp, parseAutomationRRule } from "../lib/automation-schedule";
@@ -289,7 +289,12 @@ const SchedulerSettingsTab = ({ title, description = "", active = true }: Omit<S
       if (confirmation && !await showConfirm(confirmation)) return;
       if (!settingsIntent && !scopeIsCurrent()) return;
       const result = await sendClientCommandAwaitResult(command, expectedCommand);
-      if (!reportCommandFailure(result, action)) pushToast(successMessage, "success");
+      if (!reportCommandFailure(result, action)) {
+        if (expectedCommand === "scheduler.remove") {
+          removeThreadAutomationEditor(taskId);
+        }
+        pushToast(successMessage, "success");
+      }
     } catch (error) {
       pushToast(tr("{v0}失败：{v1}", { v0: action, v1: operationError(tr, error) }), "error");
     } finally {

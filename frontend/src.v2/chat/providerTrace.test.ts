@@ -821,3 +821,17 @@ it("shows actual WebSocket delta delivery separately from prompt caching", () =>
   expect(providerRequestModeSummary({ request_summary: { wire_api: "responses", transport: { mode: "http", fallback_status: 426 } } }))
     .toContain("HTTP after upgrade 426");
 });
+
+it("W5FE1-16: emits protocol-accurate Anthropic and Chat Completions cURL skeletons", () => {
+  const anthropicCurl = providerCurlSkeleton({ provider: "anthropic", model: "claude-sonnet-4", request_summary: { wire_api: "anthropic" } });
+  expect(anthropicCurl).toContain("/v1/messages");
+  expect(anthropicCurl).toContain("x-api-key: $ANTHROPIC_API_KEY");
+  expect(anthropicCurl).toContain("anthropic-version: 2023-06-01");
+  expect(anthropicCurl).toContain('"messages"');
+  expect(anthropicCurl).not.toContain('"instructions"');
+
+  const chatCurl = providerCurlSkeleton({ provider: "openai", model: "gpt-4o", request_summary: { wire_api: "chat_completions" } });
+  expect(chatCurl).toContain("/v1/chat/completions");
+  expect(chatCurl).toContain('"messages"');
+  expect(chatCurl).not.toContain('"input"');
+});

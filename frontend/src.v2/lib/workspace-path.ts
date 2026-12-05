@@ -1,3 +1,27 @@
+function decodeFileUriPath(raw: string): string {
+  if (!/^file:/i.test(raw)) return raw;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "file:") return raw;
+    let pathname = parsed.pathname;
+    try {
+      pathname = decodeURIComponent(pathname);
+    } catch {
+      // Keep literal malformed percent escapes.
+    }
+    const host = parsed.hostname;
+    if (host && host.toLowerCase() !== "localhost") {
+      return `//${host}${pathname}`;
+    }
+    if (/^\/[A-Za-z]:(?:\/|$)/.test(pathname)) {
+      return pathname.slice(1);
+    }
+    return pathname;
+  } catch {
+    return raw;
+  }
+}
+
 /**
  * Normalize path separators and redundant separators without changing the
  * case of the path.  Case is a filesystem concern and must be applied only
@@ -6,12 +30,13 @@
 export const normalizeWorkspacePath = (value: unknown): string => {
   if (typeof value !== "string" || !value.trim()) return "";
 
-  const slashed = value.replace(/\\/g, "/");
-  // Keep a UNC prefix distinct from a POSIX root while collapsing repeated
-  // separators and lexical aliases.  Besides avoiding duplicate UI identity,
-  // resolving `.` and `..` here prevents prefix checks from treating
-  // `workspace/../outside` as a workspace child.
-  const prefix = slashed.startsWith("//") ? "//" : slashed.startsWith("/") ? "/" : "";
+  const decoded = decodeFileUriPath(value);
+  const slashed = decoded.replace(/\\/g, "/");
+  // Keep a true 2-slash UNC prefix distinct from a POSIX root (including 3+
+  // leading slashes) while collapsing repeated separators and lexical aliases.
+  // Besides avoiding duplicate UI identity, resolving `.` and `..` here
+  // prevents prefix checks from treating `workspace/../outside` as a child.
+  const prefix = /^\/\/(?!\/)/.test(slashed) ? "//" : slashed.startsWith("/") ? "/" : "";
   const driveAbsolute = /^[A-Za-z]:\//.test(slashed);
   const absolute = Boolean(prefix) || driveAbsolute;
   const rawParts = slashed.slice(prefix.length).split(/\/+/).filter(Boolean);
@@ -61,7 +86,7 @@ export const workspaceFilePathComparisonKey = (value: unknown, workspaceRoot: un
     : normalized;
 };
 
-const isAbsoluteWorkspacePath = (value: string): boolean =>
+export const isAbsoluteWorkspacePath = (value: string): boolean =>
   value.startsWith("/") || /^[A-Za-z]:\//.test(value);
 
 export const workspaceFilePathsEqual = (

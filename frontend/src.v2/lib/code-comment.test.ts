@@ -23,4 +23,15 @@ describe("installed desktop code-comment contract", () => {
     expect(withoutCodeCommentDirectives(`Visible request\n${directive}\n\`\`\`text\n${directive}\n\`\`\``))
       .toBe(`Visible request\n\`\`\`text\n${directive}\n\`\`\``);
   });
+  it("W7FE4-07: preserves relative paths containing a matching root folder name and obeys CommonMark fence rules", () => {
+    const sameSubdir = '::code-comment{title="Check" body="Body" file="src/app/index.ts" start=2}';
+    expect(parseCodeComments(sameSubdir, "/Users/dev/app")).toEqual([
+      { file: "src/app/index.ts", title: "Check", body: "Body", start: 2, end: 2 },
+    ]);
+    const inlineTicksThenDirective = '```foo``` returns null\n::code-comment{title="Real" body="Keep" file="a.ts" start=5}';
+    expect(parseCodeComments(inlineTicksThenDirective, "/repo")).toHaveLength(1);
+    expect(withoutCodeCommentDirectives(inlineTicksThenDirective)).toBe("```foo``` returns null\n");
+    const nonClosingFence = '```text\n```not-closing\n::code-comment{title="Quoted" body="Ignore" file="a.ts" start=1}\n```';
+    expect(parseCodeComments(nonClosingFence, "/repo")).toEqual([]);
+  });
 });

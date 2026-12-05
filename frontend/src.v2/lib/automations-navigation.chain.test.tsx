@@ -8,7 +8,7 @@ import { registerWebSocketSender, resolveClientCommandResult, rejectAllPendingCo
 import { handlePeripheralEvent } from "../chat/peripheralEvents";
 import { ChatActionsButton } from "../shell/ChatActionsButton";
 import { closeThreadAutomationEditor, loadThreadAutomations, openThreadAutomationEditor, renameThreadAutomationEditor,
-  removeThreadAutomationEditor, useThreadAutomationEditors } from "./automations-navigation";
+  removeThreadAutomationEditor, saveThreadAutomationEditor, useThreadAutomationEditors } from "./automations-navigation";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true,
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
@@ -84,4 +84,32 @@ it("reopens the same task from its new target chat while retaining its local dra
   expect(useAppStore.getState()).toMatchObject({ conversationId: "B", workingDirectory: "C:/B", draft: "Retain B main draft",
     rightStackTab: `automation:${crossTask.id}` });
   act(() => removeThreadAutomationEditor(crossTask.id));
+});
+
+it("W7FE4-06: migrates saved draft ID to task.id, preserves schedulerScope, and avoids duplicate draft IDs on re-create", () => {
+  const State = () => <output data-testid="w7fe406-state">{JSON.stringify(useThreadAutomationEditors())}</output>;
+  render(<State />);
+  const globalOwner = { ...owner, schedulerScope: "global" as const };
+  act(() => {
+    openThreadAutomationEditor(globalOwner);
+  });
+  let current = JSON.parse(screen.getByTestId("w7fe406-state").textContent!);
+  expect(current.find((e: { id: string }) => e.id === `draft:${owner.id}`)?.owner.schedulerScope).toBe("global");
+
+  const savedTask = { ...task, id: "migrated-task-1" };
+  act(() => {
+    saveThreadAutomationEditor(`draft:${owner.id}`, savedTask);
+  });
+  expect(useAppStore.getState().rightStackTab).toBe("automation:migrated-task-1");
+  act(() => {
+    closeThreadAutomationEditor("migrated-task-1");
+    openThreadAutomationEditor(globalOwner);
+  });
+  current = JSON.parse(screen.getByTestId("w7fe406-state").textContent!);
+  const ids = current.map((e: { id: string }) => e.id);
+  expect(new Set(ids).size).toBe(ids.length);
+  act(() => {
+    removeThreadAutomationEditor("migrated-task-1");
+    removeThreadAutomationEditor(`draft:${owner.id}`);
+  });
 });

@@ -4,7 +4,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { useAppStore } from "../stores";
 import { toBackendPermissionMode } from "../protocol/permissions";
-import { normalizeWorkspacePath, workspaceRootsEqual } from "../lib/workspace-path";
+import { isAbsoluteWorkspacePath, normalizeWorkspacePath, workspaceRootsEqual } from "../lib/workspace-path";
 import { showFolderTrustDialog } from "./FolderTrustDialog";
 
 export const openWorkspaceFolder = async (mode: "code" | "cowork" = "code"): Promise<string | null> => {
@@ -89,6 +89,11 @@ export const openWorkspaceSourceFile = (path: string, workspaceRoot?: string, li
     return;
   }
   const normalized = normalizeWorkspacePath(path);
-  const absolutePath = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized) ? normalized : `${normalizeWorkspacePath(workspaceRoot)}/${normalized}`;
+  const normalizedRoot = normalizeWorkspacePath(workspaceRoot);
+  const absolutePath = isAbsoluteWorkspacePath(normalized)
+    ? normalized
+    : normalizedRoot.endsWith("/")
+      ? `${normalizedRoot}${normalized}`
+      : `${normalizedRoot}/${normalized}`;
   void activateWorkspaceFolder(workspaceRoot, "code", () => useAppStore.getState().openEditorFile(absolutePath, path.split(/[/\\]/).pop(), target));
 };

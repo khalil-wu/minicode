@@ -311,7 +311,7 @@ describe("toolCallReducer", () => {
     });
   });
 
-  it("result on an unknown id is a no-op (map stays equal)", () => {
+  it("W4FE2-14: synthesizes a settled record for an out-of-order unknown tool_result without disturbing known entries", () => {
     fc.assert(
       fc.property(
         fc.string({ minLength: 1, maxLength: 6 }),
@@ -327,9 +327,14 @@ describe("toolCallReducer", () => {
           const m2 = reduceToolCallResult(m1, {
             type: "tool_result",
             id: unknownId,
-            summary: "irrelevant",
+            summary: "out-of-order",
           });
-          return m1.size === m2.size && m2.get(knownId)?.status === "running";
+          return (
+            m2.size === m1.size + 1
+            && m2.get(knownId)?.status === "running"
+            && m2.get(unknownId)?.status === "success"
+            && m2.get(unknownId)?.summary === "out-of-order"
+          );
         },
       ),
     );
@@ -544,5 +549,28 @@ describe("toolCallReducer", () => {
     expect(isImageViewToolRecord({ name: "custom", activityKind: "imageView" })).toBe(true);
     expect(isImageViewToolRecord({ name: "custom", resultKind: "image_view" })).toBe(true);
     expect(isImageViewToolRecord({ name: "browser_control", activityKind: "browser" })).toBe(false);
+  });
+
+  it("W4FE2-14: synthesizes out-of-order tool_result, keeps approval wait on duplicate start without running status, and preserves non-error partial diff", () => {
+    const orphanMap = reduceToolCallResult(new Map(), {
+      type: "tool_result", id: "orphan-1", summary: "Completed out of order", status: "success",
+    }, 500);
+    expect(orphanMap.get("orphan-1")).toMatchObject({ id: "orphan-1", status: "success", summary: "Completed out of order", finishedAt: 500 });
+
+    const waiting: ToolCallRecord = {
+      id: "wait-1", name: "run_command", args: {}, startedAt: 1, seq: 1,
+      status: "pending", transition: "waiting_approval", waitingOn: "approval", blockingReason: "Need confirmation",
+    };
+    const waitingMap = new Map([[waiting.id, waiting]]);
+    const staleMap = reduceToolCallStart(waitingMap, { type: "tool_call", id: "wait-1", name: "run_command", args: {}, seq: 1 });
+    expect(staleMap).toBe(waitingMap);
+    const dupMap = reduceToolCallStart(waitingMap, { type: "tool_call", id: "wait-1", name: "run_command", args: { cmd: "ls" }, seq: 2 });
+    expect(dupMap.get("wait-1")).toMatchObject({ transition: "waiting_approval", waitingOn: "approval", blockingReason: "Need confirmation" });
+
+    const partialProposal: ToolCallRecord = { id: "edit-1", name: "apply_patch", args: {}, status: "running", diff: { plus: 5, minus: 1 } };
+    const partialRes = reduceToolCallResult(new Map([[partialProposal.id, partialProposal]]), {
+      type: "tool_result", id: "edit-1", summary: "partial applied", status: "partial", is_error: false,
+    });
+    expect(partialRes.get("edit-1")?.diff).toEqual({ plus: 5, minus: 1 });
   });
 });

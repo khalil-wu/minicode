@@ -78,4 +78,12 @@ describe("workspace path comparisons", () => {
     expect(workspaceFilePathsEqual("SRC/App.ts ", "C:\\Projects\\Demo\\src\\app.ts ", "C:/Projects/Demo")).toBe(true);
     expect(workspacePathWithin("/tmp/ws/目录 /发票 .ts ", "/tmp/ws")).toBe(true);
   });
+
+  it("W7FE4-04: normalizes file:// URIs and keeps 3+ leading slashes as case-sensitive POSIX paths", () => {
+    expect(normalizeWorkspacePath("file:///workspace/app")).toBe("/workspace/app");
+    expect(normalizeWorkspacePath("file:///C:/Repo/My%20File.ts")).toBe("C:/Repo/My File.ts");
+    expect(workspaceFilePathsEqual("file:///workspace/app/src/a.ts", "src/a.ts", "file:///workspace/app")).toBe(true);
+    expect(normalizeWorkspacePath("///Users/Dev/repo")).toBe("/Users/Dev/repo");
+    expect(workspacePathsEqual("///Users/Dev/repo", "/users/dev/repo")).toBe(false);
+  });
 });

@@ -58,9 +58,9 @@ export type FileGlyphKind =
   | "pdf" | "style" | "terminal";
 
 const CODE_EXTENSIONS = new Set([
-  "c", "cc", "cjs", "cpp", "cs", "dart", "ex", "exs", "go", "h", "hpp", "htm", "html", "java", "js", "jsx", "kt", "lua", "mjs", "php", "py", "r", "rb", "rs", "scala", "svelte", "swift", "ts", "tsx", "vue",
+  "c", "cc", "cjs", "cpp", "cs", "cts", "dart", "ex", "exs", "go", "h", "hpp", "htm", "html", "java", "js", "jsx", "kt", "lua", "mjs", "mts", "php", "py", "r", "rb", "rs", "scala", "svelte", "swift", "ts", "tsx", "vue",
 ]);
-const DATA_EXTENSIONS = new Set(["csv", "ini", "json", "toml", "xml", "yaml", "yml"]);
+const DATA_EXTENSIONS = new Set(["csv", "ini", "json", "jsonc", "toml", "xml", "yaml", "yml"]);
 const DATABASE_EXTENSIONS = new Set(["db", "sqlite", "sqlite3", "sql"]);
 const DOCUMENT_EXTENSIONS = new Set(["doc", "docx", "log", "md", "mdx", "rst", "txt"]);
 const ARCHIVE_EXTENSIONS = new Set(["7z", "gz", "rar", "tar", "tgz", "zip"]);
@@ -76,7 +76,7 @@ export const fileGlyphKind = (name: string): FileGlyphKind => {
   const ext = extensionOf(base);
   if (base.endsWith(".lock") || base.includes("-lock.") || base === "lockfile") return "lock";
   if (base.startsWith(".git") || base === ".gitattributes" || base === ".gitignore") return "git";
-  if (["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "cargo.toml"].includes(base) || base.startsWith("requirements")) return "package";
+  if (["package.json", "cargo.toml"].includes(base) || base.startsWith("requirements")) return "package";
   if (base.startsWith(".env") || base.includes("config") || ["dockerfile", "makefile", "pyproject.toml", "compose.yml", "compose.yaml"].includes(base)) return "config";
   if (/^(readme|license|changelog|contributing)(\.|$)/.test(base)) return "document";
   if (ext === "pdf") return "pdf";
@@ -99,14 +99,14 @@ const ICON_BY_EXTENSION: Record<string, IconifyIcon> = {
   doc: wordIcon, docx: wordIcon, xls: tableIcon, xlsx: tableIcon, csv: tableIcon,
   ppt: powerpointIcon, pptx: powerpointIcon, pdf: pdfIcon,
   go: goIcon, htm: htmlIcon, html: htmlIcon, js: jsIcon, cjs: jsIcon, mjs: jsIcon,
-  jsx: reactIcon, tsx: reactIcon, ts: tsIcon,
-  json: jsonIcon, kt: kotlinIcon, java: javaIcon, lua: luaIcon,
+  jsx: reactIcon, tsx: reactIcon, ts: tsIcon, mts: tsIcon, cts: tsIcon,
+  json: jsonIcon, jsonc: jsonIcon, kt: kotlinIcon, java: javaIcon, lua: luaIcon,
   md: markdownIcon, mdx: markdownIcon, php: phpIcon, py: pythonIcon,
   rb: rubyIcon, rs: rustIcon, scala: scalaIcon, svelte: svelteIcon,
   svg: svgIcon, swift: swiftIcon, vue: vueIcon,
   png: imageIcon, jpg: imageIcon, jpeg: imageIcon, gif: imageIcon,
   webp: imageIcon, ico: imageIcon, avif: imageIcon, bmp: imageIcon,
-  ps1: powershellIcon, sh: consoleIcon, bash: consoleIcon, zsh: consoleIcon,
+  ps1: powershellIcon, sh: consoleIcon, bash: consoleIcon, zsh: consoleIcon, bat: consoleIcon, cmd: consoleIcon,
   yaml: yamlIcon, yml: yamlIcon, toml: tomlIcon, xml: xmlIcon, ini: settingsIcon,
   zip: zipIcon, "7z": zipIcon, rar: zipIcon, tar: zipIcon, tgz: zipIcon, gz: zipIcon,
   otf: fontIcon, ttf: fontIcon, woff: fontIcon, woff2: fontIcon,
@@ -120,7 +120,7 @@ const officialFileIcon = (name: string): IconifyIcon => {
   if (base === "yarn.lock") return yarnIcon;
   if (base === "dockerfile" || base.startsWith("docker-compose")) return dockerIcon;
   if (base === "makefile") return makefileIcon;
-  if (base === "tsconfig.json" || base === "jsconfig.json") return tsconfigIcon;
+  if (base === "tsconfig.json" || base === "jsconfig.json" || /^tsconfig\..+\.json$/.test(base) || /^jsconfig\..+\.json$/.test(base)) return tsconfigIcon;
   if (base.startsWith("vite.config.")) return viteIcon;
   if (base.startsWith(".env")) return settingsIcon;
   if (base.startsWith(".git") || base === "gitignore") return gitIcon;

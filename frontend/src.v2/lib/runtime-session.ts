@@ -8,7 +8,7 @@ const pendingLabel = (
 ): string | null => {
   if (pending?.subtype === "elicitation") return "等待回复";
   if (pending?.tool_name) return `等待 ${pending.tool_name}`;
-  if (pending?.type === "control_request") return "等待批准";
+  if (pending?.type === "control_request" || pending?.type === "approval_pending") return "等待批准";
   if (Number(fallbackCount ?? 0) > 0) return "等待批准";
   return null;
 };
@@ -26,8 +26,11 @@ export const runtimePendingUserActionLabel = (
   runtimeSession: RuntimeSessionSnapshot | null | undefined,
 ): string | null => {
   if (!runtimeSession) return null;
-  const pending = runtimeSession.pending_approvals?.[0];
-  return pendingLabel(pending, runtimeSession.pending_approval_count);
+  for (const item of runtimeSession.pending_approvals ?? []) {
+    const label = pendingLabel(item);
+    if (label) return label;
+  }
+  return pendingLabel(null, runtimeSession.pending_approval_count);
 };
 
 const pendingApprovalsForConversation = (
@@ -60,8 +63,11 @@ export const runtimePendingUserActionLabelForConversation = (
   conversationId: string | null | undefined,
 ): string | null => {
   if (!runtimeSession || !conversationId) return null;
-  const pending = pendingApprovalsForConversation(runtimeSession, conversationId)[0];
-  if (pending) return pendingLabel(pending);
+  const scoped = pendingApprovalsForConversation(runtimeSession, conversationId);
+  for (const item of scoped) {
+    const label = pendingLabel(item);
+    if (label) return label;
+  }
   if (!hasRuntimePendingUserActionForConversation(runtimeSession, conversationId)) return null;
   return pendingLabel(null, runtimeSession.pending_approval_count);
 };
@@ -80,10 +86,24 @@ export const runtimePendingUserActionLabels = (
   const pending = runtimeSession.pending_approvals ?? [];
   if (pending.some(item => item.conversation_id)) {
     for (const item of pending) {
-      if (item.conversation_id && !labels.has(item.conversation_id)) labels.set(item.conversation_id, pendingLabel(item));
+      if (!item.conversation_id) continue;
+      const existing = labels.get(item.conversation_id);
+      if (existing) continue;
+      const label = pendingLabel(item);
+      if (label) labels.set(item.conversation_id, label);
+    }
+    for (const item of pending) {
+      if (item.conversation_id && !labels.has(item.conversation_id)) {
+        labels.set(item.conversation_id, pendingLabel(null, runtimeSession.pending_approval_count));
+      }
     }
   } else {
-    const label = pending.length ? pendingLabel(pending[0]) : pendingLabel(null, runtimeSession.pending_approval_count);
+    let label: string | null = null;
+    for (const item of pending) {
+      label = pendingLabel(item);
+      if (label) break;
+    }
+    if (!label) label = pendingLabel(null, runtimeSession.pending_approval_count);
     if (label) labels.set(runtimeSession.active_conversation_id || "", label);
   }
   pendingActionLabels.set(runtimeSession, labels);
