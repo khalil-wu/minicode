@@ -22,6 +22,7 @@ const browserOwner: WorkspaceFileOwner = { scopeId: "audio-browser-owner", conve
   executionCwd: "/executor", browserRoot: "/workspace", environmentId: "audio-original-host" };
 
 beforeEach(() => {
+  vi.stubGlobal("__MINICODE_RUNTIME__", { runtimeToken: "audio-save-original-fixture-token" });
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({}), text: async () => "", blob: async () => bytes })));
   bindWorkspaceOwnerRuntime(() => ({ session_id: socket.sessionId,
     conversation_id: useAppStore.getState().conversationId ?? "", workspace_root: useAppStore.getState().workingDirectory }));

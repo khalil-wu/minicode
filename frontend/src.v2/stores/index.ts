@@ -6,7 +6,7 @@ import { activeDraftStorageKey, conversationDraftTargetKey, draftSelectionView, 
 
 import { createUISlice } from "./ui-slice";
 import { createWorkspaceSlice } from "./workspace-slice";
-import { createChatSlice } from "./chat-slice";
+import { createChatSlice, cleanupEvictedConversationMaps, stripInactiveTranscriptBase64Images } from "./chat-slice";
 import { createComposerSlice } from "./composer-slice";
 import { createAgentSlice } from "./agent-slice";
 import { createApprovalSlice } from "./approval-slice";
@@ -290,7 +290,7 @@ useAppStore.subscribe(
     const inactive = Object.keys(state.conversationMessages).filter(
       (id) => id !== state.conversationId && !state.conversationStreaming[id],
     );
-    if (inactive.length <= MAX_INACTIVE_CONVERSATION_TRANSCRIPTS) return;
+    if (inactive.length === 0) return;
 
     const conversationUpdatedAt = new Map(
       state.conversations.map((conversation) => [
@@ -298,26 +298,42 @@ useAppStore.subscribe(
         Date.parse(conversation.updatedAt || "") || 0,
       ]),
     );
-    const evict = inactive
-      .sort((left, right) => {
-        const leftAccess = conversationTranscriptAccess.get(left) ?? 0;
-        const rightAccess = conversationTranscriptAccess.get(right) ?? 0;
-        if (leftAccess !== rightAccess) return leftAccess - rightAccess;
-        return (conversationUpdatedAt.get(left) ?? 0) - (conversationUpdatedAt.get(right) ?? 0);
-      })
-      .slice(0, inactive.length - MAX_INACTIVE_CONVERSATION_TRANSCRIPTS);
-    if (!evict.length) return;
+    const evict = inactive.length > MAX_INACTIVE_CONVERSATION_TRANSCRIPTS
+      ? inactive
+        .sort((left, right) => {
+          const leftAccess = conversationTranscriptAccess.get(left) ?? 0;
+          const rightAccess = conversationTranscriptAccess.get(right) ?? 0;
+          if (leftAccess !== rightAccess) return leftAccess - rightAccess;
+          return (conversationUpdatedAt.get(left) ?? 0) - (conversationUpdatedAt.get(right) ?? 0);
+        })
+        .slice(0, inactive.length - MAX_INACTIVE_CONVERSATION_TRANSCRIPTS)
+      : [];
 
-    const next = { ...state.conversationMessages };
-    const historyPages = { ...useAppStore.getState().conversationHistoryPages };
+    const fullState = useAppStore.getState();
+    const patch = evict.length > 0
+      ? cleanupEvictedConversationMaps(fullState, evict, { preserveDrafts: true })
+      : {};
+    const baseMessages = patch.conversationMessages ?? fullState.conversationMessages;
+    let strippedAny = false;
+    const compactedMessages: typeof baseMessages = { ...baseMessages };
+    for (const [id, messages] of Object.entries(compactedMessages)) {
+      if (id === state.conversationId || state.conversationStreaming[id]) continue;
+      const compacted = stripInactiveTranscriptBase64Images(messages);
+      if (compacted !== messages) {
+        compactedMessages[id] = compacted;
+        strippedAny = true;
+      }
+    }
+    if (!evict.length && !strippedAny) return;
     for (const id of evict) {
-      delete next[id];
-      delete historyPages[id];
       conversationTranscriptAccess.delete(id);
     }
     pruningConversationTranscripts = true;
     try {
-      useAppStore.setState({ conversationMessages: next, conversationHistoryPages: historyPages });
+      useAppStore.setState({
+        ...patch,
+        conversationMessages: strippedAny ? compactedMessages : (patch.conversationMessages ?? fullState.conversationMessages),
+      });
     } finally {
       pruningConversationTranscripts = false;
     }

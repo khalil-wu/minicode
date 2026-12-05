@@ -556,6 +556,10 @@ export function extractWebSearchSources(records: readonly ActivityToolRecord[]):
       }
     }
     if (!isWebFetchRecord(record)) {
+      const parsedAction = parseWebSearchAction(record);
+      if ((parsedAction.kind === "open_page" || parsedAction.kind === "find_in_page") && parsedAction.url) {
+        pushUrl(parsedAction.url);
+      }
       if (record.sourceUrl) pushUrl(record.sourceUrl);
       const text = [record.outputPreview, record.contentPreview].filter(Boolean).join("\n");
       if (text) {

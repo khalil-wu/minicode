@@ -25,6 +25,62 @@ export const isToolCallExecuting = (record: ToolCallRecord): boolean =>
   record.status === "running" && !record.waitingOn
   && !["queued", "prepared", "waiting_approval"].includes(record.transition || "");
 
+export interface ToolTerminalInteraction {
+  stdin: string;
+  processId?: string;
+  timestamp?: number;
+}
+
+export const normalizeTerminalInteractions = (value: unknown): ToolTerminalInteraction[] | undefined => {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const result: ToolTerminalInteraction[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Record<string, unknown>;
+    const stdin = typeof raw.stdin === "string" ? raw.stdin : "";
+    if (!stdin) continue;
+    const processId = typeof raw.processId === "string" && raw.processId.trim()
+      ? raw.processId.trim()
+      : typeof raw.process_id === "string" && raw.process_id.trim()
+        ? raw.process_id.trim()
+        : undefined;
+    const timestamp = typeof raw.timestamp === "number" && Number.isFinite(raw.timestamp)
+      ? raw.timestamp
+      : undefined;
+    result.push({
+      stdin,
+      ...(processId ? { processId } : {}),
+      ...(timestamp !== undefined ? { timestamp } : {}),
+    });
+  }
+  return result.length > 0 ? result : undefined;
+};
+
+export const mergeTerminalInteractions = (
+  existing?: readonly ToolTerminalInteraction[],
+  incoming?: readonly ToolTerminalInteraction[],
+): ToolTerminalInteraction[] | undefined => {
+  const merged: ToolTerminalInteraction[] = [];
+  const seen = new Set<string>();
+  for (const list of [existing, incoming]) {
+    if (!list?.length) continue;
+    for (const item of list) {
+      if (!item.stdin) continue;
+      const key = `${item.processId ?? ""}\u0000${item.stdin}\u0000${item.timestamp ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+  return merged.length > 0 ? merged : undefined;
+};
+
+const extractCommandIdFromArgs = (args?: Record<string, unknown>): string | undefined => {
+  if (!args || typeof args !== "object") return undefined;
+  const candidate = args.command_id ?? args.process_id ?? args.session_id;
+  return typeof candidate === "string" && candidate.trim() ? candidate.trim() : undefined;
+};
+
 export interface ToolCallRecord {
   mcpSource?: import("../protocol/mcp-tool-source").McpToolSource;
   mcpResult?: import("../protocol/mcp-tool-result").McpToolResult;
@@ -37,7 +93,9 @@ export interface ToolCallRecord {
   args: Record<string, unknown>;
   status: ToolCallStatus;
   callSource?: ToolCallEvent["call_source"];
+  commandId?: string;
   commandActions?: ToolCallEvent["command_actions"];
+  terminalInteractions?: ToolTerminalInteraction[];
   /** A provider block is still writing arguments; it is not a planned tool item. */
   streamingAnnouncement?: boolean;
   commandPresentation?: ToolCallEvent["command_presentation"];
@@ -195,7 +253,9 @@ export const mergeToolCallResultRecord = (
       recipientIds: existing.recipientIds ?? incoming.recipientIds,
       diff: existing.diff ?? incoming.diff,
       cleanupReceipt: existing.cleanupReceipt ?? incoming.cleanupReceipt,
+      commandId: existing.commandId ?? incoming.commandId,
       commandActions: existing.commandActions ?? incoming.commandActions,
+      terminalInteractions: mergeTerminalInteractions(existing.terminalInteractions, incoming.terminalInteractions),
       outputFiles: existing.outputFiles ?? incoming.outputFiles,
       delegations: mergeToolDelegations(existing.delegations, incoming.delegations),
       finishedAt: existing.finishedAt ?? incoming.finishedAt,
@@ -205,18 +265,34 @@ export const mergeToolCallResultRecord = (
     && TOOL_STATUS_RANK[incoming.status] < TOOL_STATUS_RANK[existing.status]) {
     return existing;
   }
-  return { ...incoming, delegations: mergeToolDelegations(existing.delegations, incoming.delegations), seq: incomingSeq ?? existingSeq };
+  return {
+    ...incoming,
+    commandId: incoming.commandId ?? existing.commandId,
+    terminalInteractions: mergeTerminalInteractions(existing.terminalInteractions, incoming.terminalInteractions),
+    delegations: mergeToolDelegations(existing.delegations, incoming.delegations),
+    seq: incomingSeq ?? existingSeq,
+  };
 };
 
 const normalizedProjectionValue = (value: string | undefined): string => String(value || "").trim().toLowerCase();
 
-export const isCommandToolRecord = (record: ToolCallRecord): boolean =>
-  normalizedProjectionValue(record.activityKind) === "commandexecution"
-  || normalizedProjectionValue(record.resultKind) === "command"
-  // Legacy tool_call events predate result/activity projection metadata, but
-  // command_output_chunk can still arrive without an id. The executable tool
-  // name is the only safe compatibility discriminator in that shape.
-  || normalizedProjectionValue(record.name) === "run_command";
+export const isCommandToolRecord = (record: ToolCallRecord): boolean => {
+  const name = normalizedProjectionValue(record.name);
+  return normalizedProjectionValue(record.activityKind) === "commandexecution"
+    || normalizedProjectionValue(record.resultKind) === "command"
+    // Legacy tool_call events predate result/activity projection metadata, but
+    // command_output_chunk can still arrive without an id. The executable tool
+    // name is the only safe compatibility discriminator in that shape.
+    || name === "run_command"
+    || name === "exec_command"
+    || name === "shell_command"
+    || name === "bash"
+    || name === "write_stdin"
+    || (name === "monitor" && (
+      String(record.args?.action || "").trim().toLowerCase() === "write_stdin"
+      || Boolean(record.terminalInteractions?.length)
+    ));
+};
 
 export const toolCleanupNotice = (receipt: ToolCallRecord["cleanupReceipt"]): string => {
   if (!receipt || !receipt.pending) return "";
@@ -400,7 +476,12 @@ export const reduceToolCallStart = (
     resultKind: e.result_kind ?? existing?.resultKind,
     activityKind: e.activity_kind ?? existing?.activityKind,
     callSource: e.call_source ?? existing?.callSource,
+    commandId: e.command_id ?? existing?.commandId ?? extractCommandIdFromArgs(e.args ?? existing?.args),
     commandActions: e.command_actions ?? existing?.commandActions,
+    terminalInteractions: mergeTerminalInteractions(
+      existing?.terminalInteractions,
+      normalizeTerminalInteractions(e.terminal_interactions),
+    ),
     streamingAnnouncement: e.streaming_announcement ?? existing?.streamingAnnouncement,
     commandPresentation: existing?.commandPresentation ?? e.command_presentation,
     executionStartedAt: existing?.executionStartedAt ?? e.execution_started_at,
@@ -466,7 +547,12 @@ export const reduceToolCallResult = (
     resultKind: e.result_kind ?? base.resultKind,
     activityKind: e.activity_kind ?? base.activityKind,
     callSource: e.call_source ?? base.callSource,
+    commandId: e.command_id ?? base.commandId ?? extractCommandIdFromArgs(base.args),
     commandActions: e.command_actions ?? base.commandActions,
+    terminalInteractions: mergeTerminalInteractions(
+      base.terminalInteractions,
+      normalizeTerminalInteractions(e.terminal_interactions),
+    ),
     streamingAnnouncement: e.streaming_announcement ?? base.streamingAnnouncement,
     commandPresentation: base.commandPresentation ?? e.command_presentation,
     executionStartedAt: base.executionStartedAt ?? e.execution_started_at,
@@ -504,7 +590,31 @@ export const reduceToolCallResult = (
     removedFilePaths: e.removed_file_paths ?? base.removedFilePaths,
     finishedAt: e.completed_at_ms ?? base.finishedAt ?? now,
   };
-  next.set(e.id, existing ? mergeToolCallResultRecord(existing, incoming) : incoming);
+  const mergedRecord = existing ? mergeToolCallResultRecord(existing, incoming) : incoming;
+  next.set(e.id, mergedRecord);
+  const incomingName = normalizedProjectionValue(mergedRecord.name);
+  if (
+    mergedRecord.commandId
+    && mergedRecord.terminalInteractions?.length
+    && (incomingName === "monitor" || incomingName === "write_stdin")
+  ) {
+    for (const [id, candidate] of next.entries()) {
+      if (id === mergedRecord.id) continue;
+      const candidateName = normalizedProjectionValue(candidate.name);
+      if (
+        candidate.commandId === mergedRecord.commandId
+        && ["run_command", "exec_command", "shell_command", "bash", "commandexecution"].includes(candidateName)
+      ) {
+        next.set(id, {
+          ...candidate,
+          terminalInteractions: mergeTerminalInteractions(
+            candidate.terminalInteractions,
+            mergedRecord.terminalInteractions,
+          ),
+        });
+      }
+    }
+  }
   return next;
 };
 

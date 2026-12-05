@@ -17,6 +17,7 @@ vi.mock("../../lib/save-blob", () => ({ saveBlobFile: save }));
 vi.mock("mermaid", () => ({ default: { initialize: vi.fn(), registerLayoutLoaders: vi.fn(), render: vi.fn() } }));
 
 beforeEach(() => {
+  vi.stubGlobal("__MINICODE_RUNTIME__", { runtimeToken: "markdown-media-fixture-token" });
   bindWorkspaceOwnerRuntime(() => ({ session_id: socket.sessionId,
     conversation_id: useAppStore.getState().conversationId ?? "", workspace_root: useAppStore.getState().workingDirectory }));
 });

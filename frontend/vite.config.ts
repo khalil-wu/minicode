@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
+import fs from "fs";
 import path from "path";
 import { resolveMiniCodeDevBackendOrigins } from "./src.v2/lib/dev-backend";
 
@@ -95,6 +96,9 @@ export default defineConfig(async ({ command, mode }) => {
       setupFiles: [path.resolve(__dirname, "test/setup-browser.ts")],
       exclude: ["tests/**", "node_modules/**", ".minicode/**"],
       testTimeout: 10_000,
+      ...(Number(process.versions.node.split(".")[0]) >= 25
+        ? { execArgv: ["--no-experimental-webstorage"] }
+        : {}),
     },
     resolve: {
       alias: {
@@ -103,6 +107,14 @@ export default defineConfig(async ({ command, mode }) => {
     },
     server: {
       port: 5173,
+      fs: {
+        allow: Array.from(new Set([
+          __dirname,
+          (() => {
+            try { return fs.realpathSync(path.join(__dirname, "node_modules")); } catch { return path.join(__dirname, "node_modules"); }
+          })(),
+        ])),
+      },
       proxy: {
         "/ws": {
           target: wsProxyTarget,

@@ -262,6 +262,13 @@ export type CommandAction =
   | { type: "listFiles"; command: string; path?: string | null }
   | { type: "unknown"; command: string };
 
+export interface TerminalInteractionRecord {
+  stdin: string;
+  process_id?: string;
+  processId?: string;
+  timestamp?: number;
+}
+
 export interface ToolCallEvent {
   mcp_source?: import("./mcp-tool-source").McpToolSource;
   mcp_app_resource_uri?: string;
@@ -271,7 +278,9 @@ export interface ToolCallEvent {
   name: string;
   args: Record<string, unknown>;
   call_source?: ToolCallSourcePayload;
+  command_id?: string;
   command_actions?: CommandAction[];
+  terminal_interactions?: TerminalInteractionRecord[];
   streaming_announcement?: boolean;
   command_presentation?: { command: string; cwd: string; started_at_ms: number };
   execution_started_at?: number;
@@ -324,7 +333,9 @@ export interface ToolResultEvent {
   recipient_id?: string;
   recipient_ids?: string[];
   call_source?: ToolCallSourcePayload;
+  command_id?: string;
   command_actions?: CommandAction[];
+  terminal_interactions?: TerminalInteractionRecord[];
   artifact_id?: string;
   /** Metadata for a tool-owned artifact; the binary body stays off the WS. */
   artifact_kind?: "file" | "diff" | "image" | "json" | "code" | "text" | string;

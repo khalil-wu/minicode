@@ -43,7 +43,9 @@ export const ThinkingCell = memo(function ThinkingCell({
       ? (cell.createdAt > 0 && now > cell.createdAt ? now - cell.createdAt : undefined)
       : cell.durationMs ?? (cell.completedAt != null && cell.completedAt >= cell.createdAt ? cell.completedAt - cell.createdAt : undefined))
     : undefined;
-  const formattedElapsed = elapsedMs != null && elapsedMs >= 1000 ? formatCellDuration(elapsedMs) : "";
+  const formattedElapsed = elapsedMs != null && elapsedMs >= 1000
+    ? formatCellDuration(elapsedMs)
+    : (!streaming && elapsedMs != null && elapsedMs > 0 ? "<1s" : "");
   const elapsedLabel = formattedElapsed
     ? (streaming
       ? (locale === "en-US" ? `Thinking · ${formattedElapsed}` : `正在思考 · ${formattedElapsed}`)

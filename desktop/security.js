@@ -316,6 +316,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:dictation:captureShortcut", "minicode:dictation:started", "minicode:dictation:trialPress", "minicode:dictation:trialCancel", "minicode:dictation:closeSetup",
   "minicode:window:fontFamilies",
   "minicode:embeddedBrowser:getSitePolicy", "minicode:embeddedBrowser:setSitePolicy", "minicode:embeddedBrowser:removeSiteDevice",
+  "minicode:embeddedBrowser:setPermissionPromptMode", "minicode:embeddedBrowser:respondPermission",
   "minicode:mcpApp:prepare", "minicode:mcpApp:release", "minicode:mcpApp:clearData",
   "minicode:mcpApp:setPermissionDeclarations", "minicode:mcpApp:setAnnotationState", "minicode:mcpApp:getDiagnostics",
   "minicode:visualization:registration", "minicode:visualization:prepare",

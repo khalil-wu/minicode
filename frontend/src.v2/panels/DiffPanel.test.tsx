@@ -2061,4 +2061,82 @@ describe("Source ordinary Diff annotations", () => {
     expect(screen.queryByRole("textbox", { name: "评论 R1" })).toBeNull();
     expect(readDiffCommentState("conv-diff").drafts).toEqual({});
   });
+
+  it("W10APP-14: preserves previous diff snapshot with stale banner on refresh error and renders dedicated index.lock guidance", async () => {
+    const validComparison = {
+      source: "unstaged" as const,
+      files: [{
+        path: "src/app.ts",
+        status: "M",
+        additions: 1,
+        deletions: 0,
+        patch: "@@ -1,1 +1,2 @@\n const a = 1;\n+const b = 2;\n",
+      }],
+      diff: "@@ -1,1 +1,2 @@\n const a = 1;\n+const b = 2;\n",
+      snapshot: { conversationId: "conv-lock", workspaceRoot: "C:\\workspace", source: "unstaged" as const, generation: "g1" },
+      loading: false,
+      error: undefined,
+    };
+    const requestGitComparison = vi.fn();
+    useAppStore.setState({
+      conversationId: "conv-lock",
+      workingDirectory: "C:\\workspace",
+      isConnected: true,
+      diffReview: null,
+      messages: [],
+      requestGitComparison,
+      gitChanges: {
+        ...useAppStore.getState().gitChanges,
+        isGitRepo: true,
+        loading: false,
+        files: validComparison.files,
+        diff: validComparison.diff,
+        comparison: validComparison,
+      },
+    });
+
+    const { rerender } = render(<DiffPanel />);
+    expect(await screen.findByText("app.ts")).toBeTruthy();
+
+    // Simulate index.lock refresh failure while previous snapshot exists -> retains previous diff + shows stale banner
+    act(() => {
+      useAppStore.setState({
+        gitChanges: {
+          ...useAppStore.getState().gitChanges,
+          comparison: {
+            source: "unstaged",
+            files: [],
+            diff: "",
+            loading: false,
+            error: "fatal: Unable to create 'C:/workspace/.git/index.lock': File exists.",
+          },
+        },
+      });
+    });
+    rerender(<DiffPanel />);
+    const staleBanner = await screen.findByTestId("diff-stale-snapshot-banner");
+    expect(staleBanner.textContent).toContain("index.lock");
+    expect(screen.getByText("app.ts")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("diff-stale-retry-btn"));
+    expect(requestGitComparison).toHaveBeenCalled();
+
+    // Fresh conversation with no previous snapshot and index.lock failure -> dedicated index.lock guidance card
+    act(() => {
+      useAppStore.setState({
+        conversationId: "conv-lock-fresh",
+        gitChanges: {
+          ...useAppStore.getState().gitChanges,
+          comparison: {
+            source: "unstaged",
+            files: [],
+            diff: "",
+            loading: false,
+            error: "fatal: Unable to create '.git/index.lock': File exists.",
+          },
+        },
+      });
+    });
+    rerender(<DiffPanel />);
+    expect(await screen.findByTestId("diff-index-lock-error")).toBeTruthy();
+  });
 });

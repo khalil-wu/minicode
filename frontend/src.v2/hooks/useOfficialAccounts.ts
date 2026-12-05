@@ -43,8 +43,9 @@ class OfficialAccountsStore {
   private listeners = new Set<() => void>();
   private activeConsumers = 0;
   private loaded = false;
-  private read?: { controller: AbortController; promise: Promise<void>; version: number };
+  private reads = new Map<string, { controller: AbortController; promise: Promise<void>; version: number }>();
   private readVersion = 0;
+  private pendingFullRefresh = false;
   private poll?: ReturnType<typeof setTimeout>;
   private writes = new Map<string, { controller: AbortController; promise: Promise<OfficialAgentConnection | undefined> }>();
   private intentId = 0;
@@ -79,7 +80,11 @@ class OfficialAccountsStore {
       this.publish({ loading: false, busyConnectionIds: [], loginIntent: this.snapshot.loginIntent ? { ...this.snapshot.loginIntent, busy: false } : null });
     };
   };
-  private abortRead() { this.readVersion += 1; this.read?.controller.abort(); this.read = undefined; }
+  private abortRead() {
+    this.readVersion += 1;
+    for (const read of this.reads.values()) read.controller.abort();
+    this.reads.clear();
+  }
   private stopPoll() { if (this.poll !== undefined) clearTimeout(this.poll); this.poll = undefined; }
   private schedulePoll() {
     this.stopPoll();
@@ -127,19 +132,31 @@ class OfficialAccountsStore {
   }
   refresh = (connectionId?: string): Promise<void> => {
     if (!this.currentOwner()) return Promise.resolve();
-    if (this.read) return this.read.promise;
-    if (this.writes.size > 0) { this.schedulePoll(); return Promise.resolve(); }
+    const scope = connectionId ?? "*";
+    const existingScopeRead = this.reads.get(scope);
+    if (existingScopeRead) return existingScopeRead.promise;
+    if (scope !== "*" && this.reads.has("*")) return this.reads.get("*")!.promise;
+    if (connectionId) {
+      if (this.writes.has(connectionId)) {
+        this.schedulePoll();
+        return Promise.resolve();
+      }
+    } else if (this.writes.size > 0) {
+      this.pendingFullRefresh = true;
+      this.schedulePoll();
+      return Promise.resolve();
+    }
     const controller = new AbortController(), version = ++this.readVersion;
     this.publish({ loading: !this.loaded, error: "" });
     const promise = (async () => {
       try {
         if (connectionId) {
           const result = await requestOfficialAccounts<{ connection: OfficialAgentConnection }>(`/${encodeURIComponent(connectionId)}`, { signal: controller.signal }, this.base);
-          if (controller.signal.aborted || this.readVersion !== version || !this.currentOwner()) return;
+          if (controller.signal.aborted || !this.currentOwner() || this.reads.get(scope)?.version !== version) return;
           this.updateConnection(result.connection);
         } else {
           const result = await requestOfficialAccounts<OfficialAgentAccounts>("", { signal: controller.signal }, this.base);
-          if (controller.signal.aborted || this.readVersion !== version || !this.currentOwner()) return;
+          if (controller.signal.aborted || !this.currentOwner() || this.reads.get(scope)?.version !== version) return;
           const nextConnections = result.connections ?? [];
           const changed = connectionsSignature(this.snapshot.connections) !== connectionsSignature(nextConnections);
           this.publish({ providers: result.providers ?? [] });
@@ -147,16 +164,16 @@ class OfficialAccountsStore {
         }
         this.loaded = true;
       } catch (error) {
-        if (!controller.signal.aborted && this.readVersion === version && this.currentOwner()) this.publish({ error: messageOf(error) });
+        if (!controller.signal.aborted && this.reads.get(scope)?.version === version && this.currentOwner()) this.publish({ error: messageOf(error) });
       } finally {
-        if (this.read?.controller === controller) {
-          this.read = undefined;
-          this.publish({ loading: false });
+        if (this.reads.get(scope)?.controller === controller) {
+          this.reads.delete(scope);
+          if (this.reads.size === 0) this.publish({ loading: false });
           this.schedulePoll();
         }
       }
     })();
-    this.read = { controller, version, promise };
+    this.reads.set(scope, { controller, version, promise });
     return promise;
   };
   private intentPatch(id: number, patch: Partial<OfficialAccountLoginIntent>) {
@@ -213,7 +230,12 @@ class OfficialAccountsStore {
           this.writes.delete(key);
           this.publish({ busyConnectionIds: [...this.writes.keys()] });
           if (intentId !== undefined) this.intentPatch(intentId, { busy: false });
-          this.schedulePoll();
+          if (this.writes.size === 0 && this.pendingFullRefresh) {
+            this.pendingFullRefresh = false;
+            void this.refresh();
+          } else {
+            this.schedulePoll();
+          }
         }
       }
     })();
@@ -242,6 +264,8 @@ class OfficialAccountsStore {
     return this.mutate(`connect:${provider}`, "/connect", { provider }, "POST", id);
   };
   loginConnection = (connectionId: string) => {
+    const pending = this.writes.get(connectionId);
+    if (pending) return pending.promise;
     const connection = this.snapshot.connections.find(row => row.id === connectionId);
     const id = ++this.intentId;
     if (connection) {
@@ -327,6 +351,12 @@ class OfficialAccountsStore {
         if (this.writes.get("quotas:all")?.controller === controller) {
           this.writes.delete("quotas:all");
           this.publish({ busyConnectionIds: [...this.writes.keys()] });
+          if (this.writes.size === 0 && this.pendingFullRefresh) {
+            this.pendingFullRefresh = false;
+            void this.refresh();
+          } else {
+            this.schedulePoll();
+          }
         }
       }
     })();
@@ -336,15 +366,52 @@ class OfficialAccountsStore {
   };
   logout = (connectionId: string) => this.mutate(connectionId, `/${encodeURIComponent(connectionId)}/logout`);
   remove = async (connectionId: string): Promise<boolean> => {
-    if (this.writes.has(connectionId)) return false;
+    if (this.writes.has(connectionId) || !this.currentOwner()) return false;
+    this.abortRead();
+    this.stopPoll();
     this.publish({ error: "" });
-    const removed = await this.mutate(connectionId, `/${encodeURIComponent(connectionId)}`, undefined, "DELETE");
-    if (!this.currentOwner() || (this.snapshot.error && !removed)) return false;
+    const controller = new AbortController();
+    let deleted = false;
+    const promise = (async () => {
+      try {
+        await requestOfficialAccounts<unknown>(`/${encodeURIComponent(connectionId)}`, {
+          method: "DELETE",
+          signal: controller.signal,
+        }, this.base);
+        if (controller.signal.aborted || !this.currentOwner() || this.writes.get(connectionId)?.controller !== controller) {
+          return undefined;
+        }
+        deleted = true;
+        return undefined;
+      } catch (error) {
+        if (!controller.signal.aborted && this.currentOwner() && this.writes.get(connectionId)?.controller === controller) {
+          this.publish({ error: messageOf(error) });
+        }
+        return undefined;
+      } finally {
+        if (this.writes.get(connectionId)?.controller === controller) {
+          this.writes.delete(connectionId);
+          this.publish({ busyConnectionIds: [...this.writes.keys()] });
+          if (this.writes.size === 0 && this.pendingFullRefresh) {
+            this.pendingFullRefresh = false;
+            void this.refresh();
+          } else {
+            this.schedulePoll();
+          }
+        }
+      }
+    })();
+    this.writes.set(connectionId, { controller, promise });
+    this.publish({ busyConnectionIds: [...this.writes.keys()] });
+    await promise;
+    if (!deleted || !this.currentOwner()) return false;
     this.updateConnections(this.snapshot.connections.filter(row => row.id !== connectionId), true);
     if (this.snapshot.loginIntent?.connectionId === connectionId) this.dismissLogin();
     return true;
   };
   loginWithMethod = (connectionId: string, methodId: string) => {
+    const pending = this.writes.get(connectionId);
+    if (pending) return pending.promise;
     const connection = this.snapshot.connections.find(row => row.id === connectionId);
     if (!connection?.auth.methods?.some(method => method.id === methodId && method.type === "agent")) return Promise.resolve(undefined);
     const id = this.snapshot.loginIntent?.connectionId === connectionId ? this.snapshot.loginIntent.id : ++this.intentId;
@@ -398,7 +465,8 @@ export function useOfficialAccounts(active: boolean) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   useEffect(() => { if (active) return store.activate(); }, [active, store]);
   return {
-    ...snapshot, refresh: store.refresh, login: store.login, loginConnection: store.loginConnection, addAccount: store.addAccount,
+    ...snapshot, getLatestError: () => store.getSnapshot().error,
+    refresh: store.refresh, login: store.login, loginConnection: store.loginConnection, addAccount: store.addAccount,
     installRuntime: store.installRuntime, installProviderRuntime: store.installProviderRuntime,
     uninstallRuntime: store.uninstallRuntime, saveEnvSecrets: store.saveEnvSecrets, saveProviderEnvSecrets: store.saveProviderEnvSecrets,
     startLogin: store.startLogin, verify: store.verify, refreshQuota: store.refreshQuota, refreshAllQuotas: store.refreshAllQuotas,

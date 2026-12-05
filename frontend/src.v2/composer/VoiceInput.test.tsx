@@ -490,3 +490,63 @@ it("keeps a new native session when the previous acknowledgement, completion and
   expect(nativeBridge.complete.mock.calls.map(([token]) => token)).toEqual(["old-owner", "new-owner"]);
   expect(recorders).toHaveLength(2); expect(useAppStore.getState().draft).toBe("原有内容");
 });
+
+it("DICT-03/DICT-04/W11UI-28: falls back across 3 microphone tiers, ducks media, normalizes dictionary, and surfaces recovery/permission bars", async () => {
+  const { applyDictationDictionary, normalizeDictationDictionary } = await import("./dictation-controller");
+  expect(normalizeDictationDictionary(["  MiniCode ", "minicode", "agentLoop"])).toEqual(["MiniCode", "agentLoop"]);
+  expect(applyDictationDictionary("please check mini code and agent loop in routes_voice.py", ["MiniCode", "agentLoop", "routes_voice.py"]))
+    .toBe("please check MiniCode and agentLoop in routes_voice.py");
+
+  const mediaEl = document.createElement("audio");
+  Object.defineProperty(mediaEl, "paused", { configurable: true, value: false });
+  mediaEl.volume = 0.8;
+  document.body.appendChild(mediaEl);
+
+  const enumerateDevices = vi.fn(async () => [{ kind: "audioinput", deviceId: "usb-mic-2", label: "USB Mic" }]);
+  getUserMedia
+    .mockRejectedValueOnce(new DOMException("missing exact", "OverconstrainedError"))
+    .mockRejectedValueOnce(new DOMException("default busy", "NotReadableError"))
+    .mockResolvedValueOnce({ getTracks: () => [{ stop: stopTrack }] });
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia, enumerateDevices } });
+  useAppStore.setState({
+    workbenchPreferences: {
+      ...useAppStore.getState().workbenchPreferences,
+      microphoneId: "missing-mic",
+      dictationDictionary: ["MiniCode", "TypeScript"],
+    },
+  });
+  vi.mocked(fetch).mockImplementation(async (url) =>
+    String(url).includes("/transcribe") ? json({ text: "hello mini code" }) : nativeFetch(url),
+  );
+
+  render(<VoiceInput />);
+  await startFromButton();
+  await screen.findByTestId("dictation-waveform");
+  expect(getUserMedia).toHaveBeenCalledTimes(3);
+  expect(mediaEl.volume).toBeLessThanOrEqual(0.12);
+
+  // DICT-04: Toggle sound mute chime preference directly from recording bar.
+  const soundToggle = screen.getByTestId("dictation-sound-toggle");
+  fireEvent.click(soundToggle);
+  expect(localStorage.getItem("minicode.dictation.soundsMuted")).toBe("true");
+  fireEvent.click(soundToggle);
+  expect(localStorage.getItem("minicode.dictation.soundsMuted")).toBe("false");
+
+  fireEvent.click(screen.getByRole("button", { name: "结束听写并转为草稿" }));
+  await waitFor(() => expect(useAppStore.getState().draft).toBe("原有内容\nhello MiniCode"));
+  expect(mediaEl.volume).toBeCloseTo(0.8, 2);
+  mediaEl.remove();
+
+  // Permission denial enters permission-error recovery bar instead of vanishing silently,
+  // preserving lastTranscript for one-click re-insertion.
+  getUserMedia.mockRejectedValueOnce(new DOMException("denied", "NotAllowedError"));
+  await startFromButton();
+  const recoveryBar = await screen.findByTestId("dictation-recovery-bar");
+  expect(recoveryBar.getAttribute("data-error-category")).toBe("permission");
+  expect(screen.getByTestId("dictation-open-mic-settings")).toBeTruthy();
+  expect(screen.getByTestId("dictation-recovery-transcript").textContent).toBe("hello MiniCode");
+  fireEvent.click(screen.getByTestId("dictation-insert-transcript"));
+  await waitFor(() => expect(useAppStore.getState().draft).toBe("原有内容\nhello MiniCode\nhello MiniCode"));
+  fireEvent.click(screen.getByRole("button", { name: "关闭转写失败提示" }));
+  await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
+});

@@ -180,4 +180,19 @@ describe("Source PDF diff preview", () => {
     expect(screen.getByText("无法渲染 PDF 预览")).toBeTruthy();
     expect(prompt).not.toHaveBeenCalled();
   });
+
+  it("W10APP-14: toggles per-side collapsible PDF thumbnails strip and jumps pages independently", async () => {
+    const before = makeDocument(4), after = makeDocument(2);
+    load(before); load(after);
+    const { container } = render(<DiffPdfPreview oldUrl="blob:old" newUrl="blob:new" />);
+    const oldSide = container.querySelector('[data-diff-pdf-side="before"]') as HTMLElement;
+    await within(oldSide).findByText("1/4");
+    expect(within(oldSide).queryByTestId("diff-pdf-thumbnails-strip")).toBeNull();
+
+    fireEvent.click(within(oldSide).getByTestId("diff-pdf-thumbnails-toggle-before"));
+    expect(within(oldSide).getByTestId("diff-pdf-thumbnails-strip")).toBeTruthy();
+    fireEvent.click(within(oldSide).getByTestId("diff-pdf-thumb-before-3"));
+    await waitFor(() => expect(before.getPage).toHaveBeenLastCalledWith(3));
+    expect(within(oldSide).getByText("3/4")).toBeTruthy();
+  });
 });

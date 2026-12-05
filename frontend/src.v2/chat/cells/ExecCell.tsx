@@ -138,7 +138,13 @@ export function ExecCell({
   const commandFullyExpanded = expandedCommand === executedCommand;
   const deniedReview = cell.automaticApprovalReviews?.find(review => review.status === "denied");
   const copy = (kind: "command" | "output") => navigator.clipboard.writeText(
-    kind === "command" ? executedCommand : [stdout, stderr].filter(Boolean).join("\n"),
+    kind === "command"
+      ? executedCommand
+      : [
+          ...(cell.terminalInteractions ?? []).map((item) => `> ${item.stdin}`),
+          stdout,
+          stderr,
+        ].filter(Boolean).join("\n"),
   ).then(() => {
     setCopied(kind);
     window.setTimeout(() => setCopied(null), 1500);

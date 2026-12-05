@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
@@ -287,5 +287,75 @@ describe("W5FE1-01: realtime controller resilience and mute sync", () => {
     const after = useAppStore.getState().messages;
     expect(after[0]?.realtimeCompleted).toBe(true);
     expect(after[0]?.isStreaming).toBe(false);
+  });
+
+  it("W11UI-29: opens lazy onboarding modal, guards remote/cross-window calls, and shows light-reasoning + delegated-task banners", async () => {
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn() } });
+    vi.stubGlobal("AudioContext", class {});
+    vi.stubGlobal("AudioWorkletNode", class {});
+    localStorage.removeItem("minicode.realtime.onboardingCompleted");
+    localStorage.removeItem("minicode.realtime.voice");
+    localStorage.removeItem("minicode.realtime.activeCallLock");
+
+    const acceptIntro = vi.fn(async () => ({ available: true, platformSupported: true, introAccepted: true, captureState: "idle" as const, previewAvailable: false }));
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = { ...(prevRuntime ?? {}), desktop: { ...(prevRuntime?.desktop ?? {}), appshots: { acceptIntro } } as never };
+
+    try {
+      const setEffortLevel = vi.fn();
+      useAppStore.setState({
+        conversationId: "conv-rt-ui",
+        draft: "",
+        isConnected: true,
+        isStreaming: false,
+        effortLevel: "high",
+        setEffortLevel,
+        conversations: [{ id: "conv-rt-ui", title: "Local chat", updatedAt: new Date().toISOString(), environment: "local" }],
+        runtimeCapabilities: { realtime: capability },
+      });
+
+      const { rerender } = render(<RealtimeComposerActions sendButton={<button>Send</button>} />);
+      fireEvent.click(screen.getByRole("button", { name: "开始语音聊天" }));
+      const dialog = await screen.findByTestId("realtime-voice-onboarding-modal");
+      expect(dialog).toBeTruthy();
+      fireEvent.click(screen.getByTestId("realtime-voice-option-coral"));
+      fireEvent.click(screen.getByTestId("realtime-appshots-consent"));
+      fireEvent.click(screen.getByTestId("realtime-onboarding-confirm"));
+      await waitFor(() => expect(localStorage.getItem("minicode.realtime.onboardingCompleted")).toBe("true"));
+      expect(localStorage.getItem("minicode.realtime.voice")).toBe("coral");
+      expect(acceptIntro).toHaveBeenCalledOnce();
+      await waitFor(() =>
+        expect(fixtures.awaitResult).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "thread/realtime/start", voice: "coral" }),
+          "thread/realtime/start",
+        ),
+      );
+
+      // Wait for realtime call to become active and verify high-reasoning + delegated task cards
+      await waitFor(() => expect(realtimeController.getSnapshot().phase).toBe("starting"));
+      act(() => realtimeController.handleEvent({ ...started, threadId: "conv-rt-ui", conversation_id: "conv-rt-ui" }));
+      await waitFor(() => expect(realtimeController.getSnapshot().phase).toBe("active"));
+      act(() => useAppStore.setState({ isStreaming: true }));
+      expect(await screen.findByTestId("realtime-reasoning-banner")).toBeTruthy();
+      expect(screen.getByTestId("realtime-delegated-task-card")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("realtime-switch-light-reasoning"));
+      expect(setEffortLevel).toHaveBeenCalledWith("low");
+
+      // Switching to another thread renders return-to-active-call pill
+      act(() => useAppStore.setState({ conversationId: "conv-other", isStreaming: false }));
+      expect(await screen.findByTestId("realtime-return-to-call")).toBeTruthy();
+      await act(async () => { await realtimeController.stop(); });
+
+      // Remote workspace shows unsupported guard
+      act(() => useAppStore.setState({
+        conversationId: "conv-remote-guard",
+        conversations: [{ id: "conv-remote-guard", title: "SSH chat", updatedAt: new Date().toISOString(), environment: "ssh-prod" }],
+      }));
+      rerender(<RealtimeComposerActions sendButton={<button>Send</button>} />);
+      const remoteGuard = screen.getByTestId("realtime-guard-remote") as HTMLButtonElement;
+      expect(remoteGuard.disabled).toBe(true);
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
   });
 });

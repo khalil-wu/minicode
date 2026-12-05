@@ -1693,6 +1693,8 @@ export interface MiniCodeDesktop {
     fileUrl(path: string): Promise<string>;
     getSitePolicy(): Promise<BrowserSitePolicy>;
     setSitePolicy(request: { origin?: string; category: BrowserSiteCategory; setting: BrowserSiteDecision | "default" }): Promise<BrowserSitePolicy>;
+    setPermissionPromptMode?(mode: "inline" | "dialog"): Promise<{ mode: "inline" | "dialog" }>;
+    respondPermission?(request: { requestId: string; decision: "allow-once" | "allow" | "block" }): Promise<{ ok: boolean; handled: boolean }>;
     removeSiteDevice(request: { id: string }): Promise<BrowserSitePolicy>;
     listSitePermissions(): Promise<BrowserSitePermissions[]>;
     removeSitePermissions(request: { origin: string }): Promise<void>;

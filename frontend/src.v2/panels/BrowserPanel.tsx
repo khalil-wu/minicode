@@ -250,13 +250,59 @@ const summarizeSuggestedSites = (visits: BrowserHistoryVisit[], dismissed: strin
 
 const navigateTabList = (event: KeyboardEvent<HTMLDivElement>) => {
   if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-  event.preventDefault();
   const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+  if (buttons.length === 0) return;
+  event.preventDefault();
   const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-  const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
-    : (current + (event.key === "ArrowLeft" ? -1 : 1) + buttons.length) % buttons.length;
-  buttons[next].focus(); buttons[next].click();
+  const next = event.key === "Home"
+    ? 0
+    : event.key === "End"
+      ? buttons.length - 1
+      : current < 0
+        ? (event.key === "ArrowLeft" ? buttons.length - 1 : 0)
+        : (current + (event.key === "ArrowLeft" ? -1 : 1) + buttons.length) % buttons.length;
+  buttons[next]?.focus();
+  buttons[next]?.click();
 };
+
+const pageKeyBelongsToTab = (key: string, tabId: string): boolean => {
+  try {
+    const parsed = JSON.parse(key);
+    if (Array.isArray(parsed) && parsed.length >= 2 && parsed[1] === tabId) return true;
+  } catch {
+    // Fall back to colon-delimited key format (`conv:tabId:url`).
+  }
+  const parts = key.split(":");
+  return parts.length >= 2 && parts[1] === tabId;
+};
+
+const omitTabPageKeys = <T,>(record: Record<string, T>, tabId: string): Record<string, T> => {
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (pageKeyBelongsToTab(key, tabId)) {
+      changed = true;
+      continue;
+    }
+    next[key] = value;
+  }
+  return changed ? next : record;
+};
+
+const omitTabIdKey = <T,>(record: Record<string, T>, tabId: string): Record<string, T> => {
+  if (!(tabId in record)) return record;
+  const next = { ...record };
+  delete next[tabId];
+  return next;
+};
+
+interface PendingSitePermissionPrompt {
+  id: string;
+  tabId: string;
+  origin: string;
+  permission: string;
+  category?: import("../desktop/runtime").BrowserSiteCategory;
+}
 
 interface BrowserDiagnosticItem {
   durationMs?: number;
@@ -518,6 +564,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [zoomBanner, setZoomBanner] = useState<{ tabId: string; percent: number } | null>(null);
   const [aiViewportByTab, setAiViewportByTab] = useState<Record<string, BrowserAgentViewportLock | null>>({});
   const [agentControlByTab, setAgentControlByTab] = useState<Record<string, boolean>>({});
+  const [sitePermissionPrompt, setSitePermissionPrompt] = useState<PendingSitePermissionPrompt | null>(null);
   const [agentCursorVisible, setAgentCursorVisible] = useState(false);
   const [agentCursorResetSeq, setAgentCursorResetSeq] = useState(0);
   const zoomBannerTimerRef = useRef<number | null>(null);
@@ -594,14 +641,25 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       }
       if (!cancelled) setBlockedAudioOrigins(blocked);
     };
-    void embeddedBrowserGetSettings("")!.then(settings => {
-      alwaysShowDeviceToolbar.current = settings!.deviceToolbarAlwaysOnNewTabs!;
-      applyBlockedFromPolicy((settings as { sitePolicy?: { origins?: Record<string, Record<string, string>> } } | undefined)?.sitePolicy);
+    const pendingSettings = embeddedBrowserGetSettings("");
+    if (pendingSettings) {
+      void Promise.resolve(pendingSettings)
+        .then(settings => {
+          if (cancelled) return;
+          if (settings) {
+            alwaysShowDeviceToolbar.current = Boolean(settings.deviceToolbarAlwaysOnNewTabs);
+            applyBlockedFromPolicy((settings as { sitePolicy?: { origins?: Record<string, Record<string, string>> } }).sitePolicy);
+          }
+          setDevicePreferenceLoaded(true);
+        })
+        .catch(error => {
+          if (!cancelled) {
+            setDevicePreferenceLoaded(true);
+            pushToast(error instanceof Error ? error.message : String(error), "error");
+          }
+        });
+    } else {
       setDevicePreferenceLoaded(true);
-    });
-    const getSitePolicy = desktop()?.embeddedBrowser?.getSitePolicy;
-    if (typeof getSitePolicy === "function") {
-      void Promise.resolve(getSitePolicy()).then((policy) => applyBlockedFromPolicy(policy as unknown as { sites?: Array<{ origin: string; settings?: Record<string, string> }> })).catch(() => {});
     }
     const stop = onEmbeddedBrowserSettingsChanged(settings => {
       alwaysShowDeviceToolbar.current = settings.deviceToolbarAlwaysOnNewTabs;
@@ -748,7 +806,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     bookmarksBarMode === "always" || (bookmarksBarMode === "new-tab" && !activeTab.url)
   );
   useEffect(() => {
-    if (!isDesktop() || !browserVisible || activeTab?.url) return;
+    if (!isDesktop() || !browserVisible) return;
     if (typeof desktop()?.browser?.history !== "function") return;
     let cancelled = false;
     void Promise.resolve(browserHistorySearch({ source: "all" }))
@@ -757,7 +815,37 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [browserVisible, activeTab?.url, conversationId]);
+  }, [browserVisible, activeTab?.url, addressFocused, conversationId]);
+  useEffect(() => {
+    if (!isDesktop()) return;
+    void desktop()?.embeddedBrowser?.setPermissionPromptMode?.("inline").catch(() => {});
+    return () => {
+      void desktop()?.embeddedBrowser?.setPermissionPromptMode?.("dialog").catch(() => {});
+    };
+  }, []);
+  const resolveSitePermissionPrompt = async (decision: "allow-once" | "allow" | "block") => {
+    const prompt = sitePermissionPrompt;
+    if (!prompt) return;
+    setSitePermissionPrompt(null);
+    const api = desktop()?.embeddedBrowser;
+    if (typeof api?.respondPermission === "function") {
+      try {
+        await api.respondPermission({ requestId: prompt.id, decision });
+        return;
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+        return;
+      }
+    }
+    const category = (prompt.category ?? prompt.permission) as import("../desktop/runtime").BrowserSiteCategory;
+    if ((decision === "allow" || decision === "block") && api?.setSitePolicy) {
+      try {
+        await api.setSitePolicy({ origin: prompt.origin, category, setting: decision });
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+      }
+    }
+  };
   const dismissSuggestedSite = (origin: string) => {
     setDismissedSites((current) => {
       if (current.includes(origin)) return current;
@@ -873,7 +961,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           y: 0,
           width: 0,
           height: 0,
-        });
+        })?.catch(() => {});
       }
     }
     ownerRef.current = conversationId;
@@ -972,7 +1060,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     if (!browserVisibleRef.current) {
       occlusion.current = null;
       setOccludedSnapshot(null);
-      void embeddedBrowserSetBounds({ id, conversationId: owner, x: 0, y: 0, width: 0, height: 0 });
+      void embeddedBrowserSetBounds({ id, conversationId: owner, x: 0, y: 0, width: 0, height: 0 })?.catch(() => {});
       return;
     }
     const rect = element.getBoundingClientRect();
@@ -1101,7 +1189,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       width: obscured ? 0 : frame.width,
       height: obscured ? 0 : frame.height,
       viewport: viewportRef.current && device ? { ...viewportRef.current, scale: device.scale } : null,
-    });
+    })?.catch(() => {});
   }, []);
   useLayoutEffect(() => { syncBounds(); }, [browserVisible, syncBounds]);
   useEffect(() => { syncBounds(); }, [viewport, floatingComposerVisible, syncBounds]);
@@ -1245,7 +1333,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     if (!owner) return;
     if (!createdIdsRef.current.has(activeId)) {
       for (const id of createdIdsRef.current) {
-        void embeddedBrowserSetBounds({ id, conversationId: owner, x: 0, y: 0, width: 0, height: 0 });
+        void embeddedBrowserSetBounds({ id, conversationId: owner, x: 0, y: 0, width: 0, height: 0 })?.catch(() => {});
       }
       const savedTab = tabsRef.current.find(tab => tab.id === activeId);
       if (savedTab?.url && savedPagesToRestoreRef.current.has(activeId)) void performNativeNavigation(savedTab.id, savedTab.url);
@@ -1301,6 +1389,18 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     savedPagesToRestoreRef.current.delete(tabId);
     navigationRequestsRef.current.delete(tabId);
     inFlightNavigationsRef.current.delete(tabId);
+    setAnnotationDrafts((current) => omitTabPageKeys(current, tabId));
+    setFeedbackStatus((current) => omitTabPageKeys(current, tabId));
+    setSavedAnnotationPreviews((current) => omitTabPageKeys(current, tabId));
+    setViewports((current) => omitTabIdKey(current, tabId));
+    setPerTabAudioMuted((current) => omitTabIdKey(current, tabId));
+    setAiViewportByTab((current) => omitTabIdKey(current, tabId));
+    setAgentControlByTab((current) => omitTabIdKey(current, tabId));
+    setInspectorPage((current) => (current && pageKeyBelongsToTab(current, tabId) ? null : current));
+    setSettingsPage((current) => (current && pageKeyBelongsToTab(current, tabId) ? null : current));
+    setDesignModePage((current) => (current && pageKeyBelongsToTab(current, tabId) ? null : current));
+    setCommentBubblePage((current) => (current && pageKeyBelongsToTab(current, tabId) ? null : current));
+    setSitePermissionPrompt((current) => (current?.tabId === tabId ? null : current));
     const index = tabsRef.current.findIndex((tab) => tab.id === tabId);
     if (index < 0) return;
     const liveTabs = tabsRef.current.filter((tab) => tab.id !== tabId);
@@ -1356,6 +1456,26 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           setZoomBanner({ tabId: event.id, percent });
           scheduleZoomBannerHide();
         }
+        return;
+      }
+      const permissionEvent = event as EmbeddedBrowserState & {
+        permission?: string;
+        categories?: import("../desktop/runtime").BrowserSiteCategory[];
+        origin?: string;
+        requestId?: string;
+      };
+      if ((event.type as string) === "permission-requested" && permissionEvent.permission && permissionEvent.origin) {
+        setSitePermissionPrompt({
+          id: permissionEvent.requestId || `${event.id}:${permissionEvent.origin}:${permissionEvent.permission}`,
+          tabId: event.id,
+          origin: permissionEvent.origin,
+          permission: permissionEvent.permission,
+          category: permissionEvent.categories?.[0],
+        });
+        return;
+      }
+      if ((event.type as string) === "permission-resolved" && permissionEvent.requestId) {
+        setSitePermissionPrompt((current) => (current?.id === permissionEvent.requestId ? null : current));
         return;
       }
       if (event.type === "numbered-shortcut" || event.type === "external-link-request") {
@@ -1430,7 +1550,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const owner = ownerRef.current;
     for (const id of createdIdsRef.current) {
       if (owner) {
-        void embeddedBrowserSetBounds({ id, conversationId: currentBrowserOwnerId(owner), x: 0, y: 0, width: 0, height: 0 });
+        void embeddedBrowserSetBounds({ id, conversationId: currentBrowserOwnerId(owner), x: 0, y: 0, width: 0, height: 0 })?.catch(() => {});
       }
     }
     visibleIdsRef.current.clear();
@@ -2077,10 +2197,19 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       const value = result?.value as PickedElement | null | undefined;
       if (value === null) return;
       if (!value?.rect || !value.viewport) throw new Error("页面没有返回可用的选取结果。");
-      updateAnnotationDraft({
-        pickedElement: value,
-        elements: [...pickedElements.filter((item) => !value.selector || item.selector !== value.selector), value],
-        selector: value.selector || "",
+      const targetPageKey = JSON.stringify([owner, tabId, activeTab.url]);
+      setAnnotationDrafts((drafts) => {
+        const current = drafts[targetPageKey] ?? EMPTY_ANNOTATION_DRAFT;
+        const currentElements = current.elements ?? (current.pickedElement ? [current.pickedElement] : []);
+        return {
+          ...drafts,
+          [targetPageKey]: {
+            ...current,
+            pickedElement: value,
+            elements: [...currentElements.filter((item) => !value.selector || item.selector !== value.selector), value],
+            selector: value.selector || "",
+          },
+        };
       });
     } catch (error) {
       if (pageGenerationRef.current !== generation || activeIdRef.current !== tabId) return;
@@ -2555,6 +2684,21 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         </button>
         <button
           type="button"
+          className="mc-browser-inspector-toggle"
+          data-testid="browser-inspector-toggle"
+          aria-label={t("页面诊断")}
+          title={t("页面诊断")}
+          aria-pressed={inspectorOpen}
+          disabled={!activeTab.url}
+          onClick={() => {
+            setSettingsPage(null);
+            setInspectorPage(inspectorOpen ? null : pageKey);
+          }}
+        >
+          <Bug size={15} />
+        </button>
+        <button
+          type="button"
           className="mc-browser-copy-screenshot"
           aria-label={locale === "en-US" ? "Copy page screenshot" : "复制页面截图"}
           title={locale === "en-US" ? "Copy page screenshot" : "复制页面截图"}
@@ -2572,6 +2716,56 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           setMoreMenuPosition(moreMenuPosition ? null : { x: bounds.right - 190, y: bounds.bottom + 4 });
         }}><MoreHorizontal size={16} /></button>
       </div>
+
+      {sitePermissionPrompt && sitePermissionPrompt.tabId === activeTab.id && (
+        <div
+          className="mc-browser-permission-prompt"
+          data-testid="browser-permission-prompt"
+          role="region"
+          aria-label={locale === "en-US" ? "Site permission request" : "网站权限请求"}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "6px 10px",
+            borderBottom: "1px solid var(--border-subtle)",
+            background: "var(--surface-soft)",
+            fontSize: "var(--text-xs, 12px)",
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            <ShieldCheck size={14} aria-hidden="true" />
+            <span>
+              {locale === "en-US"
+                ? `${sitePermissionPrompt.origin} requests ${sitePermissionPrompt.permission} permission`
+                : `${sitePermissionPrompt.origin} 请求「${sitePermissionPrompt.permission}」权限`}
+            </span>
+          </span>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+            <button type="button" className="btn-ghost" data-testid="browser-permission-allow-once" onClick={() => void resolveSitePermissionPrompt("allow-once")}>
+              {locale === "en-US" ? "Allow" : "允许"}
+            </button>
+            <button type="button" className="btn-ghost" data-testid="browser-permission-allow-always" onClick={() => void resolveSitePermissionPrompt("allow")}>
+              {locale === "en-US" ? "Always allow" : "始终允许"}
+            </button>
+            <button type="button" className="btn-ghost" data-testid="browser-permission-block" onClick={() => void resolveSitePermissionPrompt("block")}>
+              {locale === "en-US" ? "Block" : "阻止"}
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              aria-label={t("网站设置")}
+              onClick={() => {
+                setSitePermissionPrompt(null);
+                setSettingsPage(pageKey);
+              }}
+            >
+              <Settings2 size={13} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {showBookmarksBar && (
         <div className="mc-browser-bookmarks-bar" role="toolbar" aria-label={t("书签栏")}>
@@ -2610,8 +2804,25 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         </div>
       )}
 
-      {moreMenuPosition && <BrowserPageActions position={moreMenuPosition} anchor={moreMenuButtonRef.current ?? undefined} onClose={() => setMoreMenuPosition(null)} conversationId={conversationId} tabId={activeTab.id} url={activeTab.url}
-        viewportEnabled={Boolean(viewport)} onViewportChange={enabled => setViewport(enabled ? { ...DEFAULT_DEVICE_VIEWPORT } : null)} />}
+      {moreMenuPosition && (
+        <BrowserPageActions
+          position={moreMenuPosition}
+          anchor={moreMenuButtonRef.current ?? undefined}
+          onClose={() => setMoreMenuPosition(null)}
+          conversationId={conversationId}
+          tabId={activeTab.id}
+          url={activeTab.url}
+          viewportEnabled={Boolean(viewport)}
+          onViewportChange={enabled => setViewport(enabled ? { ...DEFAULT_DEVICE_VIEWPORT } : null)}
+          inspectorOpen={inspectorOpen}
+          onInspectorToggle={() => {
+            setSettingsPage(null);
+            setInspectorPage(inspectorOpen ? null : pageKey);
+          }}
+          bookmarksBarMode={bookmarksBarMode}
+          onBookmarksBarModeChange={(mode) => setBookmarksBarMode(mode)}
+        />
+      )}
       <BrowserFindBar
         key={`find:${pageKey}`}
         conversationId={conversationId}

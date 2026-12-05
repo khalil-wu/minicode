@@ -1,7 +1,8 @@
 import { useI18n } from "../i18n";
-import { ChevronLeft, ChevronRight, Minus, Plus, RotateCw, ScanLine, TriangleAlert } from "../lib/icons";
+import { ChevronLeft, ChevronRight, Minus, PanelLeft, Plus, RotateCw, ScanLine, TriangleAlert } from "../lib/icons";
 import { useEffect, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import { EventBus, LinkTarget, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "pdfjs-dist/web/pdf_viewer.css";
@@ -14,11 +15,101 @@ pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 type PdfStatus = "loading" | "ready" | "error";
 
+const MAX_THUMBNAIL_PAGES = 120;
+
+function PdfThumbnailItem({
+  document,
+  pageNumber,
+  active,
+  onSelect,
+}: {
+  document: PDFDocumentProxy | null;
+  pageNumber: number;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [rendered, setRendered] = useState(false);
+
+  useEffect(() => {
+    setRendered(false);
+    if (!document || typeof document.getPage !== "function") return;
+    let activeTask = true;
+    let cancelRender: (() => void) | undefined;
+    void document.getPage(pageNumber).then((page) => {
+      if (!activeTask || !canvasRef.current) return;
+      const canvas = canvasRef.current;
+      const context = canvas.getContext("2d", { alpha: false });
+      if (!context || typeof page.getViewport !== "function" || typeof page.render !== "function") return;
+      const base = page.getViewport({ scale: 1 });
+      const scale = base.width > 0 ? 76 / base.width : 0.2;
+      const viewport = page.getViewport({ scale });
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+      const renderTask = page.render({ canvasContext: context, viewport });
+      cancelRender = () => renderTask.cancel?.();
+      void renderTask.promise.then(() => {
+        if (activeTask) setRendered(true);
+      }).catch(() => {});
+    }).catch(() => {});
+    return () => {
+      activeTask = false;
+      cancelRender?.();
+    };
+  }, [document, pageNumber]);
+
+  return (
+    <button
+      type="button"
+      data-testid={`pdf-thumbnail-${pageNumber}`}
+      data-active={active ? "true" : undefined}
+      aria-current={active ? "page" : undefined}
+      aria-label={`P.${pageNumber}`}
+      onClick={onSelect}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: 4,
+        padding: 6,
+        borderRadius: 6,
+        border: `1.5px solid ${active ? "var(--accent-primary)" : "var(--border-subtle)"}`,
+        background: active ? "var(--surface-active, var(--surface-soft))" : "transparent",
+        cursor: "pointer",
+        width: "100%",
+      }}
+    >
+      <div
+        style={{
+          width: 76,
+          minHeight: 96,
+          background: "#fff",
+          borderRadius: 3,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          overflow: "hidden",
+          boxShadow: "0 1px 2px rgba(0, 0, 0, 0.12)",
+        }}
+      >
+        <canvas ref={canvasRef} style={{ display: rendered ? "block" : "none", maxWidth: "100%", height: "auto" }} />
+        {!rendered && <span style={{ fontSize: 11, color: "#666" }}>{pageNumber}</span>}
+      </div>
+      <span style={{ fontSize: 11, color: active ? "var(--accent-primary)" : "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
+        {pageNumber}
+      </span>
+    </button>
+  );
+}
+
 export const PdfAttachmentPreview = ({ url, name, onRetry }: { url: string; name: string; onRetry?: () => void }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
   const pdfViewerRef = useRef<PDFViewer | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [thumbnailsOpen, setThumbnailsOpen] = useState(false);
   const [status, setStatus] = useState<PdfStatus>("loading");
   const [error, setError] = useState("");
   const [pageNumber, setPageNumber] = useState(1);
@@ -36,6 +127,7 @@ export const PdfAttachmentPreview = ({ url, name, onRetry }: { url: string; name
     setPageNumber(1);
     setPageInput("1");
     setPageCount(0);
+    setPdfDoc(null);
     setScale("page-width");
 
     let disposed = false;
@@ -99,6 +191,7 @@ export const PdfAttachmentPreview = ({ url, name, onRetry }: { url: string; name
     loadingTask.promise
       .then((loadedDocument) => {
         if (disposed) return;
+        setPdfDoc(loadedDocument);
         setPageCount(loadedDocument.numPages);
         linkService.setDocument(loadedDocument, null);
         pdfViewer.setDocument(loadedDocument);
@@ -164,6 +257,18 @@ export const PdfAttachmentPreview = ({ url, name, onRetry }: { url: string; name
   return (
     <div className="mc-pdf-preview" aria-label={tr("PDF 预览 {v0}", { v0: name })}>
       <div className="mc-pdf-toolbar">
+        <button
+          type="button"
+          className="mc-pdf-icon-button"
+          data-testid="pdf-thumbnails-toggle"
+          title={isEn ? "Toggle page thumbnails" : "切换页面缩略图"}
+          aria-label={isEn ? "Toggle page thumbnails" : "切换页面缩略图"}
+          aria-pressed={thumbnailsOpen}
+          onClick={() => setThumbnailsOpen((open) => !open)}
+          disabled={status !== "ready" || pageCount === 0}
+        >
+          <PanelLeft size={15} />
+        </button>
         <button type="button" className="mc-pdf-icon-button" title={tr("上一页")} aria-label={tr("上一页")} onClick={() => goToPage(pageNumber - 1)} disabled={status !== "ready" || pageNumber <= 1}>
           <ChevronLeft size={15} />
         </button>
@@ -206,8 +311,38 @@ export const PdfAttachmentPreview = ({ url, name, onRetry }: { url: string; name
         </div>
       )}
       {status === "loading" && <div className="mc-pdf-state">{tr("正在加载 PDF 预览...")}</div>}
-      <div className="mc-pdf-viewer-viewport">
-        <div ref={containerRef} className="mc-pdf-viewer-container" data-pdf-status={status}>
+      <div className="mc-pdf-viewer-viewport" style={{ display: "flex", minHeight: 0 }}>
+        {thumbnailsOpen && status === "ready" && pageCount > 0 && (
+          <aside
+            data-testid="pdf-thumbnails-sidebar"
+            aria-label={isEn ? "PDF page thumbnails" : "PDF 页面缩略图"}
+            style={{
+              width: 108,
+              flexShrink: 0,
+              overflowY: "auto",
+              borderRight: "1px solid var(--border-subtle)",
+              background: "var(--surface-soft)",
+              padding: 8,
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+            }}
+          >
+            {Array.from({ length: Math.min(pageCount, MAX_THUMBNAIL_PAGES) }, (_, idx) => {
+              const num = idx + 1;
+              return (
+                <PdfThumbnailItem
+                  key={num}
+                  document={pdfDoc}
+                  pageNumber={num}
+                  active={num === pageNumber}
+                  onSelect={() => goToPage(num)}
+                />
+              );
+            })}
+          </aside>
+        )}
+        <div ref={containerRef} className="mc-pdf-viewer-container" data-pdf-status={status} style={{ flex: 1, minWidth: 0 }}>
           <div ref={viewerRef} className="pdfViewer" />
         </div>
         <SelectedTextOverlay

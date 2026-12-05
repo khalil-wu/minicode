@@ -2022,4 +2022,37 @@ describe("ActivityCell", () => {
     fireEvent.click(collapseButton);
     expect(screen.getByRole("button", { name: "展开活动详情" }).getAttribute("aria-expanded")).toBe("false");
   });
+
+  it("FE-13: renders webSearch open_page/find_in_page source chips with safe favicon and Globe fallback", () => {
+    const { container } = render(
+      <ActivityCell
+        cell={{
+          kind: "activity",
+          id: "web-search-favicons",
+          activityKind: "webSearch",
+          title: "Search",
+          status: "done",
+          collapsed: false,
+          startedAt: 1,
+          toolCallRecords: [
+            {
+              id: "ws-open",
+              name: "find_in_page",
+              args: { url: "https://docs.python.org/3/library/asyncio.html", pattern: "TaskGroup" },
+              status: "success",
+              startedAt: 1,
+              finishedAt: 2,
+            },
+          ],
+        }}
+      />,
+    );
+    const chips = container.querySelector('[data-testid="web-search-source-chips"]');
+    expect(chips).toBeTruthy();
+    const favicon = chips?.querySelector("img") as HTMLImageElement | null;
+    expect(favicon).toBeTruthy();
+    expect(favicon?.src).toContain("docs.python.org");
+    fireEvent.error(favicon!);
+    expect(chips?.querySelector("img")).toBeNull();
+  });
 });

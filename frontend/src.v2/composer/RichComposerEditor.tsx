@@ -42,6 +42,7 @@ export interface ComposerInputHandle {
 }
 export interface RichComposerInputHandle extends ComposerInputHandle {
   appendPromptText(text: string): void;
+  insertTextAtCursor(text: string): boolean;
   toggleContextSuggestions(forceOpen?: boolean): void;
   closeContextSuggestions(): void;
   clearContextSuggestion(): void;
@@ -513,6 +514,19 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
       transaction.setSelection(TextSelection.atEnd(transaction.doc));
       view.dispatch(transaction);
       view.focus();
+    },
+    insertTextAtCursor(text) {
+      const view = viewRef.current;
+      if (!view || !text) return false;
+      const { from, to } = view.state.selection;
+      const beforeChar = from > 0 ? view.state.doc.textBetween(Math.max(0, from - 1), from, "\n") : "";
+      const afterChar = to < view.state.doc.content.size ? view.state.doc.textBetween(to, Math.min(view.state.doc.content.size, to + 1), "\n") : "";
+      const needsLeadingSpace = Boolean(beforeChar && !/\s/.test(beforeChar) && !/^[\s.,!?;:，。！？；：)]/.test(text));
+      const needsTrailingSpace = Boolean(afterChar && !/\s/.test(afterChar) && !/\s$/.test(text) && !/^[.,!?;:，。！？；：)]/.test(afterChar));
+      const inserted = `${needsLeadingSpace ? " " : ""}${text}${needsTrailingSpace ? " " : ""}`;
+      view.dispatch(view.state.tr.insertText(inserted, from, to).scrollIntoView());
+      view.focus();
+      return true;
     },
     get selectionStart() { return readSelection().start; },
     get selectionEnd() { return readSelection().end; },

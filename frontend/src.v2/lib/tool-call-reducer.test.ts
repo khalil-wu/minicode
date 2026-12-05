@@ -573,4 +573,41 @@ describe("toolCallReducer", () => {
     });
     expect(partialRes.get("edit-1")?.diff).toEqual({ plus: 5, minus: 1 });
   });
+
+  it("W9FDR-14: preserves command_id and terminal_interactions across start/result and back-attaches monitor stdin to matching run_command", () => {
+    let records = reduceToolCallStart(new Map(), {
+      type: "tool_call",
+      id: "run-1",
+      name: "run_command",
+      args: { command: "python3 repl.py", run_in_background: true },
+    }, 100);
+    records = reduceToolCallResult(records, {
+      type: "tool_result",
+      id: "run-1",
+      summary: "Background command cmd-42 started",
+      command_id: "cmd-42",
+      status: "success",
+    }, 150);
+    records = reduceToolCallStart(records, {
+      type: "tool_call",
+      id: "mon-1",
+      name: "monitor",
+      args: { action: "write_stdin", command_id: "cmd-42", chars: "print(2+2)\n" },
+    }, 200);
+    records = reduceToolCallResult(records, {
+      type: "tool_result",
+      id: "mon-1",
+      summary: "4",
+      command_id: "cmd-42",
+      terminal_interactions: [{ stdin: "print(2+2)\n", process_id: "cmd-42", timestamp: 205 }],
+      status: "success",
+    }, 250);
+
+    expect(records.get("mon-1")?.terminalInteractions).toEqual([
+      { stdin: "print(2+2)\n", processId: "cmd-42", timestamp: 205 },
+    ]);
+    expect(records.get("run-1")?.terminalInteractions).toEqual([
+      { stdin: "print(2+2)\n", processId: "cmd-42", timestamp: 205 },
+    ]);
+  });
 });

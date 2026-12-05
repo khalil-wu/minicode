@@ -704,4 +704,24 @@ describe("projectTurn explicit event contract", () => {
       hasFailure: true,
     });
   });
+
+  it("W9FDR-14: classifies monitor(action=write_stdin), write_stdin, exec_command as commandExecution and open_page/find_in_page as webSearch", () => {
+    const projection = projectTurn([
+      toolBlock({ id: "m-read", name: "monitor", args: { action: "read", command_id: "cmd-1" } }),
+      toolBlock({ id: "m-stdin", name: "monitor", args: { action: "write_stdin", command_id: "cmd-1", chars: "y\n" } }),
+      toolBlock({ id: "ws-stdin", name: "write_stdin", args: { session_id: "cmd-2", chars: "continue\n" } }),
+      toolBlock({ id: "ec-1", name: "exec_command", args: { cmd: "pytest -q" } }),
+      toolBlock({ id: "op-1", name: "open_page", args: { url: "https://openai.com" } }),
+      toolBlock({ id: "fip-1", name: "find_in_page", args: { url: "https://openai.com", pattern: "codex" } }),
+    ]);
+
+    expect(projection.activityItems.map((item) => [item.id, item.kind])).toEqual([
+      ["m-read", "genericTool"],
+      ["m-stdin", "commandExecution"],
+      ["ws-stdin", "commandExecution"],
+      ["ec-1", "commandExecution"],
+      ["op-1", "webSearch"],
+      ["fip-1", "webSearch"],
+    ]);
+  });
 });
