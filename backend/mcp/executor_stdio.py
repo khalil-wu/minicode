@@ -23,6 +23,7 @@ class CuaHostRequestCancellation:
         self._scope = scope
         self._finished = anyio.Event()
         self._failure: BaseException | None = None
+        self._done_callbacks: list[Any] = []
 
     def cancel(self) -> None:
         if not self._finished.is_set():
@@ -33,9 +34,19 @@ class CuaHostRequestCancellation:
         if self._failure is not None:
             raise self._failure
 
+    def add_done_callback(self, callback: Any) -> None:
+        if self._finished.is_set():
+            callback(self._failure)
+            return
+        self._done_callbacks.append(callback)
+
     def _complete(self, failure: BaseException | None) -> None:
         self._failure = failure
         self._finished.set()
+        callbacks = self._done_callbacks
+        self._done_callbacks = []
+        for callback in callbacks:
+            callback(failure)
 
 
 class _Lines:

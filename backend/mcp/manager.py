@@ -1169,7 +1169,15 @@ class MCPServerManager:
             server["env"] = {key: value for key, value in server["env"].items()
                 if not (value.startswith("${") and value.endswith("}")
                     and names_match(key) == names_match(value[2:-1]) and names_match(key) in selected)}
-            server["env_vars"] = variables
+            existing_vars = list(server.get("env_vars") or [])
+            seen = {names_match(item) for item in existing_vars if isinstance(item, str)}
+            merged_vars = list(existing_vars)
+            for variable in variables:
+                key = names_match(variable)
+                if key not in seen:
+                    seen.add(key)
+                    merged_vars.append(variable)
+            server["env_vars"] = merged_vars
 
     def _load_config_stack_mcp_configs(
         self,

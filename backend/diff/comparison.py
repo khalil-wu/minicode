@@ -24,10 +24,11 @@ async def _result(root, args, service, *, timeout=15, output_limit=20 * 1024 * 1
     return result
 
 
-def _check(result, args, allowed=(0,)):
+def _check(result, args, allowed=(0,), *, strip=True):
     if result.returncode not in allowed:
         raise GitCommandError(tuple(args), result.returncode, result.stderr.decode("utf-8", errors="replace"))
-    return result.stdout.decode("utf-8", errors="replace").strip()
+    text = result.stdout.decode("utf-8", errors="replace")
+    return text.strip() if strip else text
 
 
 async def _ref(root, name, service):
@@ -49,18 +50,18 @@ async def default_base_branch(root, service):
         prefix = f"refs/remotes/{remote}/"
         if symbolic.startswith(prefix):
             branch = symbolic[len(prefix):]
-            return branch if "/" in branch else f"{remote}/{branch}"
+            return f"{remote}/{branch}"
         try:
             shown = await _result(root, ["remote", "show", remote], service, timeout=10)
-        except TimeoutError:
-            # Source Dwe receives success:false for this exact timed-out
-            # lookup, then zTe still checks real remote-tracking refs.
+        except Exception:
+            # Source Dwe receives success:false for any failed/timed-out remote
+            # lookup, then zTe still checks real local remote-tracking refs.
             shown = None
         if shown is not None and shown.returncode == 0:
             match = re.search(r"HEAD branch:\s*(.+)", shown.stdout.decode("utf-8", errors="replace"))
             if match and match[1].strip() != "(unknown)":
                 branch = match[1].strip()
-                return branch if "/" in branch else f"{remote}/{branch}"
+                return branch if branch.startswith(f"{remote}/") else f"{remote}/{branch}"
         for branch in ("main", "master"):
             args = ["show-ref", "--verify", "--quiet", f"refs/remotes/{remote}/{branch}"]
             found = await _result(root, args, service)
@@ -73,7 +74,7 @@ async def default_base_branch(root, service):
 async def merge_base(root, base, service):
     # Source dEe first trusts merge-base's real result. Only an unresolved ref
     # (128) enters its explicit remote/upstream candidate lookup.
-    args = ["merge-base", "HEAD", base]
+    args = ["merge-base", "--end-of-options", "HEAD", base]
     result = await _result(root, args, service)
     value = _check(result, args, (0, 1, 128))
     if result.returncode != 128:
@@ -97,7 +98,7 @@ async def merge_base(root, base, service):
         candidates.append(upstream)
     for candidate in dict.fromkeys(candidates):
         if await _ref(root, candidate, service) is not None:
-            args = ["merge-base", "HEAD", candidate]
+            args = ["merge-base", "--end-of-options", "HEAD", candidate]
             return _check(await _result(root, args, service), args, (0, 1)) or None
     return None
 
@@ -119,7 +120,7 @@ async def commit_comparison(root, service, commit_sha):
     commit = await _ref(root, commit_sha, service)
     if commit is None:
         raise ValueError("The selected commit is unavailable")
-    parent = (await _read_git(root, "rev-parse", "--verify", "--quiet", f"{commit}^",
+    parent = (await _read_git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{commit}^",
         service=service, allowed_exit_codes=(0, 1, 128))).strip() or EMPTY_TREE
     return {"commit_sha": commit, "parent_sha": parent}
 
@@ -144,9 +145,10 @@ async def review_options(root, service, *, base_branch=None):
     # preserving the exact committed-at, subject and full body fields.
     args = ["log", "--max-count=100", "--format=%H%x00%cI%x00%s%x00%B%x1e", f"{comparison['merge_base_sha']}..HEAD"]
     result = await _result(root, args, service, output_limit=2 * 1024 * 1024)
-    output = _check(result, args)
+    output = _check(result, args, strip=False)
     for record in output.split("\x1e"):
-        if record.strip():
-            sha, committed_at, subject, message = record.strip().split("\0", 3)
+        raw = record.lstrip("\n")
+        if raw.strip():
+            sha, committed_at, subject, message = raw.split("\0", 3)
             data["commits"].append({"sha": sha, "committedAt": committed_at, "subject": subject, "message": message})
     return data

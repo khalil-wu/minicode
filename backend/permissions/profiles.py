@@ -503,21 +503,33 @@ def sandbox_status_for(
     profile: PermissionProductProfile | str,
     *,
     platform_name: str | None = None,
+    sandbox_mode: str | None = None,
+    allow_network: bool | None = None,
 ) -> dict[str, SandboxOsStatus | SandboxNetworkStatus]:
     normalized = permission_profile_for_mode(profile)
-    if normalized == "bypass":
-        return {"os": "disabled", "network": "enabled"}
+    normalized_sandbox = str(sandbox_mode or "").strip().lower()
+    if normalized == "bypass" or normalized_sandbox == "danger-full-access":
+        network: SandboxNetworkStatus = "restricted" if allow_network is False else "enabled"
+        return {"os": "disabled", "network": network}
 
     platform_value = platform_name or sys.platform
     os_status: SandboxOsStatus = (
         "enforced" if _has_native_os_sandbox(platform_value) else "app_layer"
     )
-    return {"os": os_status, "network": "approval_required"}
+    if allow_network is True:
+        network = "enabled"
+    elif allow_network is False or normalized == "plan" or normalized_sandbox in {"read-only", "external-sandbox"}:
+        network = "restricted"
+    else:
+        network = "approval_required"
+    return {"os": os_status, "network": network}
 
 
 def sandbox_capability_for_context(
     workspace_root: str | Path,
     permission_context: Any,
+    *,
+    update_native_cache: bool = False,
 ) -> dict[str, Any]:
     """Project the same MiniCode policy used for commands into diagnostics.
 
@@ -537,6 +549,11 @@ def sandbox_capability_for_context(
     requested_deny_read = bool(resolved.has_denied_read_restrictions)
     requested_protected = bool(policy.protect_workspace_metadata)
     capability = SandboxRunner(policy).capability(cwd=workspace)
+    if update_native_cache:
+        with _native_sandbox_cache_lock:
+            _native_sandbox_cache[sys.platform] = bool(
+                capability.available and capability.filesystem_isolated
+            )
     if resolved.enforcement.value == "disabled":
         backend_available: bool | None = None
         enforcement = "disabled"

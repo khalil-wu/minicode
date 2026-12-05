@@ -121,52 +121,65 @@ class CuaBrowserInvocation:
         return execution.receipt_for_call(self.final_request.tool_call_id) if execution is not None else {}
 
     async def wait_for_prior_cleanup(self):
-        execution = self.context.run_context.browser_execution
+        run_ctx = getattr(self.context, "run_context", None)
+        execution = getattr(run_ctx, "browser_execution", None) if run_ctx is not None else None
         if execution is not None:
             await execution.wait_for_prior_cleanup(self.final_request.tool_call_id)
 
     async def request(self, method, params, *, cancellation):
         if self._closed:
             raise ConnectionError("The original CUA browser invocation has retired")
-        self._requests.add(cancellation)
+        add_done_cb = getattr(cancellation, "add_done_callback", None)
+        if callable(add_done_cb):
+            self._requests.add(cancellation)
+            add_done_cb(lambda failure, _c=cancellation: self._requests.discard(_c) if failure is None else None)
         if method not in {"setup", "execute"}:
             raise ValueError("Unsupported native CUA browser service method: " + str(method))
         if method == "setup" and params:
             raise ValueError("CUA browser setup uses the actual invocation owner and accepts no options")
-        if method == "execute" and params.get("cdp_endpoint"):
-            raise ValueError("Native CUA browser actions use the captured embedded browser; cdp_endpoint is unavailable")
-        if self._service is None:
-            self._service = EmbeddedBrowserService.configured()
-        captured = await self._service.capture(self.context,
-            {"action": "discover"} if method == "setup" else params,
-            policy_identity="browser-use.operation", actions=CUA_BROWSER_ACTIONS)
-        admitted = self._service.admit(captured, self.final_request, self.context,
-            prepared_tool=self.prepared_tool, owns_arguments=False)
-        result = await self._service.execute(admitted)
-        if isinstance(result, dict) and result.get("ok") is False:
-            status = str(result.get("status") or "").strip()
-            reason = str(result.get("error") or "").strip() or "Browser action failed"
-            message = f"[{status}] {reason}" if status and f"[{status}]" not in reason else reason
-            if method != "execute" or status == "blocked":
-                raise PermissionError(message)
-            raise RuntimeError(message)
         if method == "execute":
-            self._record_browser_surface(params, result)
-            return result
-        enabled = result["browserEnabled"]
-        browser_type = str(result.get("browserType") or "iab").strip() or "iab"
-        setup_payload = {
-            "browserEnabled": enabled,
-            "browser": result["browser"],
-            "browserType": browser_type,
-            "targets": result["targets"] if enabled else [],
-            "actions": sorted(CUA_BROWSER_ACTIONS) if enabled else [],
-        }
-        if isinstance(result.get("apiSupportOverrides"), dict):
-            setup_payload["apiSupportOverrides"] = dict(result["apiSupportOverrides"])
-        if isinstance(result.get("disabledMemberIds"), list):
-            setup_payload["disabledMemberIds"] = [str(item) for item in result["disabledMemberIds"]]
-        return setup_payload
+            if not isinstance(params, dict):
+                raise ValueError("Native CUA browser execute requires an object params payload")
+            if params.get("cdp_endpoint"):
+                raise ValueError("Native CUA browser actions use the captured embedded browser; cdp_endpoint is unavailable")
+        if not callable(add_done_cb):
+            self._requests.add(cancellation)
+        try:
+            if self._service is None:
+                self._service = EmbeddedBrowserService.configured()
+            captured = await self._service.capture(self.context,
+                {"action": "discover"} if method == "setup" else params,
+                policy_identity="browser-use.operation", actions=CUA_BROWSER_ACTIONS)
+            admitted = self._service.admit(captured, self.final_request, self.context,
+                prepared_tool=self.prepared_tool, owns_arguments=False)
+            result = await self._service.execute(admitted)
+            if isinstance(result, dict) and result.get("ok") is False:
+                status = str(result.get("status") or "").strip()
+                reason = str(result.get("error") or "").strip() or "Browser action failed"
+                message = f"[{status}] {reason}" if status and f"[{status}]" not in reason else reason
+                if method != "execute" or status == "blocked":
+                    raise PermissionError(message)
+                raise RuntimeError(message)
+            if method == "execute":
+                self._record_browser_surface(params, result)
+                return result
+            enabled = result["browserEnabled"]
+            browser_type = str(result.get("browserType") or "iab").strip() or "iab"
+            setup_payload = {
+                "browserEnabled": enabled,
+                "browser": result["browser"],
+                "browserType": browser_type,
+                "targets": result["targets"] if enabled else [],
+                "actions": sorted(CUA_BROWSER_ACTIONS) if enabled else [],
+            }
+            if isinstance(result.get("apiSupportOverrides"), dict):
+                setup_payload["apiSupportOverrides"] = dict(result["apiSupportOverrides"])
+            if isinstance(result.get("disabledMemberIds"), list):
+                setup_payload["disabledMemberIds"] = [str(item) for item in result["disabledMemberIds"]]
+            return setup_payload
+        finally:
+            if not callable(add_done_cb):
+                self._requests.discard(cancellation)
 
     async def finish(self):
         if self._finish_task is None:

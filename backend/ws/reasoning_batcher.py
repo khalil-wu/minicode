@@ -25,8 +25,27 @@ _STREAM_KEYS = (
     "turn_id",
     "item_id",
     "content_index",
+    "summary_index",
+    "subagent_id",
+    "run_id",
+    "call_source",
     "lifecycle",
 )
+
+
+def _stream_signature(event: AgentEvent) -> tuple[object, ...]:
+    extra_keys = tuple(
+        sorted(
+            (key, repr(value))
+            for key, value in event.data.items()
+            if key != "content" and key not in _STREAM_KEYS
+        )
+    )
+    return (
+        event.type,
+        *(event.data.get(key) for key in _STREAM_KEYS),
+        extra_keys,
+    )
 
 
 @dataclass
@@ -45,10 +64,7 @@ class ReasoningEventBatcher:
     def push(self, event: AgentEvent, *, now: float | None = None) -> list[AgentEvent]:
         current = time.monotonic() if now is None else float(now)
         emitted: list[AgentEvent] = []
-        stream = (
-            event.type,
-            *(event.data.get(key) for key in _STREAM_KEYS),
-        )
+        stream = _stream_signature(event)
         same_stream = self._active_stream == stream
         if self._pending is not None and not same_stream:
             emitted.append(self.flush())
@@ -133,6 +149,8 @@ class ReasoningFlushDeadline:
             await task
         except asyncio.CancelledError:
             pass
+        except Exception:
+            logger.debug("Ignoring background reasoning deadline failure during disarm", exc_info=True)
 
     async def close(self) -> None:
         self._closed = True

@@ -112,7 +112,8 @@ async def execute_hook(
 
         executor = runtime.mcp_executor
         if executor is None:
-            manager = runtime.tool_context.run_context.mcp_manager
+            run_ctx = getattr(runtime.tool_context, "run_context", None) if runtime.tool_context is not None else None
+            manager = getattr(run_ctx, "mcp_manager", None) if run_ctx is not None else None
             if manager is None:
                 raise HookExecutionError("MCP hook executor is not bound to this turn")
             # Environment capability refresh publishes a new manager for each
@@ -121,10 +122,20 @@ async def execute_hook(
         hook_input = json.loads(json_input)
         hook_input.setdefault("hook_event_name", "".join(part.title() for part in event_name.split("_")))
         arguments = expand_mcp_input(entry.input, hook_input)
-        output = await executor.execute(
-            server=entry.server, tool=entry.tool, input=arguments,
-            timeout=remaining_timeout, tool_context=runtime.tool_context,
-        )
+        execute_kwargs: dict[str, Any] = {
+            "server": entry.server,
+            "tool": entry.tool,
+            "input": arguments,
+            "timeout": remaining_timeout,
+            "tool_context": runtime.tool_context,
+        }
+        entry_metadata = getattr(entry, "metadata", None)
+        if isinstance(entry_metadata, dict) and entry_metadata:
+            execute_kwargs["metadata"] = entry_metadata
+        entry_env_id = getattr(entry, "environment_id", None)
+        if isinstance(entry_env_id, str) and entry_env_id.strip():
+            execute_kwargs["environment_id"] = entry_env_id.strip()
+        output = await executor.execute(**execute_kwargs)
         provenance = {"type": "tool"}
         if output.source_tool_namespace is not None:
             provenance["namespace"] = output.source_tool_namespace

@@ -228,13 +228,14 @@ async def save_feedback_archive_http(request: FeedbackSaveHttpRequest) -> dict[s
 
 def _build_sandbox_status_payload() -> dict[str, Any]:
     from backend.permissions.context import PermissionContext
-    from backend.permissions.profiles import refresh_native_os_sandbox, sandbox_capability_for_context
+    from backend.permissions.profiles import sandbox_capability_for_context
 
-    # Initialization changes OS/runtime state. Re-probe the same default
-    # managed profile used at startup and replace its cached detection.
-    refresh_native_os_sandbox(workspace_root=PROJECT_ROOT)
+    # Single authoritative managed capability probe that also refreshes the
+    # cached native OS sandbox detection (avoiding duplicate synchronous probes).
     capability = sandbox_capability_for_context(
-        PROJECT_ROOT, PermissionContext(mode="confirm", workspace_root=PROJECT_ROOT),
+        PROJECT_ROOT,
+        PermissionContext(mode="confirm", workspace_root=PROJECT_ROOT),
+        update_native_cache=True,
     )
     available = capability["backend_available"] is True and capability["filesystem_isolated"] is True
     native_available = False
