@@ -1031,7 +1031,21 @@ class ExternalAgentImportService:
             ))
 
         # 3. Loose skills and plugin bundles
-        loose_skills, plugin_bundles = claude_cowork_skills_and_plugins(user_data_dirs, account_org_dirs)
+        try:
+            loose_skills, plugin_bundles = claude_cowork_skills_and_plugins(user_data_dirs, account_org_dirs)
+        except (OSError, ValueError, TypeError) as error:
+            loose_skills, plugin_bundles = [], []
+            issues.append(_build_detect_issue(
+                provider_id="claude_cowork",
+                source_path=account_org_dirs[0] if account_org_dirs else self.source_home,
+                status="error",
+                message=str(error),
+                code="cowork_plugins_detect_failed",
+                error_type="io_error" if isinstance(error, OSError) else "invalid_source",
+                failure_stage="detect",
+                display_tier="diagnostic",
+                project_name="Claude Cowork",
+            ))
         for skill_name, skill_dir in loose_skills:
             items.append(
                 ImportItem(
@@ -1043,13 +1057,29 @@ class ExternalAgentImportService:
                     "",
                 )
             )
+        from backend.services.external_agent_import_sources import _safe_plugin_path_segment, _cowork_slug
+
         for bundle in plugin_bundles:
             manifest = bundle["manifest"]
-            plugin_name = str(manifest.get("name") or bundle["name"]).strip()
-            compatible = isinstance(manifest, dict) and bool(plugin_name)
-            version = str(manifest.get("version") or "local")
+            manifest_error = bundle.get("manifest_error")
+            raw_plugin_name = str(manifest.get("name") or "").strip() if isinstance(manifest, dict) else ""
+            raw_version = str(manifest.get("version") or "local").strip() if isinstance(manifest, dict) else "local"
             marketplace_name = "claude-cowork"
-            target = self.state_dir.parent / "extensions" / "plugins" / "store" / marketplace_name / plugin_name / version
+            if manifest_error:
+                compatible = False
+                reason = f"Malformed plugin manifest: {manifest_error}"
+            elif not raw_plugin_name:
+                compatible = False
+                reason = "Source plugin manifest is missing or lacks a name."
+            elif not _safe_plugin_path_segment(raw_plugin_name) or not _safe_plugin_path_segment(raw_version):
+                compatible = False
+                reason = "Source plugin manifest contains an unsafe name or version path segment."
+            else:
+                compatible = True
+                reason = ""
+            safe_plugin_dir = raw_plugin_name if _safe_plugin_path_segment(raw_plugin_name) else _cowork_slug(bundle["name"], "cowork-plugin")
+            safe_version_dir = raw_version if _safe_plugin_path_segment(raw_version) else "local"
+            target = self.state_dir.parent / "extensions" / "plugins" / "store" / marketplace_name / safe_plugin_dir / safe_version_dir
             item_payload = {
                 **(manifest if isinstance(manifest, dict) else {}),
                 "_migration_marketplace": marketplace_name,
@@ -1065,7 +1095,7 @@ class ExternalAgentImportService:
                     "",
                     value=item_payload,
                     supported=compatible,
-                    reason="" if compatible else "Source plugin manifest is missing or lacks a name.",
+                    reason=reason,
                 )
             )
 

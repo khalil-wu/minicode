@@ -1258,6 +1258,25 @@ def cursor_cached_marketplace_plugins(external_agent_home: Path) -> list[dict[st
 # ---------------------------------------------------------------------------
 
 
+def _safe_plugin_path_segment(value: str) -> bool:
+    clean = str(value or "").strip()
+    if not clean or clean in {".", ".."}:
+        return False
+    if "/" in clean or "\\" in clean or ".." in clean or "\x00" in clean:
+        return False
+    return True
+
+
+def _read_json_safe(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        parsed = read_json(path)
+    except (OSError, ValueError, TypeError) as exc:
+        return None, str(exc)
+    if not isinstance(parsed, dict):
+        return None, "JSON root must be an object"
+    return parsed, None
+
+
 def _cowork_slug(raw: str, fallback: str = "cowork-item") -> str:
     cleaned = re.sub(r"[^a-z0-9_-]+", "-", str(raw or "").strip().lower()).strip("-")
     return cleaned or fallback
@@ -1417,8 +1436,8 @@ def claude_cowork_skills_and_plugins(
             skills_plugin_dir = user_dir / "local-agent-mode-sessions" / "skills-plugin" / org_name / acct_name
             if skills_plugin_dir.is_dir():
                 skip_ids: set[str] = set()
-                manifest_doc = read_json(skills_plugin_dir / "manifest.json")
-                for entry in manifest_doc.get("skills") or []:
+                manifest_doc, _manifest_err = _read_json_safe(skills_plugin_dir / "manifest.json")
+                for entry in (manifest_doc or {}).get("skills") or []:
                     if isinstance(entry, dict) and entry.get("creatorType") == "anthropic":
                         skill_id = str(entry.get("skillId") or "").strip()
                         if skill_id:
@@ -1434,16 +1453,17 @@ def claude_cowork_skills_and_plugins(
             if found_plugin is not None:
                 plugin_root, manifest_path = found_plugin
                 if plugin_root not in plugin_bundles:
-                    manifest = read_json(manifest_path)
+                    manifest, manifest_error = _read_json_safe(manifest_path)
                     plugin_name = _cowork_slug(
-                        str(manifest.get("name") or plugin_root.name),
+                        str((manifest or {}).get("name") or plugin_root.name),
                         fallback="cowork-plugin",
                     )
                     plugin_bundles[plugin_root] = {
                         "name": plugin_name,
                         "plugin_root": plugin_root,
                         "manifest_path": manifest_path,
-                        "manifest": manifest,
+                        "manifest": manifest or {},
+                        "manifest_error": manifest_error,
                     }
             else:
                 slug = _cowork_slug(skill_dir.name, fallback="cowork-skill")
@@ -1459,16 +1479,17 @@ def claude_cowork_skills_and_plugins(
                 for manifest_path in sorted(sub_root.rglob(rel)):
                     plugin_root = manifest_path.parent.parent
                     if plugin_root not in plugin_bundles:
-                        manifest = read_json(manifest_path)
+                        manifest, manifest_error = _read_json_safe(manifest_path)
                         plugin_name = _cowork_slug(
-                            str(manifest.get("name") or plugin_root.name),
+                            str((manifest or {}).get("name") or plugin_root.name),
                             fallback="cowork-plugin",
                         )
                         plugin_bundles[plugin_root] = {
                             "name": plugin_name,
                             "plugin_root": plugin_root,
                             "manifest_path": manifest_path,
-                            "manifest": manifest,
+                            "manifest": manifest or {},
+                            "manifest_error": manifest_error,
                         }
 
     return list(loose_skills.values()), list(plugin_bundles.values())

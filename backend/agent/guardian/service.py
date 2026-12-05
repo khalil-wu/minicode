@@ -276,6 +276,25 @@ class GuardianReviewService:
             warning = receipt.rationale
             if receipt.rationale is not None:
                 completed["rationale"] = receipt.rationale
+            try:
+                from backend.services.feedback_archive import record_guardian_review_failure
+
+                record_guardian_review_failure(
+                    context.conversation_id,
+                    {
+                        "review_id": review_id,
+                        "turn_id": action.turn_id,
+                        "environment_id": action.environment_id,
+                        "status": receipt.status,
+                        "error_kind": error.kind if error is not None else None,
+                        "rationale": receipt.rationale,
+                        "action_type": action.json_payload.get("type") if isinstance(action.json_payload, dict) else None,
+                        "request_digest": action.request_digest,
+                        "completed_at_ms": completed["completed_at_ms"],
+                    },
+                )
+            except Exception:
+                pass
         if receipt.status == "denied":
             self.review_ledger[review_id] = {"review_id": review_id,
                 "conversation_id": context.conversation_id, "turn_id": action.turn_id,

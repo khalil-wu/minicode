@@ -4217,6 +4217,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "thread/prediction/request": self.handle_thread_prediction_request,
             "thread/sample": self.handle_thread_sample,
             "thread/sample/cancel": self.handle_thread_sample_cancel,
+            "feedback/save": self.handle_feedback_save,
         }
         for method, handler in handlers.items():
             session.register_request(method, handler)

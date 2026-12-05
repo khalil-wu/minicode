@@ -15,6 +15,7 @@ from backend.app_server.protocol import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
     INVALID_REQUEST,
+    OVERLOADED_ERROR_CODE,
     JsonRpcError,
     JsonRpcSession,
     current_request_id,
@@ -3857,3 +3858,196 @@ class AppServerExtendedHandlersMixin:
         if task is not None and not task.done() and ev is None:
             task.cancel()
         return {}
+
+    async def handle_feedback_save(
+        self,
+        params: dict[str, Any],
+        _session: JsonRpcSession,
+    ) -> dict[str, Any]:
+        """Save a bounded, secret-redacted local diagnostic feedback ZIP archive.
+
+        Aligns 1:1 with Codex `codex-rs/app-server/src/request_processors/feedback_processor.rs`:
+        - Validates `savePath` as an absolute host path and rejects existing files (noclobber).
+        - Enforces 3-way concurrency cap (OVERLOADED_ERROR_CODE when saturated).
+        - Bundles redacted report, 4 MiB ring log buffer, connectivity diagnostics,
+          Guardian auto-review failures, Doctor JSON report (+ low-cardinality tags),
+          thread subtree rollout (when threadId supplied), and optional extraLogFiles.
+        """
+        from backend.services.doctor_service import generate_doctor_feedback_report
+        from backend.services.feedback_archive import (
+            CONNECTIVITY_ATTACHMENT_FILENAME,
+            LOGS_ATTACHMENT_FILENAME,
+            FeedbackAttachment,
+            collect_connectivity_diagnostics,
+            compute_feedback_prompt_hash,
+            guardian_review_failures,
+            save_feedback_archive,
+            snapshot_ring_logs,
+        )
+
+        if not isinstance(params, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "feedback/save params must be an object")
+
+        raw_save_path = params.get("savePath")
+        if not isinstance(raw_save_path, str) or not raw_save_path.strip():
+            raise JsonRpcError(INVALID_REQUEST, "feedback savePath must be an absolute host path")
+        save_path = Path(raw_save_path.strip())
+        if not save_path.is_absolute():
+            raise JsonRpcError(INVALID_REQUEST, "feedback savePath must be an absolute host path")
+        if save_path.exists():
+            raise JsonRpcError(INVALID_REQUEST, f"feedback savePath already exists: {save_path}")
+
+        max_concurrent = 3
+        inflight = int(getattr(self, "_feedback_save_inflight", 0) or 0)
+        if inflight >= max_concurrent:
+            raise JsonRpcError(
+                OVERLOADED_ERROR_CODE,
+                "Three feedback uploads are already in progress; try again after one finishes",
+            )
+        self._feedback_save_inflight = inflight + 1
+        try:
+            classification = str(params.get("classification") or "other").strip() or "other"
+            raw_reason = params.get("reason")
+            reason = str(raw_reason).strip() if isinstance(raw_reason, str) and raw_reason.strip() else None
+            raw_thread_id = params.get("threadId")
+            thread_id = str(raw_thread_id).strip() if isinstance(raw_thread_id, str) and raw_thread_id.strip() else None
+            include_logs = bool(params.get("includeLogs", True))
+            raw_tags = params.get("tags")
+            tags: dict[str, str] = {}
+            if isinstance(raw_tags, Mapping):
+                for key, val in raw_tags.items():
+                    clean_k = str(key or "").strip()
+                    if clean_k and val is not None:
+                        tags[clean_k] = str(val)
+
+            attachments: list[FeedbackAttachment | Path] = []
+            workspace_root: Path | None = None
+            subtree_thread_ids: list[str] = [thread_id] if thread_id else []
+
+            repo = getattr(self, "repository", None)
+            if thread_id and repo is not None:
+                try:
+                    conv = await to_thread_cancel_safe(repo.get_conversation, thread_id)
+                except Exception:
+                    conv = None
+                if conv is not None:
+                    ws_raw = getattr(conv, "workspace_root", None) or getattr(conv, "execution_cwd", None)
+                    if isinstance(ws_raw, str) and ws_raw.strip():
+                        candidate_ws = Path(ws_raw.strip())
+                        if candidate_ws.is_dir():
+                            workspace_root = candidate_ws
+                    try:
+                        all_convs = await to_thread_cancel_safe(repo.list_conversations)
+                    except Exception:
+                        all_convs = []
+                    for child in all_convs or []:
+                        child_id = str(getattr(child, "id", "") or "").strip()
+                        parent_id = str(getattr(child, "parent_conversation_id", "") or "").strip()
+                        if child_id and parent_id == thread_id and child_id not in subtree_thread_ids:
+                            subtree_thread_ids.append(child_id)
+                    if include_logs:
+                        try:
+                            import json as _json
+                            from backend.secret_redaction import redact_json_secrets as _redact_json
+
+                            rollout_payload = {
+                                "id": getattr(conv, "id", thread_id),
+                                "title": getattr(conv, "title", ""),
+                                "workspace_root": ws_raw,
+                                "transcript": getattr(conv, "transcript", []),
+                            }
+                            rollout_bytes = (
+                                _json.dumps(_redact_json(rollout_payload), ensure_ascii=False, indent=2) + "\n"
+                            ).encode("utf-8")
+                            attachments.append(
+                                FeedbackAttachment(
+                                    filename=f"rollout-{thread_id}.json",
+                                    buffer=rollout_bytes,
+                                    content_type="application/json",
+                                )
+                            )
+                        except Exception:
+                            pass
+
+            if include_logs:
+                ring_bytes = snapshot_ring_logs()
+                if ring_bytes:
+                    attachments.append(
+                        FeedbackAttachment(
+                            filename=LOGS_ATTACHMENT_FILENAME,
+                            buffer=ring_bytes,
+                            content_type="text/plain",
+                        )
+                    )
+                attachments.append(
+                    FeedbackAttachment(
+                        filename=CONNECTIVITY_ATTACHMENT_FILENAME,
+                        buffer=collect_connectivity_diagnostics(),
+                        content_type="text/plain",
+                    )
+                )
+                guardian_bundle = await to_thread_cancel_safe(
+                    guardian_review_failures,
+                    subtree_thread_ids if subtree_thread_ids else None,
+                )
+                if guardian_bundle.get("attachment") is not None:
+                    attachments.append(guardian_bundle["attachment"])
+                doctor_bundle = await generate_doctor_feedback_report(workspace_root=workspace_root)
+                if doctor_bundle is not None:
+                    attachments.append(
+                        FeedbackAttachment(
+                            filename=doctor_bundle.filename,
+                            buffer=doctor_bundle.buffer,
+                            content_type=doctor_bundle.content_type,
+                        )
+                    )
+                    for tag_key, tag_val in doctor_bundle.tags.items():
+                        tags.setdefault(tag_key, tag_val)
+
+            raw_extra = params.get("extraLogFiles")
+            if isinstance(raw_extra, list):
+                for entry in raw_extra:
+                    if isinstance(entry, str) and entry.strip():
+                        extra_path = Path(entry.strip())
+                        if not extra_path.is_absolute():
+                            raise JsonRpcError(
+                                INVALID_REQUEST,
+                                f"extraLogFiles entry must be an absolute path: {entry}",
+                            )
+                        attachments.append(extra_path)
+
+            prompt_hash = compute_feedback_prompt_hash(
+                classification=classification,
+                reason=reason,
+                thread_id=thread_id,
+                tags=tags,
+            )
+            report_payload = {
+                "schemaVersion": 1,
+                "classification": classification,
+                "reason": reason,
+                "threadId": thread_id,
+                "subtreeThreadIds": subtree_thread_ids,
+                "includeLogs": include_logs,
+                "tags": tags,
+                "promptHash": prompt_hash,
+            }
+            try:
+                saved = await to_thread_cancel_safe(
+                    save_feedback_archive,
+                    save_path,
+                    report_payload,
+                    attachments,
+                )
+            except (ValueError, FileExistsError, FileNotFoundError) as exc:
+                raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+            except OSError as exc:
+                raise JsonRpcError(INTERNAL_ERROR, f"failed to save feedback archive: {exc}") from exc
+
+            return {
+                "savedPath": str(saved),
+                "threadId": thread_id,
+                "promptHash": prompt_hash,
+            }
+        finally:
+            self._feedback_save_inflight = max(0, int(getattr(self, "_feedback_save_inflight", 1)) - 1)
