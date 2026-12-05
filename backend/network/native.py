@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 import json
+import os
+import signal
 import subprocess
 import sys
 from typing import Any
@@ -56,7 +59,7 @@ class _NetworkExecution:
             connection = await self.runtime.connection()
             await connection.request("network/release", {"executionId": self.execution_id}, cleanup=True)
         finally:
-            self.runtime.leases.pop(self.execution_id)
+            self.runtime.leases.pop(self.execution_id, None)
             self.runtime.deciders.pop(self.execution_id, None)
 
     async def aclose(self) -> None:
@@ -143,30 +146,43 @@ class NativeNetworkRuntime:
         else:
             self.notifications.append((method, params))
 
+    def is_available(self) -> bool:
+        return self.binary.is_file() and os.access(self.binary, os.X_OK)
+
     def _disconnect(self, _connection, error: Exception) -> None:
         self.failure = error
+        self.rpc = None
+        self.connect_task = None
 
     async def _connect(self) -> RpcConnection:
+        if not self.is_available():
+            raise FileNotFoundError(f"Native network runtime is unavailable for this platform: {self.binary}")
         transport = await open_transport(EnvironmentSpec("minicode-network-runtime", program=str(self.binary),
             cwd=self.directory))
         rpc = RpcConnection(transport, on_notification=self._notification, on_disconnect=self._disconnect,
             inbound_request=self._inbound)
         self.rpc = rpc
+        self.failure = None
         try:
             identity = await rpc.request("identity", {})
             if identity != {"identity": "minicode-network", "protocol": 1, "sourceCommit": SOURCE_COMMIT}:
                 raise ExecutorProtocolError("Native network runtime does not match the pinned Source identity")
             return rpc
         except BaseException:
+            self.rpc = None
+            self.connect_task = None
             await rpc.close()
             raise
 
     async def connection(self) -> RpcConnection:
         if self.closed:
             raise ExecutorClosed("Native network runtime is closed")
-        if self.failure is not None:
-            raise self.failure
-        if self.connect_task is None:
+        if self.connect_task is None or self.connect_task.done():
+            if self.connect_task is not None and not self.connect_task.cancelled():
+                exc = self.connect_task.exception()
+                if exc is None and self.rpc is not None and self.failure is None:
+                    return self.rpc
+            self.failure = None
             self.connect_task = asyncio.create_task(self._connect(), name="source-network-connect")
         return await asyncio.shield(self.connect_task)
 
@@ -174,12 +190,75 @@ class NativeNetworkRuntime:
         connection = await self.connection()
         return await connection.request("network/inspect", policy)
 
-    def invoke_sync(self, method: str, params: dict) -> dict:
-        result = subprocess.run([str(self.binary)], cwd=self.directory,
-            input=(json.dumps({"id": 1, "method": method, "params": params}, ensure_ascii=False) + "\n").encode("utf-8"),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0, check=True)
-        response = json.loads(result.stdout)
+    @staticmethod
+    def _fallback_media_result(method: str, params: dict) -> dict | None:
+        if method == "media/audioTokens":
+            url = str(params.get("audioUrl") or "")
+            raw_bytes = 0
+            if url.startswith("data:") and "," in url:
+                header, data = url.split(",", 1)
+                if ";base64" in header.lower():
+                    try:
+                        raw_bytes = len(base64.b64decode(data, validate=False))
+                    except Exception:
+                        raw_bytes = len(data) * 3 // 4
+                else:
+                    raw_bytes = len(data.encode("utf-8"))
+            else:
+                raw_bytes = len(url.encode("utf-8"))
+            # Conservative fallback matching ~32 tokens/sec at typical ~16 KB/sec audio bitrate.
+            tokens = max(1, (raw_bytes + 499) // 500)
+            return {"tokens": tokens}
+        if method == "media/originalImageBytes":
+            url = str(params.get("imageUrl") or "")
+            if url.startswith("data:") and "," in url:
+                header, data = url.split(",", 1)
+                if ";base64" in header.lower():
+                    try:
+                        return {"bytes": len(base64.b64decode(data, validate=False))}
+                    except Exception:
+                        return {"bytes": len(data) * 3 // 4}
+                return {"bytes": len(data.encode("utf-8"))}
+            return {"bytes": None}
+        return None
+
+    def invoke_sync(self, method: str, params: dict, *, timeout: float = 15.0) -> dict:
+        if not self.is_available():
+            fallback = self._fallback_media_result(method, params)
+            if fallback is not None:
+                return fallback
+            raise FileNotFoundError(f"Native network runtime is unavailable for this platform: {self.binary}")
+        payload = (json.dumps({"id": 1, "method": method, "params": params}, ensure_ascii=False) + "\n").encode("utf-8")
+        popen_kwargs: dict[str, Any] = {
+            "cwd": self.directory,
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        else:
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen([str(self.binary)], **popen_kwargs)
+        try:
+            stdout_bytes, stderr_bytes = proc.communicate(input=payload, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            try:
+                if sys.platform != "win32":
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.communicate(timeout=2.0)
+            except Exception:
+                pass
+            raise ExecutorProtocolError(f"Native network runtime timed out after {timeout}s on `{method}`") from exc
+        if proc.returncode != 0:
+            detail = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
+            raise subprocess.CalledProcessError(proc.returncode, [str(self.binary)], output=stdout_bytes, stderr=detail)
+        response = json.loads((stdout_bytes or b"{}").decode("utf-8", errors="replace"))
         if "error" in response:
             error = response["error"]
             raise ExecutorRpcError(error["code"], error["message"], error.get("data"))

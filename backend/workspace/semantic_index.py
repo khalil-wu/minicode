@@ -228,13 +228,33 @@ class _WorkspaceSemanticIndex:
     def chunk_count(self) -> int:
         return len(self.chunks_by_id)
 
+    def _sanitize_rel_path(self, rel_path: str) -> str | None:
+        raw = str(rel_path or "").strip().replace("\\", "/")
+        if not raw or "\x00" in raw or raw.startswith("/") or (len(raw) >= 2 and raw[1] == ":"):
+            return None
+        parts = [seg for seg in raw.split("/") if seg not in {"", "."}]
+        if not parts or any(seg == ".." for seg in parts):
+            return None
+        cursor = self.root
+        for part in parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                return None
+        try:
+            resolved = cursor.resolve()
+        except OSError:
+            return None
+        if resolved == self.root or not resolved.is_relative_to(self.root):
+            return None
+        return "/".join(parts)
+
     def mark_dirty(self, rel_path: str | None = None) -> None:
         with self.lock:
-            if rel_path:
-                clean = str(rel_path).replace("\\", "/").lstrip("/")
+            if rel_path is not None:
+                clean = self._sanitize_rel_path(rel_path)
                 if clean:
                     self._dirty_files.add(clean)
-                    return
+                return
             self._full_refresh_requested = True
 
     def _remove_file_unlocked(self, rel: str) -> None:
@@ -277,6 +297,13 @@ class _WorkspaceSemanticIndex:
         self.file_chunk_ids[rel] = ids
 
     def _refresh_single_file_unlocked(self, rel: str) -> bool:
+        safe_rel = self._sanitize_rel_path(rel)
+        if safe_rel is None:
+            if rel in self.file_stats:
+                self._remove_file_unlocked(rel)
+                return True
+            return False
+        rel = safe_rel
         full = self.root / rel
         if full.suffix.lower() not in _SOURCE_EXTENSIONS or full.is_symlink():
             if rel in self.file_stats:
@@ -284,6 +311,12 @@ class _WorkspaceSemanticIndex:
                 return True
             return False
         try:
+            resolved = full.resolve()
+            if not resolved.is_relative_to(self.root):
+                if rel in self.file_stats:
+                    self._remove_file_unlocked(rel)
+                    return True
+                return False
             st = full.stat()
         except OSError:
             if rel in self.file_stats:

@@ -111,14 +111,31 @@ def test_native_ordinary_delegation_decodes_only_its_three_entities(text, decode
     "ordinary chat input",
     _wrapper("source-id", "<unescaped>input</unescaped>"),
     _wrapper("source-id", "escaped &lt;input&gt;") + " trailing user text",
-    "<codex_delegation><source_thread_id>source-id</source_thread_id>"
-    "<source_orbit_id>orbit-id</source_orbit_id><input>task</input></codex_delegation>",
-    _wrapper("source-id", '<codex_delegation_content version="1">'
-        '<source_orbit_id>orbit-id</source_orbit_id><task>task</task></codex_delegation_content>'),
+    _wrapper("source-id", '<codex_delegation_content version="2">'
+        '<task>unsupported version</task></codex_delegation_content>'),
 ])
 def test_unattributed_or_unsupported_input_keeps_its_original_text(raw):
     assert parse_codex_delegation(raw) is None
     assert project_public_user_input({"content": raw}) == {"content": raw}
+
+
+def test_orbit_and_v1_delegation_envelopes_parse_cleanly():
+    with_orbit = (
+        "<codex_delegation><source_thread_id>source-id</source_thread_id>"
+        "<source_orbit_id>orbit-id</source_orbit_id><input>task</input></codex_delegation>"
+    )
+    assert parse_codex_delegation(with_orbit) == CodexDelegation("source-id", "task", source_orbit_id="orbit-id")
+
+    with_v1 = _wrapper(
+        "source-id",
+        '<codex_delegation_content version="1"><source_orbit_id>orbit-id</source_orbit_id><task>task</task></codex_delegation_content>',
+    )
+    assert parse_codex_delegation(with_v1) == CodexDelegation(
+        "source-id",
+        "task",
+        source_orbit_id="orbit-id",
+        content_version="1",
+    )
 
 
 def test_public_projection_derives_the_source_from_raw_input_and_is_idempotent():

@@ -2558,11 +2558,26 @@ class ContextBuilder:
             )
 
             mode = "attached" if self._side_conversation_mode == "attached" else "temporary"
+            parent_thread_id = str(
+                state.prompt_context.get("parent_conversation_id")
+                or state.prompt_context.get("parent_thread_id")
+                or state.prompt_context.get("attached_to_thread_id")
+                or ""
+            ).strip() or None
+            parent_host_id = str(
+                state.prompt_context.get("parent_host_id")
+                or state.prompt_context.get("environment_id")
+                or "local"
+            ).strip() or "local"
             if not has_side_conversation_policy(history):
                 side_emit_messages.append(
                     LLMMessage(
                         role="developer",
-                        content=codex_side_chat_instructions(mode),
+                        content=codex_side_chat_instructions(
+                            mode,
+                            parent_thread_id=parent_thread_id,
+                            parent_host_id=parent_host_id,
+                        ),
                         content_kind=SIDE_CONVERSATION_POLICY_KIND,
                     )
                 )

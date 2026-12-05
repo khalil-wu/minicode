@@ -38,9 +38,18 @@ from backend.agent.side_conversation import (
 )
 
 
-def codex_side_chat_instructions(mode: SideConversationMode = "temporary") -> str:
+def codex_side_chat_instructions(
+    mode: SideConversationMode = "temporary",
+    *,
+    parent_thread_id: str | None = None,
+    parent_host_id: str | None = None,
+) -> str:
     """Render Codex `<side_conversation>` policy instructions for a real side chat."""
-    return render_side_conversation_policy_fragment(mode)
+    return render_side_conversation_policy_fragment(
+        mode,
+        parent_thread_id=parent_thread_id,
+        parent_host_id=parent_host_id,
+    )
 
 
 def codex_collaboration_mode(

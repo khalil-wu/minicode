@@ -325,6 +325,7 @@ class GuardianEvidenceSnapshot:
     parent_window_transcript: tuple[GuardianTranscriptEntry, ...] | None = None
     node_repl: Any | None = None
     trusted_skill_paths: tuple[str, ...] = ()
+    sender_messages: tuple[Any, ...] = ()
 
     @property
     def authorization_version(self) -> tuple[int, bool]:
@@ -347,6 +348,22 @@ class GuardianEvidenceOwner:
     has_transcript_backup: bool = True
     trusted_skill_turn_id: str | None = None
     trusted_skill_paths: tuple[str, ...] = ()
+    sender_messages: list[Any] = field(default_factory=list)
+
+    def record_sender_messages(self, fragment: Any) -> None:
+        if fragment is None:
+            return
+        delivery = str(getattr(fragment, "delivery", "") or "")
+        if delivery:
+            self.sender_messages[:] = [
+                existing
+                for existing in self.sender_messages
+                if str(getattr(existing, "delivery", "") or "") != delivery
+            ]
+        self.sender_messages.append(fragment)
+        if len(self.sender_messages) > MAX_FAMILY_RECORDS:
+            del self.sender_messages[:-MAX_FAMILY_RECORDS]
+        self.review_context_revision = next_review_context_revision()
 
     def record_trusted_skill(self, turn_id: str, path: str) -> None:
         if not turn_id:
@@ -569,7 +586,8 @@ class GuardianEvidenceOwner:
         return GuardianEvidenceSnapshot(GuardianRetainedSnapshot.capture(self.retained), tuple(deepcopy(self.transcript)), self.user_message_revision,
             self.review_context_revision, self.history_version, self.history_reset_version, root_messages, root_versions,
             self.context_mode, deepcopy(self.parent_compaction), self.checkpoint_transcript_start,
-            trusted_skill_paths=trusted_skill_paths)
+            trusted_skill_paths=trusted_skill_paths,
+            sender_messages=tuple(self.sender_messages))
 
     def checkpoint(self) -> dict[str, Any]:
         return {"retained_context": self.retained.checkpoint(), "user_message_revision": self.user_message_revision,
@@ -578,10 +596,21 @@ class GuardianEvidenceOwner:
             "review_ledger": deepcopy(self.review_ledger), "context_mode": self.context_mode,
             "parent_compaction": self.parent_compaction.payload() if self.parent_compaction is not None else None,
             "checkpoint_transcript_start": self.checkpoint_transcript_start,
-            "has_transcript_backup": self.has_transcript_backup}
+            "has_transcript_backup": self.has_transcript_backup,
+            "sender_messages": [item.to_dict() for item in self.sender_messages if hasattr(item, "to_dict")]}
 
     @classmethod
     def from_checkpoint(cls, payload: dict[str, Any]) -> GuardianEvidenceOwner:
+        raw_sender = payload.get("sender_messages") or ()
+        sender_messages: list[Any] = []
+        if raw_sender:
+            from backend.agent.guardian.sender_evidence import GuardianSenderMessages
+
+            sender_messages = [
+                GuardianSenderMessages.from_dict(entry)
+                for entry in raw_sender
+                if isinstance(entry, dict)
+            ]
         return cls(retained=GuardianRetainedContext.from_checkpoint(payload["retained_context"]),
             user_message_revision=int(payload["user_message_revision"]),
             history_version=int(payload["history_version"]), history_reset_version=int(payload["history_reset_version"]),
@@ -590,7 +619,8 @@ class GuardianEvidenceOwner:
             context_mode=payload.get("context_mode", GuardianContextMode.THREAD_OWNED.value),
             parent_compaction=GuardianParentCheckpoint(**payload["parent_compaction"]) if payload.get("parent_compaction") is not None else None,
             checkpoint_transcript_start=payload.get("checkpoint_transcript_start", 0),
-            has_transcript_backup=payload.get("has_transcript_backup", "transcript" in payload))
+            has_transcript_backup=payload.get("has_transcript_backup", "transcript" in payload),
+            sender_messages=sender_messages)
 
     def replace_after_compaction(self, entries: list[GuardianTranscriptEntry]) -> None:
         # Source Independent review history retains original envelopes outside
@@ -604,6 +634,7 @@ class GuardianEvidenceOwner:
             self.retained = GuardianRetainedContext()
             self.transcript.clear()
             self.review_ledger.clear()
+            self.sender_messages.clear()
             self.parent_compaction = None
             self.checkpoint_transcript_start = 0
             self.has_transcript_backup = True
@@ -612,6 +643,7 @@ class GuardianEvidenceOwner:
             self.retained = restored.retained
             self.transcript = restored.transcript
             self.review_ledger = restored.review_ledger
+            self.sender_messages = list(restored.sender_messages)
             self.context_mode = restored.context_mode
             self.parent_compaction = restored.parent_compaction
             self.checkpoint_transcript_start = restored.checkpoint_transcript_start
