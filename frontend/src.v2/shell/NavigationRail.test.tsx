@@ -108,10 +108,13 @@ it("keeps profile settings and the nested Help menu on the real source destinati
   help.focus(); fireEvent.keyDown(help, { key: "ArrowRight" });
   expect(screen.getByRole("menuitem", { name: "新增内容" })).toBe(document.activeElement);
   expect(screen.getByRole("menuitem", { name: "新增内容" }).querySelector('[data-menu-source-icon="whats-new"]')).toBeTruthy();
+  expect(screen.getByTestId("whats-new-timeline").querySelectorAll("[data-changelog-version]").length).toBe(3);
   expect(screen.getByRole("menuitem", { name: "键盘快捷键" }).querySelector('[data-menu-source-icon="shortcuts"]')).toBeTruthy();
   expect(screen.getByRole("menuitem", { name: "使用指南" }).querySelector('[data-menu-source-icon="guide"]')).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "使用指南" }));
-  expect(fixture.openLink).toHaveBeenCalledExactlyOnceWith("https://learn.chatgpt.com/docs/quickstart");
+  expect(fixture.openLink).not.toHaveBeenCalled();
+  expect(screen.getByTestId("quickstart-guide-dialog")).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape" });
   expect(useAppStore.getState().draft).toBe("Original chat draft");
 });
 

@@ -4,7 +4,7 @@ import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import type { DiffLineComment } from "../stores/types";
 import { diffFilePathsEqual } from "../chat/diffReviewState";
-import { commentWorkspaceKey, diffCommentKey, diffCommentText, type DiffComment, type DiffCommentPosition } from "../lib/diff-comments";
+import { commentWorkspaceKey, diffCommentKey, diffCommentText, type DiffComment, type DiffCommentDraft, type DiffCommentPosition } from "../lib/diff-comments";
 import {
   getDiffCommentScope, readDiffCommentState, subscribeDiffComments,
   saveDiffComment, removeDiffComment, setDiffCommentDraft, removeDiffCommentDraft,
@@ -48,20 +48,40 @@ export function useDiffAnnotations({ lines, rawPatch, filePath, workspaceRoot, c
     () => snapshot.comments.filter((comment) => batchKeySet.has(diffCommentKey(comment))).length,
     [snapshot.comments, batchKeySet],
   );
-  const ownerId = `${useContext(DiffReaderOwnerContext)}::${sourceKey}`;
+  const baseOwnerId = `${useContext(DiffReaderOwnerContext)}::${sourceKey}`;
   const [selection, setSelection] = useState<DiffLineSelection | null>(null);
   const selectionMatches = useMemo(() => createDiffSelectionMatcher(lines), [lines]);
   const anchor = useRef<DiffLineLocation | null>(null);
   const dragging = useRef<DiffLineSelection | null>(null);
   const suppressClick = useRef(false);
   const approval = approvalComments !== undefined;
+  const ownerId = approval ? `${baseOwnerId}::approval` : baseOwnerId;
+  const activeDiffReview = useAppStore((state) => (approval ? state.diffReview : null));
+  const activeDraftStore = snapshot.drafts;
+  const writeDraft = (draft: DiffCommentDraft) => {
+    setDiffCommentDraft(scope, draft);
+  };
+  const deleteDraft = (key: string) => {
+    removeDiffCommentDraft(scope, key);
+  };
+  useEffect(() => {
+    if (!approval) return;
+    if (!activeDiffReview || activeDiffReview.status === "approved" || activeDiffReview.status === "rejected") {
+      const current = readDiffCommentState(scope).drafts;
+      for (const draft of Object.values(current)) {
+        if (draft.ownerId === ownerId) {
+          removeDiffCommentDraft(scope, draft.key);
+        }
+      }
+    }
+  }, [approval, activeDiffReview, ownerId, scope]);
   const comments: DiffComment[] = approval ? approvalComments.map(comment => ({
     type: "comment", content: [{ content_type: "text", text: comment.content }], position: comment.position,
     localDiffHunk: comment.localDiffHunk, localWorkspaceRoot: comment.localWorkspaceRoot,
   })) : snapshot.comments;
   const fileComments = comments.filter(comment => diffFilePathsEqual(comment.position.path, filePath, sourceWorkspaceRoot)
     && (comment.localWorkspaceRoot == null || commentWorkspaceKey(comment.localWorkspaceRoot) === workspaceKey));
-  const drafts = Object.values(snapshot.drafts).filter(draft => draft.ownerId === ownerId
+  const drafts = Object.values(activeDraftStore).filter(draft => draft.ownerId === ownerId
     && draft.localWorkspaceRoot != null && commentWorkspaceKey(draft.localWorkspaceRoot) === workspaceKey);
 
   const clearSelection = () => { setSelection(null); anchor.current = null; dragging.current = null; };
@@ -71,25 +91,37 @@ export function useDiffAnnotations({ lines, rawPatch, filePath, workspaceRoot, c
     if (!enabled) return;
     const position = diffCommentPosition(filePath, range);
     setSelection(range);
-    if (fileComments.some(comment => endpointKey(comment.position) === endpointKey(position))) return;
+    const existing = fileComments.find(comment => endpointKey(comment.position) === endpointKey(position));
+    if (existing) {
+      const selector = `.mc-diff-comment-annotation[data-diff-comment-side="${position.side}"][data-diff-comment-line="${position.line}"]`;
+      const card = typeof document !== "undefined" ? document.querySelector<HTMLElement>(selector) : null;
+      if (card) {
+        card.scrollIntoView?.({ block: "nearest" });
+        const input = card.querySelector<HTMLTextAreaElement>("textarea");
+        input?.focus({ preventScroll: true });
+      }
+      return;
+    }
     const key = `${ownerId}:${workspaceKey}:${filePath}:${endpointKey(position)}`;
     if (readDiffCommentState(scope).drafts[key]) return;
-    setDiffCommentDraft(scope, { key, ownerId, position, text: "", localWorkspaceRoot: sourceWorkspaceRoot,
+    writeDraft({ key, ownerId, position, text: "", localWorkspaceRoot: sourceWorkspaceRoot,
       localDiffHunk: diffCommentHunk(rawPatch, position) });
   };
+  const openSelectionRef = useRef(openSelection);
+  openSelectionRef.current = openSelection;
   useEffect(() => {
     const release = () => {
       const range = dragging.current;
       if (!range) return;
       dragging.current = null;
       suppressClick.current = true;
-      openSelection(range);
+      openSelectionRef.current(range);
     };
     const cancel = () => { dragging.current = null; };
     document.addEventListener("pointerup", release);
     document.addEventListener("pointercancel", cancel);
     return () => { document.removeEventListener("pointerup", release); document.removeEventListener("pointercancel", cancel); };
-  });
+  }, []);
 
   const save = (comment: DiffComment, previous?: DiffComment, options?: { addToBatch?: boolean }) => {
     if (approval) {
@@ -142,30 +174,30 @@ export function useDiffAnnotations({ lines, rawPatch, filePath, workspaceRoot, c
       .map(comment => {
         const commentKey = diffCommentKey(comment);
         const key = `${ownerId}:edit:${commentKey}`;
-        return <DiffCommentCard key={commentKey} comment={comment} text={snapshot.drafts[key]?.text} disabled={!enabled}
+        return <DiffCommentCard key={commentKey} comment={comment} text={activeDraftStore[key]?.text} disabled={!enabled}
           inBatchReview={!approval && batchKeySet.has(commentKey)}
-          onTextChange={text => setDiffCommentDraft(scope, { key, ownerId, position: comment.position, text,
+          onTextChange={text => writeDraft({ key, ownerId, position: comment.position, text,
             localWorkspaceRoot: comment.localWorkspaceRoot, localDiffHunk: comment.localDiffHunk })}
-          onSave={text => { save({ ...comment, content: [{ content_type: "text", text }] }, comment); removeDiffCommentDraft(scope, key); }}
-          onClose={() => removeDiffCommentDraft(scope, key)}
-          onRemove={() => { remove(comment); removeDiffCommentDraft(scope, key); }}
-          onDismiss={() => { remove(comment); removeDiffCommentDraft(scope, key); }} />;
+          onSave={text => { save({ ...comment, content: [{ content_type: "text", text }] }, comment); deleteDraft(key); }}
+          onClose={() => deleteDraft(key)}
+          onRemove={() => { remove(comment); deleteDraft(key); }}
+          onDismiss={() => { remove(comment); deleteDraft(key); }} />;
       })}
     {drafts.filter(draft => !draft.key.startsWith(`${ownerId}:edit:`) && locations.some(location => location.side === draft.position.side && location.line === draft.position.line))
       .map(draft => <DiffCommentCard key={draft.key} position={draft.position} text={draft.text} disabled={!enabled}
         batchCount={approval ? undefined : activeBatchCount}
-        onTextChange={text => setDiffCommentDraft(scope, { ...draft, text })}
+        onTextChange={text => writeDraft({ ...draft, text })}
         onSave={text => {
           save({ type: "comment", content: [{ content_type: "text", text }], position: draft.position,
             localWorkspaceRoot: draft.localWorkspaceRoot, localDiffHunk: draft.localDiffHunk });
-          removeDiffCommentDraft(scope, draft.key);
+          deleteDraft(draft.key);
         }}
         onSaveToReview={approval ? undefined : (text => {
           save({ type: "comment", content: [{ content_type: "text", text }], position: draft.position,
             localWorkspaceRoot: draft.localWorkspaceRoot, localDiffHunk: draft.localDiffHunk }, undefined, { addToBatch: true });
-          removeDiffCommentDraft(scope, draft.key);
+          deleteDraft(draft.key);
         })}
-        onClose={() => { removeDiffCommentDraft(scope, draft.key); clearSelection(); }} />)}
+        onClose={() => { deleteDraft(draft.key); clearSelection(); }} />)}
   </>;
   return { utility, enter, render,
     requestChanges: (location?: DiffLineLocation) => { if (location) openSelection({ start: location, end: location }); },
@@ -288,8 +320,14 @@ function DiffCommentCard({
 }) {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
-  const [text, setText] = useState(comment ? diffCommentText(comment) : "");
-  const [editing, setEditing] = useState(!comment || (controlledText !== undefined && controlledText !== diffCommentText(comment)));
+  const commentBody = comment ? diffCommentText(comment) : "";
+  const [text, setText] = useState(commentBody);
+  const [editing, setEditing] = useState(!comment || (controlledText !== undefined && controlledText !== commentBody));
+  useEffect(() => {
+    if (comment && !editing) {
+      setText(commentBody);
+    }
+  }, [comment, commentBody, editing]);
   const value = controlledText ?? text;
   const field = useRef<HTMLTextAreaElement>(null);
   const label = `${position.side === "left" ? "L" : "R"}${position.line}`;
@@ -302,8 +340,17 @@ function DiffCommentCard({
   }, [value]);
   const change = (next: string) => { if (onTextChange) onTextChange(next); else setText(next); };
   const cancel = () => {
-    if (comment) { change(diffCommentText(comment)); onClose?.(); setEditing(false); field.current?.blur(); }
-    else onClose!();
+    if (comment) {
+      if (onClose) {
+        onClose();
+      } else {
+        setText(commentBody);
+      }
+      setEditing(false);
+      field.current?.blur();
+    } else {
+      onClose!();
+    }
   };
   const submit = () => {
     if (!value.trim()) return;

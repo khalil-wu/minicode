@@ -97,6 +97,11 @@ import { formatShortcut, matchesShortcut } from "../lib/keyboard-shortcuts";
 import { browserOwnerId, browserWorkbenchLayout, currentBrowserOwnerId, readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
 import {
   BROWSER_BOOKMARKS_UPDATED_EVENT,
+  BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
+  loadBookmarksBarVisibility,
+  normalizeBookmarksBarVisibility,
+  saveBookmarksBarVisibility,
+  type BookmarksBarVisibility,
   addDesktopBrowserBookmark,
   computeBrowserAutocompleteSuggestions,
   hasDesktopBookmarkStore,
@@ -414,7 +419,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [addressEdited, setAddressEdited] = useState(false);
   const [autocompleteIdx, setAutocompleteIdx] = useState(-1);
   const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => loadBrowserBookmarks());
-  const [bookmarksBarMode, setBookmarksBarMode] = useState<BookmarksBarMode>(() => loadBookmarksBarMode());
+  const [bookmarksBarMode, setBookmarksBarMode] = useState<BookmarksBarVisibility>(() => {
+    const raw = loadBookmarksBarMode();
+    return normalizeBookmarksBarVisibility(raw);
+  });
   const serverConversationId = useAppStore((state) => state.conversationId) || "";
   const hasChangesContext = useAppStore((state) => Boolean(state.conversationId || state.workingDirectory));
   const conversationId = useAppStore(browserOwnerId);
@@ -629,10 +637,22 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       });
     };
     refreshBookmarks();
+    const syncBarMode = () => {
+      setBookmarksBarMode(loadBookmarksBarVisibility());
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === "minicode.browser.bookmarksBarMode.v1") {
+        syncBarMode();
+      }
+    };
     window.addEventListener(BROWSER_BOOKMARKS_UPDATED_EVENT, refreshBookmarks);
+    window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBarMode);
+    window.addEventListener("storage", onStorage);
     return () => {
       cancelled = true;
       window.removeEventListener(BROWSER_BOOKMARKS_UPDATED_EVENT, refreshBookmarks);
+      window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBarMode);
+      window.removeEventListener("storage", onStorage);
     };
   }, [browserVisible]);
 
@@ -679,12 +699,14 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   };
   const cycleBookmarksBarMode = () => {
     setBookmarksBarMode((current) => {
-      const next: BookmarksBarMode = current === "always" ? "newtab" : current === "newtab" ? "hide" : "always";
-      saveBookmarksBarMode(next);
+      const next: BookmarksBarVisibility = current === "always" ? "new-tab" : current === "new-tab" ? "never" : "always";
+      saveBookmarksBarVisibility(next);
       return next;
     });
   };
-  const showBookmarksBar = bookmarks.length > 0 && (bookmarksBarMode === "always" || (bookmarksBarMode === "newtab" && !activeTab.url));
+  const showBookmarksBar = bookmarks.length > 0 && (
+    bookmarksBarMode === "always" || (bookmarksBarMode === "new-tab" && !activeTab.url)
+  );
   useEffect(() => {
     if (!isDesktop() || !browserVisible || activeTab?.url) return;
     if (typeof desktop()?.browser?.history !== "function") return;

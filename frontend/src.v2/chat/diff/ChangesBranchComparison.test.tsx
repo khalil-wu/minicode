@@ -57,12 +57,20 @@ describe("ChangesBranchComparison", () => {
     const input = screen.getByRole("textbox", { name: "Search branches" });
     fireEvent.change(input, { target: { value: "  MAIN  " } });
     expect(screen.getAllByRole("menuitem").map(row => row.textContent)).toEqual(["Use MAIN", "main", "maint"]);
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(choose).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(choose).toHaveBeenCalledExactlyOnceWith("MAIN");
-    expect(screen.getByRole("menu")).toBeTruthy();
-    fireEvent.change(input, { target: { value: " main " } });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "main" }));
+    const input2 = screen.getByRole("textbox", { name: "Search branches" });
+    fireEvent.change(input2, { target: { value: " main " } });
     expect(screen.queryByRole("menuitem", { name: "Use main" })).toBeNull();
-    fireEvent.keyDown(input, { key: "Enter" });
+    // Moving pointer over a row while focused in search input does NOT steal focus from search input
+    input2.focus();
+    fireEvent.pointerMove(screen.getByRole("menuitem", { name: "main" }), { pointerType: "mouse" });
+    expect(document.activeElement).toBe(input2);
+    fireEvent.keyDown(input2, { key: "Enter" });
     expect(choose.mock.calls.at(-1)).toEqual(["main"]);
   });
 
@@ -89,7 +97,7 @@ describe("ChangesBranchComparison", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Retry" }));
     expect(retry).toHaveBeenCalledOnce();
     expect(choose).not.toHaveBeenCalled();
-    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("menu")).toBeTruthy();
   });
 
   it("retains full long names while preserving Source's current/base suffix spans", () => {

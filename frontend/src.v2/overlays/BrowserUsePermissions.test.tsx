@@ -250,4 +250,21 @@ describe("Browser Use permission matrix paging", () => {
       [{ operation: "default", resource: "fullCdp", value: "allow" }],
     ]));
   });
+
+  it("W11SET-06: displays managed policy legend, network block notice, and locks policy-blocked Full CDP toggle", () => {
+    const settings = browserUseSettings({
+      managedByPolicy: true,
+      networkBlocked: true,
+      networkBlockedReason: "Blocked by corporate proxy policy",
+      fullCdpBlockedByPolicy: true,
+      fullCdpBlockedReason: "Disabled by enterprise policy",
+      sites: [{ origin: "https://locked.example", values, managed: true }],
+    });
+    show(settings);
+    expect(screen.getByTestId("browser-use-managed-legend")).toBeTruthy();
+    expect(screen.getByTestId("browser-use-network-blocked").textContent).toContain("Blocked by corporate proxy policy");
+    expect(screen.getByTestId("browser-use-cdp-policy-blocked").textContent).toContain("Disabled by enterprise policy");
+    expect((screen.getByRole("switch", { name: "启用完整 CDP 访问权限" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "移除 https://locked.example 的自定义权限" }) as HTMLButtonElement).disabled).toBe(true);
+  });
 });

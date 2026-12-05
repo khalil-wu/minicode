@@ -2,7 +2,7 @@ import { useI18n } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, ChevronDown, ChevronRight, File, FolderOpen, Globe2, ListFilter, MoreHorizontal, Pause, Play, Search, Trash2, X } from "../lib/icons";
-import { browserHistoryRemove, browserHistorySearch, desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserDownload, type BrowserHistoryVisit, type DesktopPreferencesPatch, type EmbeddedBrowserSettings, type EmbeddedBrowserSettingsPatch, type ImportableBrowserProfile } from "../desktop/runtime";
+import { browserHistoryRemove, browserHistorySearch, desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserDataSummary, type BrowserDataType, type BrowserDownload, type BrowserHistoryVisit, type DesktopPreferencesPatch, type EmbeddedBrowserSettings, type EmbeddedBrowserSettingsPatch, type ImportableBrowserProfile } from "../desktop/runtime";
 import { openRightPanelFromSettings } from "../lib/settings-navigation";
 import { pushToast } from "./ToastContainer";
 import { useAppStore } from "../stores";
@@ -11,7 +11,13 @@ import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { openWebInBrowser } from "../chat/openWebInBrowser";
 import { ContextMenu } from "../components/ContextMenu";
 import { clearBrowserData } from "../lib/browser-data";
-import { notifyBrowserBookmarksUpdated } from "../panels/browserBookmarks";
+import {
+  BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
+  loadBookmarksBarVisibility,
+  notifyBrowserBookmarksUpdated,
+  saveBookmarksBarVisibility,
+  type BookmarksBarVisibility,
+} from "../panels/browserBookmarks";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import "./BrowserIntegrationTab.css";
 import { BrowserPersonalDataSettings } from "./BrowserPersonalDataSettings";
@@ -37,7 +43,24 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
   const [browserSettings, setBrowserSettings] = useState<EmbeddedBrowserSettings>();
   const [browserError, setBrowserError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [bookmarksBarVisibility, setBookmarksBarVisibility] = useState<BookmarksBarVisibility>(() => loadBookmarksBarVisibility());
   const settingsRevision = useRef(0);
+  useEffect(() => {
+    const syncBar = () => setBookmarksBarVisibility(loadBookmarksBarVisibility());
+    window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBar);
+    return () => window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBar);
+  }, []);
+  const updateBookmarksBarVisibility = (next: BookmarksBarVisibility) => {
+    try {
+      const saved = saveBookmarksBarVisibility(next);
+      setBookmarksBarVisibility(saved);
+    } catch {
+      pushToast(
+        locale === "en-US" ? "Could not save bookmarks bar visibility" : "无法保存书签栏显示设置",
+        "error",
+      );
+    }
+  };
   const tRef = useRef(t);
   tRef.current = t;
   const formatBrowserSettingsSaveError = (patch: EmbeddedBrowserSettingsPatch): string => {
@@ -134,9 +157,26 @@ export const BrowserIntegrationTab = ({ active = true }: { active?: boolean }) =
       </div>
       <div className="settings-card">
         {preferences && <>
-          {([['urlOpenTarget', t("网页 URL 和链接打开位置"), undefined], ['localUrlOpenTarget', t("本地 URL 打开位置"), t("本地开发站点默认打开的位置。")]] as const).map(([key, label, description]) => <div key={key} className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{label}</div>{description && <div className="settings-row-description">{description}</div>}</div><SelectMenu ariaLabel={label} className="settings-select settings-select-regular" align="end" value={preferences[key]} onValueChange={value => updatePreference({ [key]: value as typeof preferences[typeof key] })}><option value="external-browser">{t("默认浏览器")}</option><option value="in-app-browser">MiniCode</option></SelectMenu></div>)}
+          {([['urlOpenTarget', t("网页 URL 和链接打开位置"), undefined], ['localUrlOpenTarget', t("本地 URL 打开位置"), t("本地开发站点默认打开的位置。")]] as const).map(([key, label, description]) => <div key={key} className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{label}</div>{description && <div className="settings-row-description">{description}</div>}{key === "urlOpenTarget" && <div className="settings-row-description"><span>{locale === "en-US" ? "Pull request and review links can be configured in " : "PR 与代码评审链接打开偏好可在 "}</span><button type="button" className="settings-inline-link" onClick={() => useAppStore.getState().setSettingsTab("codeReview")}>{locale === "en-US" ? "Code Review settings" : "代码评审设置"}</button>{locale === "en-US" ? "." : " 中调整。"}</div>}</div><SelectMenu ariaLabel={label} className="settings-select settings-select-regular" align="end" value={preferences[key]} onValueChange={value => updatePreference({ [key]: value as typeof preferences[typeof key] })}><option value="external-browser">{t("默认浏览器")}</option><option value="in-app-browser">MiniCode</option></SelectMenu></div>)}
           <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("显示完整网址")}</div><div className="settings-row-description">{t("在地址栏中显示路径、查询参数和片段。")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("显示完整网址")} aria-checked={preferences.showFullUrl} data-active={preferences.showFullUrl} onClick={() => updatePreference({ showFullUrl: !preferences.showFullUrl })}><span /></button></div>
         </>}
+        <div className="settings-row">
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{locale === "en-US" ? "Bookmarks bar" : "书签栏显示"}</div>
+            <div className="settings-row-description">{locale === "en-US" ? "Choose when to show the bookmarks bar in the built-in browser." : "选择在内置浏览器中何时显示书签栏。"}</div>
+          </div>
+          <SelectMenu
+            ariaLabel={locale === "en-US" ? "Bookmarks bar" : "书签栏显示"}
+            className="settings-select settings-select-regular"
+            align="end"
+            value={bookmarksBarVisibility}
+            onValueChange={value => updateBookmarksBarVisibility(value as BookmarksBarVisibility)}
+          >
+            <option value="new-tab">{locale === "en-US" ? "Show on new tabs" : "仅新标签页"}</option>
+            <option value="always">{locale === "en-US" ? "Always show" : "始终显示"}</option>
+            <option value="never">{locale === "en-US" ? "Never show" : "从不显示"}</option>
+          </SelectMenu>
+        </div>
         <BrowserDataSettings />
         {isDesktop() && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览历史")}</div><div className="settings-row-description">{t("查看和管理在内置浏览器中访问过的页面。")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理浏览历史")} onClick={() => setSection("history")}>{t("管理")}</button></div>}
         {preferences && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("批注截图")}</div><div className="settings-row-description">{t("截图帮助模型理解批注内容，并计入上下文用量。")}</div></div><SelectMenu ariaLabel={t("批注截图")} className="settings-select settings-select-regular" align="end" value={preferences.annotationScreenshotsMode} onValueChange={value => updatePreference({ annotationScreenshotsMode: value as typeof preferences.annotationScreenshotsMode })}><option value="always">{t("始终包含")}</option><option value="necessary">{t("仅拖选区域时")}</option></SelectMenu></div>}
@@ -237,7 +277,13 @@ function BrowserProfileImportDialog({ onClose }: { onClose: () => void }) {
       <p role="alert">{isEn ? "Browser profile import is disabled by managed policy." : "管理员策略已禁用浏览器配置导入。"}</p>
     ) : profiles.length === 0 ? !error && <p>{t("未找到可导入的浏览器个人资料")}</p> : <>
       <div className="settings-browser-import-source"><span>{t("从")}</span><SelectMenu ariaLabel={t("浏览器个人资料")} value={profilePath} onValueChange={setProfilePath} disabled={importing} className="settings-select settings-select-regular">{profiles.map(profile => <option key={profile.profilePath} value={profile.profilePath}>{profile.appName}　{profile.profileName}</option>)}</SelectMenu></div>
-      <p className="settings-browser-import-note">{t("导入前，请完全关闭 Google Chrome")}</p>
+      <p className="settings-browser-import-note">
+        {selectedProfile?.appName && selectedProfile.source !== "chrome"
+          ? (isEn
+            ? `Close ${selectedProfile.appName} completely before importing.`
+            : `导入前，请完全关闭 ${selectedProfile.appName}`)
+          : t("导入前，请完全关闭 Google Chrome")}
+      </p>
       <div className="settings-card">
         <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览记录")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("浏览记录")} aria-checked={importHistory} data-active={importHistory} disabled={importing} onClick={() => setImportHistory(current => !current)}><span /></button></div>
         {canImportBookmarks && (
@@ -253,9 +299,25 @@ function BrowserProfileImportDialog({ onClose }: { onClose: () => void }) {
   </div></div>, document.body);
 }
 
+function formatSummaryBytes(bytes: number, locale: string): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"] as const;
+  let value = bytes / 1024;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[idx]}`;
+}
+
 function BrowserDataSettings() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const [clearing, setClearing] = useState(false);
+  const [clearingType, setClearingType] = useState<BrowserDataType | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [summary, setSummary] = useState<BrowserDataSummary | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const restoreFocusRef = useRef(false);
   useEffect(() => {
@@ -264,18 +326,123 @@ function BrowserDataSettings() {
       triggerRef.current?.focus();
     }
   }, [clearing]);
-  const clear = async () => {
-    if (clearing) return;
-    restoreFocusRef.current = document.activeElement === triggerRef.current;
-    setClearing(true);
-    try { await clearBrowserData(); }
+  useEffect(() => {
+    if (!expanded || !isDesktop()) return;
+    let active = true;
+    const loadSummary = desktop()?.embeddedBrowser?.getBrowsingDataSummary;
+    if (typeof loadSummary !== "function") return;
+    void Promise.resolve(loadSummary("allTime"))
+      .then((next) => { if (active && next) setSummary(next); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [expanded]);
+  const clear = async (type?: BrowserDataType) => {
+    if (clearing || clearingType) return;
+    if (!type) {
+      restoreFocusRef.current = document.activeElement === triggerRef.current;
+      setClearing(true);
+    } else {
+      setClearingType(type);
+    }
+    try {
+      const ok = type ? await clearBrowserData(type) : await clearBrowserData();
+      if (ok && expanded && isDesktop()) {
+        const loadSummary = desktop()?.embeddedBrowser?.getBrowsingDataSummary;
+        if (typeof loadSummary === "function") {
+          void Promise.resolve(loadSummary("allTime"))
+            .then((next) => { if (next) setSummary(next); })
+            .catch(() => {});
+        }
+      }
+    }
     catch (error) {
       console.error("[browser-data] clear_failed", error);
       pushToast(t("无法清除浏览数据"), "error");
     }
-    finally { setClearing(false); }
+    finally {
+      setClearing(false);
+      setClearingType(null);
+    }
   };
-  return <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览数据")}</div><div className="settings-row-description">{t("清除内置浏览器的历史记录、网站数据、缓存和下载记录。")}</div></div><button ref={triggerRef} type="button" className="settings-action-button" disabled={clearing} aria-busy={clearing || undefined} onClick={() => void clear()}>{t("清除浏览数据")}</button></div>;
+  const individualItems: Array<{ type: BrowserDataType; label: string; detail: string }> = [
+    {
+      type: "history",
+      label: t("浏览历史"),
+      detail: summary?.history
+        ? (summary.history.siteCount > 0 && summary.history.firstSite
+          ? (summary.history.siteCount === 1
+            ? (isEn ? `From ${summary.history.firstSite}` : `来自 ${summary.history.firstSite}`)
+            : (isEn ? `From ${summary.history.firstSite} + ${summary.history.siteCount - 1} more` : `来自 ${summary.history.firstSite} + 另外 ${summary.history.siteCount - 1} 个网站`))
+          : (isEn ? "No sites visited" : "未访问任何网站"))
+        : (isEn ? "Visited pages in the built-in browser" : "内置浏览器中的访问记录"),
+    },
+    {
+      type: "cookies",
+      label: t("Cookie"),
+      detail: summary?.siteData
+        ? (isEn ? `Cookies currently stored for ${summary.siteData.siteCount} site(s)` : `当前共有 ${summary.siteData.siteCount} 个网站的 Cookie`)
+        : (isEn ? "Sign-in cookies stored by websites" : "网站保存的登录 Cookie"),
+    },
+    {
+      type: "siteData",
+      label: t("网站数据"),
+      detail: summary?.siteData
+        ? (isEn ? `Storage and cookies across ${summary.siteData.siteCount} site(s)` : `覆盖 ${summary.siteData.siteCount} 个网站的本地存储与数据`)
+        : (isEn ? "Local storage, IndexedDB and site state" : "本地存储与站点状态"),
+    },
+    {
+      type: "cache",
+      label: t("缓存的图片和文件"),
+      detail: summary?.cache
+        ? (isEn ? `Current cache size: ${formatSummaryBytes(summary.cache.sizeBytes, locale)}` : `当前缓存大小：${formatSummaryBytes(summary.cache.sizeBytes, locale)}`)
+        : (isEn ? "Cached static files and images" : "缓存的静态资源与图片"),
+    },
+    {
+      type: "downloads",
+      label: t("下载记录"),
+      detail: summary?.downloads
+        ? (isEn ? `${summary.downloads.count} download record(s)` : `${summary.downloads.count} 条下载记录`)
+        : (isEn ? "History of downloaded files" : "已下载文件列表记录"),
+    },
+  ];
+  return <>
+    <div className="settings-row">
+      <div className="settings-row-copy">
+        <div className="settings-row-title">{t("浏览数据")}</div>
+        <div className="settings-row-description">{t("清除内置浏览器的历史记录、网站数据、缓存和下载记录。")}</div>
+      </div>
+      <div className="settings-row-control">
+        <button
+          type="button"
+          className="settings-action-button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          {expanded
+            ? (isEn ? "Hide options" : "收起单项清除")
+            : (isEn ? "Show clear options" : "逐项清除")}
+        </button>
+        <button ref={triggerRef} type="button" className="settings-action-button" disabled={clearing || clearingType !== null} aria-busy={clearing || undefined} onClick={() => void clear()}>{t("清除浏览数据")}</button>
+      </div>
+    </div>
+    {expanded && individualItems.map((item) => (
+      <div key={item.type} className="settings-row settings-browser-data-item">
+        <div className="settings-row-copy">
+          <div className="settings-row-title">{item.label}</div>
+          <div className="settings-row-description">{item.detail}</div>
+        </div>
+        <button
+          type="button"
+          className="settings-action-button"
+          disabled={clearing || clearingType !== null}
+          aria-label={isEn ? `Clear ${item.label}` : `清除${item.label}`}
+          onClick={() => void clear(item.type)}
+        >
+          {clearingType === item.type ? (isEn ? "Clearing…" : "清除中…") : t("清除")}
+        </button>
+      </div>
+    ))}
+  </>;
 }
 
 function BrowserSettingsBreadcrumb({ current, onCurrentClick, trailing, onBack }: { current: string; onCurrentClick?: () => void; trailing?: import("react").ReactNode; onBack: () => void }) {

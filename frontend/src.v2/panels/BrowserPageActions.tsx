@@ -218,8 +218,11 @@ export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }:
     {page === "permissions" && policy && <div className="mc-browser-site-permissions">{policy.categories.filter(item => item.supportsSiteExceptions !== false && item.id !== "pdfDocuments").map(({ id, allowedSettings, defaultSettings }) => {
       const labels = {
         camera: "摄像头", microphone: "麦克风", geolocation: "位置", notifications: "通知",
-        "clipboard-read": "读取剪贴板", automaticDownloads: "自动下载", usb: "USB 设备",
+        "clipboard-read": "读取剪贴板", localNetwork: "本地网络", loopbackNetwork: "设备上的应用",
+        automaticDownloads: "自动下载", usb: "USB 设备",
         javascript: "JavaScript", images: "图片", popups: "弹出式窗口和重定向", sound: "声音",
+        cookies: "第三方 Cookie", ads: "侵入性广告", backgroundSync: "后台同步",
+        embeddedContent: "嵌入内容", federatedIdentityApi: "嵌入内容", handlers: "协议处理程序",
         pdfDocuments: "PDF 文档", insecureContent: "不安全内容", mediaKeySystem: "受保护内容 ID",
       } as const satisfies Record<BrowserSiteCategory, string>;
       const decisions = {
@@ -227,7 +230,8 @@ export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }:
       } as const satisfies Record<BrowserSiteDecision, string>;
       const value = policy.sites.find(item => item.origin === site?.origin)?.settings[id] ?? "default";
       const fallbackDefault = policy.defaults[id] ?? defaultSettings[0] ?? allowedSettings[0] ?? "block";
-      return <label key={id}><span>{t(labels[id])}</span><SelectMenu ariaLabel={t(labels[id])} value={value} disabled={saving} onValueChange={setting => void updatePermission(id, setting as BrowserSiteDecision | "default")}><option value="default">{t("默认设置：{setting}", { setting: t(decisions[fallbackDefault]) })}</option>{allowedSettings.map(setting => <option key={setting} value={setting}>{t(decisions[setting])}</option>)}</SelectMenu></label>;
+      const labelText = labels[id] ?? id;
+      return <label key={id}><span>{labelText}</span><SelectMenu ariaLabel={labelText} value={value} disabled={saving} onValueChange={setting => void updatePermission(id, setting as BrowserSiteDecision | "default")}><option value="default">{t("默认设置：{setting}", { setting: t(decisions[fallbackDefault]) })}</option>{allowedSettings.map(setting => <option key={setting} value={setting}>{t(decisions[setting])}</option>)}</SelectMenu></label>;
     })}</div>}
   </section>;
 }

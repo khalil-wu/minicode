@@ -7,9 +7,11 @@ import {
   type BrowserBookmark as DesktopBrowserBookmark,
 } from "../desktop/runtime";
 
-export type BookmarksBarMode = "always" | "newtab" | "hide";
+export type BookmarksBarVisibility = "never" | "always" | "new-tab";
+export type BookmarksBarMode = BookmarksBarVisibility | "newtab" | "hide";
 
 export const BROWSER_BOOKMARKS_UPDATED_EVENT = "minicode:browser-bookmarks-updated";
+export const BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT = "minicode:browser-bookmarks-bar-mode-updated";
 
 export interface BrowserBookmark {
   id: string;
@@ -161,10 +163,36 @@ export function loadBookmarksBarMode(): BookmarksBarMode {
   }
 }
 
-export function saveBookmarksBarMode(mode: BookmarksBarMode): void {
+export function normalizeBookmarksBarVisibility(raw: string | null | undefined): BookmarksBarVisibility {
+  if (raw === "never" || raw === "hide") return "never";
+  if (raw === "new-tab" || raw === "newtab") return "new-tab";
+  if (raw === "always") return "always";
+  return "new-tab";
+}
+
+export function loadBookmarksBarVisibility(): BookmarksBarVisibility {
   try {
-    localStorage.setItem(BOOKMARKS_BAR_MODE_KEY, mode);
+    const raw = localStorage.getItem(BOOKMARKS_BAR_MODE_KEY);
+    if (!raw) return "new-tab";
+    return normalizeBookmarksBarVisibility(raw);
+  } catch {
+    return "new-tab";
+  }
+}
+
+export function saveBookmarksBarVisibility(mode: BookmarksBarMode): BookmarksBarVisibility {
+  const normalized = normalizeBookmarksBarVisibility(mode);
+  try {
+    localStorage.setItem(BOOKMARKS_BAR_MODE_KEY, normalized);
   } catch {}
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, { detail: { mode: normalized } }));
+  }
+  return normalized;
+}
+
+export function saveBookmarksBarMode(mode: BookmarksBarMode): void {
+  saveBookmarksBarVisibility(mode);
 }
 
 export function isUrlBookmarked(bookmarks: readonly BrowserBookmark[], url: string): boolean {

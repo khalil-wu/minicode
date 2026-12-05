@@ -862,15 +862,22 @@ it("FE-CODE-PRIMARY-CHAT-RIGHT-PANE: places main chat to the right of editor, pr
     expect(chatFrame.style.display).toBe("flex");
     expect(chatFrame.style.order).toBe("1");
     expect(chat.getAttribute("data-conversation-owner")).toBe("code-main-conv");
-    expect(chatFrame.querySelector(".mc-code-chat-header")?.textContent).toContain("主聊天");
+    const header = chatFrame.querySelector(".mc-code-chat-header")!;
+    expect(header.textContent).toContain("Coding Thread");
+    expect(screen.queryByRole("button", { name: "打开工具面板" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "扩大到主工作区" })).toBeNull();
+    // W10VSC-09: History dropdown lists recent chats and switches conversation on click
+    fireEvent.click(screen.getByRole("button", { name: "历史对话" }));
+    expect(screen.getByRole("menu", { name: "历史对话" })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("menu", { name: "历史对话" }), { key: "Escape" });
 
-    // Expand and restore primary chat without unmounting ChatPane.
-    fireEvent.click(screen.getByRole("button", { name: "扩大到主工作区" }));
+    // Maximize and restore via store action without unmounting ChatPane.
+    act(() => useAppStore.getState().togglePanelMaximized("main-chat"));
     expect(editorFrame.style.display).toBe("none");
     expect(chatFrame.style.display).toBe("flex");
     expect(screen.getByTestId("chat-owner-fixture")).toBe(chat);
 
-    fireEvent.click(screen.getByRole("button", { name: "还原到侧栏" }));
+    act(() => useAppStore.getState().togglePanelMaximized("main-chat"));
     expect(editorFrame.style.display).toBe("flex");
     expect(chatFrame.style.display).toBe("flex");
 

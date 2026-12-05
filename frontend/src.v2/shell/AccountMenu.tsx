@@ -8,7 +8,7 @@ import type { DesktopPetState } from "../desktop/runtime";
 import { desktop, isDesktop } from "../desktop/runtime";
 import {
   ChevronLeft, ChevronRight, Copy, Download, ExternalLink, LockKeyhole, LogIn,
-  LogOut, Plus, RefreshCw, SlidersHorizontal, Terminal, Trash2, UserRound, XCircle,
+  LogOut, Plus, RefreshCw, SlidersHorizontal, Terminal, Trash2, UserRound, X, XCircle,
 } from "../lib/icons";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
@@ -29,12 +29,237 @@ import {
   type OfficialAgentConnection,
   type OfficialAgentProvider,
 } from "../protocol/official-agents";
-import { showConfirm } from "../overlays/DialogService";
+import { mountDialog, showConfirm } from "../overlays/DialogService";
+import {
+  formatChangelogDate,
+  getLastSeenWhatsNewVersion,
+  getRecentChangelogEntries,
+  hasUnreadWhatsNew,
+  isChangelogEntryUnread,
+  markWhatsNewSeen,
+  MINICODE_CHANGELOG,
+  MINICODE_QUICKSTART_GUIDE,
+  type WhatsNewEntry,
+} from "../lib/whats-new";
 import { pushToast } from "../overlays/ToastContainer";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
 import { useAppStore } from "../stores";
 import { usePanelVisible } from "./panelVisibility";
 import "./AccountMenu.css";
+
+function WhatsNewDialog({
+  initialVersion,
+  onClose,
+}: {
+  initialVersion?: string;
+  onClose: () => void;
+}) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const entries = initialVersion
+    ? [
+        ...MINICODE_CHANGELOG.filter((item) => item.version === initialVersion),
+        ...MINICODE_CHANGELOG.filter((item) => item.version !== initialVersion),
+      ]
+    : MINICODE_CHANGELOG;
+  useEffect(() => {
+    markWhatsNewSeen();
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose]);
+  return (
+    <div
+      className="mc-dialog-backdrop"
+      role="presentation"
+      onClick={onClose}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 1200,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "color-mix(in oklab, black 45%, transparent)",
+        padding: 16,
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={isEn ? "What's new in MiniCode" : "MiniCode 更新日志"}
+        data-testid="whats-new-dialog"
+        onClick={(event) => event.stopPropagation()}
+        style={{
+          width: "min(620px, 100%)",
+          maxHeight: "82vh",
+          overflow: "auto",
+          borderRadius: "var(--radius-lg, 12px)",
+          border: "1px solid var(--border-subtle)",
+          background: "var(--surface-panel, var(--surface-base))",
+          color: "var(--text-primary)",
+          padding: 20,
+          display: "grid",
+          gap: 14,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <h2 style={{ margin: 0, fontSize: "var(--text-md)", fontWeight: "var(--fw-semibold)" }}>
+            {isEn ? "What's new in MiniCode" : "MiniCode 新增内容与更新日志"}
+          </h2>
+          <button
+            type="button"
+            className="btn-ghost mc-icon-button mc-icon-button-compact"
+            aria-label={isEn ? "Close" : "关闭"}
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+        <div style={{ display: "grid", gap: 12 }}>
+          {entries.map((entry: WhatsNewEntry) => (
+            <article
+              key={entry.version}
+              data-version={entry.version}
+              style={{
+                padding: "12px 14px",
+                borderRadius: "var(--radius-md, 8px)",
+                border: entry.version === initialVersion
+                  ? "1px solid var(--accent-primary)"
+                  : "1px solid var(--border-subtle)",
+                background: "var(--surface-soft)",
+                display: "grid",
+                gap: 6,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <strong style={{ fontSize: "var(--text-sm)" }}>
+                  {`v${entry.version} · ${isEn ? entry.titleEn : entry.titleZh}`}
+                </strong>
+                <span style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
+                  {formatChangelogDate(entry.date, locale)}
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: "var(--text-xs)", color: "var(--text-secondary)", lineHeight: 1.5 }}>
+                {isEn ? entry.summaryEn : entry.summaryZh}
+              </p>
+              <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4, fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
+                {(isEn ? entry.highlightsEn : entry.highlightsZh).map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            </article>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function QuickstartGuideDialog({ onClose }: { onClose: () => void }) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose]);
+  return (
+    <div
+      className="mc-dialog-backdrop"
+      role="presentation"
+      onClick={onClose}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 1200,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "color-mix(in oklab, black 45%, transparent)",
+        padding: 16,
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={isEn ? "MiniCode Quickstart Guide" : "MiniCode 使用指南"}
+        data-testid="quickstart-guide-dialog"
+        onClick={(event) => event.stopPropagation()}
+        style={{
+          width: "min(560px, 100%)",
+          maxHeight: "82vh",
+          overflow: "auto",
+          borderRadius: "var(--radius-lg, 12px)",
+          border: "1px solid var(--border-subtle)",
+          background: "var(--surface-panel, var(--surface-base))",
+          color: "var(--text-primary)",
+          padding: 20,
+          display: "grid",
+          gap: 12,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <h2 style={{ margin: 0, fontSize: "var(--text-md)", fontWeight: "var(--fw-semibold)" }}>
+            {isEn ? "MiniCode Quickstart Guide" : "MiniCode 使用指南"}
+          </h2>
+          <button
+            type="button"
+            className="btn-ghost mc-icon-button mc-icon-button-compact"
+            aria-label={isEn ? "Close" : "关闭"}
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+        {MINICODE_QUICKSTART_GUIDE.map((section, idx) => (
+          <section
+            key={idx}
+            style={{
+              padding: "10px 12px",
+              borderRadius: "var(--radius-md, 8px)",
+              border: "1px solid var(--border-subtle)",
+              background: "var(--surface-soft)",
+              display: "grid",
+              gap: 4,
+            }}
+          >
+            <strong style={{ fontSize: "var(--text-sm)" }}>
+              {isEn ? section.titleEn : section.titleZh}
+            </strong>
+            <p style={{ margin: 0, fontSize: "var(--text-xs)", color: "var(--text-secondary)", lineHeight: 1.55 }}>
+              {isEn ? section.bodyEn : section.bodyZh}
+            </p>
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function openWhatsNewDialog(initialVersion?: string): Promise<void> {
+  return mountDialog<void>((finish) => (
+    <WhatsNewDialog initialVersion={initialVersion} onClose={() => finish(undefined)} />
+  ));
+}
+
+export function openQuickstartGuideDialog(): Promise<void> {
+  return mountDialog<void>((finish) => (
+    <QuickstartGuideDialog onClose={() => finish(undefined)} />
+  ));
+}
 
 type AccountEntry = {
   key: string;
@@ -217,7 +442,8 @@ export function ProfileAccountMenu({
   onOpenSettings,
   onClose,
 }: ProfileAccountMenuProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const visible = usePanelVisible();
   const settingsShortcut = useAppStore(state => state.shortcutBindings.settings);
   const {
@@ -677,45 +903,129 @@ export function ProfileAccountMenu({
     </>
   );
 
-  const renderHelp = () => (
-    <>
-      <div className="mc-account-header">
-        <button type="button" className="mc-account-back-btn" aria-label={t("返回上一级")} onClick={goBack}>
-          <ChevronLeft size={15} aria-hidden="true" />
-          <span className="mc-account-header-title">{t("帮助")}</span>
+  const renderHelp = () => {
+    const recentEntries = getRecentChangelogEntries(3);
+    const lastSeen = getLastSeenWhatsNewVersion();
+    const unread = hasUnreadWhatsNew();
+    return (
+      <>
+        <div className="mc-account-header">
+          <button type="button" className="mc-account-back-btn" aria-label={t("返回上一级")} onClick={goBack}>
+            <ChevronLeft size={15} aria-hidden="true" />
+            <span className="mc-account-header-title">{t("帮助")}</span>
+          </button>
+        </div>
+        {renderSeparator("sep-help-top")}
+        <button type="button" tabIndex={-1} role="menuitem" className="mc-menu-item mc-account-nav-row"
+          onClick={() => { closeMenu(false); markWhatsNewSeen(); void openWhatsNewDialog(); }}>
+          <span className="mc-menu-content">
+            <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: 16, alignItems: "center", justifyContent: "center" }}>
+              <MenuSourceIcon kind="whats-new" />
+            </span>
+            <span className="flex-fill truncate">{t("新增内容")}</span>
+          </span>
+          {unread && (
+            <span
+              data-testid="whats-new-unread-dot"
+              aria-hidden="true"
+              title={isEn ? "Unread updates" : "有未读更新"}
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: "50%",
+                background: "var(--accent-primary)",
+                flexShrink: 0,
+              }}
+            />
+          )}
         </button>
-      </div>
-      {renderSeparator("sep-help-top")}
-      <button type="button" tabIndex={-1} role="menuitem" className="mc-menu-item mc-account-nav-row"
-        onClick={() => { closeMenu(false); void openPreferredWebLink("https://developers.openai.com/codex/changelog"); }}>
-        <span className="mc-menu-content">
-          <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: 16, alignItems: "center", justifyContent: "center" }}>
-            <MenuSourceIcon kind="whats-new" />
+        <div
+          className="mc-whats-new-timeline"
+          data-testid="whats-new-timeline"
+          style={{
+            margin: "2px 8px 6px 20px",
+            paddingLeft: 10,
+            borderLeft: "1px solid var(--border-subtle)",
+            display: "grid",
+            gap: 2,
+          }}
+        >
+          {recentEntries.map((entry) => {
+            const entryUnread = isChangelogEntryUnread(entry.version, lastSeen);
+            return (
+              <button
+                key={entry.version}
+                type="button"
+                tabIndex={-1}
+                role="menuitem"
+                data-changelog-version={entry.version}
+                data-unread={entryUnread ? "true" : "false"}
+                className="mc-menu-item"
+                style={{
+                  padding: "4px 6px",
+                  display: "grid",
+                  gap: 2,
+                  textAlign: "left",
+                }}
+                onClick={() => {
+                  closeMenu(false);
+                  markWhatsNewSeen();
+                  void openWhatsNewDialog(entry.version);
+                }}
+              >
+                <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "var(--text-xs)", color: entryUnread ? "var(--text-primary)" : "var(--text-secondary)", fontWeight: entryUnread ? "var(--fw-semibold)" : "var(--fw-regular)" }}>
+                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {isEn ? entry.titleEn : entry.titleZh}
+                  </span>
+                  <span style={{ fontSize: 10.5, color: "var(--text-muted)", flexShrink: 0 }}>
+                    {formatChangelogDate(entry.date, locale)}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            tabIndex={-1}
+            role="menuitem"
+            className="mc-menu-item"
+            style={{
+              padding: "3px 6px",
+              fontSize: "var(--text-xs)",
+              color: "var(--accent-primary)",
+              textAlign: "left",
+            }}
+            onClick={() => {
+              closeMenu(false);
+              markWhatsNewSeen();
+              void openWhatsNewDialog();
+            }}
+          >
+            {isEn ? "Full changelog" : "完整更新日志"}
+          </button>
+        </div>
+        {renderSeparator("sep-help-mid")}
+        <button type="button" tabIndex={-1} role="menuitem" className="mc-menu-item mc-account-nav-row"
+          onClick={() => { closeMenu(false); useAppStore.getState().toggleShortcutsHelp(); }}>
+          <span className="mc-menu-content">
+            <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: 16, alignItems: "center", justifyContent: "center" }}>
+              <MenuSourceIcon kind="shortcuts" />
+            </span>
+            <span className="flex-fill truncate">{t("键盘快捷键")}</span>
           </span>
-          <span className="flex-fill truncate">{t("新增内容")}</span>
-        </span>
-      </button>
-      {renderSeparator("sep-help-mid")}
-      <button type="button" tabIndex={-1} role="menuitem" className="mc-menu-item mc-account-nav-row"
-        onClick={() => { closeMenu(false); useAppStore.getState().toggleShortcutsHelp(); }}>
-        <span className="mc-menu-content">
-          <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: 16, alignItems: "center", justifyContent: "center" }}>
-            <MenuSourceIcon kind="shortcuts" />
+        </button>
+        <button type="button" tabIndex={-1} role="menuitem" className="mc-menu-item mc-account-nav-row"
+          onClick={() => { closeMenu(false); void openQuickstartGuideDialog(); }}>
+          <span className="mc-menu-content">
+            <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: 16, alignItems: "center", justifyContent: "center" }}>
+              <MenuSourceIcon kind="guide" />
+            </span>
+            <span className="flex-fill truncate">{t("使用指南")}</span>
           </span>
-          <span className="flex-fill truncate">{t("键盘快捷键")}</span>
-        </span>
-      </button>
-      <button type="button" tabIndex={-1} role="menuitem" className="mc-menu-item mc-account-nav-row"
-        onClick={() => { closeMenu(false); void openPreferredWebLink("https://learn.chatgpt.com/docs/quickstart"); }}>
-        <span className="mc-menu-content">
-          <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: 16, alignItems: "center", justifyContent: "center" }}>
-            <MenuSourceIcon kind="guide" />
-          </span>
-          <span className="flex-fill truncate">{t("使用指南")}</span>
-        </span>
-      </button>
-    </>
-  );
+        </button>
+      </>
+    );
+  };
 
   const renderAccounts = () => (
     <>

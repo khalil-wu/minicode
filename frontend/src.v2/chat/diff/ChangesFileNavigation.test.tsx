@@ -140,7 +140,7 @@ describe("ChangedFilesTree", () => {
     expect(file.getAttribute("aria-selected")).toBe("true");
     expect(within(file).getByText("+12")).toBeTruthy();
     expect(within(file).getByText("-3")).toBeTruthy();
-    expect(within(file).getByLabelText("2 comments")).toBeTruthy();
+    expect(within(file).getByLabelText("2 条评论")).toBeTruthy();
     expect(within(screen.getByRole("treeitem", { name: entries[1].path })).queryByText("-0")).toBeNull();
     fireEvent.click(file); fireEvent.click(file);
     expect(choose.mock.calls).toEqual([[entries[0].path], [entries[0].path]]);
@@ -210,5 +210,27 @@ describe("ChangedFilesTree", () => {
     expect(options).toMatchObject({ type: "spring", duration: .5, bounce: .1 });
     act(() => { progress.set(0); options.onComplete(); });
     expect(screen.queryByRole("complementary", { hidden: true })).toBeNull();
+  });
+
+  it("W5FE2-08: expands collapsed directories during search, supports keyboard separator resize, and keeps Jump toggleable on anchor blur", () => {
+    const onClose = vi.fn();
+    render(<ChangedFilesTree open entries={entries} activePath={entries[0].path} parentWidth={1000} onSelect={vi.fn()} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("treeitem", { name: "src/chat" }));
+    expect(screen.queryByRole("treeitem", { name: "src/chat/ChatPane.tsx" })).toBeNull();
+    const filter = screen.getByRole("textbox");
+    fireEvent.change(filter, { target: { value: "ChatPane" } });
+    expect(screen.getByRole("treeitem", { name: "src/chat/ChatPane.tsx" })).toBeTruthy();
+    fireEvent.change(filter, { target: { value: "" } });
+    expect(screen.queryByRole("treeitem", { name: "src/chat/ChatPane.tsx" })).toBeNull();
+    const sep = screen.getByRole("separator", { name: "调整文件树宽度" });
+    expect(sep.tabIndex).toBe(0);
+    const before = Number(sep.getAttribute("aria-valuenow"));
+    fireEvent.keyDown(sep, { key: "ArrowLeft" });
+    expect(Number(sep.getAttribute("aria-valuenow"))).toBeGreaterThan(before);
+
+    const jumpClose = vi.fn();
+    render(<ChangesFileJump anchor={anchor} entries={entries} onSelect={vi.fn()} onClose={jumpClose} />);
+    fireEvent.blur(screen.getByRole("dialog"), { relatedTarget: anchor });
+    expect(jumpClose).not.toHaveBeenCalled();
   });
 });

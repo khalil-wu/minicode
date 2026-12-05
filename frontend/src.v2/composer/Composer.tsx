@@ -32,6 +32,7 @@ import {
 } from "./pastedText";
 import { TurnPlanProgress } from "../chat/components/TurnPlanProgress";
 import { ComposerHooksReviewBanner } from "./ComposerHooksReviewBanner";
+import { ComposerTipsBanner } from "./ComposerTipsBanner";
 import { MessageQuote } from "../chat/components/MessageQuote";
 import { SelectionQuoteStrip } from "../chat/SelectedTextOverlay";
 import { ThreadReferencePicker, ThreadReferenceStrip } from "./ThreadReferencePicker";
@@ -1869,6 +1870,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     <>
       {!minimal && <TurnPlanProgress wide={wideMode} />}
       {!minimal && <ComposerHooksReviewBanner wide={wideMode} />}
+      {!minimal && !isStreaming && emptyConversation && <ComposerTipsBanner wide={wideMode} />}
       <QueuedMessageList wide={wideMode} minimal={minimal} />
       <GoalBar hidden={hasPendingApproval || Boolean(planImplementation)} />
       {showFullAccessWarning && (

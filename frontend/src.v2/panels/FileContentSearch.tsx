@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ContextMenu } from "../components/ContextMenu";
 import { pickWorkspaceDirectory } from "../desktop/runtime";
 import { useI18n, type TranslationKey } from "../i18n";
@@ -36,10 +37,26 @@ function basename(path: string): string {
   return native.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || native;
 }
 
-function resultFile(match: FileContentSearchMatch, matches: FileContentSearchMatch[], roots: string[]): string {
+function computeConflictingBasenames(matches: readonly FileContentSearchMatch[]): Set<string> {
+  const firstPathByName = new Map<string, string>();
+  const conflicts = new Set<string>();
+  for (const match of matches) {
+    const filename = basename(match.relativePath);
+    const existing = firstPathByName.get(filename);
+    if (existing === undefined) {
+      firstPathByName.set(filename, match.path);
+    } else if (existing !== match.path) {
+      conflicts.add(filename);
+    }
+  }
+  return conflicts;
+}
+
+function resultFile(match: FileContentSearchMatch, conflictingBasenames: ReadonlySet<string>, roots: string[]): string {
   const filename = basename(match.relativePath);
-  const paths = new Set(matches.filter(value => basename(value.relativePath) === filename).map(value => value.path));
-  return paths.size > 1 ? `${roots.length > 1 ? `${basename(match.root)}/` : ""}${match.relativePath}` : filename;
+  return conflictingBasenames.has(filename)
+    ? `${roots.length > 1 ? `${basename(match.root)}/` : ""}${match.relativePath}`
+    : filename;
 }
 
 function nearestProjectRoot(path: string, roots: string[], fallback: string): string {
@@ -90,6 +107,8 @@ function FileContentSearchScope({ target, projectName, onNavigate }: { target: W
   const latestHistory = useRef({ query: effectiveQuery, fileMask });
   latestHistory.current = { query: effectiveQuery, fileMask };
   const resultsId = useId();
+  const maskId = useId();
+  const currentOwner = useAppStore(useShallow(state => currentFileWorkspaceOwner(state)));
 
   useEffect(() => {
     queryInput.current!.focus();
@@ -99,6 +118,13 @@ function FileContentSearchScope({ target, projectName, onNavigate }: { target: W
   useEffect(() => {
     const controller = new AbortController();
     const searching = Boolean(effectiveQuery.trim()) && roots.length > 0;
+    let flushTimer: number | null = null;
+    const cancelFlush = () => {
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+    };
     const update = (result: FileContentSearchResult) => {
       if (controller.signal.aborted) return;
       setLoading(result.loading);
@@ -110,19 +136,33 @@ function FileContentSearchScope({ target, projectName, onNavigate }: { target: W
     const timer = window.setTimeout(() => {
       void (async () => {
         const matches: FileContentSearchMatch[] = [];
+        let flushedCount = 0;
+        const flushMatches = () => {
+          flushTimer = null;
+          if (controller.signal.aborted || flushedCount === matches.length) return;
+          flushedCount = matches.length;
+          update({ matches: [...matches], loading: true, limited: false, error: null });
+        };
         try {
           for await (const event of searchFileContent(owner,
             { hostId, roots, query: effectiveQuery, fileMask, priorityFolders }, controller.signal)) {
             if (controller.signal.aborted) return;
             if (event.type === "match") {
               matches.push(event.match);
-              update({ matches: [...matches], loading: true, limited: false, error: null });
+              if (flushedCount === 0) {
+                flushMatches();
+              } else if (flushTimer === null) {
+                flushTimer = window.setTimeout(flushMatches, 32);
+              }
             } else {
-              update({ matches, loading: false, limited: event.type === "done" && event.limited,
+              cancelFlush();
+              flushedCount = matches.length;
+              update({ matches: [...matches], loading: false, limited: event.type === "done" && event.limited,
                 error: event.type === "error" ? event.code : null });
             }
           }
         } catch (error) {
+          cancelFlush();
           if (!controller.signal.aborted) {
             setRawError(error instanceof Error ? error.message : String(error));
             update({ ...EMPTY_RESULT, error: "search-failed" });
@@ -130,12 +170,17 @@ function FileContentSearchScope({ target, projectName, onNavigate }: { target: W
         }
       })();
     }, 50);
-    return () => { window.clearTimeout(timer); controller.abort(); };
+    return () => {
+      window.clearTimeout(timer);
+      cancelFlush();
+      controller.abort();
+    };
   }, [owner, hostId, rootsKey, requestKey]);
 
   useEffect(() => { setActive(0); }, [query, fileMask, rootsKey]);
   const result = display?.key === rootsKey ? display.result : EMPTY_RESULT;
   const matches = result.matches;
+  const conflictingBasenames = useMemo(() => computeConflictingBasenames(matches), [matches]);
   const showsHistory = valid && !effectiveQuery.trim();
   const queries = showsHistory ? history?.queries ?? [] : [];
   const itemCount = roots.length ? showsHistory ? queries.length : matches.length : 0;
@@ -184,7 +229,7 @@ function FileContentSearchScope({ target, projectName, onNavigate }: { target: W
   const directoryLabel = directory ? t("files.search.directory.folder", { folder: basename(directory) })
     : projectRoots.length ? originalDirectoryLabel : t("files.search.directory.choose");
   const directoryHasMenu = projectRoots.length > 0
-    && hostId === fileContentSearchHostId(currentFileWorkspaceOwner(useAppStore.getState()));
+    && hostId === fileContentSearchHostId(currentOwner);
 
   return <section className="mc-file-content-search" aria-label={t("files.search.title")}>
     <label className="mc-file-content-search-input"><Search size={16} aria-hidden="true" />
@@ -197,6 +242,12 @@ function FileContentSearchScope({ target, projectName, onNavigate }: { target: W
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             setActive(value => itemCount ? (value + (event.key === "ArrowDown" ? 1 : -1) + itemCount) % itemCount : 0);
+          } else if (event.key === "Home" && itemCount && !event.shiftKey) {
+            event.preventDefault();
+            setActive(0);
+          } else if (event.key === "End" && itemCount && !event.shiftKey) {
+            event.preventDefault();
+            setActive(itemCount - 1);
           } else if (event.key === "Enter" && itemCount) { event.preventDefault(); open(selection); }
         }} />
     </label>
@@ -208,7 +259,7 @@ function FileContentSearchScope({ target, projectName, onNavigate }: { target: W
           else void pickDirectory();
         }}><span>{directoryLabel}</span>{directoryHasMenu && <FileContentChevronIcon size={16} />}</button>
       {roots.length > 0 && <div className="mc-file-content-search-masks">
-        <input ref={maskInput} id="files-search-mask" aria-label={t("files.search.fileTypesLabel")} placeholder={t("files.search.fileTypesPlaceholder")}
+        <input ref={maskInput} id={maskId} aria-label={t("files.search.fileTypesLabel")} placeholder={t("files.search.fileTypesPlaceholder")}
           maxLength={256} spellCheck={false} autoComplete="off" value={fileMask}
           onChange={event => remember(historyKey, undefined, event.target.value, false)}
           onBlur={() => remember(historyKey, undefined, fileMask, true)} onKeyDown={event => {
@@ -236,7 +287,7 @@ function FileContentSearchScope({ target, projectName, onNavigate }: { target: W
         <span className="mc-file-content-search-preview">{match.matchRanges.map((range, rangeIndex) => <Fragment key={range.start}>
           {match.preview.slice(match.matchRanges[rangeIndex - 1]?.end ?? 0, range.start)}<mark>{match.preview.slice(range.start, range.end)}</mark>
         </Fragment>)}{match.preview.slice(match.matchRanges.at(-1)?.end ?? 0)}</span>
-        <span className="mc-file-content-search-location"><span title={fileSearchNativePath(match.path)}>{resultFile(match, matches, roots)}</span><span>:{match.line}</span></span>
+        <span className="mc-file-content-search-location"><span title={fileSearchNativePath(match.path)}>{resultFile(match, conflictingBasenames, roots)}</span><span>:{match.line}</span></span>
       </button>)}
       {queries.map((previous, index) => <button type="button" key={previous} id={`${resultsId}-${index}`} data-search-index={index}
         className="mc-file-content-search-option mc-file-content-search-history" role="option" aria-selected={selection === index}
