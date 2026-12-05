@@ -18,6 +18,7 @@ beforeEach(() => {
     draft: "",
     conversationId: "question-owner",
     messages: [
+      { id: "owner-streaming", turnId: "question-original-turn", role: "assistant", content: "working", artifacts: [], timestamp: 1, isStreaming: true },
       { id: "new-answer", turnId: "new-unrelated-turn", role: "assistant", content: "new work", artifacts: [], timestamp: 2, isStreaming: true },
     ],
     conversationMessages: {},
@@ -245,10 +246,14 @@ it("cancels pending 180ms confirm when rapid-clicked or when the owning turn end
     vi.advanceTimersByTime(300);
   });
   expect(sendChatMessage).not.toHaveBeenCalled();
-  expect(view.container.textContent).toBe("");
+  // W4FE2-13: Unanswered question stays visible in read-only history with disabled controls after turn ends.
+  expect(view.container.textContent).toContain("Choice");
+  expect(screen.getByText("未回答")).toBeTruthy();
+  expect((screen.getByRole("radio", { name: "Keep original" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "发送回答" })).toBeNull();
 });
 
-it("withdraws unanswered questions when turnActive becomes false or turnId is missing without losing drafts", () => {
+it("keeps unanswered questions visible in read-only state when turnActive becomes false or turnId is missing without losing drafts", () => {
   useAppStore.setState({ draft: "MAIN_COMPOSER_DRAFT" });
   const props = { conversationId: "question-owner", turnId: "question-original-turn", readOnly: false, message: questionMessage };
   const ownerKey = promptDraftKey({ requestId: questionMessage.itemId!, conversationId: "question-owner", inputOwner: { turnId: "question-original-turn", messageId: questionMessage.itemId } });
@@ -259,16 +264,23 @@ it("withdraws unanswered questions when turnActive becomes false or turnId is mi
 
   view.rerender(<AsyncUserMessage {...props} turnActive={false} />);
   expect(screen.queryByRole("button", { name: "发送回答" })).toBeNull();
-  expect(screen.queryByRole("textbox", { name: "Choice" })).toBeNull();
+  expect((screen.getByRole("textbox", { name: "Choice" }) as HTMLTextAreaElement).disabled).toBe(true);
+  expect(screen.getByText("未回答")).toBeTruthy();
   expect(useAppStore.getState().promptDrafts[ownerKey]?.userInputDraft?.answers[JSON.stringify(["request_user_input_async", "draft-question", 0])]).toEqual({
     selectedOptionId: null,
     freeformText: "Saved async draft",
   });
   expect(useAppStore.getState().draft).toBe("MAIN_COMPOSER_DRAFT");
 
-  // Missing turnId cannot answer.
+  // Missing turnId cannot answer, and stays visible in read-only history.
   view.rerender(<AsyncUserMessage {...props} turnId={undefined} turnActive />);
-  expect(view.container.textContent).toBe("");
+  expect(screen.queryByRole("button", { name: "发送回答" })).toBeNull();
+  expect((screen.getByRole("radio", { name: "Keep original" }) as HTMLButtonElement).disabled).toBe(true);
+
+  // W4FE2-13: Unknown / missing owning turn in store messages is NOT treated as streaming.
+  view.rerender(<AsyncUserMessage {...props} turnId="missing-stale-turn" turnActive />);
+  expect(screen.queryByRole("button", { name: "发送回答" })).toBeNull();
+  expect((screen.getByRole("radio", { name: "Keep original" }) as HTMLButtonElement).disabled).toBe(true);
 
   // Answered form remains visible in read-only state after turn completion.
   act(() => {
@@ -284,6 +296,17 @@ it("withdraws unanswered questions when turnActive becomes false or turnId is mi
 });
 
 it("keeps drafts isolated by their actual conversation and turn owners", () => {
+  useAppStore.setState({
+    messages: [
+      { id: "owner-streaming", turnId: "question-original-turn", role: "assistant", content: "working", artifacts: [], timestamp: 1, isStreaming: true },
+      { id: "another-turn-streaming", turnId: "another-turn", role: "assistant", content: "working", artifacts: [], timestamp: 2, isStreaming: true },
+    ],
+    conversationMessages: {
+      "another-conversation": [
+        { id: "other-conv-streaming", turnId: "question-original-turn", role: "assistant", content: "working", artifacts: [], timestamp: 1, isStreaming: true },
+      ],
+    },
+  });
   const props = { conversationId: "question-owner", turnId: "question-original-turn", readOnly: false, message: questionMessage };
   const view = render(<AsyncUserMessage {...props} />);
   fireEvent.click(screen.getByRole("radio", { name: "其他" }));

@@ -9,11 +9,21 @@ vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../d
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn() }));
 import { useAppStore } from "../stores";
 import { FilesPanel } from "./FilesPanel";
-import { useFileBrowserShell } from "./file-browser-state";
+import {
+  clearFileBrowserTreeViewCache,
+  getFileBrowserTreeViewCacheSize,
+  getOrCreateFileBrowserTreeViewStore,
+  hasPersistedTreePreference,
+  MAX_FILE_BROWSER_TREE_VIEWS,
+  useFileBrowserShell,
+} from "./file-browser-state";
+import { readDiffViewPreference, setDiffViewPreference } from "../chat/diff/diff-view-preferences";
 
 const page = (name: string, workspaceRoot = "D:/browse") => ({ workspace_root: workspaceRoot, requested_path: ".", entries: [{ name, path: name, is_dir: false, size_bytes: 1, modified_at: "", has_children: false }] });
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.removeItem("app-shell-file-tree-open");
+  clearFileBrowserTreeViewCache();
   useFileBrowserShell.setState({ treeVisible: false, treeWidth: 250, animateTree: false });
   useAppStore.setState({ conversationId: "A", conversations: [{ id: "A", title: "A", updatedAt: "", executionCwd: "C:/task/A", projectlessBrowserRoot: "D:/browse" }],
     workingDirectory: "C:/different-editor", pendingConversationSwitchId: null, isConnected: true, fileTreeVersion: 1,
@@ -105,4 +115,38 @@ it("cancels a collapsed tree and retains its root, filter and drafts when reopen
   expect((screen.getByRole("textbox", { name: "筛选文件" }) as HTMLInputElement).value).toBe("note");
   expect(screen.getByText("D:", { selector: ".mc-file-browser-empty-path" })).toBeTruthy();
   expect(useAppStore.getState()).toMatchObject({ workingDirectory: "C:/different-editor", draft: "keep my draft", attachments: [{ name: "keep.txt" }] });
+});
+
+it("W7FE3-02: respects persisted collapsed preference without overwriting storage, syncs with diff-view-preferences in-window, and bounds treeViews with LRU", () => {
+  // 1. Default activation opens transiently with persist: false when no preference is stored
+  expect(hasPersistedTreePreference()).toBe(false);
+  const first = render(<FilesPanel />);
+  expect(useFileBrowserShell.getState().treeVisible).toBe(true);
+  expect(localStorage.getItem("app-shell-file-tree-open")).toBeNull();
+  first.unmount();
+
+  // 2. Explicit persisted collapse ("false") is respected and never overwritten by re-entering FilesPanel
+  act(() => useFileBrowserShell.getState().setTreeVisible(false));
+  expect(localStorage.getItem("app-shell-file-tree-open")).toBe("false");
+  expect(readDiffViewPreference("filesVisible")).toBe(false);
+  const second = render(<FilesPanel />);
+  expect(useFileBrowserShell.getState().treeVisible).toBe(false);
+  expect(localStorage.getItem("app-shell-file-tree-open")).toBe("false");
+  second.unmount();
+
+  // 3. Same-window changes via diff-view-preferences immediately synchronize useFileBrowserShell
+  act(() => setDiffViewPreference("filesVisible", true));
+  expect(useFileBrowserShell.getState().treeVisible).toBe(true);
+  act(() => setDiffViewPreference("filesVisible", false));
+  expect(useFileBrowserShell.getState().treeVisible).toBe(false);
+
+  // 4. Module-level treeViews map is bounded by MAX_FILE_BROWSER_TREE_VIEWS using LRU eviction
+  clearFileBrowserTreeViewCache();
+  for (let i = 0; i < MAX_FILE_BROWSER_TREE_VIEWS + 8; i += 1) {
+    getOrCreateFileBrowserTreeViewStore(
+      { scopeId: `conversation:${i}`, conversationId: `c-${i}`, executionCwd: `/ws/${i}`, browserRoot: `/ws/${i}` },
+      `/ws/${i}`,
+    );
+  }
+  expect(getFileBrowserTreeViewCacheSize()).toBe(MAX_FILE_BROWSER_TREE_VIEWS);
 });

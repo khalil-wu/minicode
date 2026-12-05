@@ -5,13 +5,22 @@ import codeCss from "./FileViewerCode.css?inline";
 type TokenThemeService = { registerEditorContainer(container: HTMLElement): { dispose(): void } };
 let tokenThemeService: TokenThemeService | undefined;
 let tokenThemeLoading: Promise<TokenThemeService> | undefined;
-const loadTokenThemeService = () => tokenThemeLoading ??= import("./monacoRuntime").then(async () => {
-  const [{ StandaloneServices }, { IStandaloneThemeService }] = await Promise.all([
-    import("monaco-editor/editor/standalone/browser/standaloneServices.js"),
-    import("monaco-editor/editor/standalone/common/standaloneTheme.js"),
-  ]);
-  return tokenThemeService = StandaloneServices.get<TokenThemeService>(IStandaloneThemeService);
-});
+export const loadTokenThemeService = (): Promise<TokenThemeService> => {
+  if (tokenThemeService) return Promise.resolve(tokenThemeService);
+  if (tokenThemeLoading) return tokenThemeLoading;
+  const pending = import("./monacoRuntime").then(async () => {
+    const [{ StandaloneServices }, { IStandaloneThemeService }] = await Promise.all([
+      import("monaco-editor/editor/standalone/browser/standaloneServices.js"),
+      import("monaco-editor/editor/standalone/common/standaloneTheme.js"),
+    ]);
+    return tokenThemeService = StandaloneServices.get<TokenThemeService>(IStandaloneThemeService);
+  }).catch((error) => {
+    if (tokenThemeLoading === pending) tokenThemeLoading = undefined;
+    throw error;
+  });
+  tokenThemeLoading = pending;
+  return pending;
+};
 
 const codeStyles = new CSSStyleSheet();
 codeStyles.replaceSync(codeCss);
@@ -42,7 +51,7 @@ export function FileViewerRenderScope({ children, wordWrap, monacoTokens }: {
       if (!released) registration = service.registerEditorContainer(themeContainer);
     };
     if (tokenThemeService) register(tokenThemeService);
-    else void loadTokenThemeService().then(register);
+    else void loadTokenThemeService().then(register, () => {});
     return () => { released = true; registration?.dispose(); themeContainer.remove(); };
   }, [mount, monacoTokens]);
   return <div ref={hostRef} className="mc-file-viewer-render-scope" data-word-wrap={wordWrap || undefined}>

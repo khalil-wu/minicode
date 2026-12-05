@@ -104,7 +104,7 @@ export function useDiffAnnotations({ lines, rawPatch, filePath, workspaceRoot, c
 
   const openSelection = (range: DiffLineSelection) => {
     if (!enabled) return;
-    const position = diffCommentPosition(filePath, range);
+    const position = diffCommentPosition(filePath, range, lines);
     setSelection(range);
     const existing = fileComments.find(comment => endpointKey(comment.position) === endpointKey(position));
     if (existing) {

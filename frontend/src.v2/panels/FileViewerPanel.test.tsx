@@ -1216,3 +1216,95 @@ it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to L
     lspFetchSpy.mockRestore();
   }
 });
+
+it("FE8-07: supports sandboxed HTML preview, persisted rich-view preference, Git Blame annotations, and HexBinaryViewer reuse", async () => {
+  const apiMod = await import("../protocol/api");
+  const owner = { scopeId: "conversation:fe8-07", conversationId: "fe8-07", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "fe8-07", draft: "" });
+
+  // 1. HTML sandboxed preview + persisted rich view preference across tabs/remounts
+  mocks.preview.mockResolvedValue({
+    path: "preview.html",
+    file_name: "preview.html",
+    content: "<h1>Hello Sandbox</h1><script>window.__xss=1</script>",
+    media_type: "text/html",
+    kind: "text",
+    truncated: false,
+  });
+  const htmlTab = useAppStore.getState().openWorkspaceFileTab(owner, "preview.html");
+  const htmlView = render(<FileViewerPanel tabId={htmlTab} />);
+  await findFileText("<h1>Hello Sandbox</h1><script>window.__xss=1</script>", htmlView.container);
+  toggleRichView(true);
+  const iframe = await screen.findByTestId("file-viewer-html-preview") as HTMLIFrameElement;
+  expect(iframe.getAttribute("sandbox")).toBe("");
+  expect(iframe.getAttribute("srcdoc")).toContain("Hello Sandbox");
+  expect(localStorage.getItem("fileViewerRichPreview.1")).toBe("true");
+  htmlView.unmount();
+
+  // Remount inherits persisted rich preview preference automatically
+  const htmlTab2 = useAppStore.getState().openWorkspaceFileTab(owner, "preview2.html");
+  const htmlView2 = render(<FileViewerPanel tabId={htmlTab2} />);
+  expect(await screen.findByTestId("file-viewer-html-preview")).toBeTruthy();
+  toggleRichView(false);
+  expect(localStorage.getItem("fileViewerRichPreview.1")).toBe("false");
+  htmlView2.unmount();
+
+  // 2. Git Blame view toggle fetches /api/workspace/git/blame and renders line gutter annotations
+  mocks.branches.mockResolvedValue(gitBranches("main"));
+  mocks.preview.mockResolvedValue({
+    path: "src/blamed.ts",
+    file_name: "blamed.ts",
+    content: "const a = 1;\nconst b = 2;\n",
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  });
+  const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/git/blame")) {
+      return new Response(JSON.stringify({
+        available: true,
+        lines: [
+          { line: 1, sha: "abcdef123456", short_sha: "abcdef1", author: "Ada", author_time: Math.floor(Date.now() / 1000) - 120, summary: "init", uncommitted: false },
+          { line: 2, sha: "0000000", short_sha: "0000000", author: "Not Committed Yet", author_time: 0, summary: "", uncommitted: true },
+        ],
+      }), { status: 200 });
+    }
+    if (url.includes("/api/workspace/hex")) {
+      return new Response(JSON.stringify({
+        offset: 0,
+        size_bytes: 4,
+        bytes_b64: btoa("TEST"),
+      }), { status: 200 });
+    }
+    return new Response("{}", { status: 200 });
+  });
+  try {
+    const blameTab = useAppStore.getState().openWorkspaceFileTab(owner, "src/blamed.ts");
+    const blameView = render(<FileViewerPanel tabId={blameTab} />);
+    await findFileText("const a = 1;", blameView.container);
+    fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "显示 Git Blame" }));
+    await waitFor(() => expect(fileBody(blameView.container).querySelectorAll('[data-file-blame="true"]')).toHaveLength(2));
+    expect(fileBody(blameView.container).textContent).toContain("Ada · abcdef1");
+    blameView.unmount();
+
+    // 3. Binary file reuses HexBinaryViewer
+    mocks.branches.mockResolvedValue({ is_git_repo: false, current_branch: null, default_base_branch: null, branches: [], commits: [] });
+    mocks.preview.mockResolvedValue({
+      path: "firmware.bin",
+      file_name: "firmware.bin",
+      content: "",
+      media_type: "application/octet-stream",
+      kind: "binary",
+      truncated: false,
+    });
+    const binTab = useAppStore.getState().openWorkspaceFileTab(owner, "firmware.bin");
+    const binView = render(<FileViewerPanel tabId={binTab} />);
+    await waitFor(() => expect(binView.container.textContent).toContain("54455354"));
+    expect(binView.container.textContent).toContain("TEST");
+    binView.unmount();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});

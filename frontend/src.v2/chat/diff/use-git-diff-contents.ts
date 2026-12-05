@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ApiError } from "../../protocol/api";
 import { readFileWorkspaceComparisonOriginal, readFileWorkspaceComparisonPreview } from "../../protocol/file-workspace";
 import type { GitDiffContentResult } from "../../protocol/workspace-types";
 import type { GitDiffSnapshot, GitReviewSelection, WorkspaceFileOwner } from "../../stores/types";
@@ -26,6 +27,14 @@ async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(binary);
 }
 
+function isAbsentFileError(error: unknown): boolean {
+  if (error instanceof ApiError) return error.status === 404;
+  if (typeof error === "object" && error !== null && "status" in error && (error as { status?: unknown }).status === 404) {
+    return true;
+  }
+  return false;
+}
+
 async function readStandaloneDiffContents(
   source: FileWorkspaceDiffContentSource,
   path: string,
@@ -51,6 +60,15 @@ async function readStandaloneDiffContents(
         } satisfies GitDiffContentResult;
       } catch (error) {
         if (signal.aborted) throw error;
+        if (isAbsentFileError(error)) {
+          return {
+            type: "success",
+            path,
+            side,
+            source_kind: "absent",
+            data_base64: "",
+          } satisfies GitDiffContentResult;
+        }
         return {
           type: "error",
           path,
@@ -63,6 +81,14 @@ async function readStandaloneDiffContents(
   return Promise.all(targetSides.map(async (side) => {
     try {
       const preview = await readFileWorkspaceComparisonPreview(source.owner, path, source.selection, side, signal, source.root);
+      if (preview.truncated) {
+        return {
+          type: "error",
+          path,
+          side,
+          error: { type: "too-large", message: "File preview was truncated." },
+        } satisfies GitDiffContentResult;
+      }
       return {
         type: "success",
         path,
@@ -73,6 +99,15 @@ async function readStandaloneDiffContents(
       } satisfies GitDiffContentResult;
     } catch (error) {
       if (signal.aborted) throw error;
+      if (isAbsentFileError(error)) {
+        return {
+          type: "success",
+          path,
+          side,
+          source_kind: "absent",
+          lines: [],
+        } satisfies GitDiffContentResult;
+      }
       return {
         type: "error",
         path,
@@ -97,31 +132,35 @@ export function useGitDiffContents({ path, open, snapshot, fileReview, enabled, 
   useEffect(() => {
     setVisibleKey(null);
     if (!open || !enabled) return;
+    const target = element.current;
+    if (!target) return;
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) {
         setVisibleKey(key);
         observer.disconnect();
       }
     });
-    observer.observe(element.current!);
+    observer.observe(target);
     return () => observer.disconnect();
   }, [open, enabled, key]);
 
   useEffect(() => {
     if (!open || !enabled || (!snapshot && !fileReview) || visibleKey !== key) return;
+    const controller = new AbortController();
+    let mounted = true;
     if (snapshot) {
       if (request.current?.key !== key) request.current = { key, promise: readGitFileContents(snapshot,
         (sides === "both" ? ["old", "new"] as const : ["new"] as const).map(side => ({ path, side, format }))) };
-      let mounted = true;
       request.current.promise.then(results => {
-        if (mounted) setState({ key, results });
+        if (mounted && !controller.signal.aborted) setState({ key, results });
       }, error => {
-        if (mounted) setState({ key, error });
+        if (mounted && !controller.signal.aborted) setState({ key, error: error instanceof Error ? error : new Error(String(error)) });
       });
-      return () => { mounted = false; };
+      return () => {
+        mounted = false;
+        controller.abort();
+      };
     }
-    const controller = new AbortController();
-    let mounted = true;
     void readStandaloneDiffContents(fileReview!, path, format, sides, controller.signal).then(results => {
       if (mounted && !controller.signal.aborted) setState({ key, results });
     }, error => {

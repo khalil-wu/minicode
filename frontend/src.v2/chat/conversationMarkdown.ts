@@ -19,10 +19,11 @@ export async function loadConversationMarkdown(owner: ConversationMarkdownOwner,
 const quote = (text: string) => text.replace(/\r\n?/g, "\n").trim().split("\n").map(line => line ? `> ${line}` : ">").join("\n");
 const escapeDetails = (text: string) => text.replace(/<\/?details\b[^>]*>/gi, tag => tag.replaceAll("<", "&lt;").replaceAll(">", "&gt;"));
 const htmlText = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-function fence(text: string, language: string) {
-  const width = Math.max(3, ...Array.from(text.matchAll(/`+/g), match => match[0].length + 1));
+function fence(text: string | undefined, language: string) {
+  const safe = typeof text === "string" ? text : "";
+  const width = Math.max(3, ...Array.from(safe.matchAll(/`+/g), match => match[0].length + 1));
   const delimiter = "`".repeat(width);
-  return `${delimiter}${language}\n${text.trimEnd()}\n${delimiter}`;
+  return `${delimiter}${language}\n${safe.trimEnd()}\n${delimiter}`;
 }
 
 function contextRefMarkdown(ref: MessageContextRef): string {
@@ -40,32 +41,62 @@ function contextRefMarkdown(ref: MessageContextRef): string {
 
 function userMarkdown(cell: UserMessageCellState) {
   const context = [
-    ...(cell.attachments ?? []).map(attachment => `- Attachment: ${attachment.name}`),
+    ...(cell.attachments ?? []).map(attachment => {
+      const label = attachment.type.startsWith("image/") ? "Image" : "Attachment";
+      return `- ${label}: ${attachment.name}`;
+    }),
     ...(cell.contextRefs ?? []).map(contextRefMarkdown),
     ...(cell.quotedMessage ? [`- Quoted message\n\n${cell.quotedMessage.content}`] : []),
   ];
   return [cell.content, ...(context.length ? [`User context\n\n${context.join("\n")}`] : [])].join("\n\n");
 }
 
+function diffActionVerb(changeType?: string): string {
+  if (changeType === "deleted") return "Deleted";
+  if (changeType === "created") return "Created";
+  if (changeType === "renamed") return "Renamed";
+  return "Wrote";
+}
+
+function formatAutomaticReviews(reviews?: ReadonlyArray<{ status: string; risk_level?: string | null; rationale?: string | null }>): string {
+  if (!reviews?.length) return "";
+  return reviews.map(review => `Auto-review: ${review.status}${review.risk_level ? ` (${review.risk_level})` : ""}${review.rationale ? ` — ${review.rationale}` : ""}`).join("\n");
+}
+
 function cellMarkdown(cell: HistoryCellState): string | null {
   switch (cell.kind) {
     case "thinking": return ["commentary", "model_preamble", "post_tool"].includes(cell.source) ? escapeDetails(cell.content) : null;
     case "assistant_markdown": return escapeDetails(cell.markdownSource);
-    case "streaming_assistant_tail": return cell.partialMarkdown;
+    case "streaming_assistant_tail": return escapeDetails(cell.partialMarkdown);
     case "exec": {
       const output = [cell.stdoutFull ?? cell.stdoutPreview.join("\n"), cell.stderrFull ?? cell.stderrPreview.join("\n")].filter(Boolean).join("\n");
       const status = cell.exitCode == null ? cell.status : cell.exitCode === 0 ? "Success" : `Failed with exit code ${cell.exitCode}`;
+      const reviews = formatAutomaticReviews(cell.automaticApprovalReviews);
       return `<details><summary>Ran <code>${htmlText(cell.command)}</code></summary>\n\n${[
-        fence(`$ ${cell.command}`, "bash"), ...(output ? [fence(output, "text")] : []), status,
+        fence(`$ ${escapeDetails(cell.command)}`, "bash"),
+        ...(output ? [fence(escapeDetails(output), "text")] : []),
+        ...(reviews ? [escapeDetails(reviews)] : []),
+        status,
       ].join("\n\n")}\n\n</details>`;
     }
-    case "activity": return cell.toolCallRecords?.length ? cell.toolCallRecords.map(record => [
-      record.displaySummary || record.displayHint || record.name, fence(JSON.stringify(record.args, null, 2), "json"), getRecordOutputText(record),
-      record.errorInfo?.user_message || record.errorInfo?.user_summary || record.userSummary,
-    ].filter(Boolean).join("\n\n")).join("\n\n") : cell.title;
-    case "diff": return cell.files.map(file => `${file.changeType === "deleted" ? "Deleted" : "Wrote"} \`${file.path}\` (+${file.additions} -${file.deletions})${file.patch ? `\n\n${fence(file.patch, "diff")}` : ""}`).join("\n\n");
-    case "error": return [cell.title, cell.message].filter(Boolean).join("\n\n");
-    case "status_notice": return [cell.title, cell.message].filter(Boolean).join("\n\n");
+    case "activity": {
+      const reviews = formatAutomaticReviews(cell.automaticApprovalReviews);
+      const body = cell.toolCallRecords?.length ? cell.toolCallRecords.map(record => {
+        const serializedArgs = record.args !== undefined ? JSON.stringify(record.args, null, 2) : undefined;
+        return [
+          record.displaySummary || record.displayHint || record.name,
+          serializedArgs !== undefined ? fence(serializedArgs, "json") : "",
+          getRecordOutputText(record),
+          record.errorInfo?.user_message || record.errorInfo?.user_summary || record.userSummary,
+        ].filter(Boolean).join("\n\n");
+      }).join("\n\n") : cell.title;
+      return escapeDetails([body, reviews].filter(Boolean).join("\n\n"));
+    }
+    case "diff": return cell.files.map(file => escapeDetails(
+      `${diffActionVerb(file.changeType)} \`${file.path}\` (+${file.additions} -${file.deletions})${file.patch ? `\n\n${fence(file.patch, "diff")}` : ""}`,
+    )).join("\n\n");
+    case "error": return escapeDetails([cell.title, cell.message].filter(Boolean).join("\n\n"));
+    case "status_notice": return escapeDetails([cell.title, cell.message].filter(Boolean).join("\n\n"));
     case "guardian_review": return `Auto-review\n\n${[
       `Status: ${cell.review.status === "in_progress" ? "inProgress" : cell.review.status === "timed_out" ? "timedOut" : cell.review.status}`,
       ...(cell.review.risk_level ? [`Risk: ${cell.review.risk_level}`] : []),
@@ -75,9 +106,9 @@ function cellMarkdown(cell: HistoryCellState): string | null {
     case "context_compaction": return `Context compaction\n\n${[
       ...(cell.source ? [`Source: ${cell.source}`] : []), `Status: ${cell.status}`,
     ].join("\n")}`;
-    case "collaboration": return [
+    case "collaboration": return escapeDetails([
       ...cell.entries.map(entry => [entry.agentLabel, entry.content].filter(Boolean).join("\n\n")), cell.error,
-    ].filter(Boolean).join("\n\n");
+    ].filter(Boolean).join("\n\n"));
     case "user_message": return escapeDetails(userMarkdown(cell));
   }
 }
@@ -104,7 +135,7 @@ export function renderConversationMarkdown(title: string, messages: ChatMessage[
       if (content?.trim()) previous.push(content);
     }
     const tail = turn.activeCell?.kind === "streaming_assistant_tail" ? turn.activeCell : null;
-    if (tail?.source === "pending") previous.push(tail.partialMarkdown);
+    if (tail?.source === "pending") previous.push(escapeDetails(tail.partialMarkdown));
     if (previous.length) parts.push(`<details><summary>${previous.length} previous ${previous.length === 1 ? "message" : "messages"}</summary>\n\n${quote(previous.join("\n\n"))}\n</details>`);
     const answer = turn.finalAnswerCell?.markdownSource ?? (tail?.source !== "pending" ? tail?.partialMarkdown : null);
     if (answer?.trim()) parts.push(answer.trim());

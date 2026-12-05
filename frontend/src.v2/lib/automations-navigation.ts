@@ -3,6 +3,7 @@ import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry } from "../stores/types";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { translateApp } from "../i18n";
+import { workspaceRootsEqual } from "./workspace-path";
 import type { ThreadActionOwner } from "./thread-actions";
 
 export const openAutomations = () => {
@@ -95,19 +96,83 @@ export async function loadThreadAutomations(owner: ThreadAutomationOwner): Promi
   return (result.data as unknown as { tasks: ScheduledTaskEntry[] }).tasks;
 }
 
+let draftEditorCounter = 0;
+
+function allocateDraftEditorId(ownerId: string): string {
+  const base = `draft:${ownerId}`;
+  if (!editors.some(editor => editor.id === base)) return base;
+  let candidate = `${base}:${++draftEditorCounter}`;
+  while (editors.some(editor => editor.id === candidate)) {
+    candidate = `${base}:${++draftEditorCounter}`;
+  }
+  return candidate;
+}
+
 export function openThreadAutomationEditor(owner: ThreadAutomationOwner, task?: ScheduledTaskEntry) {
-  const existing = editors.find(editor => task ? editor.task?.id === task.id : !editor.task && editor.owner.id === owner.id);
-  const id = existing?.id ?? task?.id ?? `draft:${owner.id}`;
-  const capturedOwner = { id: owner.id, title: owner.title, workspaceRoot: owner.workspaceRoot, permissionMode: owner.permissionMode };
+  const existing = editors.find(editor => task ? (editor.id === task.id || editor.task?.id === task.id) : !editor.task && editor.owner.id === owner.id);
+  const id = existing?.id ?? task?.id ?? allocateDraftEditorId(owner.id);
+  const capturedOwner: ThreadAutomationOwner = {
+    id: owner.id,
+    title: owner.title,
+    workspaceRoot: owner.workspaceRoot,
+    permissionMode: owner.permissionMode,
+    ...(owner.schedulerScope ? { schedulerScope: owner.schedulerScope } : {}),
+  };
   publish(existing ? editors.map(editor => editor.id === id ? { ...editor, owner: capturedOwner, task, open: true } : editor)
     : [...editors, { id, owner: capturedOwner, task, open: true }]);
   useAppStore.getState().setRightStackTab(`automation:${id}`);
 }
 
 export const closeThreadAutomationEditor = (id: string) => publish(editors.map(editor => editor.id === id ? { ...editor, open: false } : editor));
-export const removeThreadAutomationEditor = (id: string) => publish(editors.filter(editor => editor.id !== id));
+export const removeThreadAutomationEditor = (id: string) => {
+  const removed = editors.filter(editor => editor.id === id || editor.task?.id === id);
+  if (removed.length === 0) return;
+  const removedTabs = new Set(removed.map(editor => `automation:${editor.id}`));
+  publish(editors.filter(editor => editor.id !== id && editor.task?.id !== id));
+  const state = useAppStore.getState();
+  if (removedTabs.has(state.rightStackTab)) {
+    state.setRightStackTab("tasks");
+  }
+};
 export const renameThreadAutomationEditor = (id: string, title: string) => publish(editors.map(editor => editor.id === id ? { ...editor, title } : editor));
-export const saveThreadAutomationEditor = (id: string, task: ScheduledTaskEntry) => publish(editors.map(editor => editor.id === id ? { ...editor, task } : editor));
+export const saveThreadAutomationEditor = (id: string, task: ScheduledTaskEntry) => {
+  const shouldMigrateId = id.startsWith("draft:") && Boolean(task.id) && id !== task.id;
+  const nextId = shouldMigrateId ? task.id : id;
+  const nextEditors = editors
+    .filter(editor => !(shouldMigrateId && editor.id === nextId && editor.id !== id))
+    .map(editor => editor.id === id ? { ...editor, id: nextId, task } : editor);
+  publish(nextEditors);
+  if (shouldMigrateId && useAppStore.getState().rightStackTab === `automation:${id}`) {
+    useAppStore.getState().setRightStackTab(`automation:${nextId}`);
+  }
+};
+export const reconcileThreadAutomationEditors = (
+  tasks: ReadonlyArray<ScheduledTaskEntry>,
+  scope?: { workspaceRoot?: string; conversationId?: string; global?: boolean },
+) => {
+  const existingTaskIds = new Set(tasks.map(task => task.id));
+  const removedTabs = new Set<string>();
+  const nextEditors = editors.filter((editor) => {
+    if (!editor.task?.id) return true;
+    if (existingTaskIds.has(editor.task.id)) return true;
+    const matchesScope = scope?.global
+      ? true
+      : scope?.conversationId
+        ? editor.task.conversation_id === scope.conversationId || editor.owner.id === scope.conversationId
+        : scope?.workspaceRoot
+          ? workspaceRootsEqual(editor.task.workspace_root ?? editor.owner.workspaceRoot, scope.workspaceRoot)
+          : false;
+    if (!matchesScope) return true;
+    removedTabs.add(`automation:${editor.id}`);
+    return false;
+  });
+  if (nextEditors.length === editors.length) return;
+  publish(nextEditors);
+  const state = useAppStore.getState();
+  if (removedTabs.has(state.rightStackTab)) {
+    state.setRightStackTab("tasks");
+  }
+};
 
 const AUTOMATIONS_READ_AT_KEY = "minicode.automations.readAt";
 let automationsUnreadCount = 0;

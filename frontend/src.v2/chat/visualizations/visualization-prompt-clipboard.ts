@@ -23,7 +23,10 @@ export function transformVisualizationPromptHTML(html: string): string {
     const list = item.parentElement;
     let depth = 0;
     for (let parent = list?.parentElement; parent; parent = parent.parentElement) if (parent.matches("ol, ul")) depth += 1;
-    const prefix = list?.tagName === "OL" ? `${Number(list.getAttribute("start") ?? 1) + Array.from(list.children).indexOf(item)}. ` : "- ";
+    const rawStart = list?.getAttribute("start");
+    const parsedStart = rawStart == null ? 1 : Number(rawStart);
+    const startIndex = Number.isFinite(parsedStart) ? Math.trunc(parsedStart) : 1;
+    const prefix = list?.tagName === "OL" ? `${startIndex + Array.from(list.children).indexOf(item)}. ` : "- ";
     (item.querySelector(":scope > p") ?? item).prepend(document.createTextNode(`${"  ".repeat(depth)}${prefix}`));
   }
   return normalizeNativePromptHTML(document.body.innerHTML) || " ";
@@ -126,7 +129,7 @@ export function visualizationPromptClipboardPlugin(schema: Schema, serialize: (c
       if (rich !== null && (rich.sourceAppId !== "" || view.state.selection.empty)) {
         view.dispatch(view.state.tr.replaceSelectionWith(nativeRichPromptNode(schema, rich), false).setStoredMarks([]).scrollIntoView());
       } else {
-        view.dispatch(view.state.tr.replaceSelection(htmlMatches ? new Slice(parsed!.content, 1, 1)
+        view.dispatch(view.state.tr.replaceSelection(htmlMatches ? parsed!
           : literalVisualizationPromptSlice(text, view)).scrollIntoView());
       }
       return true;

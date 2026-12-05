@@ -51,7 +51,7 @@ import { buildFullDiffContext, type FullDiffContext } from "../chat/diff/full-co
 import { useGitDiffContents, type FileWorkspaceDiffContentSource } from "../chat/diff/use-git-diff-contents";
 import { diffPreviewKind, GitDiffMediaPreview } from "../chat/diff/GitDiffMediaPreview";
 import type { GitChangeFile, GitComparisonState, GitDiffSource, GitDiffSnapshot, GitReviewRequest, GitReviewSelection, WorkspaceFileOwner } from "../stores/types";
-import { filterImportOnlyDiffHunks, type DiffPresentationAnnotation } from "../chat/diff/file-diff-presentation";
+import { expandStructuralDiffContext, filterImportOnlyDiffHunks, type DiffPresentationAnnotation } from "../chat/diff/file-diff-presentation";
 import { useDiffPresentationParser } from "../chat/diff/diff-presentation-parser";
 import { displayFullDiffContext, expandDiffContext, type ContextDirection, type ContextExpansion, type DiffContextGap } from "../chat/diff/full-context-display";
 import { ContextMenu } from "../components/ContextMenu";
@@ -840,7 +840,9 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
   const [wordDiffsEnabled] = useWordDiffsPreference();
   const [hideImports] = useDiffViewPreference("hideImports");
   const [wrap] = useDiffViewPreference("wrap");
-  const parser = useDiffPresentationParser(filePath ?? "", hideImports && Boolean(fullContext));
+  const needsStructuralContext = Boolean(fullContext && !fullContext.isPartial && fullContext.fileType === "changed"
+    && fullContext.hunks.some(hunk => hunk.collapsedBefore > 0));
+  const parser = useDiffPresentationParser(filePath ?? "", Boolean(fullContext) && (hideImports || needsStructuralContext));
   const lang = language ?? guessLanguageFromPath(filePath ?? extractFilePathFromDiff(lines));
   const annotations = useDiffAnnotations({ lines: fullContext?.lines ?? originalLines, rawPatch: rawPatch ?? "", filePath: filePath ?? "", workspaceRoot, conversationId,
     enabled: Boolean(annotationMode && filePath && commentsEnabled), sourceKey: annotationSourceKey,
@@ -865,9 +867,11 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
     else if (line?.oldLine !== undefined) positions.push({ side: "deletions", lineNumber: line.oldLine });
   }
   const annotationKey = positions.map(position => `${position.side}:${position.lineNumber}`).join(",");
-  const presentedContext = useMemo(() => fullContext && hideImports
-    ? filterImportOnlyDiffHunks(fullContext, filePath ?? "", parser, positions) : fullContext,
-  [fullContext, hideImports, parser, annotationKey, filePath]);
+  const presentedContext = useMemo(() => {
+    if (!fullContext) return fullContext;
+    const withStructural = needsStructuralContext ? expandStructuralDiffContext(fullContext, parser) : fullContext;
+    return hideImports ? filterImportOnlyDiffHunks(withStructural, filePath ?? "", parser, positions) : withStructural;
+  }, [fullContext, needsStructuralContext, hideImports, parser, annotationKey, filePath]);
   const displayContext = useMemo(() => presentedContext ? displayFullDiffContext(presentedContext, contextExpansion) : undefined,
     [presentedContext, contextExpansion]);
   const projectedLines = displayContext?.lines ?? originalLines;

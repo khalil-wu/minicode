@@ -163,3 +163,21 @@ it("dismisses a keyboard hint first while keeping focus and the enclosing drawer
   fireEvent.keyDown(trigger, { key: "Escape" });
   expect(escape).toHaveBeenCalledOnce();
 });
+
+it("W5FE2-12: exposes role=tooltip and aria-describedby on non-interactive tips, lets external dialog receive Escape, and handles plain text children safely", () => {
+  const dialogEscape = vi.fn();
+  render(
+    <>
+      <Tip open content="Plain hint">Plain text trigger</Tip>
+      <div role="dialog" onKeyDown={dialogEscape}><button>Inside dialog</button></div>
+    </>,
+  );
+  expect(screen.getByRole("tooltip")).toBeTruthy();
+  expect(screen.getByRole("tooltip").getAttribute("aria-hidden")).toBeNull();
+  fireEvent.keyDown(screen.getByRole("button", { name: "Inside dialog" }), { key: "Escape" });
+  expect(dialogEscape).toHaveBeenCalledOnce();
+
+  const nonInteractive = render(<Tip open content="Accessible tip"><button>Icon action</button></Tip>);
+  const iconBtn = nonInteractive.getByRole("button", { name: "Icon action" });
+  expect(iconBtn.getAttribute("aria-describedby")).toBeTruthy();
+});

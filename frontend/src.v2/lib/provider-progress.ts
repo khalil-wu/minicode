@@ -1,3 +1,4 @@
+import { getAppLocale, type Locale } from "../i18n";
 import type { ProgressContentBlock } from "../stores/types";
 
 /** The provider retry fields describe one logical request ladder. */
@@ -23,11 +24,23 @@ const PROVIDER_PROGRESS_STATUS_RANK: Record<string, number> = {
   info: 0,
   running: 1,
   partial: 2,
+  cancelled: 2,
+  interrupted: 2,
   completed: 3,
+  done: 3,
+  success: 3,
   failed: 4,
 };
 
-export const PROVIDER_PROGRESS_TERMINAL_STATUSES = new Set(["partial", "completed", "failed"]);
+export const PROVIDER_PROGRESS_TERMINAL_STATUSES = new Set([
+  "partial",
+  "cancelled",
+  "interrupted",
+  "completed",
+  "done",
+  "success",
+  "failed",
+]);
 
 const PROVIDER_PROGRESS_STATE_RANK: Record<string, number> = {
   "": 0,
@@ -44,16 +57,23 @@ export function providerProgressLifecycleRegressed(
   previous: Pick<ProviderProgressSnapshot, "status" | "retryAttempt" | "providerState">,
   incoming: Pick<ProviderProgressSnapshot, "status" | "retryAttempt" | "providerState">,
 ): boolean {
-  const previousStatus = PROVIDER_PROGRESS_STATUS_RANK[String(previous.status || "").toLowerCase()] ?? 0;
-  const incomingStatus = PROVIDER_PROGRESS_STATUS_RANK[String(incoming.status || "").toLowerCase()] ?? 0;
+  const prevStatusKey = String(previous.status || "").toLowerCase();
+  const nextStatusKey = String(incoming.status || "").toLowerCase();
+  const previousStatus = PROVIDER_PROGRESS_STATUS_RANK[prevStatusKey] ?? 0;
+  const incomingStatus = PROVIDER_PROGRESS_STATUS_RANK[nextStatusKey] ?? 0;
   const previousAttempt = typeof previous.retryAttempt === "number" ? previous.retryAttempt : undefined;
   const incomingAttempt = typeof incoming.retryAttempt === "number" ? incoming.retryAttempt : undefined;
   const attemptRegressed = previousAttempt !== undefined
     && incomingAttempt !== undefined
     && incomingAttempt < previousAttempt;
-  const stateRegressed = (
-    (PROVIDER_PROGRESS_STATE_RANK[String(previous.providerState || "").toLowerCase()] ?? 0)
-      > (PROVIDER_PROGRESS_STATE_RANK[String(incoming.providerState || "").toLowerCase()] ?? 0)
+  const prevStateKey = String(previous.providerState || "").toLowerCase();
+  const nextStateKey = String(incoming.providerState || "").toLowerCase();
+  const isReconnectTransitionWithoutAttempt = prevStateKey === "responding"
+    && nextStateKey === "reconnecting"
+    && (previousAttempt === undefined || incomingAttempt === undefined);
+  const stateRegressed = !isReconnectTransitionWithoutAttempt && (
+    (PROVIDER_PROGRESS_STATE_RANK[prevStateKey] ?? 0)
+      > (PROVIDER_PROGRESS_STATE_RANK[nextStateKey] ?? 0)
     && (
       previousAttempt === undefined
       || incomingAttempt === undefined
@@ -62,8 +82,8 @@ export function providerProgressLifecycleRegressed(
   );
   return previousStatus > incomingStatus
     || (
-      PROVIDER_PROGRESS_TERMINAL_STATUSES.has(String(previous.status || "").toLowerCase())
-      && !PROVIDER_PROGRESS_TERMINAL_STATUSES.has(String(incoming.status || "").toLowerCase())
+      PROVIDER_PROGRESS_TERMINAL_STATUSES.has(prevStatusKey)
+      && !PROVIDER_PROGRESS_TERMINAL_STATUSES.has(nextStatusKey)
     )
     || (previousStatus === incomingStatus && attemptRegressed)
     || stateRegressed;
@@ -136,37 +156,41 @@ export function providerRetryCounter(
  */
 export function providerProgressLabel(
   progress: ProviderProgressSnapshot | undefined,
+  locale: Locale = getAppLocale(),
 ): string | undefined {
   if (isProviderErrorNotice(progress) && !isProviderStreamError(progress)) return undefined;
   if (!isProviderRetryProgress(progress)) return undefined;
+  const isEn = locale === "en-US";
   const providerState = progress?.providerState;
   const status = String(progress?.status || "").toLowerCase();
   const counter = providerRetryCounter(progress);
-  if (providerState === "connecting") return "Connecting";
-  if (providerState === "reconnecting") {
-    return counter ? `Reconnecting ${counter}` : isProviderStreamError(progress) ? progress?.message : "Reconnecting";
-  }
-  if (providerState === "responding") return "Waiting for model";
-  if (providerState === "failed") {
-    return counter ? `Connection failed after ${counter} retries` : "Connection failed";
-  }
-  if (providerState === "interrupted") {
-    return counter ? `Connection interrupted (${counter})` : "Connection interrupted";
-  }
-  if (providerState === "completed") {
-    return counter ? `Response completed (${counter})` : "Response completed";
-  }
-  if (status === "running") {
-    return counter ? `Reconnecting ${counter}` : "Connecting";
-  }
-  if (status === "failed") {
-    return counter ? `Connection failed after ${counter} retries` : "Connection failed";
-  }
-  if (status === "partial" || status === "cancelled" || status === "interrupted") {
-    return counter ? `Connection interrupted (${counter})` : "Connection interrupted";
-  }
-  if (status === "completed" || status === "done" || status === "success") {
-    return counter ? `Response completed (${counter})` : "Response completed";
-  }
-  return counter ? `Reconnecting ${counter}` : progress?.message || undefined;
+  const reconnecting = () =>
+    counter
+      ? (isEn ? `Reconnecting ${counter}` : `正在重新连接 ${counter}`)
+      : isProviderStreamError(progress)
+        ? progress?.message
+        : (isEn ? "Reconnecting" : "正在重新连接");
+  const connecting = () => (isEn ? "Connecting" : "正在连接提供商");
+  const responding = () => (isEn ? "Waiting for model" : "等待模型响应");
+  const failed = () => (counter
+    ? (isEn ? `Connection failed after ${counter} retries` : `重试 ${counter} 次后连接失败`)
+    : (isEn ? "Connection failed" : "连接失败"));
+  const interrupted = () => (counter
+    ? (isEn ? `Connection interrupted (${counter})` : `连接已中断 (${counter})`)
+    : (isEn ? "Connection interrupted" : "连接已中断"));
+  const completed = () => (counter
+    ? (isEn ? `Response completed (${counter})` : `响应已完成 (${counter})`)
+    : (isEn ? "Response completed" : "响应已完成"));
+
+  if (providerState === "connecting") return connecting();
+  if (providerState === "reconnecting") return reconnecting();
+  if (providerState === "responding") return responding();
+  if (providerState === "failed") return failed();
+  if (providerState === "interrupted") return interrupted();
+  if (providerState === "completed") return completed();
+  if (status === "running") return counter ? reconnecting() : connecting();
+  if (status === "failed") return failed();
+  if (status === "partial" || status === "cancelled" || status === "interrupted") return interrupted();
+  if (status === "completed" || status === "done" || status === "success") return completed();
+  return counter ? reconnecting() : progress?.message || undefined;
 }

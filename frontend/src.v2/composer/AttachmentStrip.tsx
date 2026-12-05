@@ -20,9 +20,19 @@ export const AttachmentStrip = ({ conversationId }: { conversationId?: string } 
     cancelComposerUpload(attachment.id);
     if (conversationId) {
       if (attachment.dataUrl?.startsWith("blob:")) URL.revokeObjectURL(attachment.dataUrl);
-      useAppStore.setState((state) => ({ sideChats: { ...state.sideChats, [conversationId]: {
-        ...state.sideChats[conversationId], attachments: state.sideChats[conversationId].attachments!.filter((item) => item.id !== attachment.id),
-      } } }));
+      useAppStore.setState((state) => {
+        const thread = state.sideChats[conversationId];
+        if (!thread) return state;
+        return {
+          sideChats: {
+            ...state.sideChats,
+            [conversationId]: {
+              ...thread,
+              attachments: (thread.attachments ?? []).filter((item) => item.id !== attachment.id),
+            },
+          },
+        };
+      });
     } else removeAttachment(attachment.id);
   };
   if (attachments.length === 0) return null;
@@ -47,6 +57,9 @@ const ImageChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment
   const imageUrl = a.dataUrl ?? (sessionId && a.artifactId && a.conversationId
     ? attachmentRawResourceUrlWithToken(a.artifactId, sessionId, a.conversationId) : undefined);
   const openPreview = () => openComposerAttachment(a);
+  const canRetry = a.status === "error" && Boolean(a.localFile || a.remoteSourcePath);
+  const problemStatus = a.status === "error" ? tr("上传失败") : tr("上传警告");
+  const problemTitle = a.error || problemStatus;
 
   return (
     <div
@@ -60,10 +73,16 @@ const ImageChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment
         onClick={openPreview}
         className="composer-attachment-image-preview"
       >
-        <img
-          src={imageUrl}
-          alt={a.name}
-        />
+        {imageUrl ? (
+          <img
+            src={imageUrl}
+            alt={a.name}
+          />
+        ) : (
+          <span className="composer-attachment-image-placeholder" aria-label={a.name}>
+            {chatFileIcon(a.name, { size: 18, className: "composer-attachment-file-icon" })}
+          </span>
+        )}
       </button>
       {a.status === "uploading" && (
         <div
@@ -86,22 +105,33 @@ const ImageChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment
         </div>
       )}
       {(a.status === "error" || a.error) && (
-        <button
-          type="button"
-          aria-label={tr("{name} {status}", { name: a.name, status: a.status === "error" ? tr("上传失败") : tr("上传警告") })}
-          title={a.error || (a.status === "error" ? tr("上传失败") : tr("上传警告"))}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (a.status === "error" && (a.localFile || a.remoteSourcePath)) retryComposerAttachment(a.id);
-          }}
-          className="composer-attachment-image-problem"
-          data-retry={a.status === "error" && Boolean(a.localFile || a.remoteSourcePath)}
-        >
-          {a.status === "error" && (a.localFile || a.remoteSourcePath)
-            ? <RotateCcw size={12} aria-hidden="true" />
-            : <TriangleAlert size={12} aria-hidden="true" />}
-          <span>{a.status === "error" ? tr("重试") : tr("警告")}</span>
-        </button>
+        canRetry ? (
+          <button
+            type="button"
+            aria-label={tr("{name} {status}", { name: a.name, status: problemStatus })}
+            title={problemTitle}
+            onClick={(event) => {
+              event.stopPropagation();
+              retryComposerAttachment(a.id);
+            }}
+            className="composer-attachment-image-problem"
+            data-retry="true"
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+            <span>{tr("重试")}</span>
+          </button>
+        ) : (
+          <span
+            role="status"
+            aria-label={tr("{name} {status}", { name: a.name, status: problemStatus })}
+            title={problemTitle}
+            className="composer-attachment-image-problem"
+            data-retry="false"
+          >
+            <TriangleAlert size={12} aria-hidden="true" />
+            <span>{a.status === "error" ? tr("上传失败") : tr("警告")}</span>
+          </span>
+        )
       )}
       <button
         type="button"
@@ -204,7 +234,7 @@ const FileChip = ({ attachment: a, conversationId, onRemove }: { attachment: Com
       ) : null}
       {a.inputSource === "pasted_text" && a.sourceCharCount ? (
         <span className="composer-attachment-meta">
-          {a.sourceCharCount.toLocaleString()} chars
+          {tr("{count} 字符", { count: a.sourceCharCount.toLocaleString() })}
         </span>
       ) : null}
       {problem && (

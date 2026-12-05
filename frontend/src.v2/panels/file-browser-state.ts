@@ -1,6 +1,11 @@
 import type { SetStateAction } from "react";
 import { create, useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
+import {
+  notifyDiffViewPreferenceChanged,
+  readDiffViewPreference,
+  subscribeDiffViewPreference,
+} from "../chat/diff/diff-view-preferences";
 import { readLS, writeLS } from "../stores/shared-helpers";
 import type { WorkspaceFileOwner } from "../stores/types";
 
@@ -8,6 +13,12 @@ const FILE_TREE_OPEN_KEY = "app-shell-file-tree-open";
 const FILE_TREE_WIDTH_KEY = "app-shell-file-tree-width";
 const DEFAULT_FILE_TREE_WIDTH = 250;
 const MIN_FILE_TREE_WIDTH = 200;
+export const MAX_FILE_BROWSER_TREE_VIEWS = 32;
+
+export function hasPersistedTreePreference(): boolean {
+  const raw = readLS(FILE_TREE_OPEN_KEY);
+  return raw === "true" || raw === "false";
+}
 
 function readTreeWidth() {
   const raw = readLS(FILE_TREE_WIDTH_KEY);
@@ -26,12 +37,19 @@ interface FileBrowserShell {
 
 // Native gbrq owns this preference at the shell boundary, across file tabs.
 export const useFileBrowserShell = create<FileBrowserShell>((set) => ({
-  treeVisible: readLS(FILE_TREE_OPEN_KEY) === "true",
+  treeVisible: readDiffViewPreference("filesVisible"),
   treeWidth: readTreeWidth(),
   animateTree: false,
   setTreeVisible: (treeVisible, options = {}) => {
-    if (options.persist !== false) writeLS(FILE_TREE_OPEN_KEY, String(treeVisible));
-    set({ treeVisible, animateTree: options.animate !== false });
+    const normalized = Boolean(treeVisible);
+    const shouldPersist = options.persist !== false;
+    if (shouldPersist) {
+      writeLS(FILE_TREE_OPEN_KEY, String(normalized));
+    }
+    set({ treeVisible: normalized, animateTree: options.animate !== false });
+    if (shouldPersist) {
+      notifyDiffViewPreferenceChanged("filesVisible", normalized);
+    }
   },
   setTreeWidth: (treeWidth) => {
     if (!Number.isFinite(treeWidth)) return;
@@ -39,6 +57,17 @@ export const useFileBrowserShell = create<FileBrowserShell>((set) => ({
     set({ treeWidth });
   },
 }));
+
+// Keep Files/FileViewer shell state synchronized in-memory with DiffPanel's
+// shared "app-shell-file-tree-open" preference (both same-window and cross-window).
+if (typeof window !== "undefined") {
+  subscribeDiffViewPreference(() => {
+    const nextVisible = readDiffViewPreference("filesVisible");
+    if (useFileBrowserShell.getState().treeVisible !== nextVisible) {
+      useFileBrowserShell.setState({ treeVisible: nextVisible, animateTree: false });
+    }
+  });
+}
 
 export interface FileBrowserTreeView {
   query: string;
@@ -74,11 +103,37 @@ function createTreeView() {
   }));
 }
 
-// Native VPAs/yQ1y retain browsing state per real file owner and root, not tab.
+// Native VPAs/yQ1y retain browsing state per real file owner and root, bounded by LRU.
 const treeViews = new Map<string, ReturnType<typeof createTreeView>>();
-export function useFileBrowserTreeView(owner: WorkspaceFileOwner, browserRoot: string) {
+
+export function getOrCreateFileBrowserTreeViewStore(owner: WorkspaceFileOwner, browserRoot: string) {
   const key = JSON.stringify([owner.scopeId, owner.conversationId, owner.environmentId, owner.executionCwd, owner.browserRoot, browserRoot]);
   let view = treeViews.get(key);
-  if (!view) { view = createTreeView(); treeViews.set(key, view); }
+  if (view) {
+    // Refresh recency for LRU ordering.
+    treeViews.delete(key);
+    treeViews.set(key, view);
+    return view;
+  }
+  view = createTreeView();
+  treeViews.set(key, view);
+  while (treeViews.size > MAX_FILE_BROWSER_TREE_VIEWS) {
+    const oldestKey = treeViews.keys().next().value;
+    if (oldestKey === undefined) break;
+    treeViews.delete(oldestKey);
+  }
+  return view;
+}
+
+export function getFileBrowserTreeViewCacheSize(): number {
+  return treeViews.size;
+}
+
+export function clearFileBrowserTreeViewCache(): void {
+  treeViews.clear();
+}
+
+export function useFileBrowserTreeView(owner: WorkspaceFileOwner, browserRoot: string) {
+  const view = getOrCreateFileBrowserTreeViewStore(owner, browserRoot);
   return useStore(view);
 }

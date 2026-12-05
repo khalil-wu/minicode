@@ -65,13 +65,14 @@ const statusForActivity = (item: TurnActivityItem): ActivityCellState["status"] 
 
 const activityTitle = (item: TurnActivityItem): string => {
   const record = item.records?.at(-1);
-  const rawTitle = readableToolLabel(item.title
+  const sourceTitle = item.title
     || (record?.status === "running" || record?.status === "pending"
       ? record.displayHint
       : record?.displaySummary || record?.displayHint)
     || item.summary
     || item.content
-    || "活动");
+    || "活动";
+  const rawTitle = readableToolLabel(sourceTitle);
   const operation = readableToolLabel(record?.displayHint || record?.name);
   if (
     item.kind === "fileChange"
@@ -81,7 +82,9 @@ const activityTitle = (item: TurnActivityItem): string => {
     const target = recordInputTarget(record);
     if (target) return `${operation || "写入"} ${target}`;
   }
-  const normalized = readableToolLabel(rawTitle.match(/^(?:Completed|Failed|Blocked|Cancelled|Timed out):\s*(.+)$/i)?.[1]);
+  const strippedPrefix = sourceTitle.trim().match(/^(?:Completed|Failed|Blocked|Cancelled|Timed out):\s*(.+)$/i)?.[1]
+    ?? rawTitle.trim().match(/^(?:失败|已阻止|已取消|超时)：\s*(.+)$/)?.[1];
+  const normalized = strippedPrefix ? readableToolLabel(strippedPrefix) : "";
   return normalized && operation && normalized.toLowerCase() === operation.toLowerCase()
     ? operation
     : rawTitle;

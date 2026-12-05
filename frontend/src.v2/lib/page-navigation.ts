@@ -132,6 +132,33 @@ export function navigatePageHistory(delta: -1 | 1) {
   requestPage(navigation.activeRoot, index, history.entries[index]);
 }
 
+/**
+ * Exit the Projects view back into the Home navigation root without polluting
+ * the Projects root history or overriding a freshly selected chat/draft.
+ */
+export function leaveProjectsToHome() {
+  useAppStore.setState(state => {
+    const current = state.pageNavigation;
+    const projectsRootHistory: PageHistory = { entries: [{ kind: "projects" }], index: 0 };
+    const nextAreas = current.areas?.projects
+      ? { ...current.areas, projects: { target: { kind: "projects" as const }, departedAt: Date.now() } }
+      : current.areas;
+    return {
+      projectsOpen: false,
+      pageNavigation: {
+        ...current,
+        activeRoot: current.activeRoot === "projects" ? "home" : current.activeRoot,
+        pending: current.pending?.root === "projects" ? null : current.pending,
+        roots: {
+          ...current.roots,
+          ...(current.roots.projects ? { projects: projectsRootHistory } : {}),
+        },
+        ...(nextAreas ? { areas: nextAreas } : {}),
+      },
+    };
+  });
+}
+
 /** Record visible pages after React batches navigation actions; conversation IDs remain ACK-owned. */
 export function usePageHistory() {
   const { open: automationsOpen } = useAutomationsPageState();
@@ -158,10 +185,17 @@ export function usePageHistory() {
       }
       return;
     }
-    const root = current.activeRoot;
+    const root = current.activeRoot === "projects" && areaOf(page) === "home"
+      ? "home"
+      : current.activeRoot;
     const history = current.roots[root] ?? { entries: [], index: -1 };
     const previous = history.entries[history.index];
-    if (previous && key(previous) === key(page)) return;
+    if (previous && key(previous) === key(page)) {
+      if (root !== current.activeRoot) {
+        useAppStore.setState({ pageNavigation: { ...current, activeRoot: root, pending: null, areas: visitedAreas(current, page) } });
+      }
+      return;
+    }
     if (previous?.kind === "settings" && page.kind !== "settings") {
       let priorIndex = history.index - 1;
       while (priorIndex >= 0 && history.entries[priorIndex].kind === "settings") priorIndex--;

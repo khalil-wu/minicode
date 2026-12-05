@@ -103,7 +103,7 @@ function isOwningTurnStillStreaming(
   if (assistantMessages.length > 0) {
     return assistantMessages.some(item => Boolean(item.isStreaming));
   }
-  return true;
+  return false;
 }
 
 export function AsyncUserMessage({
@@ -270,7 +270,6 @@ export function AsyncUserMessage({
   if (!questions.length) return <div className="async-user-message">{message.content}</div>;
   // ASYNC-01: Hide card when every question was explicitly skipped (no accepted answer).
   if (resolution.allQuestionsSkipped && !resolution.hasAnyAcceptedAnswer) return null;
-  if (!resolution.hasAnyAcceptedAnswer && !canAnswer) return null;
 
   const questionDrafts = questions.map((question, index) => {
     const qId = questionIds[index];
@@ -577,6 +576,9 @@ export function AsyncUserMessage({
         {activeQuestionSkipped && !activeQuestionAnswered && (
           <div className="async-user-skipped-badge" role="status">{t("已跳过")}</div>
         )}
+        {!canAnswer && !activeQuestionAnswered && !activeQuestionSkipped && (
+          <div className="async-user-skipped-badge" role="status">{isEn ? "Unanswered" : "未回答"}</div>
+        )}
         {hasOptions && (
           <div className="async-user-options" role="radiogroup" aria-label={activeQuestion.title}>
             {activeQuestion.options?.map((option, optionIndex) => {
@@ -712,7 +714,7 @@ export function AsyncUserMessage({
           </div>
         )}
       </fieldset>
-      {!readOnly && (
+      {!readOnly && (canAnswer || resolution.hasAnyAcceptedAnswer) && (
         <div className="async-user-actions">
           {!activeQuestionAnswered && canAnswer && (
             <button

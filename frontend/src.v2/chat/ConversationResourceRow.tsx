@@ -29,6 +29,8 @@ function fileArtwork(item: ConversationResourceItem) {
 export function ConversationResourceArtwork({ item }: { item: ConversationResourceItem }) {
   const theme = useAppStore(state => state.resolvedTheme);
   const isConnected = useAppStore(state => state.isConnected);
+  const conversations = useAppStore(state => state.conversations);
+  const workingDirectory = useAppStore(state => state.workingDirectory);
   const sessionId = isConnected ? getWebSocket()?.sessionId || "" : "";
   const [failedUrl, setFailedUrl] = useState("");
   const imageUrl = useMemo(() => {
@@ -38,12 +40,16 @@ export function ConversationResourceArtwork({ item }: { item: ConversationResour
       source: item.source, originalUrl: item.previewUrl, isConnected,
     });
     if (item.source === "workspace" && item.path && item.conversationId && item.workspaceRoot && sessionId) {
-      const owner = fileWorkspaceOwner(useAppStore.getState(), item.conversationId, item.workspaceRoot);
+      const owner = fileWorkspaceOwner(
+        { conversations, workingDirectory },
+        item.conversationId,
+        item.workspaceRoot,
+      );
       const path = workspaceRequestPath(workspaceFileAbsolutePath({ ...owner, browserRoot: item.workspaceRoot }, item.path), owner.browserRoot);
       return conversationBrowserRawUrl({ conversationId: item.conversationId, executionCwd: owner.executionCwd, environmentId: owner.environmentId }, path);
     }
     return item.previewUrl || "";
-  }, [isConnected, item, sessionId]);
+  }, [conversations, isConnected, item, sessionId, workingDirectory]);
   if (item.kind === "image" && imageUrl && failedUrl !== imageUrl) return <img className="mc-conversation-resource-thumbnail"
     src={imageUrl} alt={item.label} onError={() => setFailedUrl(imageUrl)} />;
   if (item.kind === "mcp") {
@@ -87,13 +93,23 @@ function resourceOpen(item: ConversationResourceItem, registeredMcpApp: boolean)
 export function ConversationResourceRow({ item, output = false, details = false }: {
   item: ConversationResourceItem; output?: boolean; details?: boolean;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const registeredMcpApp = useMcpAppSurfaces(state => Boolean(item.mcpAppId && state.entries.some(entry =>
     entry.app.id === item.mcpAppId && entry.conversationId === item.conversationId)));
   const onOpen = resourceOpen(item, registeredMcpApp);
   const label = item.kind === "web_search" ? tr("网页搜索") : output && item.kind === "image" && item.source === "artifact" ? tr("生成的图像") : item.label;
-  const accessibleLabel = details ? label : item.kind === "url" ? tr("打开来源：{v0}", { v0: item.label })
-    : tr("查看{v0}：{v1}{v2}", { v0: output ? tr("生成文件") : tr("附件"), v1: item.label, v2: "" });
+  const accessibleLabel = details
+    ? label
+    : item.kind === "url"
+      ? tr("打开来源：{v0}", { v0: item.label })
+      : item.kind === "mcp"
+        ? (isEn ? `Open MCP tool: ${item.label}` : `打开工具：${item.label}`)
+        : item.kind === "web_search"
+          ? label
+          : item.kind === "folder"
+            ? (isEn ? `Open folder: ${item.label}` : `查看文件夹：${item.label}`)
+            : tr("查看{v0}：{v1}{v2}", { v0: output ? tr("生成文件") : tr("附件"), v1: item.label, v2: "" });
   const meta = item.kind === "mcp" ? item.provider?.delayMinutes ? tr("延迟 {v0} 分钟", { v0: item.provider.delayMinutes }) : undefined
     : item.kind === "url" ? item.activities?.includes("provided") ? undefined : item.url : item.path || item.label;
   const className = details ? "mc-conversation-source-detail-heading" : "mc-chat-context-source";

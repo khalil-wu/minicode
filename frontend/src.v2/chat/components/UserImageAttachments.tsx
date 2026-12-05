@@ -35,14 +35,27 @@ export function UserImageAttachments({ attachments, conversationId, sessionId, i
   // GL6x.im resolves the primitive image source independently of its label or
   // neighbouring attachments; a transport owner change resolves new bytes.
   const resourceUrls = useMemo(() => new Map<string, string>(), [conversationId, sessionId, isConnected]);
-  const sources = attachments.map(attachment => {
-    const resourceKey = JSON.stringify([attachment.artifactId, attachment.dataUrl]);
-    if (!resourceUrls.has(resourceKey)) resourceUrls.set(resourceKey, artifactResourceUrl({
-      artifactId: attachment.artifactId, originalUrl: attachment.dataUrl,
-      conversationId, sessionId, isConnected, source: "attachment",
-    }));
-    return resourceUrls.get(resourceKey)!;
-  });
+  const sources = useMemo(
+    () =>
+      attachments.map((attachment) => {
+        const resourceKey = JSON.stringify([attachment.artifactId, attachment.dataUrl]);
+        if (!resourceUrls.has(resourceKey)) {
+          resourceUrls.set(
+            resourceKey,
+            artifactResourceUrl({
+              artifactId: attachment.artifactId,
+              originalUrl: attachment.dataUrl,
+              conversationId,
+              sessionId,
+              isConnected,
+              source: "attachment",
+            }),
+          );
+        }
+        return resourceUrls.get(resourceKey)!;
+      }),
+    [attachments, conversationId, isConnected, resourceUrls, sessionId],
+  );
   const available = useMemo(
     () => sources.flatMap((source, index) => (!source || failedSources[index] === source ? [] : [index])),
     [failedSources, sources],
@@ -155,7 +168,11 @@ export function UserImageAttachments({ attachments, conversationId, sessionId, i
     if (stateModRef.current) {
       openWithMod(stateModRef.current);
     } else {
-      void loadImagePreviewState().then(openWithMod);
+      void loadImagePreviewState().then(openWithMod).catch(() => {
+        overlayWantedRef.current = false;
+        setFallbackOverlayOpen(false);
+        activeAttachmentIndexRef.current = null;
+      });
     }
   };
 

@@ -59,16 +59,33 @@ export function setDiffViewPreference(name: DiffViewPreference, enabled: boolean
   notify();
 }
 
-function subscribe(listener: () => void): () => void {
-  if (listeners.size === 0) window.addEventListener("storage", onStorage);
+export function notifyDiffViewPreferenceChanged(name: DiffViewPreference, fallbackValue?: boolean): void {
+  if (fallbackValue !== undefined) {
+    try {
+      if (localStorage.getItem(preferences[name].key) === null) {
+        memoryFallback.set(name, Boolean(fallbackValue));
+      } else {
+        memoryFallback.delete(name);
+      }
+    } catch {
+      memoryFallback.set(name, Boolean(fallbackValue));
+    }
+  } else {
+    memoryFallback.delete(name);
+  }
+  notify();
+}
+
+export function subscribeDiffViewPreference(listener: () => void): () => void {
+  if (listeners.size === 0 && typeof window !== "undefined") window.addEventListener("storage", onStorage);
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) window.removeEventListener("storage", onStorage);
+    if (listeners.size === 0 && typeof window !== "undefined") window.removeEventListener("storage", onStorage);
   };
 }
 
 export function useDiffViewPreference(name: DiffViewPreference): readonly [boolean, (enabled: boolean) => void] {
-  const enabled = useSyncExternalStore(subscribe, () => readDiffViewPreference(name), () => preferences[name].initial);
+  const enabled = useSyncExternalStore(subscribeDiffViewPreference, () => readDiffViewPreference(name), () => preferences[name].initial);
   return [enabled, value => setDiffViewPreference(name, value)];
 }

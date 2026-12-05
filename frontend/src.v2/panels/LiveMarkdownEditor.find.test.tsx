@@ -202,4 +202,31 @@ describe("real Markdown find adapter and default CodeMirror search panel", () =>
     expect(native(restored.container).state.sliceDoc()).toBe(state.props.value);
     expect(state.onChange).not.toHaveBeenCalled();
   });
+
+  it("W5FE2-15: caps match counting at 999+, disables replace buttons when total is 0, and exposes replace shortcut hint", async () => {
+    const shortcuts: Array<Partial<Record<string, string>> | null> = [];
+    const huge = Array.from({ length: 1200 }, () => "needle").join(" ");
+    const state = fixture(huge);
+    const { container } = render(
+      <LiveMarkdownEditor
+        {...state.props}
+        onActionShortcuts={(value) => { shortcuts.push(value); }}
+      />,
+    );
+    expect(shortcuts.some((entry) => Boolean(entry?.replace))).toBe(true);
+
+    run(state.editor(), "editor.action.startFindReplaceAction");
+    query(container, "needle");
+    await count(container, "?/999+");
+
+    const replaceBtn = container.querySelector<HTMLButtonElement>('.cm-search button[name="replace"]')!;
+    const replaceAllBtn = container.querySelector<HTMLButtonElement>('.cm-search button[name="replaceAll"]')!;
+    expect(replaceBtn.disabled).toBe(false);
+    expect(replaceAllBtn.disabled).toBe(false);
+
+    query(container, "no-such-match-xyz");
+    await count(container, "没有匹配项。");
+    expect(replaceBtn.disabled).toBe(true);
+    expect(replaceAllBtn.disabled).toBe(true);
+  });
 });

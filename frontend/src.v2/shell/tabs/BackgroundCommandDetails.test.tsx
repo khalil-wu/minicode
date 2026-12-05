@@ -6,13 +6,17 @@ import { BackgroundCommandDetails } from './BackgroundCommandDetails'
 import { ActivityTab } from './ActivityTab'
 import { useAppStore } from '../../stores'
 
-const { read, stop } = vi.hoisted(() => {
+const { read, stop, sendAwait } = vi.hoisted(() => {
   Object.defineProperty(globalThis, 'matchMedia', { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) })
-  return { read: vi.fn(), stop: vi.fn() }
+  return { read: vi.fn(), stop: vi.fn(), sendAwait: vi.fn() }
 })
 vi.mock('../../protocol/conversation-resources', () => ({ fetchBackgroundCommand: read, stopBackgroundCommand: stop }))
+vi.mock('../../protocol/ws-outbox', () => ({
+  sendClientCommandAwaitResult: sendAwait,
+  commandResultSucceeded: (event: { level?: string }) => !['error', 'failed'].includes(String(event.level || '').toLowerCase()),
+}))
 const detail = { command_id: 'owned', command: 'owned command', description: '', cwd: '/project', status: 'completed', exit_code: 0, started_at: 10, completed_at: 12, conversation_id: 'owner', cleanup_pending: false, cleanup_reason: '', cleanup_error: {}, managed: true, output: 'first ', next_cursor: 6, has_more: true }
-beforeEach(() => { read.mockReset(); stop.mockReset(); useAppStore.setState({ conversationId: 'owner', isConnected: true, conversations: [{ id: 'owner', title: 'Task', createdAt: '', updatedAt: '', archived: false }], messages: [], backgroundTasks: [], todos: [], plan: null }) })
+beforeEach(() => { read.mockReset(); stop.mockReset(); sendAwait.mockReset(); useAppStore.setState({ conversationId: 'owner', isConnected: true, conversations: [{ id: 'owner', title: 'Task', createdAt: '', updatedAt: '', archived: false }], messages: [], backgroundTasks: [], todos: [], plan: null }) })
 afterEach(cleanup)
 
 describe('background command details', () => {
@@ -217,6 +221,100 @@ describe('background command details', () => {
     })
     expect(screen.getAllByText('运行中').length).toBeGreaterThan(0)
     expect(useAppStore.getState().draft).toBe('KEEP-DRAFT-ISOLATION')
+    view.unmount()
+  })
+
+  it('FE8-04: supports inline stop, group stop-all via background.clean, preserves logs on stop without resetting cursor, and caps output at 20000 chars', async () => {
+    stop.mockResolvedValue({ ...detail, command_id: 'bg-2', status: 'cancelled', exit_code: -1, has_more: false, output: '' })
+    sendAwait.mockResolvedValue({
+      type: 'command.result',
+      command: 'background.clean',
+      level: 'success',
+      message: 'cleaned',
+      data: { conversation_id: 'owner', cleaned_count: 1, cleaned_command_ids: ['bg-1'] },
+    })
+    useAppStore.setState({
+      backgroundTasks: [
+        { id: 'bg-1', conversationId: 'owner', command: 'npm run dev', status: 'running', timestamp: 1 },
+        { id: 'bg-2', conversationId: 'owner', command: 'python worker.py', status: 'stalled', timestamp: 2 },
+      ],
+    })
+
+    const listView = render(<ActivityTab />)
+    const inlineStops = screen.getAllByRole('button', { name: '停止后台进程' })
+    expect(inlineStops).toHaveLength(2)
+    fireEvent.click(inlineStops[0])
+    await waitFor(() => expect(stop).toHaveBeenCalledWith('owner', 'bg-2'))
+    await waitFor(() => expect(useAppStore.getState().backgroundTasks.find((t) => t.id === 'bg-2')?.status).toBe('cancelled'))
+
+    fireEvent.click(screen.getByRole('button', { name: '停止全部后台进程' }))
+    await waitFor(() => expect(sendAwait).toHaveBeenCalledWith(
+      { type: 'background.clean', conversation_id: 'owner' },
+      'background.clean',
+      { silent: true },
+    ))
+    await waitFor(() => expect(useAppStore.getState().backgroundTasks.find((t) => t.id === 'bg-1')?.status).toBe('cancelled'))
+    listView.unmount()
+
+    // BackgroundCommandDetails: preserve loaded output on stop without resetting cursor to 0 + cap rolling tail at 20,000 chars.
+    const prefix = 'A'.repeat(12_000)
+    const tail = 'B'.repeat(12_000)
+    read
+      .mockResolvedValueOnce({ ...detail, command_id: 'bg-cap', status: 'running', exit_code: null, completed_at: null, output: prefix, next_cursor: 12_000, has_more: true })
+      .mockResolvedValueOnce({ ...detail, command_id: 'bg-cap', status: 'running', exit_code: null, completed_at: null, output: tail, next_cursor: 24_000, has_more: false })
+    stop.mockResolvedValueOnce({ ...detail, command_id: 'bg-cap', status: 'cancelled', exit_code: -1, output: '', next_cursor: 24_000, has_more: false, stopped: true })
+
+    render(<BackgroundCommandDetails conversationId="owner" commandId="bg-cap" onBack={() => {}} />)
+    await waitFor(() => expect(screen.getByLabelText('后台进程日志').textContent?.length).toBe(20_000))
+    expect(screen.getByLabelText('后台进程日志').textContent?.endsWith('B'.repeat(100))).toBe(true)
+    expect(screen.getByRole('status').textContent).toContain('20,000')
+    const readsBeforeStop = read.mock.calls.length
+
+    fireEvent.click(screen.getByRole('button', { name: '停止进程' }))
+    await waitFor(() => expect(screen.getAllByText('已停止').length).toBeGreaterThan(0))
+    // Logs remain intact and cursor was NOT reset to 0 for a full re-read.
+    expect(screen.getByLabelText('后台进程日志').textContent?.length).toBe(20_000)
+    expect(read.mock.calls.length).toBe(readsBeforeStop)
+  })
+
+  it('W10FW13B-03: uses a single serialized poller across post-stop tail polling and command switches without doubling logs', async () => {
+    read.mockImplementation(async (_convId, cmdId, cursor) => {
+      if (cmdId === 'cmd-1') {
+        if (cursor === 0) {
+          return { ...detail, command_id: 'cmd-1', status: 'running', exit_code: null, completed_at: null, output: 'LOG1-', next_cursor: 5, has_more: false }
+        }
+        return { ...detail, command_id: 'cmd-1', status: 'cancelled', exit_code: -1, cleanup_pending: false, output: 'TAIL1', next_cursor: 10, has_more: false }
+      }
+      return { ...detail, command_id: 'cmd-2', status: 'completed', exit_code: 0, output: 'ONCE-B', next_cursor: 6, has_more: false }
+    })
+    stop.mockResolvedValueOnce({
+      ...detail,
+      command_id: 'cmd-1',
+      status: 'running',
+      exit_code: null,
+      completed_at: null,
+      cleanup_pending: true,
+      output: '',
+      next_cursor: 5,
+      has_more: true,
+    })
+
+    const view = render(<BackgroundCommandDetails conversationId="owner" commandId="cmd-1" onBack={() => {}} />)
+    await waitFor(() => expect(screen.getByLabelText('后台进程日志').textContent).toBe('LOG1-'))
+
+    // Stop triggers serialized incremental tail poll (preserves LOG1-, appends TAIL1 once).
+    fireEvent.click(screen.getByRole('button', { name: '停止进程' }))
+    await waitFor(() => expect(screen.getByLabelText('后台进程日志').textContent).toBe('LOG1-TAIL1'))
+    expect(read.mock.calls.filter(([, id]) => id === 'cmd-1').map(([, , cursor]) => cursor)).toEqual([0, 5])
+
+    // Switch command on the same component instance: must issue exactly ONE cursor=0 read for cmd-2 (no doubled ONCE-BONCE-B).
+    read.mockClear()
+    view.rerender(<BackgroundCommandDetails conversationId="owner" commandId="cmd-2" onBack={() => {}} />)
+    await waitFor(() => expect(screen.getByLabelText('后台进程日志').textContent).toBe('ONCE-B'))
+    await act(async () => { await Promise.resolve() })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledWith('owner', 'cmd-2', 0, expect.any(AbortSignal))
+    expect(screen.getByLabelText('后台进程日志').textContent).toBe('ONCE-B')
     view.unmount()
   })
 })

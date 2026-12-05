@@ -61,7 +61,10 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
       group.skipUntil = performance.now() + 300;
     }
     if (interactive && bubble.current?.contains(document.activeElement)) {
-      (anchor.current!.firstElementChild as HTMLElement).focus({ preventScroll: true });
+      const focusTarget = anchor.current?.firstElementChild instanceof HTMLElement
+        ? anchor.current.firstElementChild
+        : anchor.current;
+      focusTarget?.focus?.({ preventScroll: true });
     }
     setOpen(false);
   }, [group, interactive, setOpen]);
@@ -108,15 +111,25 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
 
   useLayoutEffect(() => {
     if (!visible) return;
+    if (isControlled && !onOpenChange) return;
     const dismiss = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      const overlays = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"]');
+      const shadowedByOverlay = Array.from(overlays).some((overlay) =>
+        (!anchor.current || !overlay.contains(anchor.current))
+        && (!bubble.current || !overlay.contains(bubble.current)),
+      );
+      if (shadowedByOverlay) {
+        close();
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       close();
     };
     document.addEventListener("keydown", dismiss, true);
     return () => document.removeEventListener("keydown", dismiss, true);
-  }, [visible, close]);
+  }, [visible, isControlled, onOpenChange, close]);
 
   useLayoutEffect(() => {
     if (!visible) return;
@@ -174,7 +187,7 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
     };
   }, [visible, content, side, align, sideOffset, interactive, close]);
 
-  const trigger = interactive && isValidElement(children)
+  const trigger = isValidElement(children)
     ? cloneElement(children as ReactElement<{ "aria-describedby"?: string }>, {
       "aria-describedby": [children.props["aria-describedby"], visible ? contentId : null].filter(Boolean).join(" ") || undefined,
     }) : children;
@@ -199,24 +212,26 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
         if (first) { event.preventDefault(); first.focus({ preventScroll: true }); }
       }}>
       {trigger}
-      {visible && createPortal(<span ref={bubble} id={interactive ? contentId : undefined}
-        role={interactive ? "tooltip" : undefined} aria-label={contentLabel}
+      {visible && createPortal(<span ref={bubble} id={contentId}
+        role="tooltip" aria-label={contentLabel}
         className={`mc-tip-bubble${contentClassName ? ` ${contentClassName}` : ""}`}
         data-interactive={interactive || undefined}
         style={{ ...position, maxWidth: `min(${maxWidth}px, calc(100vw - 16px))` }}
-        aria-hidden={interactive ? undefined : true}
         onPointerEnter={(event) => {
           event.stopPropagation(); corridor.current = null;
           if (group.transitOwner === close) group.transitOwner = undefined;
         }}
         onPointerLeave={(event) => { event.stopPropagation(); leave(event, anchor.current); }}
         onBlur={(event) => {
-          if (interactive && !event.currentTarget.contains(event.relatedTarget) && !anchor.current!.contains(event.relatedTarget)) close();
+          if (interactive && !event.currentTarget.contains(event.relatedTarget) && !anchor.current?.contains(event.relatedTarget)) close();
         }} onKeyDown={(event) => {
           if (!interactive || event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
           const targets = [...event.currentTarget.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),[tabindex="0"]')];
           if (event.target === (event.shiftKey ? targets[0] : targets.at(-1))) {
-            (anchor.current!.firstElementChild as HTMLElement).focus({ preventScroll: true });
+            const focusTarget = anchor.current?.firstElementChild instanceof HTMLElement
+              ? anchor.current.firstElementChild
+              : anchor.current;
+            focusTarget?.focus?.({ preventScroll: true });
             if (event.shiftKey) event.preventDefault();
             else close();
           }

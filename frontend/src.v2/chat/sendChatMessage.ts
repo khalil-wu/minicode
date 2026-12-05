@@ -25,6 +25,8 @@ import {
   buildParentChatBoundaryInstruction,
   getSideChatParentBoundary,
 } from "../lib/thread-references";
+import { translateApp } from "../i18n";
+import { confirmResumableThreadGoal, needsResumableThreadGoalConfirmation } from "../composer/goal-state";
 
 export interface SendChatMessageOptions {
   /** Captured session transport and live source ownership for app actions. */
@@ -382,8 +384,25 @@ export const sendChatMessage = (options: SendChatMessageOptions): boolean | Prom
     });
   }
   const conversationId = options.conversationId || before.conversationId || "";
+  const shouldCheckResumableGoal = Boolean(
+    conversationId
+    && !options.retryFromMessageId
+    && !options.skipLocalAppend
+    && !options.allowWhileStreaming
+    && !options.untrustedAppMessage
+    && !parseRuntimeSlashInput(options.backendContent ?? options.displayContent ?? "")
+    && needsResumableThreadGoalConfirmation(conversationId),
+  );
   const change = before.pendingPermissionModeChanges[conversationId];
-  if (!change) return sendConfirmedChatMessage(capturedOptions);
+  if (!change && !shouldCheckResumableGoal) return sendConfirmedChatMessage(capturedOptions);
+  if (!change && shouldCheckResumableGoal) {
+    return (async () => {
+      await confirmResumableThreadGoal(conversationId, translateApp);
+      options.signal?.throwIfAborted();
+      if (options.active?.() === false) return false;
+      return sendConfirmedChatMessage({ ...capturedOptions, conversationId: conversationId || undefined });
+    })();
+  }
   const conversation = before.conversations.find((item) => item.id === conversationId);
   const workspaceRoot = conversationId === (before.conversationId || "")
     ? before.workingDirectory
@@ -405,6 +424,11 @@ export const sendChatMessage = (options: SendChatMessageOptions): boolean | Prom
     } else if ((!owner && !sideOwner)
       || !workspaceRootsEqual(sideOwner?.workspaceRoot || conversationWorkspacePath(owner), workspaceRoot)) {
       return false;
+    }
+    if (shouldCheckResumableGoal) {
+      await confirmResumableThreadGoal(conversationId, translateApp);
+      options.signal?.throwIfAborted();
+      if (options.active?.() === false) return false;
     }
     return sendConfirmedChatMessage({ ...capturedOptions, conversationId: conversationId || undefined });
   })();

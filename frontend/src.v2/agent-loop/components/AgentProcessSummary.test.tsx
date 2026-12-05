@@ -46,7 +46,7 @@ describe("AgentProcessSummary", () => {
     (status) => {
       const props = { status, processExpanded: false, hasTimelineItems: false, onToggle: () => undefined };
       const view = render(<AgentProcessSummary {...props} durationMs={null} />);
-      const noDurationLabel = status === "stopped" ? "你已停止" : "已完成";
+      const noDurationLabel = status === "stopped" ? "你已停止" : status === "failed" ? "处理失败" : "已完成";
       expect(screen.getByRole("status", { name: noDurationLabel })).toBeTruthy();
 
       for (const [durationMs, seconds] of [[0, 0], [196, 0], [950, 0], [1000, 1], [1950, 1]]) {
@@ -229,8 +229,22 @@ describe("AgentProcessSummary", () => {
 
     view.rerender(<AgentProcessSummary status="failed" processExpanded={false} hasTimelineItems={false}
       durationMs={null} onToggle={() => undefined} />);
-    expect(screen.getByRole("status", { name: "已完成" })).toBeTruthy();
-    expect(screen.queryByText(/处理失败|0秒|你已停止/)).toBeNull();
+    expect(screen.getByRole("status", { name: "处理失败" })).toBeTruthy();
+    expect(screen.queryByText(/已完成|0秒|你已停止/)).toBeNull();
+
+    view.rerender(<AgentProcessSummary status="failed" processExpanded={false} hasTimelineItems={false}
+      durationMs={null} failureMessage="Network disconnected" onToggle={() => undefined} />);
+    expect(screen.getByRole("status", { name: "Network disconnected" })).toBeTruthy();
+
+    view.rerender(<AgentProcessSummary status="paused" processExpanded={false} hasTimelineItems
+      durationMs={null} onToggle={() => undefined} />);
+    const pausedBtn = screen.getByRole("button", { name: "展开处理步骤" });
+    expect(pausedBtn.getAttribute("aria-describedby")).toBeTruthy();
+    expect(screen.getByText("已暂停")).toBeTruthy();
+
+    view.rerender(<AgentProcessSummary status="unknown" processExpanded={false} hasTimelineItems={false}
+      durationMs={null} onToggle={() => undefined} />);
+    expect(screen.getByRole("status", { name: "处理步骤" })).toBeTruthy();
 
     view.rerender(
       <AgentProcessSummary

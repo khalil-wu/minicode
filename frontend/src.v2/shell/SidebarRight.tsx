@@ -379,7 +379,11 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     ...mcpAppEntries.filter(entry => entry.scopeId === conversationId && entry.panelOpen).map(entry => ({
       id: mcpAppTabId(entry.app.id), label: entry.app.title, icon: <Layers {...sidebarIconProps} />,
     })),
-    ...planSidePanels.filter(entry => entry.open && (!entry.conversationId || !conversationId || entry.conversationId === conversationId || rightStackTab === entry.tabId)).map(entry => ({
+    ...planSidePanels.filter(entry => entry.open && (
+      entry.conversationId
+        ? Boolean(conversationId) && entry.conversationId === conversationId
+        : !conversationId
+    )).map(entry => ({
       id: entry.tabId, label: entry.title || tr("方案"), icon: <FileText {...sidebarIconProps} />,
     })),
     { id: "tasks", label: tr("上下文"), icon: <PanelRightOpen {...sidebarIconProps} /> },
@@ -442,6 +446,14 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   const openedTabs = openTabIds
     .map((id) => tabById.get(id))
     .filter((tab): tab is { id: StackTab; label: string; badge?: string; icon: React.ReactNode } => Boolean(tab));
+  useEffect(() => {
+    if (activeTab.startsWith("plan:") && !tabById.has(activeTab)) {
+      const fallback = openedTabs[0]?.id ?? "tasks";
+      if (fallback !== activeTab) {
+        setActiveTab(fallback);
+      }
+    }
+  }, [activeTab, tabById, openedTabs, setActiveTab]);
   type SharedTab = { key: string; label: string; panel: typeof openedTabs[number]; nativeId?: string };
   const sharedTabs = openedTabs.flatMap<SharedTab>(panel => panel.id === "browser"
     ? browserTabs.map(tab => ({ key: `browser:${tab.id}`, label: tab.title, panel, nativeId: tab.id }))

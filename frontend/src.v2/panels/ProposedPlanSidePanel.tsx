@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
-import { Check, Copy, Download, FileText, X } from "../lib/icons";
+import { Check, Copy, Download, Eye, FileText, Pencil, X } from "../lib/icons";
 import { copyText } from "../lib/clipboard";
-import { downloadPlanMarkdown, usePlanSidePanels } from "../lib/plan-side-panel";
+import {
+  downloadPlanMarkdown,
+  updatePlanSidePanelContent,
+  usePlanSidePanels,
+} from "../lib/plan-side-panel";
 import { MarkdownRenderer } from "../chat/messages/MarkdownRenderer";
 
 export function ProposedPlanSidePanel({
@@ -12,14 +16,31 @@ export function ProposedPlanSidePanel({
   planKey: string;
   onClose: () => void;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const entries = usePlanSidePanels();
   const entry = entries.find((item) => item.key === planKey);
   const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    setEditing(false);
+  }, [planKey]);
+
+  useEffect(() => {
+    if (editing) {
+      editorRef.current?.focus();
+    }
+  }, [editing]);
 
   useEffect(() => () => {
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
+
+  const handleToggleEditing = useCallback(() => {
+    setEditing((prev) => !prev);
   }, []);
 
   const handleCopy = useCallback(() => {
@@ -39,11 +60,16 @@ export function ProposedPlanSidePanel({
 
   if (!entry) return null;
 
+  const toggleEditLabel = editing
+    ? (isEn ? "Preview plan" : "预览方案")
+    : (isEn ? "Edit plan" : "编辑方案");
+
   return (
     <div
       className="proposed-plan-side-panel"
       data-plan-key={entry.planKey}
       data-conversation-id={entry.conversationId}
+      data-editing={editing ? "true" : "false"}
     >
       <div className="proposed-plan-side-panel-header">
         <span className="proposed-plan-side-panel-title">
@@ -51,6 +77,16 @@ export function ProposedPlanSidePanel({
           <span>{entry.title || tr("方案")}</span>
         </span>
         <div className="proposed-plan-side-panel-actions">
+          <button
+            type="button"
+            className={`proposed-plan-action-btn${editing ? " is-active" : ""}`}
+            aria-label={toggleEditLabel}
+            aria-pressed={editing}
+            title={toggleEditLabel}
+            onClick={handleToggleEditing}
+          >
+            {editing ? <Eye size={14} aria-hidden="true" /> : <Pencil size={14} aria-hidden="true" />}
+          </button>
           <button
             type="button"
             className="proposed-plan-action-btn"
@@ -80,15 +116,32 @@ export function ProposedPlanSidePanel({
           </button>
         </div>
       </div>
-      <div className="proposed-plan-side-panel-body md-prose">
-        <MarkdownRenderer
-          content={entry.content}
-          conversationId={entry.conversationId || undefined}
-          turnId={entry.planKey || undefined}
-          workspaceRoot={entry.cwd}
-          isStreaming={false}
-          allowWideBlocks
-        />
+      <div className={`proposed-plan-side-panel-body${editing ? " is-editing" : " md-prose"}`}>
+        {editing ? (
+          <textarea
+            ref={editorRef}
+            className="proposed-plan-side-panel-editor"
+            value={entry.content}
+            onChange={(event) => updatePlanSidePanelContent(entry.key, event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setEditing(false);
+              }
+            }}
+            aria-label={isEn ? "Edit plan markdown" : "编辑方案内容"}
+            spellCheck={false}
+          />
+        ) : (
+          <MarkdownRenderer
+            content={entry.content}
+            conversationId={entry.conversationId || undefined}
+            turnId={entry.planKey || undefined}
+            workspaceRoot={entry.cwd}
+            isStreaming={false}
+            allowWideBlocks
+          />
+        )}
       </div>
     </div>
   );

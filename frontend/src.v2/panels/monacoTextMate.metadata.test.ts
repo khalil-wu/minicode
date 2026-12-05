@@ -5,6 +5,7 @@ import * as Monaco from "monaco-editor/editor/editor.api.js";
 import { TokenizationRegistry, type NativeTokenizationSupport } from "monaco-editor/editor/common/languages.js";
 import { TokenMetadata } from "monaco-editor/editor/common/encodedTokenAttributes.js";
 import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
+import { mergeTextMateTokenMetadata, TextMateState } from "./monacoTextMate";
 import { applyAppearanceColors, emptyAppearanceColors } from "../lib/appearance-colors";
 import { defaultThemePreferences } from "../lib/appearance-themes";
 import { loadCodeTheme } from "../lib/code-themes";
@@ -114,4 +115,24 @@ it("preserves HTML script/style embedded language IDs and native boundaries whil
     expect(js.getValue()).toBe('const existing = "kept";');
     expect(TokenMetadata.getTokenType(at(actual[4], lines[4].indexOf("text")))).toBe(2);
   } finally { html.dispose(); js.dispose(); }
+});
+
+it("W6FE2-04: preserves TextMate font styles (italic/bold/underline/strikethrough) and compares stack states structurally", () => {
+  const nativeMetadata = (1 << 8) | 1024;
+  const italicBoldUnderline = (1 | 2 | 4) << 11;
+  const foregroundBits = 5 << 15;
+  const merged = mergeTextMateTokenMetadata(nativeMetadata, italicBoldUnderline, foregroundBits);
+  expect(TokenMetadata.getFontStyle(merged)).toBe(1 | 2 | 4);
+  expect(TokenMetadata.getForeground(merged)).toBe(5);
+  expect(TokenMetadata.getTokenType(merged)).toBe(1);
+  expect(TokenMetadata.containsBalancedBrackets(merged)).toBe(true);
+
+  const stackA = { equals: (other: unknown) => (other as { tag?: string })?.tag === "same", tag: "same" } as never;
+  const stackB = { equals: (other: unknown) => (other as { tag?: string })?.tag === "same", tag: "same" } as never;
+  const stackC = { equals: () => false, tag: "diff" } as never;
+  const stateA = new TextMateState(stackA, null);
+  const stateB = new TextMateState(stackB, null);
+  const stateC = new TextMateState(stackC, null);
+  expect(stateA.equals(stateB)).toBe(true);
+  expect(stateA.equals(stateC)).toBe(false);
 });

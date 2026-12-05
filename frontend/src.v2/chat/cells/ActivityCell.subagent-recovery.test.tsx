@@ -46,7 +46,7 @@ describe("child provider failure evidence", () => {
     const activities = turn.committedCells.filter(cell => cell.kind === "activity");
     expect(activities).toHaveLength(1);
     const activity = activities[0];
-    expect(activity.title).toBe("Reconnecting 1/2");
+    expect(activity.title).toBe("正在重新连接 1/2");
     expect(activity.progress).toMatchObject({ phase: "recover", retryAttempt: 1, maxRetries: 2, errorMessage: error });
     const view = render(<ActivityCell cell={{ ...activity, collapsed: false }} conversationId="child-parent" />);
     const summary = screen.getByRole("button", { name: "正在重新连接 1/2" });

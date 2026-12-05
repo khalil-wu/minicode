@@ -44,7 +44,54 @@ const editors = new Map<string, GoalEditorState>();
 const listeners = new Set<() => void>();
 const resolvedObjectiveCache = new Map<string, string>();
 const resolvingObjectives = new Map<string, Promise<void>>();
+const dismissedResumeGoals = new Map<string, string>();
+const RESUMABLE_GOAL_STATUSES = new Set(["paused", "blocked", "usage_limited"]);
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+
+export const isResumableGoalStatus = (status?: string | null): boolean => Boolean(status && RESUMABLE_GOAL_STATUSES.has(status));
+
+const resumableGoalSignature = (goal: ConversationGoal): string => `${goal.id ?? ""}\0${goal.status}\0${goal.text}`;
+
+export const clearThreadGoalResumeConfirmation = (owner: string) => {
+  if (!owner) return;
+  dismissedResumeGoals.delete(owner);
+};
+
+export const needsResumableThreadGoalConfirmation = (owner: string): boolean => {
+  if (!owner) return false;
+  const state = useAppStore.getState();
+  if (!capabilityFeatureEnabled(state.runtimeCapabilities, "goals")) return false;
+  if ((state.conversationId || "") !== owner) return false;
+  const goal = state.activeGoal;
+  if (!goal || !isResumableGoalStatus(goal.status)) return false;
+  return dismissedResumeGoals.get(owner) !== resumableGoalSignature(goal);
+};
+
+export async function confirmResumableThreadGoal(owner: string, tr: Translate): Promise<void> {
+  if (!needsResumableThreadGoalConfirmation(owner)) return;
+  const state = useAppStore.getState();
+  const goal = state.activeGoal;
+  if (!goal || !isResumableGoalStatus(goal.status)) return;
+  const signature = resumableGoalSignature(goal);
+  const { showConfirm } = await import("../overlays/DialogService");
+  const resume = await showConfirm({
+    title: tr("继续已暂停的目标？"),
+    message: tr("当前对话有一个已暂停的目标。要在发送此消息的同时继续执行该目标，还是保持目标暂停？"),
+    preview: goal.text,
+    confirmLabel: tr("继续目标"),
+    cancelLabel: tr("保持暂停"),
+  });
+  if (!resume) {
+    dismissedResumeGoals.set(owner, signature);
+    return;
+  }
+  dismissedResumeGoals.delete(owner);
+  try {
+    await updateThreadGoal(owner, "resume");
+  } catch (error) {
+    pushToast(error instanceof Error ? error.message : tr("保存目标失败"), "error");
+  }
+}
 export const readGoalEditor = (owner: string) => editors.get(owner);
 export const updateGoalEditor = (owner: string, patch: Partial<GoalEditorState>) => {
   const existing = editors.get(owner);
@@ -73,6 +120,7 @@ export const clearGoalEditorCacheForTests = () => {
   editors.clear();
   resolvedObjectiveCache.clear();
   resolvingObjectives.clear();
+  dismissedResumeGoals.clear();
 };
 
 export const isGoalImageAttachment = (attachment: ComposerAttachment): boolean => {
@@ -372,6 +420,7 @@ export async function updateThreadGoal(owner: string, action: "set" | "pause" | 
     action, ...(text === undefined ? {} : { text }), ...(status === undefined ? {} : { status }), source: "frontend.goal" }, "goal");
   if (!commandResultSucceeded(result)) throw new Error(result.message);
   const data = result.data as { goal: GoalInfo; revision: number };
+  clearThreadGoalResumeConfirmation(owner);
   useAppStore.getState().setActiveGoal(toConversationGoal(data.goal), owner, data.revision);
   return result;
 }

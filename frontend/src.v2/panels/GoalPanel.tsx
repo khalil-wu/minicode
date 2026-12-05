@@ -117,6 +117,11 @@ export function GoalPanel({ onClose, active }: { onClose: () => void; active: bo
       updateGoalEditor(capturedOwner, { busy: null, pendingSourceObjective: null });
     }
   };
+  const retryLoad = () => {
+    if (!connected || !goal || editor.loadingObjective) return;
+    updateGoalEditor(owner, { loadError: null, loadingObjective: true });
+    void resolveGoalObjectiveForEditor(owner, goal.text);
+  };
   const minutes = Math.max(0, Math.floor((now - editor.savedAtMs) / 60000));
   return <div className="goal-panel" onKeyDown={event => {
     if (!event.defaultPrevented && !event.nativeEvent.isComposing && matchesShortcut(event.nativeEvent, "Mod+S")) {
@@ -130,6 +135,12 @@ export function GoalPanel({ onClose, active }: { onClose: () => void; active: bo
       <button type="button" className="goal-panel-save" disabled={!canSave} aria-busy={editor.busy === "save"}
         onClick={() => void save()}>{editor.busy === "save" && <GoalLoadingIndicator />}{tr("保存")}</button>
     </div>
+    {editor.loadError && (
+      <div className="goal-panel-error" role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "8px 12px", borderBottom: "1px solid var(--border-subtle)", color: "var(--state-danger)", fontSize: "var(--text-xs)" }}>
+        <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{editor.loadError}</span>
+        <button type="button" className="btn-ghost" disabled={!connected || Boolean(editor.loadingObjective)} onClick={retryLoad}>{tr("重试")}</button>
+      </div>
+    )}
     <div className="goal-panel-editor">
       <RichComposerEditor key={owner} ref={input} value={editor.draft} document={editor.document} disabled={Boolean(editor.busy || editor.loadingObjective || editor.loadError)}
         ariaLabel={tr("目标")} placeholder={editor.loadingObjective ? tr("正在加载目标…") : tr("目标")} enterBehavior="newline" plainTextMode={false} referenceMentions={false}

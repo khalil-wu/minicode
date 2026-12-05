@@ -9,6 +9,7 @@ import { SettingsSourceIcon } from "../overlays/SettingsSourceIcon";
 import { DictationPermissionIcon } from "./DictationPermissionIcon";
 
 type TrialError = { message: string; retry?: () => Promise<void> };
+type SetupFailedAction = { kind: "read" } | { kind: "enable" } | { kind: "permission"; permission: DictationPermission };
 const messageOf = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 function enableError(result: Extract<DictationEnableResult, { success: false }>, tr: Translate) {
   if (result.reason === "permissions-required") return tr("允许下方三项权限，然后重试。");
@@ -40,6 +41,9 @@ export function DictationSetupWindow({ runtime }: { runtime: DictationSetupRunti
   const reading = useRef(0);
   const operation = useRef(false);
   const trialToken = useRef("");
+  const lastFailedAction = useRef<SetupFailedAction>({ kind: "read" });
+  const trialPressedRef = useRef(false);
+  const trialCancelRef = useRef<(() => void) | null>(null);
   const reportNativeError = useCallback((reason: unknown) => {
     setEnableFailure(null);
     setSetupError(messageOf(reason));
@@ -64,7 +68,12 @@ export function DictationSetupWindow({ runtime }: { runtime: DictationSetupRunti
     try {
       const value = await runtime.getSetup();
       if (reading.current === id) setPermissions(value);
-    } catch (reason) { if (reading.current === id) setSetupError(messageOf(reason)); }
+    } catch (reason) {
+      if (reading.current === id) {
+        lastFailedAction.current = { kind: "read" };
+        setSetupError(messageOf(reason));
+      }
+    }
   }, [runtime]);
   useEffect(() => {
     void readPermissions();
@@ -84,15 +93,34 @@ export function DictationSetupWindow({ runtime }: { runtime: DictationSetupRunti
   const request = async (permission?: DictationPermission) => {
     if (operation.current) return;
     operation.current = true; setPending(true); setSetupError(""); setEnableFailure(null);
+    const action: SetupFailedAction = permission ? { kind: "permission", permission } : { kind: "enable" };
     try {
       if (permission) setPermissions(await runtime.requestPermission(permission));
       else {
         const result = await runtime.enable();
         if (result.success) await runtime.close();
-        else setEnableFailure(result);
+        else {
+          lastFailedAction.current = action;
+          setEnableFailure(result);
+        }
       }
-    } catch (reason) { reportNativeError(reason); }
+    } catch (reason) {
+      lastFailedAction.current = action;
+      reportNativeError(reason);
+    }
     finally { await readPermissions(); operation.current = false; setPending(false); }
+  };
+  const retrySetupObservation = () => {
+    setSetupError("");
+    setEnableFailure(null);
+    const failed = lastFailedAction.current;
+    if (failed.kind === "enable") {
+      void request();
+    } else if (failed.kind === "permission") {
+      void request(failed.permission);
+    } else {
+      void readPermissions();
+    }
   };
   const retry = async () => {
     const current = trialError;
@@ -108,14 +136,26 @@ export function DictationSetupWindow({ runtime }: { runtime: DictationSetupRunti
   const disabled = pending || !permissions?.supported;
   const enableErrorText = enableFailure ? enableError(enableFailure, tr) + (enableFailure.error ? " " + enableFailure.error : "") : "";
   const observation = setupError || enableErrorText || (permissions?.supported === false ? tr("此应用当前无法使用全局听写。") : permissions?.inputMonitoring === "unavailable" ? tr("无法检查 macOS 权限，请重试。") : "");
+  const isTrialRecording = recording.phase === "checking" || recording.phase === "recording";
   return <form className="dictation-setup-window" aria-labelledby="dictation-setup-title"
-    onKeyDown={event => { if (event.key === "Escape") void runtime.close().catch(reportNativeError); }}
+    onKeyDown={event => {
+      if (event.key !== "Escape") return;
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (isTrialRecording || trialPressedRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        trialCancelRef.current?.();
+        return;
+      }
+      void runtime.close().catch(reportNativeError);
+    }}
     onSubmit={event => { event.preventDefault(); if (allGranted && !disabled) void request(); }}>
     <div className="dictation-setup-titlebar" aria-hidden="true" />
     <div className="dictation-setup-content">
       <header><h1 id="dictation-setup-title">{tr("在任何应用中听写")}</h1></header>
       <DictationTrial runtime={runtime} transcript={transcript} error={trialError?.message} retry={trialError?.retry ? retry : undefined}
         phase={recording.phase} microphoneGranted={microphoneGranted} disabled={disabled}
+        pressedRef={trialPressedRef} cancelRef={trialCancelRef}
         onRequestMicrophone={() => void request("microphone")} onError={message => setTrialError({ message })} />
       {permissions && permissions.holdHotkey !== "Fn" && <p className="dictation-setup-shortcut-note">{tr("此试用使用 Fn；你在其他应用中的快捷键是 {v0}。", { v0: permissions.holdHotkey })}</p>}
       <div className="dictation-setup-permissions">
@@ -130,7 +170,7 @@ export function DictationSetupWindow({ runtime }: { runtime: DictationSetupRunti
           label={tr("辅助功能")} description={tr("允许 MiniCode 将听写文字插入你正在使用的应用。")} onAllow={() => void request("accessibility")} />
       </div>
       {(observation || !permissions) && <div className="dictation-setup-feedback" aria-live="polite">
-        {observation ? <div role="alert"><p>{observation}</p><button type="button" className="dictation-setup-action" disabled={pending} onClick={() => { setSetupError(""); setEnableFailure(null); void readPermissions(); }}>{tr("重试")}</button></div>
+        {observation ? <div role="alert"><p>{observation}</p><button type="button" className="dictation-setup-action" disabled={pending} onClick={retrySetupObservation}>{tr("重试")}</button></div>
           : <p>{tr("正在检查 macOS 权限…")}</p>}
       </div>}
     </div>
@@ -155,12 +195,15 @@ function PermissionRow({ permission, granted, next, label, description, onAllow,
   </div>;
 }
 
-function DictationTrial({ runtime, transcript, error, retry, phase, microphoneGranted, disabled, onRequestMicrophone, onError }: {
+function DictationTrial({ runtime, transcript, error, retry, phase, microphoneGranted, disabled, pressedRef, cancelRef, onRequestMicrophone, onError }: {
   runtime: DictationSetupRuntime; transcript: string; error?: string; retry?: () => void; phase: ReturnType<typeof dictationController.getSnapshot>["phase"];
-  microphoneGranted: boolean; disabled: boolean; onRequestMicrophone: () => void; onError: (message: string) => void;
+  microphoneGranted: boolean; disabled: boolean;
+  pressedRef: React.MutableRefObject<boolean>;
+  cancelRef: React.MutableRefObject<(() => void) | null>;
+  onRequestMicrophone: () => void; onError: (message: string) => void;
 }) {
   const { t: tr } = useI18n();
-  const pressed = useRef(false);
+  const pressed = pressedRef;
   const canvas = useRef<HTMLCanvasElement>(null);
   const isRecording = phase === "checking" || phase === "recording";
   const transcribing = phase === "transcribing";
@@ -170,27 +213,38 @@ function DictationTrial({ runtime, transcript, error, retry, phase, microphoneGr
     if (unavailable || isRecording) return false;
     if (!microphoneGranted) { onRequestMicrophone(); return false; }
     pressed.current = true;
-    void runtime.trialPress(true).catch(report); return true;
+    void runtime.trialPress(true).catch(reason => {
+      pressed.current = false;
+      report(reason);
+    });
+    return true;
   };
   const release = () => { if (pressed.current) { pressed.current = false; void runtime.trialPress(false).catch(report); } };
   const cancel = () => { pressed.current = false; void runtime.trialCancel().catch(report); };
+  cancelRef.current = cancel;
   useEffect(() => {
     if (phase !== "recording") return;
     const element = canvas.current!;
     const context = element.getContext("2d")!;
-    const scale = window.devicePixelRatio;
+    const scale = window.devicePixelRatio || 1;
     element.width = 56 * scale; element.height = 16 * scale;
     context.scale(scale, scale); context.strokeStyle = "#ffffff"; context.lineWidth = 1.5;
     let frame: number;
     const draw = () => {
       context.clearRect(0, 0, 56, 16);
       const samples = dictationController.getWaveform();
-      if (samples) {
+      if (samples && samples.length > 0) {
         context.beginPath();
-        samples.forEach((value, index) => {
-          const x = index / (samples.length - 1) * 56, y = 8 + (value - 128) / 128 * 8;
-          if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
-        });
+        if (samples.length === 1) {
+          const y = 8 + (samples[0] - 128) / 128 * 8;
+          context.moveTo(0, y);
+          context.lineTo(56, y);
+        } else {
+          samples.forEach((value, index) => {
+            const x = index / (samples.length - 1) * 56, y = 8 + (value - 128) / 128 * 8;
+            if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+          });
+        }
         context.stroke();
       }
       frame = requestAnimationFrame(draw);

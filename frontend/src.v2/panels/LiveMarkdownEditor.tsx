@@ -479,7 +479,14 @@ export const LiveMarkdownEditor = (props: LiveMarkdownEditorProps) => {
         }),
         invertedEffects.of((transaction) => transaction.effects.filter((effect) => effect.is(sourceEolChanged))
           .map(() => sourceEolChanged.of(transaction.startState.lineBreak))),
-        keymap.of([{ key: "Mod-f", run: openMarkdownFind, scope: "editor search-panel" }, ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
+        keymap.of([
+          { key: "Mod-f", run: openMarkdownFind, scope: "editor search-panel" },
+          { key: "Mod-h", mac: "Mod-Alt-f", run: openMarkdownReplace, scope: "editor search-panel" },
+          ...searchKeymap,
+          ...historyKeymap,
+          ...defaultKeymap,
+          indentWithTab,
+        ]),
         languageConfig.current.of(languageExtensions()),
         indentConfig.current.of(indentExtensions()),
         liveConfig.current.of(liveMarkdown(props, tr)),

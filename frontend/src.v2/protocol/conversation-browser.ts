@@ -1,10 +1,17 @@
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { getWebSocket } from "../hooks/useWebSocket";
+import { safeURL } from "../lib/safe-parse";
 import { ApiError, apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "./api";
 import type { WorkspaceFilePreviewResponse } from "./workspace";
 
-export type ConversationBrowserOwner = { conversationId: string; executionCwd: string; environmentId?: string };
+export type ConversationBrowserOwner = {
+  conversationId: string;
+  executionCwd: string;
+  environmentId?: string;
+  browserRoot?: string;
+  sessionId?: string;
+};
 export interface ConversationBrowserEntry {
   name: string;
   path: string;
@@ -20,13 +27,19 @@ export interface ConversationBrowserTree {
 }
 
 function browserUrl(owner: ConversationBrowserOwner, method: string, path: string) {
-  const sessionId = getWebSocket()?.sessionId;
+  const sessionId = owner.sessionId?.trim() || getWebSocket()?.sessionId;
   if (!sessionId) throw new Error("The file browser needs a connected session.");
-  const url = new URL(`${apiBase()}/api/workspace/${method}`);
+  const base = apiBase();
+  const fallbackOrigin = typeof window !== "undefined" && /^https?:/i.test(window.location?.origin || "")
+    ? window.location.origin
+    : "http://127.0.0.1";
+  const url = safeURL(`${base}/api/workspace/${method}`, fallbackOrigin);
+  if (!url) throw new Error("Invalid file browser API endpoint.");
   url.searchParams.set("session_id", sessionId);
   url.searchParams.set("conversation_id", owner.conversationId);
   url.searchParams.set("execution_cwd", owner.executionCwd);
   if (owner.environmentId) url.searchParams.set("environment_id", owner.environmentId);
+  if (owner.browserRoot) url.searchParams.set("browser_root", owner.browserRoot);
   url.searchParams.set("path", path);
   return url;
 }

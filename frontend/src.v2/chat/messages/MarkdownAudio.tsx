@@ -77,6 +77,13 @@ export function MarkdownAudio({ sourcePath, src, loadOriginal, label, title }: M
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+  useEffect(() => {
+    setStatus(src ? "loading" : "unavailable");
+    setDuration(0);
+    setCurrentTime(0);
+    setPlaying(false);
+    setMenuOpen(false);
+  }, [src]);
   const saveCopy = async () => {
     if (!src) return;
     try {
@@ -87,8 +94,20 @@ export function MarkdownAudio({ sourcePath, src, loadOriginal, label, title }: M
         if (!response.ok) throw new Error("Audio resource unavailable");
         blob = await response.blob();
       }
-      const extension = ({ "audio/aac": "aac", "audio/flac": "flac", "audio/mp4": "m4a", "audio/mpeg": "mp3",
-        "audio/ogg": "ogg", "audio/wav": "wav", "audio/webm": "webm" } as Record<string, string>)[blob.type];
+      const normalizedMime = String(blob.type || "").split(";", 1)[0].trim().toLowerCase();
+      const extension = ({
+        "audio/aac": "aac",
+        "audio/flac": "flac",
+        "audio/mp4": "m4a",
+        "audio/m4a": "m4a",
+        "audio/x-m4a": "m4a",
+        "audio/mpeg": "mp3",
+        "audio/mp3": "mp3",
+        "audio/ogg": "ogg",
+        "audio/wav": "wav",
+        "audio/x-wav": "wav",
+        "audio/webm": "webm",
+      } as Record<string, string>)[normalizedMime];
       const saveName = isData && extension && !/\.[a-z0-9]+$/i.test(name) ? `${name}.${extension}` : name;
       if (mounted.current) await saveBlobFile(blob, saveName.replace(/[<>:"/\\|?*]/g, "_"));
     } catch {
@@ -121,11 +140,11 @@ export function MarkdownAudio({ sourcePath, src, loadOriginal, label, title }: M
             aria-label={playing ? t("暂停 {name}", { name }) : t("播放 {name}", { name })} onClick={togglePlayback}>
             {playing ? <PauseIcon size={16} aria-hidden="true" /> : <PlayIcon size={16} aria-hidden="true" />}
           </Button> : null}
-        <IconButton ref={more} className="md-audio-more" label={t("{name} 的更多选项", { name })}
+        {items.length > 0 && <IconButton ref={more} className="md-audio-more" label={t("{name} 的更多选项", { name })}
           aria-haspopup="menu" aria-controls={menuOpen ? menuId : undefined} aria-expanded={menuOpen}
           onClick={() => setMenuOpen(open => !open)}>
           <MoreHorizontal size={18} aria-hidden="true" />
-        </IconButton>
+        </IconButton>}
       </span>
     </span>
     {status === "ready" && <span className="md-audio-progress">
@@ -144,7 +163,7 @@ export function MarkdownAudio({ sourcePath, src, loadOriginal, label, title }: M
       onTimeUpdate={event => setCurrentTime(event.currentTarget.currentTime)}
       onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
       onError={() => { setPlaying(false); setStatus("unavailable"); }} />}
-    {menuOpen && <ContextMenu id={menuId} items={items} ariaLabel={t("{name} 的更多选项", { name })}
+    {menuOpen && items.length > 0 && <ContextMenu id={menuId} items={items} ariaLabel={t("{name} 的更多选项", { name })}
       position={{ x: more.current?.getBoundingClientRect().right ?? 0, y: more.current?.getBoundingClientRect().bottom ?? 0 }}
       anchor={more.current ?? undefined} side="bottom" align="end" focusFirst loopTab
       className="md-audio-actions-menu" style={{ minWidth: 160 }} returnFocusTo={more.current ?? undefined}

@@ -73,7 +73,11 @@ function readWebStringMap(storageKey: string, prefixFilter?: string): Record<str
 }
 
 function writeWebStringMap(storageKey: string, value: Record<string, string>) {
-  window.localStorage.setItem(storageKey, JSON.stringify(value));
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota or private-mode access errors.
+  }
 }
 
 function sanitizeMap(value: unknown, prefixFilter?: string): Record<string, string> {
@@ -117,8 +121,9 @@ export async function savePreferredFileViewer(
       [entryKey]: selection,
     };
     if (isDesktop()) {
-      await desktop()!.preferences.set({ preferredViewers: next });
-      notifyListeners();
+      const prefsApi = desktop()!.preferences;
+      await prefsApi.set({ preferredViewers: next });
+      if (typeof prefsApi.onChanged !== "function") notifyListeners();
       return next;
     }
     writeWebStringMap(WEB_VIEWERS_KEY, next);
@@ -139,8 +144,9 @@ export async function savePreferredUrlViewer(
       [preferenceKey]: serverKey,
     };
     if (isDesktop()) {
-      await desktop()!.preferences.set({ preferredUrlViewers: next });
-      notifyListeners();
+      const prefsApi = desktop()!.preferences;
+      await prefsApi.set({ preferredUrlViewers: next });
+      if (typeof prefsApi.onChanged !== "function") notifyListeners();
       return next;
     }
     writeWebStringMap(WEB_URL_VIEWERS_KEY, next);
@@ -158,8 +164,9 @@ export async function removePreferredUrlViewer(
     const next: PreferredUrlViewersMap = { ...current.preferredUrlViewers };
     delete next[preferenceKey];
     if (isDesktop()) {
-      await desktop()!.preferences.set({ preferredUrlViewers: next });
-      notifyListeners();
+      const prefsApi = desktop()!.preferences;
+      await prefsApi.set({ preferredUrlViewers: next });
+      if (typeof prefsApi.onChanged !== "function") notifyListeners();
       return next;
     }
     writeWebStringMap(WEB_URL_VIEWERS_KEY, next);

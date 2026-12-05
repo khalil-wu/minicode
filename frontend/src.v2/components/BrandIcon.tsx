@@ -142,11 +142,16 @@ export const BrandIcon = ({
   fallbackIcon?: ReactNode;
   inferBrand?: boolean;
 }) => {
-  const brand = inferBrand ? websiteUrl ? resolveWebsiteBrandIcon(websiteUrl) : resolveBrandIcon(value) : null;
+  const brand = inferBrand
+    ? (websiteUrl
+        ? (resolveWebsiteBrandIcon(websiteUrl) ?? (fallback !== "web" ? resolveBrandIcon(value) : null))
+        : resolveBrandIcon(value))
+    : null;
   const website = fallback === "web" ? webUrl(websiteUrl) : null;
   const websiteIcon = website && !["localhost", "127.0.0.1", "[::1]"].includes(website.hostname)
     ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(website.hostname)}&sz=32` : "";
-  const remoteIcon = fallback === "web" && brand ? "" : safeWebIconUrl(iconUrl)?.toString() ?? websiteIcon;
+  const declaredIcon = safeWebIconUrl(iconUrl)?.toString() ?? "";
+  const remoteIcon = declaredIcon || (fallback === "web" && brand ? "" : websiteIcon);
   const [remoteImage, setRemoteImage] = useState<{ url: string; status: "pending" | "loaded" | "failed" }>({ url: remoteIcon, status: "pending" });
   if (remoteImage.url !== remoteIcon) setRemoteImage({ url: remoteIcon, status: "pending" });
   // Known websites use their bundled identity. Other public websites resolve

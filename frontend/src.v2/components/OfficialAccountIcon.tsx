@@ -106,6 +106,8 @@ const nameKeywordToBrand: readonly [string, string][] = [
   ["cortex", "cortex-code"],
 ];
 
+const customVectorBrands = new Set(["fx", "droid", "auggie"]);
+
 function normalizeBrandKey(provider: string, agentId?: string, name?: string) {
   const providerKey = provider.trim().toLowerCase();
   const normalizedProvider = brandAliases[providerKey] ?? providerKey;
@@ -113,7 +115,7 @@ function normalizeBrandKey(provider: string, agentId?: string, name?: string) {
 
   const normalizedAgentId = agentId?.trim().toLowerCase() ?? "";
   const matchedById = brandAliases[normalizedAgentId] ?? normalizedAgentId;
-  if (matchedById && brands[matchedById]) return matchedById;
+  if (matchedById && (brands[matchedById] || customVectorBrands.has(matchedById))) return matchedById;
 
   const lowerName = (name ?? "").trim().toLowerCase();
   if (lowerName) {
@@ -202,6 +204,7 @@ export function OfficialAccountIcon({
         alt=""
         width={size}
         height={size}
+        referrerPolicy="no-referrer"
         className="brand-icon-image"
         data-icon-kind="color"
         style={{ objectFit: "contain", borderRadius: 3 }}

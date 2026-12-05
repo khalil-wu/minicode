@@ -1,10 +1,13 @@
 /* @vitest-environment jsdom */
-import { afterEach, describe, expect, it } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import type { ChatMessage } from "../stores/types";
+import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
 import { collectLiveArtifacts, LiveArtifacts } from "./LiveArtifacts";
+import * as conversationResources from "../protocol/conversation-resources";
+import * as wsMod from "../hooks/useWebSocket";
 
 afterEach(cleanup);
 
@@ -156,5 +159,94 @@ describe("LiveArtifacts projection", () => {
     expect(first).toMatchObject({ artifactId: "shot-live", conversationId: "conversation-one" });
     expect(second).toMatchObject({ artifactId: "shot-live", conversationId: "conversation-two" });
     expect(first.conversationId).not.toBe(second.conversationId);
+  });
+
+  it("FE8-11: merges paginated backend resources, resets filters across conversations, and localizes LiveArtifacts in en-US", async () => {
+    const wsSpy = vi.spyOn(wsMod, "getWebSocket").mockReturnValue({ sessionId: "sess-live-1" } as never);
+    const fetchSpy = vi.spyOn(conversationResources, "fetchConversationResources")
+      .mockResolvedValueOnce({
+        conversation_id: "conv-a",
+        workspace_root: "/proj",
+        total: 2,
+        has_more: true,
+        after: "res-1",
+        items: [{
+          id: "artifact:hist-1",
+          artifact_id: "hist-1",
+          source: "artifact",
+          kind: "file",
+          name: "historical-report.md",
+          media_type: "text/markdown",
+          size_bytes: 512,
+          occurred_at: 1700000000,
+          execution_result: false,
+          message_id: "msg-old-1",
+          conversation_id: "conv-a",
+          workspace_root: "/proj",
+        }],
+      })
+      .mockResolvedValueOnce({
+        conversation_id: "conv-a",
+        workspace_root: "/proj",
+        total: 2,
+        has_more: false,
+        after: "res-2",
+        items: [{
+          id: "artifact:hist-2",
+          artifact_id: "hist-2",
+          source: "artifact",
+          kind: "code",
+          name: "older-script.py",
+          media_type: "text/x-python",
+          size_bytes: 256,
+          occurred_at: 1700000001,
+          execution_result: false,
+          message_id: "msg-old-2",
+          conversation_id: "conv-a",
+          workspace_root: "/proj",
+        }],
+      })
+      .mockResolvedValue({
+        conversation_id: "conv-b",
+        workspace_root: "/proj",
+        total: 0,
+        has_more: false,
+        after: "",
+        items: [],
+      });
+
+    try {
+      useAppStore.setState({
+        liveArtifactsOpen: true,
+        isConnected: true,
+        pendingConversationSwitchId: null,
+        conversationId: "conv-a",
+        conversations: [
+          { id: "conv-a", title: "A", updatedAt: "", executionCwd: "/proj" },
+          { id: "conv-b", title: "B", updatedAt: "", executionCwd: "/proj" },
+        ],
+        messages: [message()],
+      });
+
+      const view = render(createElement(LanguageProvider, { locale: "en-US" }, createElement(LiveArtifacts)));
+      expect(await screen.findByText("historical-report.md")).toBeTruthy();
+      expect(screen.getByText("Browser screenshot")).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "Live artifacts" })).toBeTruthy();
+      expect(view.container.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+      // Pagination loads older backend resources.
+      fireEvent.click(screen.getByRole("button", { name: "Load more historical resources" }));
+      expect(await screen.findByText("older-script.py")).toBeTruthy();
+
+      // Apply search filter and verify switching conversation resets filter state cleanly.
+      const search = screen.getByRole("textbox", { name: "Search live artifacts" }) as HTMLInputElement;
+      fireEvent.change(search, { target: { value: "historical" } });
+      expect(search.value).toBe("historical");
+      act(() => useAppStore.setState({ conversationId: "conv-b", messages: [] }));
+      await waitFor(() => expect(search.value).toBe(""));
+    } finally {
+      wsSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
   });
 });

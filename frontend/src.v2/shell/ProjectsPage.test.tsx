@@ -74,7 +74,7 @@ it("persists project pin and marker changes and the sidebar consumes the named m
   page.unmount();
   const sidebar = render(<ConversationsTab conversationId="" onSetConfirmDialog={vi.fn()} />);
   expect(screen.getByRole("button", { name: "My named project", exact: true })).toBeTruthy();
-  expect(sidebar.container.querySelector(".lucide-book")).toBeTruthy();
+  expect(sidebar.container.querySelector('svg[data-source-icon="book-light-16"], .lucide-book')).toBeTruthy();
   sidebar.unmount(); render(<><ProjectsPage /><ProjectDialogHost /></>);
   fireEvent.click(screen.getByRole("button", { name: "取消置顶项目" }));
   await waitFor(() => expect(useAppStore.getState().recentWorkspaces[0].pinned).toBe(false));
@@ -711,4 +711,40 @@ it("AUDIT261204-W7CSS-08: ProjectMarker color swatches follow resolvedTheme dark
   probeLight.style.background = PROJECT_COLORS.blue[0];
   expect((lightBlue as HTMLElement).style.background).toBe(probeLight.style.background);
   expect(probeLight.style.background).not.toBe(probeDark.style.background);
+});
+
+it("FE8-09: resets pageNavigation.activeRoot to home on closing ProjectsPage without polluting projects root history", async () => {
+  const { visitNavigationRoot } = await import("../lib/page-navigation");
+  useAppStore.setState({
+    isConnected: true,
+    recentWorkspacesStatus: "loaded",
+    recentWorkspaces: [
+      { path: "C:/alpha", name: "Alpha", projectType: "project", lastOpened: 10, sourceFolders: ["C:/alpha"], pinned: true, named: true },
+    ],
+    conversations: [
+      { id: "chat-alpha-nav", title: "Alpha nav chat", workspaceRoot: "C:/alpha", projectId: "C:/alpha", updatedAt: "2026-11-25T00:00:00Z" },
+    ],
+    pageNavigation: { activeRoot: "home", roots: {}, pending: null },
+  });
+
+  act(() => visitNavigationRoot("projects"));
+  expect(useAppStore.getState().projectsOpen).toBe(true);
+  expect(useAppStore.getState().pageNavigation.activeRoot).toBe("projects");
+
+  render(<ProjectsPage />);
+  fireEvent.click(screen.getByRole("button", { name: "展开/折叠项目" }));
+  fireEvent.click(screen.getByRole("button", { name: "Alpha nav chat" }));
+
+  const afterClick = useAppStore.getState();
+  expect(afterClick.projectsOpen).toBe(false);
+  expect(afterClick.pageNavigation.activeRoot).toBe("home");
+  expect(afterClick.pageNavigation.roots.projects).toEqual({ entries: [{ kind: "projects" }], index: 0 });
+
+  // Re-visiting projects root still opens ProjectsPage instead of jumping back to a polluted chat entry.
+  act(() => {
+    useAppStore.setState({ pendingConversationSwitchId: null });
+    visitNavigationRoot("projects");
+  });
+  expect(useAppStore.getState().projectsOpen).toBe(true);
+  expect(useAppStore.getState().pageNavigation.activeRoot).toBe("projects");
 });

@@ -3188,12 +3188,13 @@ describe("SidebarRight diagnostics", () => {
       expect(screen.getByRole("tab", { name: "打开详情" }).getAttribute("aria-selected")).toBe("true");
       expect(screen.getByText(/UNIQUE_PAGE_NOTE_BODY_DETAILS/)).toBeTruthy();
 
-      // 50th distinct tool_call (eviction boundary) + 51..60 + 50 same-id updates on tool-evict-60
+      // Push past the per-conversation retention cap (500) + repeated same-id updates on the tail entry
+      const { MAX_INSPECTOR_ENTRIES_PER_OWNER } = await import("../stores/inspector-slice");
       act(() => {
-        for (let i = 50; i <= 60; i += 1) dispatchTool(`tool-evict-${i}`);
-        for (let j = 1; j <= 50; j += 1) dispatchTool("tool-evict-60");
+        for (let i = 50; i <= MAX_INSPECTOR_ENTRIES_PER_OWNER + 10; i += 1) dispatchTool(`tool-evict-${i}`);
+        for (let j = 1; j <= 50; j += 1) dispatchTool(`tool-evict-${MAX_INSPECTOR_ENTRIES_PER_OWNER + 10}`);
       });
-      expect(useAppStore.getState().inspectorEntries).toHaveLength(50);
+      expect(useAppStore.getState().inspectorEntries).toHaveLength(MAX_INSPECTOR_ENTRIES_PER_OWNER);
       expect(screen.getByRole("tab", { name: "打开详情" }).getAttribute("aria-selected")).toBe("true");
       expect(screen.getByText(/UNIQUE_PAGE_NOTE_BODY_DETAILS/)).toBeTruthy();
       expect(useAppStore.getState().draft).toBe("keep annotation draft A");
@@ -3409,6 +3410,40 @@ describe("SidebarRight diagnostics", () => {
       expect(useAppStore.getState().sideChats["side-live-3"]).toBeTruthy();
     } finally {
       setSkipSideChatCloseConfirm(false);
+    }
+  });
+
+  it("W6FE2-08: isolates plan side panels per conversation and never leaks conversation A's plan to Home or conversation B", async () => {
+    const { openPlanSidePanel, resetPlanSidePanels } = await import("../lib/plan-side-panel");
+    resetPlanSidePanels();
+    try {
+      useAppStore.setState({ conversationId: "conv-plan-a", rightPanelOpen: true, rightStackTab: "tasks" });
+      act(() => {
+        openPlanSidePanel({
+          key: "conv-plan-a:turn-1",
+          conversationId: "conv-plan-a",
+          title: "Plan From A",
+          content: "## Secret Plan A",
+        });
+      });
+      render(<SidebarRight />);
+      await waitFor(() => expect(screen.getByRole("tab", { name: /Plan From A/ })).toBeTruthy());
+
+      // Switching to Home (conversationId = null) must hide conversation A's plan tab and fall back safely
+      act(() => {
+        useAppStore.setState({ conversationId: null });
+      });
+      await waitFor(() => expect(screen.queryByRole("tab", { name: /Plan From A/ })).toBeNull());
+      expect(useAppStore.getState().rightStackTab).not.toBe("plan:conv-plan-a:turn-1");
+
+      // Switching to conversation B while forcibly setting rightStackTab to A's plan must NOT leak A's plan
+      act(() => {
+        useAppStore.setState({ conversationId: "conv-plan-b", rightStackTab: "plan:conv-plan-a:turn-1" });
+      });
+      await waitFor(() => expect(screen.queryByRole("tab", { name: /Plan From A/ })).toBeNull());
+      expect(useAppStore.getState().rightStackTab).not.toBe("plan:conv-plan-a:turn-1");
+    } finally {
+      resetPlanSidePanels();
     }
   });
 });

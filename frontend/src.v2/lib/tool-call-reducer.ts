@@ -362,14 +362,20 @@ export const reduceToolCallStart = (
   e: ToolCallEvent,
   now: number = Date.now(),
 ): Map<string, ToolCallRecord> => {
-  const next = new Map(prev);
   const existing = prev.get(e.id);
   const incomingSeq = typeof e.seq === "number" && Number.isFinite(e.seq) ? e.seq : undefined;
   const existingSeq = typeof existing?.seq === "number" && Number.isFinite(existing.seq) ? existing.seq : undefined;
   if (existing && incomingSeq !== undefined && existingSeq !== undefined && incomingSeq <= existingSeq) {
-    return next;
+    return prev instanceof Map ? prev : new Map(prev);
   }
+  const next = new Map(prev);
   const terminal = existing && isTerminalToolCallStatus(existing.status);
+  const waitingForApproval = Boolean(
+    !terminal
+    && existing
+    && (existing.transition === "waiting_approval" || existing.waitingOn !== undefined),
+  );
+  const preserveWait = waitingForApproval && e.status !== "running";
   next.set(e.id, {
     ...existing,
     id: e.id,
@@ -379,10 +385,12 @@ export const reduceToolCallStart = (
       ? existing.status
       : e.status === "pending"
         ? "pending"
-        : "running",
-    transition: terminal || e.status === "pending" ? existing?.transition : "running",
-    waitingOn: terminal || e.status === "pending" ? existing?.waitingOn : undefined,
-    blockingReason: terminal || e.status === "pending" ? existing?.blockingReason : undefined,
+        : preserveWait
+          ? existing!.status
+          : "running",
+    transition: terminal || e.status === "pending" || preserveWait ? existing?.transition : "running",
+    waitingOn: terminal || e.status === "pending" || preserveWait ? existing?.waitingOn : undefined,
+    blockingReason: terminal || e.status === "pending" || preserveWait ? existing?.blockingReason : undefined,
     startedAt: existing?.startedAt ?? e.started_at ?? now,
     displayHint: e.display_hint ?? existing?.displayHint,
     inputSummary: e.input_summary ?? existing?.inputSummary,
@@ -417,50 +425,56 @@ export const reduceToolCallResult = (
   now: number = Date.now(),
 ): Map<string, ToolCallRecord> => {
   const existing = prev.get(e.id);
-  if (!existing) return new Map(prev);
   const next = new Map(prev);
   const status = e.status === "blocked" || e.status === "failed" || e.status === "timeout"
     || e.status === "partial" || e.status === "cancelled"
     ? e.status : e.is_error ? "failed" : "success";
+  const base: ToolCallRecord = existing ?? {
+    id: e.id,
+    name: (e as { name?: string }).name || e.display_summary || "tool",
+    args: {},
+    status,
+    startedAt: e.execution_started_at ?? now,
+  };
   const incoming: ToolCallRecord = {
-    ...existing,
+    ...base,
     status,
     transition: status === "success" || status === "partial" ? "completed" : status,
     waitingOn: undefined,
     blockingReason: undefined,
     summary: e.summary,
-    mcpSource: e.mcp_source ?? existing.mcpSource,
-    mcpResult: e.mcp_result ?? existing.mcpResult,
-    mcpApp: e.mcp_app ?? existing.mcpApp,
-    mcpAppResourceUri: e.mcp_app_resource_uri ?? existing.mcpAppResourceUri,
-    mcpAppUi: e.mcp_app_ui ?? existing.mcpAppUi,
-    stdoutPreview: e.stdout_preview ?? existing.stdoutPreview,
-    stderrPreview: e.stderr_preview ?? existing.stderrPreview,
-    exitCode: e.exit_code ?? existing.exitCode,
-    recipientId: e.recipient_id ?? existing.recipientId,
-    recipientIds: e.recipient_ids ?? existing.recipientIds,
-    delegations: e.delegations ?? existing.delegations,
-    artifactId: e.artifact_id ?? existing.artifactId,
-    artifactKind: e.artifact_kind ?? existing.artifactKind,
-    artifactMediaType: e.artifact_media_type ?? existing.artifactMediaType,
-    artifactBytes: e.artifact_bytes ?? existing.artifactBytes,
+    mcpSource: e.mcp_source ?? base.mcpSource,
+    mcpResult: e.mcp_result ?? base.mcpResult,
+    mcpApp: e.mcp_app ?? base.mcpApp,
+    mcpAppResourceUri: e.mcp_app_resource_uri ?? base.mcpAppResourceUri,
+    mcpAppUi: e.mcp_app_ui ?? base.mcpAppUi,
+    stdoutPreview: e.stdout_preview ?? base.stdoutPreview,
+    stderrPreview: e.stderr_preview ?? base.stderrPreview,
+    exitCode: e.exit_code ?? base.exitCode,
+    recipientId: e.recipient_id ?? base.recipientId,
+    recipientIds: e.recipient_ids ?? base.recipientIds,
+    delegations: e.delegations ?? base.delegations,
+    artifactId: e.artifact_id ?? base.artifactId,
+    artifactKind: e.artifact_kind ?? base.artifactKind,
+    artifactMediaType: e.artifact_media_type ?? base.artifactMediaType,
+    artifactBytes: e.artifact_bytes ?? base.artifactBytes,
     sourceUrl: e.source_url,
     extractionStatus: e.extraction_status,
     contentPreview: e.content_preview,
     evidenceType: e.evidence_type,
     displaySummary: e.display_summary,
-    resultKind: e.result_kind ?? existing.resultKind,
-    activityKind: e.activity_kind ?? existing.activityKind,
-    callSource: e.call_source ?? existing.callSource,
-    commandActions: e.command_actions ?? existing.commandActions,
-    streamingAnnouncement: e.streaming_announcement ?? existing.streamingAnnouncement,
-    commandPresentation: existing.commandPresentation ?? e.command_presentation,
-    executionStartedAt: existing.executionStartedAt ?? e.execution_started_at,
-    visibility: e.visibility ?? existing.visibility,
-    groupId: e.group_id ?? existing.groupId,
-    stepId: e.step_id ?? existing.stepId,
-    taskId: e.task_id ?? existing.taskId,
-    turnId: e.turn_id ?? existing.turnId,
+    resultKind: e.result_kind ?? base.resultKind,
+    activityKind: e.activity_kind ?? base.activityKind,
+    callSource: e.call_source ?? base.callSource,
+    commandActions: e.command_actions ?? base.commandActions,
+    streamingAnnouncement: e.streaming_announcement ?? base.streamingAnnouncement,
+    commandPresentation: base.commandPresentation ?? e.command_presentation,
+    executionStartedAt: base.executionStartedAt ?? e.execution_started_at,
+    visibility: e.visibility ?? base.visibility,
+    groupId: e.group_id ?? base.groupId,
+    stepId: e.step_id ?? base.stepId,
+    taskId: e.task_id ?? base.taskId,
+    turnId: e.turn_id ?? base.turnId,
     seq: e.seq,
     limitation: e.limitation,
     provider: e.provider,
@@ -472,11 +486,11 @@ export const reduceToolCallResult = (
     recoverable: e.recoverable ?? e.error_info?.recoverable,
     projection: e.projection ?? e.error_info?.projection,
     durationMs: e.duration_ms,
-    iterationId: e.iteration_id ?? existing.iterationId,
-    phase: e.phase ?? existing.phase,
-    // Streamed input diffs are proposals. A rejected/cancelled tool must not
-    // leave that proposal behind as an applied change in history or badges.
-    diff: normalizeToolDiff(e.diff) ?? (status === "success" ? existing.diff : undefined),
+    iterationId: e.iteration_id ?? base.iterationId,
+    phase: e.phase ?? base.phase,
+    // Streamed input diffs are proposals. A rejected/cancelled/error tool must not
+    // leave that proposal behind, while non-error partial progress preserves diff.
+    diff: normalizeToolDiff(e.diff) ?? (status === "success" || (status === "partial" && !e.is_error) ? base.diff : undefined),
     outputFiles: e.output_files?.map((file) => ({
       ...(file.purpose === "output" ? { purpose: "output" as const } : {}),
       path: file.path,
@@ -484,13 +498,13 @@ export const reduceToolCallResult = (
       size: file.size,
       mimeType: file.mime_type,
       isImage: file.is_image,
-    })) ?? existing.outputFiles,
-    cleanupReceipt: e.cleanup_receipt ?? existing.cleanupReceipt,
-    supersededToolCallIds: e.superseded_tool_call_ids ?? existing.supersededToolCallIds,
-    removedFilePaths: e.removed_file_paths ?? existing.removedFilePaths,
-    finishedAt: e.completed_at_ms ?? existing.finishedAt ?? now,
+    })) ?? base.outputFiles,
+    cleanupReceipt: e.cleanup_receipt ?? base.cleanupReceipt,
+    supersededToolCallIds: e.superseded_tool_call_ids ?? base.supersededToolCallIds,
+    removedFilePaths: e.removed_file_paths ?? base.removedFilePaths,
+    finishedAt: e.completed_at_ms ?? base.finishedAt ?? now,
   };
-  next.set(e.id, mergeToolCallResultRecord(existing, incoming));
+  next.set(e.id, existing ? mergeToolCallResultRecord(existing, incoming) : incoming);
   return next;
 };
 
