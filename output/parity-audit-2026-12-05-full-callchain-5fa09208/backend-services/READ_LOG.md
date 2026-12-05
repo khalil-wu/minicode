@@ -62,3 +62,17 @@
 - 跨域只读全文 threadCatalogSync.ts:1–225、revealConversationMessage.ts:1–128、provider_text_projection.py:1–259，分别用于 DESK009、FE015、CORE009 独立复核。ChatSearch 追加845–960/1050–1140，仍 partial。其余大文件只读片段写在根 REVIEW_LOG，不虚增全文覆盖。
 - 根复核 FE015 读取现装898327字符260300–265200、778273字符3200–7900、400187字符4971580–4982000、544865字符15300–18100，实证原版整批搜索结果进入同一导航/水合。参考同样不续 cursor，且不消费 snippetMatchRange，因此未将这两点误报前端差距。
 - CORE009 的真实 SSE adapter/生产投影 probe 与 DESK010 完整生产模块内存 probe 已读后复跑；结果与保存记录一致，范围见根 REVIEW_LOG。没有启动真实 Agent、Windows 更新或参考 UI。
+
+## 批次 08：持久化与公开投影全文、thread/list 实际筛选链
+
+- 已逐段完整读 public_projection.py:1–1574、repository.py:1–4299。前者覆盖任意JSON/媒体预算、tool/MCP/来源投影、消息块、turn error/diff、分页及会话公开元数据；后者覆盖创建幂等、复制/合并、消息更新/准入、projection提交、元数据/资源、manifest代际/CAS、锁、删除墓碑、压缩文件读取、损坏回退、旧格式恢复、索引和标题。public_projection首段截断部分补读1–45后才计全文；参考尚未逐分支核尽，状态均read-not-compared。
+- AppServer thread/list完整handler及helper/serializer局部已读，service整文件仍partial。本轮参考完整filters.rs158行、协议thread1430–1595、thread_processor2752–2915/6069–6175、state threads1540–1665和LocalThreadStore list1–120/227–307。REST目录有部分能力而RPC独立实现漏接，不能以另一个入口覆盖。
+- SVC008通过真实handler/serializer+内存摘要复现规范来源/关系参数无效，并在真实repository→directory修复边界证明useStateDbOnly同样未消费；SVC009确认已命名会话漏搜preview。includedIds/forkSource及纯标题正控有效。使用合法UUID，没有真实会话读取、网络、SQLite写入或磁盘修复；脚本/JSON留存于本域。
+- 旧test_app_server_thread_list仅读1–120/240–292，未执行测试。旧Batch130筛选与搜索行修复继续有效，本轮只重开未验证的规范筛选/联合搜索子项。其它已读持久化行为继续沿参考链核对，不自动转为compared。
+
+## 批次 09：可视化状态、输入投影与第五批交叉复核
+
+- 全文读 visualization_passive_context119、visualization_state187、visualization_projection声明66/实现165/CLI6、untrusted_app_input376、thread_sections427、visualization_service244、routes_visualizations131、ws/passive_context74及前端projection18。首次合并输出中state/passive与thread_sections中段有截断，已单独补齐后才记全文；实际行数以coverage为准。上述文件全保留read-not-compared。
+- 现装400187的D6SK实际模块（字符8923641起）已完整读取，核对16KiB状态预算、32K交互上下文、两种host/thread键、100项独立上限、owner/path检查、附件去重、131072字节被动投影及失败返回。SKgO字符2232659–2232893全文、992878的Nh13字符716696–716907和waIq字符723287–724640全文已读；Python数值JSON序列化与JS边界、路径规范化依赖和全部输入重放仍待逐一比较，未立未证实问题。IhIa只读2168009起首段，不计整个模块已读。
+- 跨域完整读useConversationSearch/conversation-search/workspace-prs/provider_follow_up以复核FE016–021与CORE011；其余局部UI/API/核心/插件helper链只在根REVIEW_LOG逐范围记录，不冒领大文件全文。CORE010–012、DESK011–012及FE019–021探针均读后运行或复核实际参考后确认，无外部网络、真实远程评论/合并、插件安装或用户数据写入。
+- 继续核可视化的真实读取/队列/重放消费者，以及thread sections与其他服务；本批新问题归各责任域，根没有重复编号。

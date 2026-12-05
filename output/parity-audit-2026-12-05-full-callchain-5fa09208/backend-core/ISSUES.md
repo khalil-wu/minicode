@@ -12,6 +12,11 @@
 - [ ] `[AUDIT261205-CORE-005]` [P2] 动态工具执行使用正确命名空间，但实时及恢复后的 ThreadItem 丢失工具身份，桌面专属呈现匹配失败。
 - [ ] `[AUDIT261205-CORE-006]` [P2] 规范 write_stdin 重复返回已读终端输出，没有参考的增量消费语义。
 - [ ] `[AUDIT261205-CORE-007]` [P2] 未经常规模型采样的子代理完成/进度通知在前置压缩中被过滤，下一请求仍据旧 delivered ID 确认消费。
+- [ ] `[AUDIT261205-CORE-008]` [P2] Responses content_filter 被当作终态，缺少参考的安全指导后继续回复分支；没有网页批可隔离时无法解释限制或继续无关授权任务。
+- [ ] `[AUDIT261205-CORE-009]` [P2] 两个独立且已完成的无phase Responses助手消息被合并到第一item，第二消息身份丢失，最终答案选择变为两条拼接。
+- [ ] `[AUDIT261205-CORE-010]` [P2] Responses容量错误未遵循仅有Retry-After才重试的类型/来源门控：policy_capacity_unavailable降为NETWORK，busy文案又可冒充header。
+- [ ] `[AUDIT261205-CORE-011]` [P2] final message完成后因阻塞Stop Hook或end_turn=false继续回合时，mailbox仍停在NEXT_TURN，本回合后续采样跳过已排队的协作邮件。
+- [ ] `[AUDIT261205-CORE-012]` [P2] end_turn=false保留的原生Responses message在快照导出和导入时均被白名单剔除，恢复后退化为无原生item身份的文本消息。
 
 ## 旧项重开（不计入净新项）
 
@@ -24,10 +29,6 @@
 - [ ] `[HARNESS-RETAIN-CLIENT-DEVELOPER-MESSAGES]` [P2] 重开客户端 developer 保留的入口与持久化子项：注入只标 content_metadata，压缩器检查独立字段；正确 SDK 字段又在 export/load 丢失。
 
 - [ ] `[AUDIT261204-W8RS1-14]` [P2] 仅重开回合末压缩阈值运行时子项：配置与状态计算已有，但完成回复后的调用链不消费该阈值；互参 W6BE1-06，不重复计数。
-
-- [ ] `[AUDIT261205-CORE-008]` [P2] Responses content_filter 被当作终态，缺少参考的安全指导后继续回复分支；没有网页批可隔离时无法解释限制或继续无关授权任务。
-
-- [ ] `[AUDIT261205-CORE-009]` [P2] 两个独立且已完成的无phase Responses助手消息被合并到第一item，第二消息身份丢失，最终答案选择变为两条拼接。
 
 ## AUDIT261205-CORE-001
 
@@ -373,3 +374,75 @@
 **去重**：W5AG2-07/报告26原四子项分别为多工具重复hidden assistant、参数裁剪、关闭live streaming的commentary完成丢失、后续commentary段落丢失。本条无需任何工具或关闭流式，而是两个原生无phase message的真实done边界；现有显式final item身份测试正控仍通过，不推翻已修四子项。前端本轮确认未报同一项，主审同意独立触发边界，不仅凭同文件合并旧ID。
 
 **验收**：原生message真实完成后结束其公开生命周期与文本槽；两个无phase message和显式phase正控都保留各自ID、正文及顺序，最终文本选择最新非空完成项；保留同一message多content part/transport delta、晚到phase与工具前置文字的既有正确行为。
+
+
+## AUDIT261205-CORE-010
+
+**状态：真实Responses SSE adapter与生产错误调度器探针确认；P2，待修复。**
+
+**触发条件**：普通Responses流内的`response.failed`返回容量错误，error没有Retry-After header。A为`policy_capacity_unavailable`；B为`server_is_overloaded`且普通message带`Try again in 123s.`。后者的文案是测试用合成错误说明，不是HTTP头。
+
+**参考期望**：`codex-api/src/sse/responses_error.rs:26–31,86–103`按结构化code分别生成PolicyCapacityUnavailable和ServerOverloaded，二者的retry_after仅来自error.headers；只有rate_limit_exceeded/slow_down从文案补充等待。`protocol/src/error.rs:489–491`明确让这两种容量错误只有server_retry_delay才可重试，无header即终止。`codex-api/src/sse/responses.rs:1133–1175`内联测试还验证unknown_error文案即使写rate limit/try again也不变成限流延迟。
+
+**当前调用链**：
+
+1. `backend/llm/errors.py:333–359,644–674`没有policy_capacity_unavailable类型；`openai_adapter.py:1394–1400`将其按未知failed错误提升为NETWORK。`provider_stream_error_event.py:269–270`仅为busy执行无server_delay不重试门控，所以A继续普通退避重试。
+2. `openai_adapter.py:1357–1364`允许任意错误含`try again in`就设置retry_after_seconds，`:1423–1427`又无条件从文案补一次。B虽正确归busy，到了上述门控时已有伪造的server_delay，随后`:288–289`覆盖本地退避并实际排入123秒重试。
+3. 普通server_is_overloaded、没有header也没有此文案时仍正确终止；这条只指类型缺失和retry hint来源丢失，不将已有busy门控整体误报为缺失。
+
+**探针**：`probe_capacity_error_retries.py/.json`调用真实OpenAIAdapter.stream_chat（httpx.MockTransport SSE）、provider_error_details、DefaultStreamRetryPolicy与handle_provider_error_event。复用现有test_provider_failure_ladder._drive，仅turn lifecycle/terminal sinks及等待边界用内存替身，记录等待后立即返回，没有真实等待、网络、完整Agent或数据库。5组结果：A→NETWORK/retry；普通busy无header→finish；busy仅文案→retry/123秒；busy真实header→retry/2秒；rate_limit文案→retry/123秒。后两组保留正控。日志里的“Retrying stream”由纯policy预先打印，最终是否重试以生产owner返回action及waits为准，不能用日志误读普通busy控制组。
+
+**用户影响**：服务端没有明确给容量重试建议时，本应停止的请求仍被重复发送并让用户等候；非限流错误的任意文案可改变等待时长。
+
+**去重**：旧`AUDIT261204-LLM-01`/报告07:130–155具体问题只有60分钟WS上限、response.interrupt以及flex_unavailable/budget_reached/slow_down。该报告还把普通busy无Retry-After正确跳过列为排除项，本探针确认那个正控仍正确。这里新增不同code及“仅文案”的明确来源边界；不是旧slow_down未解析、也不是W5AG2-11非有限数防护。因此记净新CORE-010，不推翻旧项已修部分。
+
+**验收**：依据结构化错误类型和retry hint来源决定重试；两类容量错误没有合法Retry-After时终止，有header按其等待；仅限流code允许文案补充delay。未知/普通错误中的相似文案不能改变参考指定的类型与server delay。
+
+
+## AUDIT261205-CORE-011
+
+**状态：生产队列、完成观察器、继续策略与投递helper的组合探针确认；P2，待修复。**
+
+**触发条件**：Responses发出有非空文本的final_answer message完成项，当前没有显式用户steer或trigger_turn邮件，因此正常把queue_only邮件延后；之后同一回合因A：阻塞Stop Hook提供有效feedback，或B：response.completed明确end_turn=false且无工具，继续下一次采样。下一采样前已有/新到queue_only协作邮件，未发生另一个工具完成或显式用户输入来意外重开队列。
+
+**参考期望**：`core/src/session/turn.rs:667–674`任何model_needs_follow_up都重新accept_mailbox_delivery_for_current_turn；`:824–842`阻塞Stop Hook追加continuation后也显式重新开放，再继续采样。`core/src/stream_events_utils.rs:577–586`中的正常final项延后仅适用于最终结束，不会阻止这些已决定继续的步骤读取邮件。
+
+**当前链路**：
+
+1. `provider_stream_event_dispatch.py:152–162`在真实item_completed调用observer；`turn_kernel.py:364–372`对final/无phase非空助手完成项调用defer；`turn_input.py:324–340`转为NEXT_TURN。这一步本身正确。
+2. A路径`answer_acceptance.py:112–145`保留答案、追加feedback、reset文本并返回retry；`final_answer_orchestrator.py:137–140`直接转发retry。两处均未重开queue。
+3. B路径`turn_iteration_execution.py:377–384`调用`provider_follow_up.py:12–30`保留原生项并reset文本后返回retry；同样未重开queue。end_turn=false已有实际重采样，不是“缺少continuation”的问题。
+4. 下一次`turn_iteration_admission.py:233–249`调用mailbox/parent投递；`mailbox_delivery.py:345–355,481–482,818–819`检查mailbox_deliverable，因此NEXT_TURN会在读取消息源前直接return0。
+5. 已有恢复入口只有初始begin_turn、显式enqueue_command、工具完成调用`turn_kernel.accept_mailbox_after_tool_item`；普通同回合继续不经过它们。故这里不是消息已经被ACK丢失，而是继续期间不被投递，至少延迟到后续工具/用户输入/下一回合。
+
+**探针**：`probe_continuation_mailbox_phase.py/.json`使用生产TurnInputQueue、TurnKernel观察/重开方法、两类continuation helper、ContextBuilder和inject_subagent_mailbox_updates。只跳过TurnKernel持久构造；HookResult为内存blocked反馈，消息源为一个内存SwarmMessageRecord。A真实策略返回retry；B直接运行保留helper，executor返回retry由源码确认。两组都保持next_turn，注入0、消息源读取0、history无child result；仅调用现存reopen方法后，同一消息正控注入1并进入history。没有运行完整Agent、数据库、外部模型、真实工具或Hook子进程，未把合成Hook结果当作Hook运行验证。
+
+**影响**：助手已被要求继续工作，却无法看到当前回合的协作结果，可能再次生成缺少子代理证据的回复；queue_only消息也不会主动开启新回合，不能依赖终态后自动补送。
+
+**去重**：旧W6BE1-05/报告33:157–175只覆盖blocked判断、Live/历史保留分裂、memory-consolidation用量；本条前提恰为正确blocked=true，并覆盖无需Hook的end_turn=false。旧W5AG1-01关注provider失败时错误ACK，本例成功provider而未进行mail读取；CORE007是已注入邮件被compaction过滤并ACK，也不同。按明确触发和生命周期缺口计CORE011一个净新项，两种继续原因不拆重复项。
+
+**验收**：已决定继续同一回合时重新开放其邮件交付，再执行下一次输入采样；A/B两条链都能消费queue_only邮件。真正结束的final仍延后邮件，sealed/旧turn_id不能被重开，新的用户steer与工具完成保持现有正确行为。
+
+
+## AUDIT261205-CORE-012
+
+**状态：实际 Responses SSE adapter、继续回合辅助函数与快照往返探针确认；P2，待修复。**
+
+**触发条件**：Responses 返回 `response.completed` 且 `end_turn=false`，包含普通原生 `type: message`。MiniCode 正确保留该消息供同一回合继续采样；之后经 checkpoint/会话保存再恢复时丢失原生消息。即使外部快照正确保存了该原生项，加载路径也再次将它删除。
+
+**参考期望**：`core/src/stream_events_utils.rs:93–114,443–449` 将已完成的原生 ResponseItem 克隆进 `record_annotated_conversation_items`；`core/src/session/mod.rs:4003–4030,4080–4153` 保留原生项入历史并转为 RolloutItem；`rollout/src/policy.rs:26–29,81–101` 明确持久化 `ResponseItem::Message`；`core/src/session/rollout_reconstruction.rs:536–542` 恢复为 annotated history。`protocol/src/models.rs:1103–1124` 的原生消息包含 id、status、encrypted_content、分块content与phase等可选字段；这些不是仅供界面显示的文本。
+
+**当前行为与真实链**：
+
+1. `backend/llm/openai_adapter.py:1543–1558,5527–5529` 在 `end_turn=false` 时正确保留原生 message。`backend/agent/turn_iteration_execution.py:377–384` 调用 `provider_follow_up.py:12–30`，后者通过 `append_assistant_history` 把该组 provider_items 保存到真实 ContextBuilder。
+2. `backend/agent/context.py:431–445` 的 `_sanitize_provider_items` 允许 agent_message/reasoning/function_call等，**遗漏普通 message**，并非内容无效或超长才过滤。导出在6669行调用该函数；导入在7052行再次调用。
+3. AppServer 真实保存/恢复消费者为 `backend/app_server/turn_bridge.py:3294–3333` 的 export/save_context_snapshot 与 `:1394–1398` 的 load_snapshot。有效的内部 LLMMessage 快照也触发，与客户端手动传入的 thread/resume.history 格式无关。
+4. `backend/llm/openai_adapter.py:6206–6237` 在内存续跑时原样发送该原生message；恢复后 native item消失，走普通assistant文本fallback。简单例子中顶层phase仍由LLMMessage保留，不能泛称每个phase都丢；但原生id/status/分块content不再存在，且其他原生专用字段无法由文本重建。
+
+**探针**：`probe_native_message_snapshot.py/.json` 使用本地 MockTransport 合成无害 SSE，运行真实 adapter → retain_provider_follow_up → ContextBuilder.export_snapshot → JSON往返 → load_snapshot → `_build_responses_input`。导出前reason-one和message-one都原样存在；导出后只剩reason-one；恢复后的wire将message-one替换为 `role: assistant/content: Intermediate./phase: commentary`，无原生id/status。独立给导入快照补回native message仍被load剔除。reasoning作为正控完全保留。没有真实网络、完整Agent、磁盘checkpoint、AppServer RPC或UI运行，不把源码消费者验证称为端到端复现。
+
+**用户影响与边界**：同一段对话恢复前后的模型输入原生项不一致，恢复后丢失消息身份与原生内容结构，破坏正确续传/前缀复用契约。探针没有证明具体服务返回400，也没有证明可见纯文本必丢失。
+
+**去重**：旧 `AUDIT261204-W9BDR-13` / STATE-02 是客户端 `thread/resume.history` 原生ResponseItem[]未经转换直接写内部history，损坏非message项；本条使用内部正确生成的LLMMessage.provider_items，普通保存/恢复即过滤message，根因与入口不同。CORE009是公开流式item合并，与此持久化白名单不同。旧客户端retain标记问题也不覆盖原生message类型，计净新CORE012。
+
+**验收**：含end_turn=false原生message的真实模型历史经过导出/导入/恢复后，provider-visible原生项及顺序保持一致；覆盖普通文本、多个message、phase、annotations及opaque字段，同时保留不合法JSON项拒绝与现有reasoning/Anthropic校验。

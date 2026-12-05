@@ -6,7 +6,7 @@
 
 ## 已确认问题
 
-当前汇总 49 处已确认差距：16 项旧账本遗漏、1 项已登记功能漏掉的子场景、32 项旧 issue 的部分验收未闭合。后 33 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 49 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 2 项，P2 共 46 项，P3 共 1 项；尚待对应验收闭合。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
+当前汇总 62 处已确认差距：19 项旧账本遗漏、1 项已登记功能漏掉的子场景、42 项旧 issue 的部分验收未闭合。后 43 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 62 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 3 项，P2 共 58 项，P3 共 1 项；尚待对应验收闭合。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
 
 | ID | 优先级 | 问题 | 证据报告 | 关联旧 issue | 状态 |
 | --- | --- | --- | --- | --- | --- |
@@ -59,6 +59,19 @@
 | AUDIT261205-CORE-009 | P2 | 两条已完成的无 phase 消息被合并成第一条，公开消息身份及最终答案选择错误 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；不同于 W5AG2-07 工具/commentary 子项 | 实际 SSE 与生产文本/答案投影；显式 phase 正控通过 |
 | AUDIT261205-DESK-009 | P2 | 删除的远程会话未从桌面 SQLite 缓存移除，下次冷启动再次出现在侧栏 | [桌面](desktop/ISSUES.md) | 原账本遗漏；仅陈旧缓存，不是后端内容恢复 | 真实 TS/SQLite 内存探针及参考删除通知方法对照 |
 | AUDIT261205-DESK-010 | P2 | Windows 更新备份遇到 EFS 错误时，日志回调引用未声明变量，流式回退未开始就失败 | [桌面](desktop/ISSUES.md) | W8DT1-13：EFS 回退实际消费者子项重开 | 完整生产模块内存探针及原版 helper 正控；未安装更新 |
+| AUDIT261205-FE-019 | P1 | GitLab MR 显示为可操作模拟详情，写请求却发往当前工作区的 GitHub 同编号 PR | [前端](frontend/ISSUES.md) | W8FE1-01 / W11SET-02：provider与远程目标身份子项重开 | 实际navigation/protocol与原样handler片段内存请求捕获；无远程写入 |
+| AUDIT261205-CORE-010 | P2 | 容量错误类型与 Retry-After 来源门控错误，无有效服务端重试许可仍重试 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；保留普通busy无header不重试正控 | 实际 SSE adapter、分类及生产重试owner内存探针 |
+| AUDIT261205-CORE-011 | P2 | final 后因 Stop Hook 或 end_turn=false 继续采样时未重开邮件队列，协作消息延后 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；不同于失败ACK或压缩过滤 | 生产observer/queue/continuation/injector组合探针 |
+| AUDIT261205-CORE-012 | P2 | 继续采样的原生 Responses message 被快照白名单删除，恢复后退化为普通助手文本 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；不同于客户端history导入格式或公开消息合并 | 实际SSE、继续策略、内存JSON快照往返与模型输入投影 |
+| AUDIT261205-SVC-008 | P2 | thread/list未消费规范来源、关系、附属及state-only参数，相应校验也缺失 | [后端服务](backend-services/ISSUES.md) | H-APP-THREAD-LIST-QUERY-FILTERS：规范参数消费子项重开 | 真实handler/serializer内存探针；repair边界截停 |
+| AUDIT261205-SVC-009 | P2 | thread/list只搜索非空标题，已命名会话的预览关键词漏查 | [后端服务](backend-services/ISSUES.md) | 同旧query filters：state DB联合搜索谓词子项重开 | useStateDbOnly=true生产handler探针；参考真实OR查询 |
+| AUDIT261205-FE-016 | P2 | Spotlight与命令面板未接已有跨Host搜索Worker，搜索仅限当前后端 | [前端](frontend/ISSUES.md) | WORKER-01 / W8DT1-06：真实前端消费者续证 | 两端实际搜索、合并及Host导航源码确认 |
+| AUDIT261205-FE-017 | P2 | Spotlight聊天最多显示30条，已有分页、错误及重试状态未接入界面 | [前端](frontend/ISSUES.md) | W8FE1-04：Spotlight结果状态子项重开 | 两端UI及hook消费者源码确认；CommandPalette分页不在此缺口 |
+| AUDIT261205-FE-018 | P2 | 远程PR评论编辑、删除、回复只更新页面内存，重新读取后失效 | [前端](frontend/ISSUES.md) | W11SET-02：远程评论mutation子项重开 | 两端实际事件处理与远程mutation消费者源码确认 |
+| AUDIT261205-DESK-011 | P2 | 模板choose工具直接由模型选定，缺用户预览选择、取消及上传往返 | [桌面](desktop/ISSUES.md) | W11SET-03：模板选择交互子项重开 | 两端完整picker模块内存探针；原版feature启用local场景 |
+| AUDIT261205-FE-020 | P2 | 普通PR审批丢弃请求中的Head SHA，未将审批绑定到用户审阅的版本 | [前端](frontend/ISSUES.md) | W11SET-02：审查提交版本保护子项重开 | 生产提交函数命令捕获；参考worker真实Head校验及commit_id |
+| AUDIT261205-FE-021 | P2 | 带文件标签的批量评论没有line，提交后退化为无文件位置的总结正文 | [前端](frontend/ISSUES.md) | W11SET-02：批量行内评论子项重开 | 实际UI草稿字段及生产提交构造；带line正控保留位置 |
+| AUDIT261205-DESK-012 | P2 | 插件创建校验误放不支持的Agent Plugins格式，也误拒合法可选字段 | [桌面](desktop/ISSUES.md) | SKL-04：plugin-creator校验脚本子项重开 | 完整helper/layout/resolver内存FS探针；参考Rust实际reader |
 
 旧总账仍保留原状态；本表记录新证据与需要重新验收的具体范围，没有批量改写旧 `[x]` 或其他任务的修改。每项触发条件、影响、根因、参考版本/偏移、去重及验收边界见对应域报告。
 

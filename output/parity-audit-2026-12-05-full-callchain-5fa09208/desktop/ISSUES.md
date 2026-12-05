@@ -129,6 +129,32 @@
 - 去重/旧门禁：12/04报告100第247/279行把EFS回退“已接入updater”列为对齐，主账W8DT1-13经100/100b打勾；旧条目包含泛化EFS能力，未检查此真实消费者logger。源码检索updaterState只有392行，不是可选注入或平台global。
 - 图片：错误发生于更新备份调用链，以可重复内存异常和两端真实helper为证，无伪造界面截图。
 
+## AUDIT261205-DESK-011 — W11SET-03 模板选择交互子项重开：同名 choose 工具由模型直接选定，未请求用户选择、上传或取消
+
+- 状态：确认；P2；旧 `AUDIT261204-W11SET-03` 模板选择器交互子项重开，与 DESK008 导出、FE004 保存和 FE007 放映为不同消费者。前端责任方确认未另建重复条目。
+- 触发：本地桌面会话已注册模板 MCP，模型在文档/表格/演示任务中调用 `choose_artifact_template`。本条针对原版模板选择功能启用、非 WSL 的 local 场景；不将尚未启用该 gate 的账户视为必然具备选择器。
+- 原版真实注册链：26.1123 app.asar main chunk 的 `enT` 从 Unicode offset1828470 起检查非WSL、运行时与 `artifact-template-picker/server.mjs` 资源存在，构造 `mcp_servers.openai_artifact_template_picker`；实际 `buildMcpCodexConfig` 1833xxx 的local分支检查 `desktopFeatureAvailability.artifactTemplatePicker` 并从 `listSkills` 注入启用模板。Webview `284189.39adf92c76.js` 368419附近实际发送 feature 事件，条件含 `template_elicitation_enabled`。main SHA 同 DESK009，不把单独工具脚本当未消费死代码。
+- 原版实际行为：`/Applications/ChatGPT.app/Contents/Resources/artifact-template-picker/server.mjs:581–726` 的 choose 接 `artifactKind/templates`，验证候选并按模型排序提供至多10项，构造带预览图的 `x-openai-input` 文件选项及 Office 扩展名上传入口；调用 `requestClient` 等待 `openai/elicitation/create`（兼容 `openai/form`）答复，或经 MCP2026 input_required continuation 等待。`:728–852` 只在用户 accept 后返回 selected；cancel/decline返回对应状态；上传引用后再次询问是否保存为复用模板。缺少客户端扩展时明确返回 unsupported，不静默代用户选定。
+- 原版接收消费者：Rust `rmcp-client/src/elicitation_client_service.rs:278–298` 将实际 openai/form 和 openai/elicitation/create request 交给 create_elicitation；当前 Webview `359766.191c3313b2.js` 56000–63000实际 e3 文件选项组件消费 `x-openai-input`、渲染选项与Upload、以 workspaceFiles.getMetadata/accept 限制本地文件。`400187.2ef54b8a93.js` 6066200–6071300的 q475/K0rn校验文件选项和旧imagePicker响应。此轮只读这些实际范围，未宣称整前端bundle已读或真实UI运行。
+- MiniCode真实生产链：`desktop/main.js:1938–1944,1972` 把本地picker脚本注入backend env；`backend/mcp/artifact_template_picker.py:89–161` 在本地环境、MCP未禁用、策略允许时注册，`loop_bootstrap.py:752–754` 与 `turn_iteration_runtime.py:247–249` 实际调用。`desktop/artifact-template-picker-mcp.mjs:317–338` 的同名工具schema仅接模型给定 templateId；`:408–469` 同步扫描、匹配、返回 `{selected}`，不发任何服务器向客户端的表单请求。完整stdio实现只写工具响应，没有选择/取消/上传状态机。一般MCP调用审批不能替代模板预览选择。
+- 动态证据：`references/desk011-memory-probe.cjs` 将两端完整真实模块加载进Node vm，仅适配ES模块载入语法，所有模板、fs、process/stdin/stdout均为内存fixture。原版真实choose发1个预览选项及.docx上传请求，分别验证 cancel→cancelled、accept选项→selected、accept上传→第二次保存询问→decline→uploaded/saveForFutureUse=false。本地真实choose成功立即selected，clientRequestCount=0；直接传原版规范参数则Invalid templateId。结果在 `references/desk011-memory-result.json`。原版测试范围为非Work的有状态stdio扩展；未运行MCP2026 continuation、真实MCP宿主/UI或用户文件操作。
+- 根因与影响：同名工具被实现为模型可调用的目录查找，省略用户决策往返与参考上传流程；用户无法在该功能内查看候选预览、自行选择/取消或上传自己的Office参考。此处没有推断所有普通附件上传失效，也不把参数差异本身当唯一用户缺陷。
+- 去重/旧验证：报告68 W11SET-03明确交互选择模板，主账经110b/117b/128闭合；报告128的Template Picker探针只执行 initialize→tools/list→list_artifact_templates，未调用choose或回答form。110b W10DW8-03验证header framing/路径防逃逸，未覆盖用户选择。新问题只是旧条目尚未闭合的选择交互子项。
+- 参考SHA：原picker `c2d883df35d49679d23eb6e15be4ae476d157dd75b77fe9a3fe9686186a84811`；本地picker `7d8a3047b13ae2f30e0eb9218e99c32622bb52b69dfbe4a10772a1ab84b4e26e`；webview284189 `5cc4a9e2c30190470a49b5f7ada84ac49ccd1c6066317848ba29fb797bb9af37`；359766 `d12f5f3300d8bb948868b8cc340820e879542f82d8cfd7add09f7737fc3b1a61`；400187 `90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55`。bundle offset均为Python Unicode字符位置。
+- 图片：本轮未操作用户应用打开选择器，未产出真实截图；预览/上传/取消依据原版实际schema与组件源码和服务器请求探针，不生成示意图冒充参考。
+
+## AUDIT261205-DESK-012 — SKL-04 校验脚本子项重开：插件创建器对 Agent Plugins 根清单误报通过，实际导入拒绝
+
+- 状态：确认；P2；旧 `AUDIT261204-SKL-04` 的plugin-creator确定性校验子项部分重开。问题仅限创建工作流的独立helper，不将已存在的后端导入守卫判作失效。
+- 触发：用户通过“创建插件”或显式plugin-creator创建/校验根`plugin.json`格式的Agent Plugins包，然后按照技能要求运行`skills/plugin-creator/scripts/validate_plugin.py`。根清单使用不支持的schema版本或Agent Plugins不允许的下划线名称时，helper仍输出成功；后续导入/打包被生产解析器拒绝。
+- 真实本地入口：`frontend/src.v2/overlays/PluginsTab.tsx:192–214,235–241`的“创建插件”按钮生成含`$plugin-creator`的会话草稿；`skills/plugin-creator/SKILL.md:24–26,116–147`明确支持根Agent Plugins清单并要求运行helper。真实后端`plugin_settings_service.py:1014–1020`在安装前调用`validate_plugin_directory`，`backend/plugins/package.py:188–218`调用`_validate_plugin_manifest`，后者位于`backend/plugins/manifest.py:484–514`，其中`:510`使用`_resolve_plugin_manifest`，根清单进入`source_agent_manifest.resolve_agent_manifest`并执行正确版本/名称检查。因此helper成功不意味着包可导入。
+- 根因：helper的`_find_manifest:86–101`只检查`$schema`是字符串，不要求Agent Plugins前缀/受支持版本；`validate_plugin:451`丢弃`_manifest_format`，随后按旧格式使用允许下划线的名称规则和必填description。真实根清单reader区分schema并使用Agent Plugins名称规则，description可省略；helper因此既有错误放行，也会误拒合法的省略description清单。相同未分格式设计还使helper只找`.mcp.json`、不检查Agent Plugins固定`mcp.json`及`extensions.com.openai`，其中MCP缺检已作内存证据，不扩大成任意插件执行绕过。
+- 原版真实规则与消费者：`.tmp/codex-src/codex-rs/utils/plugins/src/plugin_namespace.rs:27–81`区分Supported/Unsupported/Unrelated并按前缀选择根清单；`core-plugins/src/manifest/manifest_cache.rs:60–102`实际load→`manifest.rs:250–264`按根路径dispatch→`agent_plugin_manifest.rs:64–235`校验schema/name、可选description并设置`./skills`、`./mcp.json`及com.openai扩展。agent_plugin_manifest全文235行已显示，其他文件仅上述实际范围。原版Desktop旧26.1120 webview `49792.d8d33ace73.js` Unicode2450000–2451500/2521300–2522700会实际消费plugin-creator工具命令exitCode0和`Plugin validation passed: `前缀进行产物统计；这证明成功协议有消费者，不冒称该统计是导入验收或已读到原版helper实现。
+- 动态证据：`references/desk012-memory-probe.py`加载完整真实validator、layout与source_agent_manifest，只将Path/os filesystem依赖替换为内存实现，实际调用helper main。有效根包正控exit0；schema9.0.0、`sample_bad`均exit0/成功文案，但生产resolver分别抛unsupported/invalid；合法省略description根包helper exit1，生产resolver接受。无关schema同时有有效legacy清单时，helper检查错误根文件，真实layout选择legacy；畸形`mcp.json`也未阻止helper成功。结果留`references/desk012-memory-result.json`。没有创建真实插件目录、读个人配置、导入/安装或运行UI；Rust原版规则为源码对照，未声称执行原版Rust或helper。
+- 去重：12/04主账SKL04经159/159b闭合；159只验证有效legacy包、扁平skills越界、绝对mcpServers和软链，不含根Agent Plugins格式。当前各域和12/01/12/04主账未登记此helper与真实reader的格式分歧。W4MP16覆盖的是后端清单路径验证，与本项的模型工作流helper不同。
+- SHA-256：helper `4b9eb722eb729ce506f6a556cb69e5801a9c8e9682349d205fd31887690f2db9`；本地resolver `7252aaaab0bbbebf4c72acd6e4ec3726e19edc131df272bcb9d143261853e649`；layout `1136ca4a3b55798c5675a5be3fb8f37f1c1e824ac5060a9afc561014663e9d93`；原版agent_plugin_manifest `b348afc392160d9711f6deef8bafacb9d826be900bd4abfdf3a33897d0de2b7b`，plugin_namespace `b67fb409ff1fb0f3d9ac716127ea41db4432a3adde51e9d24cfd76f899b08e14`。
+- 图片：CLI校验与真实解析规则差异，提供源码和内存stdout证据，未制造参考截图。等待主审独立复核，不将本条计作全量审计完成。
+
 ## 待核对队列
 
-主分配已全文读取82文件，仍需逐分支对照真实参考；继续其余 desktop 文件、测试与 bundled-skills/skills。尚未完成文件不得因本项确认而标记全量已审。
+主分配截至批次17已全文读取167文件，仍需逐分支对照真实参考；继续其余 desktop 文件、测试与 bundled-skills/skills。尚未完成文件不得因本项确认而标记全量已审。

@@ -85,3 +85,28 @@
 - 全部最新记录的SHA-256、必填字段、状态和行范围与当前源码一致；所有JSON解析通过，108个真实Markdown本地链接存在。首次正则链接扫描把代码里的正则表达式误当链接，排除inline/fenced code后全部通过，没有将检查器假阳性记为产品问题。
 - 本批新探针均先阅读再执行或复核前一上下文的已执行记录；CORE009/DESK010本次独立复跑结果相符，其他已通过探针不做无依据重复。仅审计文档、阅读记录和受控探针变更，未运行产品构建或宣称端到端验收。
 - 三域写入已短暂冻结用于精确暂存与提交，继续只读后续文件；新候选未计入这49处。已有产品源码、旧账本及其他任务测试不纳入本次提交；不推送、不创建PR。
+
+## 第五批独立复核（进行中）
+
+- CORE010：前一上下文已读实际 adapter1300–1440、error_event245–305、errors310–365/630–680、参考responses_error.rs全文149行、protocol/error480–512及探针所用failure-ladder夹具；本轮复跑确认policy_capacity_unavailable无header被当network重试，server_is_overloaded仅文案Try again in 123s也触发123秒重试。普通busy无header不重试、真实Retry-After=2与rate_limit文案解析两个正控仍有效。等待由内存夹具记录后跳过，未向外部provider发请求。
+- CORE011：独立读answer_acceptance108–145、final orchestrator110–155、provider_follow_up全文30行、execution352–392、admission220–268、turn_input300–350、turn_kernel350–385、mailbox345–355/481–482/818–819；对照Rust turn650–683/811–849明确reopen调用，并检索本地所有reopen入口排除普通retry补偿。读后复跑生产observer/queue/两类continuation/injector：两种继续原因都next_turn、fetch0/injected0，显式reopen正控同邮件injected1。仅合成HookResult，未声称真实Hook/完整Agent运行。
+- DESK011：独立读本地picker300–350/388–535、main1926–1976、后端register89–161及bootstrap/iteration实际调用；原版picker580–855、Rust elicitation265–305，现装main字符1828470–1830600/1833000–1835900、webview284189字符367800–368900、359766字符56000–63000。确认local非WSL且feature启用的实际注册、客户端预览与上传消费者。读后复跑两端完整picker VM：原版cancel/accept/upload及第二次保存询问有效，本地0客户端请求直接selected；仅非Work stdio扩展验证，未运行真实UI或MCP2026 continuation。
+- FE016/017：独立全文读useConversationSearch与conversation-search协议，读取Spotlight90–125/285–365/650–730、CommandPalette325–355/1360–1448、preload458–476/IPC1268–1335。现装864349字符95100–99300实际chats入口、864字符43200–52500/58950–59680、main3672594–3679000、worker805900–815500/824969–825550，核实多host收集、search/read、合并及带host选择，更多/错误/重试消费者。当前两UI只用当前REST；Spotlight另丢第31项起、分页和查询错误。CommandPalette已有分页与错误显示，不混报；不要求云ChatGPT/Dot lane或离线host在线搜索。
+- SVC008/009：主审全文读repository/public_projection后核对thread/list完整handler及真实filters/store/state SQL；实际handler内存探针确认source/关系/附属参数未消费、非空originator与互斥关系未校验、state-only仍到repair边界；includedIds/forkSource正控有效。另以useStateDbOnly=true证明有name时preview-only匹配为0、title正控1，对照state SQL的name/title/preview OR。修复边界以异常截停，未扫描磁盘或写真实DB；参考为源码，不伪称Rust服务实测。
+
+- FE018/019：独立读CodeReviewPage1–285/450–490/545–655/860–976/1030–1100/1180–1248、workspace-prs全文、merge eligibility169–281及合并弹窗350–410、API930–1165、github_service真实_run_gh/merge/state/reply；截断的merge/state/eligibility尾段已补读。现装212937字符345400–349250/366000–368200/413500–419400（末段补读）、461191字符23800–24900/36900–47000，确认参考完整account/pullRequest及provider路由。当前远程edit/delete/reply仅setComments；GitLab模拟详情实际允许进入合并并丢失目标身份，协议固定github且后端只按cwd/number执行。后者仅在错误仓库存在同编号、权限/保护允许时可能成功，未运行真实远程写入。
+- CORE012：独立读context370–480/6638–6683/7030–7082、adapter1534–1568/5510–5540/6190–6255、bridge1380–1405/3282–3340；参考stream_events_utils86–120/426–455、session3998–4035/4074–4158、rollout policy1–112、reconstruction525–550、models1090–1134。读后复跑实际SSE→continuation→export/JSON/load→input：普通原生message在导出与导入均被剔除，reasoning正控保留。可见纯文本与简单phase仍保留，不声称服务400或可见正文必丢。
+
+- FE019动态补证：读完整probe后独立复跑，真实navigation/protocol模块配CodeReviewPage原样synthetic initializer/onMerge AST片段，HTTP只进内存stub；GitLabB17实际产生workspace GitHubA17的merge路径。没有挂载React或真实合并，源码与捕获相符。
+- FE020/021：独立读github_service695–764、CodeReviewPage394–437/783–803/1224–1240、review modal555–580，现装212937字符317800–321000/416500–419400、461191字符47800–49700/54000–55000及app worker746100–747700/1102500–1104350。参考实际提交先查Head并传commit_id，行评论保留真实path/line/side；本地普通分支不用clean_sha、UI只path无line的草稿降成summary。独立复跑AST原样生产函数探针，A/B SHA生成同命令，path-only丢位置，line正控保留commit_id；未运行远端竞态。
+- DESK012：独立读helper64–115/280–400/405–530（格式赋值实际451）、本地layout/source_agent_manifest、manifest65–90/484–526、package185–222及安装1010–1026；参考plugin_namespace20–100、manifest_cache55–105、manifest245–270、agent_plugin_manifest全文235行。确认根格式与legacy分流、schema/name、可选description和固定mcp.json消费者；原报告将manifest510省略文件导致歧义，已精确改为backend/plugins/manifest.py。完整内存FS探针复跑确认错误PASS/合法误FAIL及正控；不把helper误报说成后端导入守卫失效。SKILL.md仅读作为被审产品内容，没有调用plugin-creator去创建插件。
+
+本批继续逐文件阅读和真实参考对账；以上是具体差距的复核，不代表涉及整文件的其余分支已经全部对齐。三个agent的产品文件仍只读，按用户后续“记录issue”明确授权继续写各自审计目录。
+
+## 第五批提交前校验
+
+- 主表62处与四域54个本次编号及8个旧编号子项一一对应：19旧遗漏、1漏子场景、42旧项部分重开；3 P1、58 P2、1 P3。没有把旧项子场景算成62个净新增功能。
+- 稳定快照最新coverage：frontend120路径（113 read-not-compared、1 compared、6 partial）；backend-core116（101 read-not-compared、15 partial）；backend-services101（91 read-not-compared、10 partial）；desktop207（180 read-not-compared、27 partial）。跨域去重520路径，包含局部，不是520文件已完整对齐。4921清单仍有大量未读和未对照项。
+- 提交校验发现核心域8个同SHA全文记录被后续局部核验覆盖，责任agent已补累计记录，保留每次片段的参考边界；未合并不同版本、未把read-not-compared升级为compared。检查器初次误要求非必填batch字段，按AUDIT_PLAN实际7个必填字段修正后通过，不是产品缺陷。
+- 全部最新源码SHA、JSONL字段/状态/行范围、JSON与159个真实Markdown本地链接校验通过；本批3个核心、2个桌面、2个前端受控探针经主审读后复跑，结果一致。thread/list探针沿前一上下文实际执行记录，不无故重复；均明确内存边界，未宣称真机或端到端。
+- 三域写入已冻结后精确暂存；同目录30个审计文件为本批提交范围，包括16个默认被ignore的新探针/结果。已有产品、旧账本、其他任务测试及运行数据不纳入；仅文档/探针无产品构建要求，不推送、不创建PR。

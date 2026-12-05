@@ -78,6 +78,25 @@
 - **去重/验收**：旧BE-THREAD-SEARCH-OCCURRENCES以实现文字查找与分页核销，FE8-05以REST接线/水合核销；未核验Markdown可见投影。验收覆盖强调/链接/代码/换行，持久历史与实际可见正文语义一致，同时保留可回跳的turn/item身份。共用上述生产探针；没有启动真实桌面UI或外网URL。
 - **本批版本边界**：当前conversation_search_service SHA `0b25feeeca03a853f027449ac40f66c6250048acccbae126005230f3a4a5e574`，app_server/service SHA `6e564f8e17bc2caf46455626e050f88510cbda2b5fdfd9cc24e01c62ce9eeaf0`；完整原始结果含每个入口及自建文本，没有读取用户历史。
 
+## AUDIT261205-SVC-008 — thread/list 的规范来源与关系筛选在 RPC 入口被静默忽略
+
+- **状态/优先级**：P2；旧 `H-APP-THREAD-LIST-QUERY-FILTERS` 的参数接入/校验子项重开。真实 handler 与 serializer 内存复现；未运行完整 RPC 传输或 SQLite。
+- **触发/结果**：给有父线程、子线程、孙线程、无关线程及附属线程的同一目录分别传 `sourceKinds:["cli"]`、`parentThreadId`、`ancestorThreadId`、`attachedToThreadId`，四次都得到普通未筛选列表，含无关线程和父线程自身。`includeAttachedThreads:true` 配附属线程标题查询返回空；非空 `originators` 和互斥的父/祖先组合也不报错。参考应按来源/指定关系缩小结果，附属搜索显式包括目标，本地不支持的 originator 与互斥关系应拒绝。
+- **参考真实链**：`app-server-protocol/src/protocol/v2/thread.rs:1436–1526` 定义参数；`thread_processor.rs:2790–2865` 拒绝非空originator并将直接子、全部后代、附属关系及IncludeAttached映射为不同store filter，`:6100–6170`将来源/关系交给真实store并后过滤。完整 `app-server/src/filters.rs:1–158` 区分交互来源与子代理类型，不是仅有类型定义。
+- **当前根因**：`backend/app_server/service.py:6828–7153`整段handler没有读取以上参数；`:6969–6972`的include_attached仅由自有forkSource/listForks/includedIds控制。parentThreadId只在6880附近被当作forkSource别名保存，普通调用时没有筛选消费者。`repository.py:1035–1055`→`directory.py:585–595`得到默认排除附属的全列表，后续循环也没有规范来源/关系条件。
+- **已有正确路径/影响边界**：REST目录的 `directory.py:474–481,496–501,531–540`已处理一部分关系和来源，不能据此认定RPC也生效。探针正控`includedIds:[attached]`能返回附属，forkSource能返回直属复制；本条不否认旧W10APP-14对这两个自有分支的修复。缺口会使依赖规范筛选的客户端混入无关会话或无法找回附属目标，不是授权绕过或后端数据损坏。
+- **相同漏参数链的补证**：`useStateDbOnly:true`同样未消费，仍走实际repository→directory.all_summaries→`_repair`。Rust `local/list_threads.rs:244–275`明确走state DB且无DB则报错；本地REST page有该开关。本探针在真实修复边界用异常截停，false/true都到达修复，未执行磁盘扫描、未测性能，不声称发生具体卡顿。
+- **去重/验收**：旧12/01总账Batch130以0b67de1f核销query filters，但列举/测试的是cwd/provider/excluded/project/section等。现有`test_app_server_thread_list.py:271–279`虽传sourceKinds/useStateDbOnly，只断言混合provider返回，不使用不同来源及修复边界做负控。复用旧筛选验收，逐项验证来源、直属/祖先/附属、互斥/不支持参数及state-only分支，分页前应用条件。没有把一个遗漏参数计成一个净新增功能。
+- **证据**：[thread-list-probe.py](thread-list-probe.py) / [thread-list-result.json](thread-list-result.json)。所有输入ID为合法UUID，生产handler/序列化真实执行，仓库摘要为内存载体；参考期望由源码推导，未启动Rust服务。初版探索夹具缺少ConversationSummary时间参数产生TypeError，补齐后通过，夹具错误不计产品问题。
+
+## AUDIT261205-SVC-009 — thread/list 搜索已命名会话时不再查预览正文
+
+- **状态/优先级**：P2；旧 `H-APP-THREAD-LIST-QUERY-FILTERS` 的搜索谓词子项重开，互参 `H-APP-THREAD-LIST-SEARCH-ROW` 但不否认其name/preview序列化。与SVC008字段未接入不同，此处searchTerm已被消费却只选一个字段。
+- **触发/结果**：以useStateDbOnly=true查询，会话标题为Roadmap、预览为needle-preview-472，搜索预览关键词返回0；搜索Roadmap返回1。该预览已存在于同一summary，不依赖历史尚未加载。参考state DB搜索应按name、title、preview的OR谓词匹配，标题存在不能使预览消失。
+- **参考/本地链**：Rust `state/src/runtime/threads.rs:1624–1631`真实SQL对三个字段分别instr并OR；AppServer thread_processor及LocalThreadStore传入search_term。当前 `service.py:7052–7056`却将haystack选为非空name，否则才取preview。`_extract_thread_name:454–462`和`_extract_thread_preview:482–494`均有值，生产分支主动舍弃后者。参考该证据限定state DB列表查询，不将它泛化为整个全局全文搜索或任意Markdown语义。
+- **影响/旧验收**：已命名后，用户按同一可见预览寻找会话会漏项。旧Batch130的测试只覆盖有名标题和无名预览，没有“有名但只命中预览”；纯标题、provider及分页修复仍有效。验收应保留合法字段的联合语义，覆盖标题仅命中、预览仅命中、二者均命中与默认占位标题；实际其他输入规范按真实参考核对。
+- **验证边界**：共用上方真实handler/serializer内存探针，preview_only_matches=0、title_matches_control=1。未驱动桌面UI，没有截图或完整RPC声明。当前service/repository/directory SHA记录在JSON中。
+
 ## 继续核对的范围
 
 - 文档解析与附件存储全文已读，上传入口、资源访问、原文重取、provider 原生附件及 Desktop UI 的参考链仍在比对，不能据此宣称这部分全对齐。

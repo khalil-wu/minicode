@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "case": "stop_hook",
+      "action": "retry",
+      "phase_after_continuation": "next_turn",
+      "mail_injected": 0,
+      "mailbox_fetches": 0,
+      "history_contains_child_result_before_control": false,
+      "explicit_reopen_control_injected": 1,
+      "history_contains_child_result_after_control": true
+    },
+    {
+      "case": "end_turn_false",
+      "action": "executor retries after retain_provider_follow_up (source; executor not run)",
+      "phase_after_continuation": "next_turn",
+      "mail_injected": 0,
+      "mailbox_fetches": 0,
+      "history_contains_child_result_before_control": false,
+      "explicit_reopen_control_injected": 1,
+      "history_contains_child_result_after_control": true
+    }
+  ],
+  "scope": "Production observer/queue/continuation/injector with synthetic HookResult and memory mailbox; no full Agent, database, provider, hook subprocess or actual tool",
+  "external_network_requests": 0
+}

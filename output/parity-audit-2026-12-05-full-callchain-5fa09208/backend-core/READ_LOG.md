@@ -117,3 +117,65 @@
 - reference codex-api/sse/responses.rs现已连续阅读1–710行（全文件2104行，后续测试尚未读）；responses_error.rs149行全文。provider_stream_settlement210–305、error_event220–285、transport118–155及protocol/error480–512复核此前读取范围。
 - 新候选尚未计数：policy_capacity_unavailable无Retry-After的类型门控、非限流错误文案被当作Retry-After。需实际adapter到重试调度探针和旧LLM-01/已排除busy分支去重，不能因rg命中就开项。
 - 当前仍9净新CORE、8旧ID特定子项；产品只读，HEAD58559232。第四批提交前完成本小批落盘并冻结backend-core写入，后续阅读待解冻补记。
+
+
+## 批次 14：容量重试类型与完整回合生命周期续审
+
+- 第四批提交解冻后核对HEAD c9d94d17527fc167dfb2e7f56e231f793ca5562c、暂存为空；产品只读。补记冻结期间10个agent文件全文，详coverage。turn_kernel995–1040首次输出截断后已补读。
+- reference SSE responses.rs2104行及responses_error_parser_tests.rs47行全文；session/turn.rs新增1–960，stream_events_utils560–595局部，仍不称turn.rs全文。读取既有failure_ladder fixture72–146与core_model_audit_closure160–218仅辅助边界，不升级测试全文覆盖。
+- CORE-010净新：两类容量错误仅header可重试契约被类型降级/泛化文案delay打破。实际SSE adapter+生产error owner五场景确认；借既有测试fixture记录但跳过等待/terminal持久化，边界写明。旧LLM-01具体三错误码与WS项不覆盖此触发，普通busy无header正控仍正确。
+- 排除未证候选：partial_answer未出现精确处理不等于提前终止，end_turn=false确有executor重采样消费者及既有集成测试。新的Stop hook/end_turn=false后mailbox phase是否重新开放需继续核实，尚未登记。
+- 当前本域10净新CORE、8旧ID特定子项；130条coverage，整个分配库存尚未完成。
+
+
+## 批次 15：决定继续后的mailbox交付相位
+
+- 沿已读turn/input/final链比对reference，新增session/turn.rs961–1260阅读；参考尚余1261–1890、2411–2889等范围。hooks/manager698–768、runtime_records275–323仅局部，不称完整。
+- CORE011：final完成转NEXT_TURN后，正确blocked的Stop继续及原生end_turn=false继续都没重新open；真实injector甚至不读取消息源。生产helper组合探针两组均0，现存reopen正控同邮件1。限制、完整链、旧W6BE1-05/W5AG1-01/CORE007去重已写ISSUES。
+- 本条只报告已决定继续的交付相位；final完成正常延后、end_turn=false实际重采样、消息未被ACK删除均已明确。
+- 当前11净新CORE、8旧子项，共19项；产品只读，139条coverage，未完成全域审计。
+
+
+## 批次 16：回合入口、准备边界与完整reference turn主线
+
+- 补齐reference session/turn.rs1261–1890、2411–2889，连此前1–1260、1891–2410、2890–3843，现3843行全文逐段读完；不代表其所有extension/plan/realtime分支都与MiniCode逐项对齐。
+- MiniCode新全文loop.py497行、loop_preflight221行、loop_hook_projection133行、turn_iteration_runtime844行。runtime首轮141–205截断已补读；原有工作树修改不触碰。
+- 已确认同一while-loop每次创建新StreamTextState，但不重建TurnInputQueue，因此CORE011相位问题没有被入口重置补偿。模型downshift/comp_hash真实路径有旧模型compactor与新replacement，并非只换当前模型。
+- 本批无新增问题，仍11净新CORE+8旧子项；143条coverage。继续其余分配文件和大文件实际缺口。
+
+
+## 批次 17：模型快照、切换限制与通用回合辅助
+
+- 全文新增model_activation308、model_execution102、model_request_hooks136、response_utils90、content_projection31、reference_context91、first_byte_waiter96、budget_termination91、cache_metrics97、lifecycle_errors10、execution_lifecycle66。reference session/step_activation.rs488行全文含环境与最终任务身份复核。
+- 本轮暂未新增确认项。model_activation保留Guardian属性等价检查、原task存活检查和无await提交；不能仅看配置对象名称就报“活动模型任意切换”。reference_context固定summary及fallback权限行为待追真实source checkpoint字段/调用者，不先立项。
+- 产品只读；154条coverage，11新CORE+8旧子项。库存545文件中已阅读全文96个（以coverage非partial且路径去重统计，非对齐通过数）；仍有大量未覆盖，不声称一字不漏完成。
+
+
+## 批次 18：上下文前段、原生消息保存与恢复边界
+
+- 恢复后核对HEAD c9d94d17527fc167dfb2e7f56e231f793ca5562c、原分支、暂存为空。补记上一窗口已经连续读完的context.py1–1425；本轮另实读6580–6710、6880–6910、7005–7180，adapter1535–1565/6090–6285及turn_bridge1370–1440/3260–3335。全文与局部严格区分。
+- reference compact_model_fallback.rs79行全文；turn_context950–980，stream_events_utils60–115/400–455，session/mod3990–4185（分段），rollout_reconstruction420–475/505–565，protocol/models1088–1130，rollout/policy1–115局部。reference固定summary为None的checkpoint真实赋值已核实，撤销该候选，不开issue。
+- CORE012新增：合法end_turn=false native message在export/load白名单两端均丢失，生产parser→continuation→JSON snapshot→input helper探针确认；reasoning正控保留，普通phase仍保留，未夸大为可见文本必丢或400。AppServer保存/加载消费者仅源码核对；W9BDR-13输入格式问题与CORE009流式投影不同，去重写入正文。
+- 新探针只写本域output，零网络，不改产品。当前12净新CORE+8旧子项；157条coverage、96个全文路径，全545文件责任域审计仍未完成。
+
+
+## 批次 19：上下文装配、指令刷新与世界状态
+
+- context.py继续逐段完整读取1426–4035，结合batch18目前连续覆盖1–4035；其后只有先前标记的局部，未升级全文。包含用户/技能输入、prompt消息投影、runtime delta、model switch、环境/指令准备与microcompact分支。
+- reference agents_md_manager.rs217行、context/world_state/model.rs148行全文；context_manager/updates.rs本批只定位并统计52行，未阅读，不算覆盖。指令管理参考以选中环境/权限/字节预算变更重新发现仓库，不因当前缓存存在就报告“指令从不刷新”。
+- 本批无新确认项；普通与incremental model announcements规则不同，不能仅比较flag名称即开项。仍12新CORE+8旧子项；158条coverage、96全文路径；产品未修改。
+
+
+## 批次 20：完整ContextBuilder下半与快照元数据
+
+- 连续读取context.py4036–7327行，结合前两批已完整逐段读完7327行，SHA仍b4f51d9d23ba8ef3cf95887dd6b3effdb2cb329167140023c0251022564d5483。包括追加/重排工具结果、工具预算、usage、媒体隔离、压缩、TokenBudget新窗口、恢复/分叉、全量和增量快照全部分支。
+- reference context_manager/updates.rs52行全文，本批其余reference沿用已记录范围，不把新读本地分支标记已完成参考对齐。暂无新的确认问题。
+- context升级read-not-compared仅表示全文读完；全责任域现159条coverage、97个全文路径/545个分配文件，仍有大量参考和源文件覆盖缺口。仍12新CORE+8旧子项，产品只读。
+
+
+## 批次 21：技能选择快照消费者与小型辅助模块
+
+- 新全文skill_activation220、context_compaction_hooks46、user_instructions79、query_chain83行。skills/manager连续1–370仅局部；turn_iteration_runtime135–270/570–710与environment_runtime198–275复核既有完整阅读范围。现164条coverage、101全文路径。
+- reference session/turn1260–1390技能选择复读，明确使用step捕获的HostSkillsSnapshot。新候选：运行中插件/技能配置刷新更新context/run_context的manager，runtime构造字段self.skill_manager仍旧，steer激活使用旧字段；目前仅源码线索，未完成动态消费者探针与全账去重，不列正式issue。
+- test_skill_turn_snapshot_chain全文读作fixture参考，test_plugins_feature_chain284–390局部；测试文件不属于当前545产品清单，不计产品覆盖。
+- 主审准备第五批提交，完成本记录后冻结backend-core写入；之后只读追查。仍12净新CORE+8旧子项。

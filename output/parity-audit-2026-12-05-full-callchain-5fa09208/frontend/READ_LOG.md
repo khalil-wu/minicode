@@ -132,3 +132,29 @@
 - 全局搜索仍待原版剩余入口核验，未新增issue。已读原版app.asar chat-search-worker字符805900–815500，确认Lm按hosts生成多lane、Ll按host/thread键聚合；webview864字符43200–52500真实appServices.chatSearch.open/stream、loadMore、retry已追到，命令菜单caller继续只读。此处仅记录已读参考范围，不表示worker全部已审。
 - 当前111记录/105唯一：99 read-not-compared、1 compared、5 partial，100个完整阅读；2166项中2061尚无记录。确认前端问题15项均未修复，本批没有新增确认。
 - 收到主审第四批提交冻结后，到本小批次为止停止审计文件写入；继续阅读以会话内记录保存，主审解冻后再核SHA补档。产品代码、测试/构建、Git写操作保持只读。
+
+## 批次 FE-14 · 多 Host 搜索服务到菜单、Spotlight 分页状态
+
+- 主审第四批c9d94d17解冻后补录冻结期间全读4文件：useConversationSearch.test142、SpotlightPage.css280、threadCatalogSync225、CommandPalette1450；CommandPalette.test仅790–920为partial。读取时SHA保存在会话内，补录前全部复算一致。测试只读未运行。
+- FE016追实原版菜单qIcE.ql → 所有可用hosts → appServices.chatSearch.open/search/read → 常驻worker多lane聚合 → 结果选择保留hostId。本地Spotlight与CommandPalette均只调用当前session REST，原报告50要求的前端consumer在Gate100b只核到preload仍未闭合，按WORKER01/W8DT1-06续证。
+- FE017限定Spotlight自己的结果/分页/错误消费者：截30且无loadMore/error/retry。已全文确认CommandPalette1372有分页、1436有错误，不把这一入口混报；单会话Find的原版250上限也不拿来替代全局Chats分页参考。
+- 跨域desktop/preload458–480、ipc-handlers1260–1315只读，不冒领完整coverage。当前原版early-bootstrap仅3672594–3679000、chat-search-worker805900–815500/824969–825500及标题清洗815500–825500读取；巨型bundle没有全部阅读。主审待复核FE016/017。
+- 当前124记录/110唯一：103 read-not-compared、1 compared、6 partial，即104完整，2056项无记录。完整读过仍不是全面对照；前端确认17个子问题均未修复。
+- 下一队列：Diff批量评审原参考212937的真实调用方已证明是PR账号/待提交review；需继续核MiniCode PR consumer，不能把旧报告单凭Start your review文案的本地Diff改法当作参考事实。尚未登记新issue。仅本域output，未改产品或执行测试/构建/Git写操作。
+
+## 批次 FE-15 · PR/MR 实际协作动作与目标身份
+
+- 新增7个全文读取文件：CodeReviewPage1251、PullRequestWorkflowWidgets713、protocol/code-review22、code-review-types44、workspace-prs337、lib/code-review-navigation352、CodeReview.chain.test274。全部分段输出读取，读取时SHA存会话，落档前复算7份均一致。测试只读未执行；4个大业务文件只对已追实子链比较，不标整文件compared。
+- FE018记录远程评论编辑/删除/回复只更新React state；真实参考212937的rK与delete消费者一路进入461191的N6Z5、gh-pr-comment/update和GitLab真实API。回复协议/后端已有能力但UI未复用，正控普通发新评论与Resolve有请求，不混报整套评论都不可用。
+- FE019记录GitLab synthetic详情把写操作送到当前workspace GitHub同编号PR，源码级确认目标身份丢失、合并资格放行与实际gh cwd消费者。触发条件明确限制本地GitHub同编号存在且权限/保护允许；未执行远程写或真实合并。两项均按旧W8FE1-01/W11SET02验收子范围续证，主审另独立复核。
+- 纠正原先批量评论候选边界：原版Start your review来自PR账号和pending review，不能仅凭文案主张本地Diff也应同样操作。本地Diff batch状态线索尚未作为新issue；PR pending草稿持久化、行锚点、Head变更与Linked Chat实际执行仍在继续核实。
+- 只读跨域github_service.py35–90、117–180、393–427、490–540、640–790、860–940，以及api980–1025/1100–1215；不冒领这些后端文件完整coverage。原版bundle只读212937字符345400–349250/366000–368200/413500–419400和461191字符23800–24900/36900–40000/40400–48000/55000–58250等已输出片段，没有完整阅读巨型bundle。
+- 本批追加7条coverage后131记录/117唯一：110 read-not-compared、1 compared、6 partial，即111完整阅读，2166清单中2049项无记录。前端已登记19个子问题；仍不宣称覆盖完成。用户后续明确要求记录issue，故只写本域审计目录，产品代码、测试/构建、暂存/提交与分支操作保持只读。
+
+## 批次 FE-16 · PR Review Head、文件锚点与受控请求捕获
+
+- 新增完整读取PullRequestsModal729、其CSS444、CodeReviewPage.css741；分段输出完整，SHA存会话并在落档前复核。弹窗列表有request seq/abort与详情abort正控，不能把CodeReviewPage的请求/目标缺口泛化到所有PR入口。两个CSS尚未同状态实拍或逐样式原版对照，保持read-not-compared。
+- FE020追到原版webview expectedHeadRevision → app.asar worker实际gh-pr-submit-review，确认提交前读Head与commit_id；当前普通审批branch丢clean_sha。FE021独立记录UI文件评论没有line，生产backend降为summary并丢path；不是把已有inline API能力当UI闭环。两项归旧W11SET02验收子范围。
+- 两个可重复的受控探针及JSON只写本目录：Python AST原样production提交函数/validator配命令记录桩，验证A/B SHA生成相同Approve、UI path-only评论失去锚点、line正控保留commit_id；Node内存转译production navigation/protocol+原样synthetic/onMerge片段，复现GitLabB/17变成workspace GitHubA/17 HTTP目标。所有HTTP/gh皆内存捕获，无真实网络、远端写、shell、应用导入或完整UI运行。Python首次因系统3.9类型注解执行失败，补用原源码future annotations语义后通过，没有把首轮失败称为产品错误。
+- 新读原版worker仅字符743700–744300/746100–747700/1102500–1104350；webview461191仅54000–55000等明确片段。FE019补主进程ho账号host与PR身份检查证据，不将worker整文件计已读。后端github_service.py340–393新增局部读取，未碰主审域coverage。
+- 本批追加3个新全读及4个既有消费者续证后138记录/120唯一：113 read-not-compared、1 compared、6 partial，114完整阅读，2166中2046无记录。前端21个子问题均未修复。下一队列继续真实PR pending review持久化与Linked Chat/RPC调用；产品未改，无测试套件/构建/Git写操作。

@@ -1,0 +1,150 @@
+{
+  "hashes": {
+    "backend/app_server/service.py": "6e564f8e17bc2caf46455626e050f88510cbda2b5fdfd9cc24e01c62ce9eeaf0",
+    "backend/conversations/repository.py": "b71b1178f003b00e83b6ac7c0be66fc486bd66ca3f9fbf409cb090f5fccdc864",
+    "backend/conversations/directory.py": "4302b983af7b73c2a8dc2d28c4635e980e28e1c1860e2f8c94738b295649fe7c"
+  },
+  "filter_results": {
+    "explicit_source": {
+      "params": {
+        "sourceKinds": [
+          "cli"
+        ]
+      },
+      "returned_labels": [
+        "unrelated",
+        "grandchild",
+        "child",
+        "parent"
+      ],
+      "repository_call": {
+        "include_attached": false
+      }
+    },
+    "direct_parent": {
+      "params": {
+        "parentThreadId": "00000000-0000-4000-8000-000000000001"
+      },
+      "returned_labels": [
+        "unrelated",
+        "grandchild",
+        "child",
+        "parent"
+      ],
+      "repository_call": {
+        "include_attached": false
+      }
+    },
+    "ancestor": {
+      "params": {
+        "ancestorThreadId": "00000000-0000-4000-8000-000000000001"
+      },
+      "returned_labels": [
+        "unrelated",
+        "grandchild",
+        "child",
+        "parent"
+      ],
+      "repository_call": {
+        "include_attached": false
+      }
+    },
+    "attached_parent": {
+      "params": {
+        "attachedToThreadId": "00000000-0000-4000-8000-000000000001"
+      },
+      "returned_labels": [
+        "unrelated",
+        "grandchild",
+        "child",
+        "parent"
+      ],
+      "repository_call": {
+        "include_attached": false
+      }
+    },
+    "include_attached_search": {
+      "params": {
+        "includeAttachedThreads": true,
+        "searchTerm": "attached"
+      },
+      "returned_labels": [],
+      "repository_call": {
+        "include_attached": false
+      }
+    },
+    "unsupported_originator": {
+      "params": {
+        "originators": [
+          "not-supported"
+        ]
+      },
+      "returned_labels": [
+        "unrelated",
+        "grandchild",
+        "child",
+        "parent"
+      ],
+      "repository_call": {
+        "include_attached": false
+      }
+    },
+    "conflicting_relations": {
+      "params": {
+        "parentThreadId": "00000000-0000-4000-8000-000000000001",
+        "ancestorThreadId": "00000000-0000-4000-8000-000000000001"
+      },
+      "returned_labels": [
+        "unrelated",
+        "grandchild",
+        "child",
+        "parent"
+      ],
+      "repository_call": {
+        "include_attached": false
+      }
+    },
+    "included_ids_control": {
+      "params": {
+        "includedIds": [
+          "00000000-0000-4000-8000-000000000005"
+        ]
+      },
+      "returned_labels": [
+        "attached"
+      ],
+      "repository_call": {
+        "include_attached": true
+      }
+    },
+    "fork_scope_control": {
+      "params": {
+        "listingScope": "forkSource",
+        "forkSourceThreadId": "00000000-0000-4000-8000-000000000001"
+      },
+      "returned_labels": [
+        "attached",
+        "child"
+      ],
+      "repository_call": {
+        "include_attached": true
+      }
+    }
+  },
+  "named_preview_search": {
+    "useStateDbOnly": true,
+    "preview_only_matches": 0,
+    "title_matches_control": 1
+  },
+  "state_db_only_routing": [
+    {
+      "useStateDbOnly": false,
+      "repair_boundary_called": true
+    },
+    {
+      "useStateDbOnly": true,
+      "repair_boundary_called": true
+    }
+  ],
+  "scope": "Production handler + serializer; memory summary repository. State-only routing uses actual repository/directory with repair boundary replaced. No full RPC, SQLite or filesystem mutation; reference verified separately in source."
+}

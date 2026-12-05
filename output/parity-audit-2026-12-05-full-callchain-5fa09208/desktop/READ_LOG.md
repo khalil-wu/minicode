@@ -130,3 +130,34 @@
 - 追到发布include/asar unpacked配置、picker模板发现/提取/本地资源路径/stdio请求处理、Appshot原生helper和Windows截图桥/region快捷键注册/selection pending状态；当前没有新增确认问题。参考picker server.mjs/server.test.mjs已定位但尚未读，backend实际setup consumer需继续全文追踪，不以文件存在或搜索命中宣称已对照。
 - 主审已独立复核DESK009和DESK010生产消费/参考方法及内存探针；DESK010仍明确原版helper实际消费者为插件复制，未冒称原版更新回滚。
 - 本批只改desktop审计目录；未改产品/测试、未暂存/提交/切分支。完成本批后按主审要求冻结desktop审计写入，继续只读余下来源，待解冻再追加实际已读范围。尚未完成全量逐文件/反向参考覆盖。
+
+## 批次 14：模板选择器真实注册/交互对照与内存行为实证
+
+- 第四批提交c9d94d17后解冻，已核目录/分支/HEAD/暂存区。补记冻结期间及其后真实显示；主分配全文仍88，新增native/appshot-macos.swift1–240 partial，跨域backend/mcp/artifact_template_picker.py1–161全文、loop_bootstrap730–770、turn_iteration226–266局部，不混入desktop分配计数。
+- 原版本机Resources/artifact-template-picker/server.mjs1–1125和server.test.mjs1–180全部显示；本地picker1–625重新按三段显示复核。真实main enT1828470及buildMcpCodexConfig1833xxx已读，feature默认值/更新事件289xxx–291xxx/4096775附近与Webview284189367000–369600原版gate已读。原Rust elicitation_client_service105–145/252–304/353–404显示。
+- Webview实际显示65448 10000–19000、433422184000–195000、4001876066200–6071300、35976656000–63000；前两段是请求规范化而非UI，后两段为schema响应验证和真实文件选项/Upload消费者，不把搜索命中或整bundle当已读。参考SHA/具体范围在DESK011；不声称真实UI或跨进程E2E。
+- DESK011归旧W11SET03模板选择交互子项重开：完整两版picker内存执行，原版请求用户选项/取消/上传后保存意愿，本地同步按模型templateId选定。初次VM载入因shebang前置变量产生SyntaxError，载入适配去shebang后成功；源码业务函数未改。最终脚本与结果留references/desk011-memory-*，三种原版回复已验证。
+- 仍继续Swift/native/Rust/测试、bundled-skills/skills及参考反向清单，全量未完成。
+
+## 批次 15：Apple原生辅助进程与native network全文阅读
+
+- 新全文主分配17文件：native/appshot-macos360、native-window-support401、dictation-macos558、cua-macos860；三个prepare-appshot/dictation/native-cua-runtime各58；native-network README52/Cargo35/lib731/main92/linux entry18/read_metadata_names21/media101/source_original_image79/browser_network_test186；prepare-network-runtime.py272。累计105全文，仍read-not-compared。browser_network_test首次聚合输出尾部截断，后独立显示186行补齐；没有将截断计为全文。
+- 追到Appshot外部目标/权限/原生AX树/截图、dictation快捷键状态及clipboard所有权恢复、CUA窗口身份/授权/坐标/输入释放、Swift编译入包；native network的root共享/借用释放、远端审查回传、浏览器origin allow/revoke、媒体估计器直接引用与构建来源校验。未启动原生helper、真实截图/剪贴板/输入、网络监听或Rust构建。
+- 跨域native_cua_api600–735仅为partial。新候选：Swift scroll pages未经显式范围限制便转Int32，但仍需完整JS/Python生产边界及原版行为核验，未登记确认项；backend-core责任方确认未重复审此链。native network潜在清理/并发边界仍需真实参考和消费者，未以源码疑点立项。
+- 继续native execpolicy/windows sandbox、其余测试/构建及bundled-skills/skills；已读量不代表参考行为覆盖完成。
+
+## 批次 16：Native execpolicy入口、策略语义和CUA桥接完整阅读
+
+- 新全文主分配25文件：native-execpolicy的Cargo.toml63、README72、src/main21、lib221、source_amendment211、source_prefix_format56、source_requirement602、vendor/source-config/requirements_exec_policy206；prepare-execpolicy-runtime.py106；.cargo/config2、.gitignore1、rust-toolchain2、NOTICE6、source-manifest265；tests/source_policy181、source_policy_state84、source_requirement275；vendor/execpolicy的rule317、lib34、Cargo34、decision30、executable_name29、policy595、error101、parser475。前24全文及parser1–255在前一上下文逐段显示，本批续读parser256–475；累计130全文，仍read-not-compared。
+- native-execpolicy/vendor/execpolicy/src/canonical_unicode.rs只读1–170及3820–3997，保留partial，不把约4000行静态表计作全文。manifest全部记录SHA与当前vendor一致；与当前codex-src归一化换行比对，Cargo/lib/rule改为自带canonical_unicode，source-shell/bash等价语法调整，README内容较旧，其余manifest源文件一致。这是来源一致性检查，不代表所有vendor文件已逐行阅读或实际调用条件已全面对齐。
+- 跨域native_cua_runtime.py、native_cua_bridge.mjs、native_cua_macos.py、native_cua_session.py全文已显示，继续追app.scroll→JS桥→Python会话/授权→Swift。原版已安装CUA的targets/mac/client.js及scroll.js各完整单行显示，Mac client对pages执行正数/有限数检查；本地巨大pages转Int32的疑点仍无原生参考结果，不登记确认issue，未实际执行鼠标/键盘/剪贴板或原生helper。
+- 两个原版单行模块均来自`/Applications/ChatGPT.app/Contents/Resources/cua_node/lib/node_modules/@oai/cua/dist/project/cua/sky_js/src/targets/mac/`：client.js SHA-256 `71134f10354fe9f7be23a62df52789908a8592151685286a7965b297a81cef8f`，scroll.js `f026bbeaca656bddb8212c535690d6acbb1a969b392657368ef964a0f015fe95`。跨域全文分别195、239、224、121行；不计入desktop分配数。
+- 当前所有已记录主分配文件SHA复核无漂移。bundled-skills/skills共88文件仍待逐文件审查；本轮25文件覆盖记录不包含下一批刚开始读取的vendor辅助模块。主审负责DESK011独立复核；只写本desktop审计目录，没有修改产品/测试或执行Git写操作。
+
+## 批次 17：Execpolicy辅助模块、绝对路径和内置skills完整阅读
+
+- 新全文37文件：vendor/execpolicy amend342、execpolicycheck95、main18、BUILD6、sandbox_migration123及tests58、README97、example78；vendor/absolute-path Cargo27、BUILD6、absolutize171、system_aliases35及tests29、lib797；skills根upstream-assets13/NOTICE6/__init__1；browser、code-review、verify的SKILL和openai.yaml；skill-installer SKILL60/yaml7/github_utils29/list121/install361；skill-creator SKILL231/yaml7/reference49/generate232/validate159/init276；plugin-creator SKILL147/yaml7/validate530。累计167全文，仍read-not-compared；无截断范围冒充全文。读取技能文件是对产品内容审计，没有调用安装、创建或浏览器技能执行其工作流。
+- 原版skill-installer SKILL/github_utils/list全文显示，与本地installer/creator脚本部分diff对照。默认home/文案、本地异常处理与BOM处理等为适配；未据此把所有分支标成已对齐。原版install脚本仅差异显示，不计全文。其余技能内容/资源仍待参考对照。
+- DESK012确认旧SKL04校验helper子项未闭合。跨域layout139/source_agent_manifest47全文、manifest1–115/484–585、package115–240、plugin_settings_service975–1045、PluginsTab160–275实际显示。沿创建按钮→显式skill→helper与真实安装validator双端链核对，内存执行完整Python模块证实unsupported版本/非法name误PASS与可选description误FAIL。探针不写真实插件或读取个人配置，原版Rust未执行。
+- 原版参考实际显示：plugin_namespace1–240；agent_plugin_manifest全文235；manifest160–280、manifest_cache1–115；旧Desktop49792 Unicode2450000–2451500、2521300–2522700仅为成功前缀消费/产物统计，未误写为安装准入。旧18/159/159b核对去重，先前宽grep截断不算完整报告阅读。
+- 继续剩余native/windows sandbox、source-shell、tests以及skills/imagegen、bundled hatch-pet与资源；本批只写desktop审计目录。167/383全文并不等价于167个文件完成参考核对，更不能宣布所有功能已覆盖。
