@@ -30,6 +30,7 @@ import { ComposerAddMenu } from "./ComposerAddMenu";
 import { applyTextScale, applyTheme } from "../stores/shared-helpers";
 import { __clearMentionFileCacheForTests } from "./mentionCache";
 import { pluginAssetResourceUrlWithToken } from "../protocol/api";
+import { rankComposerSuggestions } from "./composer-suggestion-match";
 
 describe("MenuOverlay mentions", () => {
   beforeEach(() => {
@@ -849,5 +850,36 @@ describe("composer native surfaces after the production stylesheet chain", () =>
       expect(screen.queryByRole("listbox", { name: "更改权限" })).toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(trigger));
     } finally { style.remove(); }
+  });
+
+  it("W5FE1-08: filters non-source-ranked context threads by query in work ranking context", () => {
+    const sections = [
+      {
+        id: "threads",
+        title: "聊天",
+        showTitle: true,
+        items: [
+          { key: "thread:1", label: "Fix billing timeout", detail: "Payments", data: "1" },
+          { key: "thread:2", label: "Design landing hero", detail: "Marketing", data: "2" },
+        ],
+      },
+      {
+        id: "files",
+        title: "文件",
+        showTitle: true,
+        queryMatchMode: "source-ranked" as const,
+        items: [
+          { key: "file:1", label: "src/app.ts", detail: "src/app.ts", data: "src/app.ts" },
+        ],
+      },
+    ];
+    const ranked = rankComposerSuggestions(sections, "billing", [], "work", "en", false);
+    const threadItems = ranked.find((section) => section.id === "threads")?.items ?? [];
+    const fileItems = ranked.find((section) => section.id === "files")?.items ?? [];
+    expect(threadItems.map((item) => item.key)).toEqual(["thread:1"]);
+    expect(fileItems.map((item) => item.key)).toEqual(["file:1"]);
+
+    const unmatched = rankComposerSuggestions(sections, "zzzz-no-match", [], "work", "en", false);
+    expect(unmatched.find((section) => section.id === "threads")?.items ?? []).toEqual([]);
   });
 });

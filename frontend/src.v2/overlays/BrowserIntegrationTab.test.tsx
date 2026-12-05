@@ -157,11 +157,12 @@ it("does not perform browser IPC while hidden and loads global settings on activ
 
 it("offers the observed single browsing-data action and uses its existing confirmation chain", async () => {
   render(<BrowserIntegrationTab />);
-  expect(screen.queryByRole("button", { name: "删除 Cookie" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "显示单项浏览数据选项" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "清除Cookie" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "清除浏览数据" }));
   await waitFor(() => expect(clearData).toHaveBeenCalledWith());
-  expect(screen.queryByRole("button", { name: "删除下载记录" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "逐项清除" }));
+  fireEvent.click(screen.getByRole("button", { name: "清除Cookie" }));
+  await waitFor(() => expect(clearData).toHaveBeenCalledWith("cookies"));
 });
 
 const historyPreferences = { urlOpenTarget: "external-browser", localUrlOpenTarget: "in-app-browser", showFullUrl: false, annotationScreenshotsMode: "always" };

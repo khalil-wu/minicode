@@ -458,4 +458,44 @@ describe("ordinary frame runtime state projection", () => {
     await flush();
     view.unmount();
   });
+
+  it("W5FE1-07: routes sendFollowUp through live this.options.sender after update and rejects when read-only", async () => {
+    const f = fixture();
+    const initialSender = vi.fn(async () => undefined);
+    const updatedSender = vi.fn(async () => undefined);
+    f.options.sender = initialSender;
+    f.options.allowInteractions = true;
+    const running = f.controller.start();
+    await flush();
+    await f.measured();
+    f.ready.resolve();
+    await flush();
+
+    // Hot-swap sender without recreating the guest and trigger follow-up through the host handler.
+    f.controller.update({ ...f.options, sender: updatedSender, allowInteractions: true });
+    const sendPromise = f.handlers().sendFollowUpMessage.call({ signal: new AbortController().signal }, {
+      prompt: "Follow up on chart",
+    });
+    await flush();
+    const confirmRequest = f.controller.confirmation.getSnapshot();
+    if (confirmRequest) {
+      f.controller.confirmation.confirm(confirmRequest.prompt);
+    }
+    await sendPromise;
+
+    expect(initialSender).not.toHaveBeenCalled();
+    expect(updatedSender).toHaveBeenCalledOnce();
+
+    // If sender becomes null while a confirmation is in flight, completing it rejects cleanly instead of calling stale initialSender.
+    const racedPromise = f.handlers().sendFollowUpMessage.call({ signal: new AbortController().signal }, {
+      prompt: "Raced follow-up",
+    });
+    await flush();
+    f.controller.update({ ...f.options, sender: null, allowInteractions: true });
+    f.controller.confirmation.confirm("Raced follow-up");
+    await expect(racedPromise).rejects.toThrow("Follow-up interactions are unavailable");
+    expect(initialSender).not.toHaveBeenCalled();
+    f.finished.resolve();
+    await running;
+  });
 });

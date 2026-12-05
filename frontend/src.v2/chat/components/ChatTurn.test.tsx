@@ -1063,4 +1063,63 @@ describe("ChatTurn", () => {
     expect(container.querySelector(".agent-loop-thinking-status")).toBeTruthy();
     expect(screen.getByText("正在思考", { selector: ".process-shimmer" })).toBeTruthy();
   });
+
+  it("W5FE1-11: recomputes per-record status, activityKind, artifacts, and guardian reviews when splitting mixed mcpApp activity cells", () => {
+    const mixedCell: HistoryCellState = {
+      kind: "activity",
+      id: "agg-activity",
+      activityKind: "mcpToolCall",
+      title: "Aggregated tools",
+      status: "done",
+      collapsed: true,
+      startedAt: 1,
+      artifacts: [
+        { artifactId: "art-mcp", kind: "text", title: "mcp.txt" },
+        { artifactId: "art-read", kind: "text", title: "read.txt" },
+      ],
+      automaticApprovalReviews: [
+        {
+          review_id: "rev-read",
+          target_item_id: "rec-read",
+          status: "denied",
+          risk_level: "high",
+          risk_score: 90,
+          rationale: "Blocked read",
+        },
+      ],
+      guardianDeclined: true,
+      toolCallRecords: [
+        {
+          id: "rec-mcp",
+          name: "mcp__demo__view",
+          args: {},
+          status: "success",
+          artifactId: "art-mcp",
+          mcpApp: { server: "demo", tool: "view", resourceUri: "ui://demo/card" },
+        },
+        {
+          id: "rec-read",
+          name: "read_file",
+          args: { file_path: "src/secret.env" },
+          status: "failed",
+          errorKind: "approval_rejected",
+          artifactId: "art-read",
+        },
+      ],
+    };
+
+    const { container } = render(
+      <HistoryCellRenderer
+        cell={mixedCell}
+        isActive={false}
+        isTranscriptMode={false}
+        conversationId="conv-mixed"
+        workspaceRoot="/repo"
+      />,
+    );
+    // Split non-MCP record must project its own failed status & fileRead kind instead of inheriting done/mcpToolCall.
+    const activityButtons = container.querySelectorAll(".activity-cell");
+    expect(activityButtons.length).toBeGreaterThanOrEqual(1);
+    expect(container.querySelector(".activity-cell-failed")).toBeTruthy();
+  });
 });

@@ -3,11 +3,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   PROMPT_HISTORY_LIMIT,
+  PROMPT_HISTORY_MAX_SCOPES,
+  PROMPT_HISTORY_STORAGE_KEY,
   appendPromptHistory,
   clearPromptHistory,
   promptHistoryScopeKey,
   promptHistoryWorkspaceKey,
   readPromptHistory,
+  readPromptHistoryEntries,
 } from "./prompt-history";
 
 describe("prompt history", () => {
@@ -60,5 +63,38 @@ describe("prompt history", () => {
     clearPromptHistory(scopeB);
     expect(readPromptHistory(scopeB)).toEqual([]);
     expect(readPromptHistory(scopeA)).toEqual(["prompt from A"]);
+  });
+
+  it("W7FE1-03: stores all scopes in one key with 100-scope LRU eviction, migrates v1 keys, and preserves rich documents", () => {
+    localStorage.setItem("minicode.prompt-history.v1:conv:legacy-1", JSON.stringify(["legacy prompt"]));
+    expect(readPromptHistory({ conversationId: "legacy-1" })).toEqual(["legacy prompt"]);
+    expect(localStorage.getItem("minicode.prompt-history.v1:conv:legacy-1")).toBeNull();
+    expect(localStorage.getItem(PROMPT_HISTORY_STORAGE_KEY)).toBeTruthy();
+
+    // Preserve global scope while evicting least-recently-used non-global scopes beyond 100.
+    appendPromptHistory("", "global-pinned");
+    for (let index = 0; index < PROMPT_HISTORY_MAX_SCOPES + 10; index += 1) {
+      appendPromptHistory({ conversationId: `conv-${index}` }, `entry-${index}`);
+    }
+    expect(readPromptHistory("")).toEqual(["global-pinned"]);
+    expect(readPromptHistory({ conversationId: "conv-0" })).toEqual([]);
+    expect(readPromptHistory({ conversationId: `conv-${PROMPT_HISTORY_MAX_SCOPES + 9}` })).toEqual([
+      `entry-${PROMPT_HISTORY_MAX_SCOPES + 9}`,
+    ]);
+    expect(localStorage.length).toBe(1);
+
+    // Rich composer document metadata survives round-trip.
+    const richDoc = {
+      markdown: "Check @src/app.ts",
+      document: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Check @src/app.ts" }] }] },
+    };
+    appendPromptHistory({ conversationId: "conv-rich", workspaceRoot: "C:\\Repo" }, "Check @src/app.ts", {
+      document: richDoc,
+    });
+    const entries = readPromptHistoryEntries({ conversationId: "conv-rich", workspaceRoot: "C:\\Repo" });
+    expect(entries[0]).toMatchObject({
+      text: "Check @src/app.ts",
+      document: expect.objectContaining({ markdown: "Check @src/app.ts" }),
+    });
   });
 });

@@ -309,7 +309,9 @@ export const QuickOpen = () => {
               }
             }
           }}
-          placeholder={tr("搜索文件…")}
+          placeholder={locale === "en-US"
+            ? "Search files, or type > commands, @ symbols, # workspace symbols, : line"
+            : "搜索文件，或输入 > 命令、@ 符号、# 项目符号、: 行号"}
         />
         <button type="button" className="mc-icon-button mc-icon-button-compact" onClick={close} title={tr("关闭快速打开")} aria-label={tr("关闭快速打开")} style={{ width: 28, height: 28, flexShrink: 0, marginRight: 10 }}>
           <X size={16} />

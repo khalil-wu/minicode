@@ -121,7 +121,10 @@ export function ChangesFileJump({ anchor, entries, onSelect, onClose }: ChangesF
 
   return createPortal(
     <div ref={popup} className="mc-changes-file-jump" role="dialog" aria-label={label} style={placement} onKeyDown={keyDown}
-      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) dismiss(); }}>
+      onBlur={event => {
+        const next = event.relatedTarget as Node | null;
+        if (!event.currentTarget.contains(next) && next !== anchor && !anchor.contains(next)) dismiss();
+      }}>
       <div className="mc-changes-file-search">
         <Search size={12} aria-hidden="true" />
         <input ref={input} aria-label={label} placeholder={label} role="combobox" aria-expanded="true"
@@ -155,9 +158,13 @@ function visibleTreeRows(nodes: TreeNode[], collapsed: ReadonlySet<string>, dept
 }
 
 function FileCounts({ entry }: { entry: ChangesFileEntry }) {
+  const { locale } = useI18n();
+  const commentLabel = locale === "en-US"
+    ? `${entry.commentCount} ${entry.commentCount === 1 ? "comment" : "comments"}`
+    : `${entry.commentCount} 条评论`;
   return <span className="mc-changes-file-counts">
     {entry.commentCount !== undefined && entry.commentCount > 0 && <span className="mc-changes-file-comments"
-      aria-label={`${entry.commentCount} comments`}><MessageCircle size={12} aria-hidden="true" /><span>{entry.commentCount}</span></span>}
+      aria-label={commentLabel}><MessageCircle size={12} aria-hidden="true" /><span>{entry.commentCount}</span></span>}
     {entry.additions != null && entry.additions > 0 && <span className="mc-changes-file-added">+{entry.additions}</span>}
     {entry.deletions != null && entry.deletions > 0 && <span className="mc-changes-file-deleted">-{entry.deletions}</span>}
   </span>;
@@ -182,10 +189,15 @@ export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSel
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const resize = useRef<{ x: number; width: number; stop: () => void } | null>(null);
   const renderTree = mounted || open;
+  const isFiltering = query.trim().length > 0;
+  const effectiveCollapsed = useMemo<ReadonlySet<string>>(
+    () => (isFiltering ? new Set<string>() : collapsed),
+    [isFiltering, collapsed],
+  );
   const rankedPaths = useMemo(() => renderTree ? rankChangedFilePaths(entries.map(entry => entry.path), query) : [], [renderTree, entries, query]);
   const matchingPaths = useMemo(() => new Set(rankedPaths), [rankedPaths]);
   const nodes = useMemo(() => renderTree ? buildChangedFilesTree(entries, rankedPaths) : [], [renderTree, entries, rankedPaths]);
-  const rows = useMemo(() => visibleTreeRows(nodes, collapsed), [nodes, collapsed]);
+  const rows = useMemo(() => visibleTreeRows(nodes, effectiveCollapsed), [nodes, effectiveCollapsed]);
   const selectedPath = !renderTree ? undefined : matchingPaths.has(activePath ?? "") ? activePath : entries.find(entry => matchingPaths.has(entry.path))?.path;
   const focusKey = rows.some(row => row.node.key === focusedKey) ? focusedKey
     : rows.some(row => row.node.key === selectedPath) ? selectedPath : rows[0]?.node.key;
@@ -225,11 +237,11 @@ export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSel
       focusRow(rows[next].node.key);
     } else if (event.key === "ArrowRight" && row.node.kind === "directory") {
       event.preventDefault();
-      if (collapsed.has(row.node.key)) toggle(row.node.key, false);
+      if (effectiveCollapsed.has(row.node.key)) toggle(row.node.key, false);
       else if (rows[index + 1]?.parent === row.node.key) focusRow(rows[index + 1].node.key);
     } else if (event.key === "ArrowLeft") {
       event.preventDefault();
-      if (row.node.kind === "directory" && !collapsed.has(row.node.key)) toggle(row.node.key, true);
+      if (row.node.kind === "directory" && !effectiveCollapsed.has(row.node.key)) toggle(row.node.key, true);
       else if (row.parent) focusRow(row.parent);
     }
   };
@@ -240,29 +252,50 @@ export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSel
     const cursor = document.body.style.cursor, userSelect = document.body.style.userSelect;
     document.body.style.cursor = "col-resize"; document.body.style.userSelect = "none";
     setResizing(true);
-    const move = (next: PointerEvent) => {
-      const desired = boundedWidth + event.clientX - next.clientX;
-      if (desired < TREE_CLOSE_THRESHOLD) { onClose(); return; }
-      setWidth(Math.min(Math.max(desired, MIN_TREE_WIDTH), Math.max(MIN_TREE_WIDTH, parentWidth * MAX_TREE_RATIO)));
-    };
     const stop = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
       document.body.style.cursor = cursor; document.body.style.userSelect = userSelect;
       resize.current = null; setResizing(false);
     };
+    const move = (next: PointerEvent) => {
+      const desired = boundedWidth + event.clientX - next.clientX;
+      if (desired < TREE_CLOSE_THRESHOLD) {
+        stop();
+        onClose();
+        return;
+      }
+      setWidth(Math.min(Math.max(desired, MIN_TREE_WIDTH), Math.max(MIN_TREE_WIDTH, parentWidth * MAX_TREE_RATIO)));
+    };
     resize.current = { x: event.clientX, width: boundedWidth, stop };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", stop);
     window.addEventListener("pointercancel", stop);
+  };
+  const maxWidth = Math.max(MIN_TREE_WIDTH, parentWidth * MAX_TREE_RATIO);
+  const separatorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 40 : 16;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      setWidth((current) => Math.min(maxWidth, Math.max(MIN_TREE_WIDTH, current + step)));
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      setWidth((current) => Math.min(maxWidth, Math.max(MIN_TREE_WIDTH, current - step)));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setWidth(MIN_TREE_WIDTH);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setWidth(maxWidth);
+    }
   };
 
   if (!mounted && !open) return null;
   return <motion.aside ref={pane} className="mc-changed-files-tree" aria-label={t("已更改文件")}
     aria-hidden={!open} data-open={open} data-resizing={resizing}
     style={{ width: animatedWidth, opacity: progress }}>
-    <div className="mc-changed-files-tree-resize" role="separator" aria-label={t("调整文件树宽度")}
-      aria-orientation="vertical" aria-valuemin={MIN_TREE_WIDTH} aria-valuemax={Math.max(MIN_TREE_WIDTH, parentWidth * MAX_TREE_RATIO)}
-      aria-valuenow={boundedWidth} onPointerDown={startResize} />
+    <div className="mc-changed-files-tree-resize" role="separator" tabIndex={0} aria-label={t("调整文件树宽度")}
+      aria-orientation="vertical" aria-valuemin={MIN_TREE_WIDTH} aria-valuemax={maxWidth}
+      aria-valuenow={boundedWidth} onPointerDown={startResize} onKeyDown={separatorKeyDown} />
     <div className="mc-changed-files-tree-content">
       <div className="mc-changes-file-search">
         <Search size={14} aria-hidden="true" />
@@ -273,13 +306,13 @@ export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSel
         {rows.length === 0 ? <div className="mc-changes-file-empty">{t("无匹配文件")}</div>
           : rows.map(row => <button type="button" key={row.node.key} data-key={row.node.key} role="treeitem"
             aria-label={row.node.kind === "file" ? row.node.entry.path : row.node.name}
-            aria-level={row.depth} aria-expanded={row.node.kind === "directory" ? !collapsed.has(row.node.key) : undefined}
+            aria-level={row.depth} aria-expanded={row.node.kind === "directory" ? !effectiveCollapsed.has(row.node.key) : undefined}
             aria-selected={row.node.kind === "file" && row.node.entry.path === selectedPath}
             tabIndex={row.node.key === focusKey ? 0 : -1} style={{ paddingInlineStart: (row.depth - 1) * 14 + 4 }}
             onFocus={() => setFocusedKey(row.node.key)} onKeyDown={event => rowKeyDown(event, row)}
             onClick={() => row.node.kind === "directory" ? toggle(row.node.key) : onSelect(row.node.entry.path)}>
             {row.node.kind === "directory"
-              ? <ChevronRight size={12} className="mc-changes-directory-chevron" data-expanded={!collapsed.has(row.node.key)} aria-hidden="true" />
+              ? <ChevronRight size={12} className="mc-changes-directory-chevron" data-expanded={!effectiveCollapsed.has(row.node.key)} aria-hidden="true" />
               : <><span className="mc-changes-file-indent" />{chatFileIcon(row.node.name, { size: 16 })}</>}
             <span className="mc-changes-tree-name">{row.node.name}</span>
             {row.node.kind === "file" && <FileCounts entry={row.node.entry} />}

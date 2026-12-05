@@ -411,3 +411,21 @@ it("renders ComposerHooksReviewBanner with pending count, config-layer warning, 
   });
 });
 
+it("W11SET-09: surfaces trust.overridden warning when another configuration layer overrides a hook", async () => {
+  const untrustedHook = {
+    ...hook,
+    key: "project:pre_tool_use:0",
+    source: "project",
+    source_path: "/repo/my-project/.minicode/hooks.json",
+    trust_status: "untrusted",
+  };
+  mocks.fetch
+    .mockResolvedValueOnce(response({ hooks: [untrustedHook], warnings: [], errors: [] }))
+    .mockResolvedValueOnce(response({ hooks: [untrustedHook], warnings: [], errors: [], trust_overridden: true }));
+  render(<HooksTab />);
+  fireEvent.click(await screen.findByRole("button", { name: "my-project", exact: true }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "信任", exact: true }));
+  expect((await within(dialog).findByTestId("hooks-trust-overridden-banner")).textContent).toContain("另一配置层覆盖");
+});
+

@@ -6,7 +6,7 @@ import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useAppStore } from "../stores";
 import { programmaticScrollBehavior } from "../stores/shared-helpers";
 import { useI18n, type Translate } from "../i18n";
-import { ChevronLeft, ChevronRight, CircleAlert, Plus, Trash2, X } from "../lib/icons";
+import { ChevronLeft, ChevronRight, CircleAlert, LockKeyhole, Plus, Trash2, X } from "../lib/icons";
 
 function visibleBrowserUseResources(settings: BrowserUseSettings): BrowserUseResource[] {
   return settings.fullCdpAccessEnabled
@@ -66,6 +66,17 @@ export function BrowserUsePermissions({ settings, active, saving, onChange, onMa
     settings.fullCdpApprovalMode === "neverAsk" || settings.defaults.fullCdp === "allow"
       ? "allow"
       : "alwaysAsk";
+  const hasManagedRules = Boolean(
+    settings.managedByPolicy
+    || settings.fullCdpBlockedByPolicy
+    || settings.sites.some((site) => site.managed)
+    || settings.blockingRules?.some((rule) => rule.managed),
+  );
+  const hasNetworkBlock = Boolean(
+    settings.networkBlocked
+    || settings.sites.some((site) => site.networkBlocked)
+    || settings.blockingRules?.some((rule) => rule.networkBlocked),
+  );
   return <>
     <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("浏览器权限")}</h3><div className="settings-card">
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("网站设置")}</div><div className="settings-row-description">{t("管理内置浏览器中的摄像头和麦克风权限")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理网站设置")} onClick={onManageSites}>{t("管理")}</button></div>
@@ -74,25 +85,43 @@ export function BrowserUsePermissions({ settings, active, saving, onChange, onMa
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("默认使用网站工具")}</div><div className="settings-row-description">{t("允许 MiniCode 发现并调用网站提供的工具（包括 WebMCP），除非你为某个站点设置了其他权限")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("默认使用网站工具")} aria-checked={settings.webMcpEnabled} data-active={settings.webMcpEnabled} disabled={saving} onClick={() => void save({ operation: "preferences", webMcpEnabled: !settings.webMcpEnabled })}><span /></button></div>
     </div></section>
     <section className="settings-group settings-browser-group settings-browser-site-permissions">
-      <div className="settings-browser-group-heading"><div><h3 className="settings-group-title">{t("网站权限")}</h3><p className="settings-browser-permissions-description">{t("设置默认权限，并为特定网站单独配置例外")}</p></div><button type="button" className="settings-action-button settings-browser-add-site" disabled={saving} onClick={() => setAddOpen(true)}><Plus size={16} />{t("添加")}</button></div>
+      <div className="settings-browser-group-heading"><div><h3 className="settings-group-title">{t("网站权限")}</h3><p className="settings-browser-permissions-description">{t("设置默认权限，并为特定网站单独配置例外")}</p></div><button type="button" className="settings-action-button settings-browser-add-site" disabled={saving || Boolean(settings.managedByPolicy)} onClick={() => setAddOpen(true)}><Plus size={16} />{t("添加")}</button></div>
+      {hasManagedRules && (
+        <p className="settings-browser-permissions-footnote" data-testid="browser-use-managed-legend">
+          <LockKeyhole size={12} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 5 }} />
+          {isEn ? "Locked items are managed by organization policy and cannot be changed here." : "带锁标记的权限由管理员策略托管，无法在此修改。"}
+        </p>
+      )}
+      {hasNetworkBlock && (
+        <p className="settings-browser-permissions-footnote" role="status" data-testid="browser-use-network-blocked">
+          <CircleAlert size={12} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 5 }} />
+          {settings.networkBlockedReason
+            || (isEn ? "Network rules currently block browser access to restricted domains." : "当前网络策略已阻断浏览器访问受限域名。")}
+        </p>
+      )}
       <PermissionsMatrix settings={settings} saving={saving} onChange={save} onRemove={setRemoveOrigin} />
       <p className="settings-browser-permissions-footnote">{t("此处仅显示设置了自定义权限的网站")}</p>
       {error && <p role="alert">{error}</p>}
     </section>
-    <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("开发者模式")}</h3><div className="settings-card"><div className="settings-row settings-browser-full-cdp-row"><div className="settings-row-copy"><div className="settings-browser-risk"><CircleAlert size={16} aria-hidden="true" />{t("风险升高")}</div><div className="settings-row-title">{t("启用完整 CDP 访问权限")}</div><div className="settings-row-description">{t("允许 MiniCode 在已连接的 Browser Use 会话中使用完整的 Chrome DevTools Protocol（CDP）访问权限。完整 CDP 访问权限可让 MiniCode 检查并控制敏感的浏览器内部功能，可能使你的数据面临风险。")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("启用完整 CDP 访问权限")} aria-checked={settings.fullCdpAccessEnabled} data-active={settings.fullCdpAccessEnabled} disabled={saving} onClick={() => void save({ operation: "preferences", fullCdpAccessEnabled: !settings.fullCdpAccessEnabled })}><span /></button></div>{settings.fullCdpAccessEnabled && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{isEn ? "Full CDP approval" : "完整 CDP 审批"}</div><div className="settings-row-description">{isEn ? "Choose whether MiniCode asks for approval before using full CDP access" : "选择 MiniCode 在使用完整 CDP 访问权限前是否需要询问批准"}</div></div><SelectMenu ariaLabel={isEn ? "Full CDP approval mode" : "完整 CDP 审批模式"} className="settings-select settings-select-regular" align="end" value={fullCdpApprovalValue} disabled={saving} onValueChange={value => void save({ operation: "default", resource: "fullCdp", value: value === "allow" ? "allow" : "ask" })}><option value="alwaysAsk">{t("始终询问")}</option><option value="allow">{t("允许")}</option></SelectMenu></div>}</div></section>
+    <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("开发者模式")}</h3><div className="settings-card"><div className="settings-row settings-browser-full-cdp-row"><div className="settings-row-copy"><div className="settings-browser-risk"><CircleAlert size={16} aria-hidden="true" />{t("风险升高")}</div><div className="settings-row-title">{t("启用完整 CDP 访问权限")}</div><div className="settings-row-description">{t("允许 MiniCode 在已连接的 Browser Use 会话中使用完整的 Chrome DevTools Protocol（CDP）访问权限。完整 CDP 访问权限可让 MiniCode 检查并控制敏感的浏览器内部功能，可能使你的数据面临风险。")}</div>{settings.fullCdpBlockedByPolicy && <div className="settings-row-description" role="status" data-testid="browser-use-cdp-policy-blocked"><LockKeyhole size={12} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 4 }} />{settings.fullCdpBlockedReason || (isEn ? "Full CDP access is blocked by administrator policy." : "完整 CDP 访问权限已被管理员策略禁用。")}</div>}</div><button type="button" className="settings-toggle" role="switch" aria-label={t("启用完整 CDP 访问权限")} aria-checked={settings.fullCdpAccessEnabled} data-active={settings.fullCdpAccessEnabled} disabled={saving || Boolean(settings.fullCdpBlockedByPolicy)} onClick={() => void save({ operation: "preferences", fullCdpAccessEnabled: !settings.fullCdpAccessEnabled })}><span /></button></div>{settings.fullCdpAccessEnabled && !settings.fullCdpBlockedByPolicy && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{isEn ? "Full CDP approval" : "完整 CDP 审批"}</div><div className="settings-row-description">{isEn ? "Choose whether MiniCode asks for approval before using full CDP access" : "选择 MiniCode 在使用完整 CDP 访问权限前是否需要询问批准"}</div></div><SelectMenu ariaLabel={isEn ? "Full CDP approval mode" : "完整 CDP 审批模式"} className="settings-select settings-select-regular" align="end" value={fullCdpApprovalValue} disabled={saving} onValueChange={value => void save({ operation: "default", resource: "fullCdp", value: value === "allow" ? "allow" : "ask" })}><option value="alwaysAsk">{t("始终询问")}</option><option value="allow">{t("允许")}</option></SelectMenu></div>}</div></section>
     {active && addOpen && <AddSiteDialog settings={settings} saving={saving} onChange={onChange} onClose={() => setAddOpen(false)} />}
     {active && removeOrigin !== null && <RemoveSiteDialog origin={removeOrigin} saving={saving} onChange={onChange} onClose={() => setRemoveOrigin(null)} />}
   </>;
 }
 
 function PermissionsMatrix({ settings, saving, onChange, onRemove }: { settings: BrowserUseSettings; saving: boolean; onChange: SavePermissions; onRemove: (origin: string) => void }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const table = useRef<HTMLTableElement>(null);
   const [pageSize, setPageSize] = useState(3);
   const [offset, setOffset] = useState(0);
   const resources = visibleBrowserUseResources(settings);
   const maxOffset = Math.max(0, resources.length - pageSize);
   const currentOffset = Math.min(offset, maxOffset);
+  const ruleFor = (origin: string | undefined, resource: BrowserUseResource) =>
+    settings.blockingRules?.find((rule) =>
+      (!rule.origin || rule.origin === origin) && (!rule.resource || rule.resource === resource),
+    );
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => setPageSize(Math.max(1, Math.min(3, Math.floor((entry.contentRect.width - 248) / 168)))));
     observer.observe(table.current!);
@@ -106,8 +135,29 @@ function PermissionsMatrix({ settings, saving, onChange, onRemove }: { settings:
   const style = { "--browser-site-column": pageSize === 1 ? "96px" : "192px", "--browser-resource-count": Math.min(pageSize, resources.length) } as CSSProperties;
   return <div className="settings-browser-permissions-viewport"><table ref={table} className="settings-browser-permissions-table" aria-label={t("网站权限")} data-page-size={pageSize} style={style} onScroll={event => { const target = event.currentTarget; const distance = target.scrollWidth - target.clientWidth; setOffset(distance === 0 ? 0 : Math.round(Math.abs(target.scrollLeft) / distance * maxOffset)); }}>
     <thead><tr><th scope="col">{t("网站或模式")}</th>{resources.map(resource => <th key={resource} scope="col">{t(RESOURCE_LABELS[resource])}</th>)}<th scope="col" className="settings-browser-permissions-actions"><span className="sr-only">{t("操作")}</span>{maxOffset > 0 && <div className="settings-browser-permissions-pager"><button type="button" aria-label={t("上一组权限")} disabled={currentOffset === 0} onClick={() => page(-1)}><ChevronLeft size={16} /></button><button type="button" aria-label={t("下一组权限")} disabled={currentOffset === maxOffset} onClick={() => page(1)}><ChevronRight size={16} /></button></div>}</th></tr>
-      <tr className="settings-browser-permissions-default"><th scope="row">{t("默认")}</th>{resources.map(resource => <td key={resource}><PermissionSelect resource={resource} value={settings.defaults[resource]} defaultValue={settings.defaults[resource]} disabled={saving} label={t("默认{permission}权限", { permission: t(RESOURCE_LABELS[resource]) })} onChange={value => void onChange({ operation: "default", resource, value: value as BrowserUsePermissionValue })} /></td>)}<td className="settings-browser-permissions-actions" /></tr></thead>
-    <tbody>{settings.sites.map(site => <tr key={site.origin}><th scope="row" title={site.origin}><span>{site.origin}</span></th>{resources.map(resource => <td key={resource}><PermissionSelect resource={resource} value={site.values[resource]} defaultValue={settings.defaults[resource]} site disabled={saving} label={t("{origin} 的{permission}权限", { origin: site.origin, permission: t(RESOURCE_LABELS[resource]) })} onChange={value => void onChange({ operation: "site", origin: site.origin, values: { [resource]: value } })} /></td>)}<td className="settings-browser-permissions-actions"><button type="button" className="settings-browser-remove-site" aria-label={t("移除 {origin} 的自定义权限", { origin: site.origin })} disabled={saving} onClick={() => onRemove(site.origin)}><Trash2 size={16} /></button></td></tr>)}</tbody>
+      <tr className="settings-browser-permissions-default"><th scope="row">{t("默认")}</th>{resources.map(resource => {
+        const rule = ruleFor(undefined, resource);
+        const locked = Boolean(settings.managedByPolicy || rule?.managed || (resource === "fullCdp" && settings.fullCdpBlockedByPolicy));
+        return <td key={resource}><PermissionSelect resource={resource} value={settings.defaults[resource]} defaultValue={settings.defaults[resource]} disabled={saving || locked} label={t("默认{permission}权限", { permission: t(RESOURCE_LABELS[resource]) })} onChange={value => void onChange({ operation: "default", resource, value: value as BrowserUsePermissionValue })} /></td>;
+      })}<td className="settings-browser-permissions-actions" /></tr></thead>
+    <tbody>{settings.sites.map(site => {
+      const siteLocked = Boolean(settings.managedByPolicy || site.managed);
+      const siteNote = site.blockedReason
+        || (site.networkBlocked ? (isEn ? "Blocked by network rule" : "受网络规则阻断") : undefined)
+        || (site.managed ? (isEn ? "Managed by policy" : "由策略托管") : undefined);
+      return <tr key={site.origin} data-managed={siteLocked ? "true" : undefined}>
+        <th scope="row" title={siteNote ? `${site.origin} — ${siteNote}` : site.origin}>
+          <span>{site.origin}</span>
+          {siteNote && <span className="settings-browser-site-lock-note" style={{ display: "inline-flex", alignItems: "center", gap: 3, marginLeft: 6, fontSize: 11, color: "var(--text-muted)" }}><LockKeyhole size={11} aria-hidden="true" />{siteNote}</span>}
+        </th>
+        {resources.map(resource => {
+          const rule = ruleFor(site.origin, resource);
+          const cellLocked = Boolean(siteLocked || rule?.managed || rule?.networkBlocked || site.networkBlocked);
+          return <td key={resource}><PermissionSelect resource={resource} value={site.values[resource]} defaultValue={settings.defaults[resource]} site disabled={saving || cellLocked} label={t("{origin} 的{permission}权限", { origin: site.origin, permission: t(RESOURCE_LABELS[resource]) })} onChange={value => void onChange({ operation: "site", origin: site.origin, values: { [resource]: value } })} /></td>;
+        })}
+        <td className="settings-browser-permissions-actions"><button type="button" className="settings-browser-remove-site" aria-label={t("移除 {origin} 的自定义权限", { origin: site.origin })} disabled={saving || siteLocked} onClick={() => onRemove(site.origin)}><Trash2 size={16} /></button></td>
+      </tr>;
+    })}</tbody>
   </table></div>;
 }
 

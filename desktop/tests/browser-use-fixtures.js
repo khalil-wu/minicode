@@ -16,7 +16,8 @@ function browserUseDocument() {
 function browserUseSettings() {
   return { iabHistoryApprovalMode: "alwaysAsk", chromeHistoryApprovalMode: "alwaysAsk",
     fullCdpAccessEnabled: false, webMcpEnabled: true,
-    defaults: { origin: "ask", download: "ask", upload: "ask", fullCdp: "block", webMcp: "allow" }, sites: [] };
+    defaults: { origin: "ask", download: "ask", upload: "ask", fullCdp: "block", webMcp: "allow" }, sites: [],
+    managedByPolicy: false, fullCdpBlockedByPolicy: false, blockingRules: [], networkBlocked: false };
 }
 
 // The bridge unit tests substitute only the page provider. The original bridge

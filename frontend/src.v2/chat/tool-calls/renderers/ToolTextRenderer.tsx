@@ -3,6 +3,9 @@ import { safeJsonParse } from "../../../lib/safe-parse";
 import { useI18n } from "../../../i18n";
 import "./tool-text-renderer.css";
 
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+
 export const isUserQuestionRecord = (record: ToolCallRecord): boolean =>
   record.name === "ask_user" || record.name === "request_user_input";
 
@@ -10,7 +13,8 @@ export function usesCodeTypography(record: ToolCallRecord): boolean {
   if (record.activityKind === "commandExecution" || record.activityKind === "fileRead") return true;
   if (["command", "code", "file"].includes(record.resultKind || "")) return true;
   if (["run_command", "exec_command", "shell_command", "bash", "read_file", "tool_exec", "tool_wait"].includes(record.name)) return true;
-  return ["evaluate", "get_dom", "get_html", "get_console_logs", "get_network_logs"].includes(String(record.args.action || ""));
+  const args = asRecord(record.args);
+  return ["evaluate", "get_dom", "get_html", "get_console_logs", "get_network_logs"].includes(String(args.action || ""));
 }
 
 const isStackTrace = (text: string): boolean =>
@@ -29,17 +33,49 @@ export function ToolResultText({ record, text, className = "", label, error = fa
 }
 
 type InputQuestion = { id: string; question: string };
-type InputAnswers = { answers?: Record<string, { answers: string[] }> };
+type InputAnswerEntry = { answers?: unknown };
+type InputAnswers = { answers?: Record<string, InputAnswerEntry> };
+
+function formatStructuredAnswer(entry: InputAnswerEntry | undefined): string {
+  if (!entry || typeof entry !== "object") return "";
+  if (Array.isArray(entry.answers)) {
+    return entry.answers.map((item) => String(item ?? "")).filter(Boolean).join(", ");
+  }
+  if (typeof entry.answers === "string") return entry.answers.trim();
+  return "";
+}
 
 export function UserQuestionResult({ record, text }: { record: ToolCallRecord; text: string }) {
   const { t } = useI18n();
-  const questions: InputQuestion[] = record.name === "ask_user"
-    ? [{ id: "question", question: String(record.args.question || "") }]
-    : (Array.isArray(record.args.questions) ? record.args.questions as InputQuestion[] : []);
-  const structured = record.name === "request_user_input" ? safeJsonParse<InputAnswers>(text, {}) : {};
-  const canonicalResponse = record.name === "request_user_input" && structured.answers !== undefined;
+  const args = asRecord(record.args);
+  const rawQuestions: InputQuestion[] = record.name === "ask_user"
+    ? [{ id: "question", question: String(args.question || "") }]
+    : (Array.isArray(args.questions)
+      ? args.questions
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item, index) => ({
+          id: typeof item.id === "string" && item.id ? item.id : `q_${index}`,
+          question: typeof item.question === "string" ? item.question : "",
+        }))
+      : []);
+  const rawParsed = record.name === "request_user_input" ? safeJsonParse<unknown>(text, null) : null;
+  const structured: InputAnswers = rawParsed && typeof rawParsed === "object" && !Array.isArray(rawParsed)
+    ? rawParsed as InputAnswers
+    : {};
+  const structuredAnswers = structured.answers && typeof structured.answers === "object" && !Array.isArray(structured.answers)
+    ? structured.answers
+    : undefined;
+  const canonicalResponse = record.name === "request_user_input" && structuredAnswers !== undefined;
+  const questions: InputQuestion[] = rawQuestions.length > 0
+    ? rawQuestions
+    : (canonicalResponse
+      ? Object.keys(structuredAnswers).map((id) => ({ id, question: "" }))
+      : []);
   if (record.name === "request_user_input" && !canonicalResponse
     && ["failed", "blocked", "timeout"].includes(record.status)) {
+    return <ToolResultText record={record} text={text} />;
+  }
+  if (questions.length === 0) {
     return <ToolResultText record={record} text={text} />;
   }
   const answer = text.startsWith("User answer:") ? text.slice("User answer:".length).trim() : "";
@@ -48,7 +84,7 @@ export function UserQuestionResult({ record, text }: { record: ToolCallRecord; t
   return (
     <div className="tool-question-result">
       {questions.map((question) => {
-        const response = structured.answers?.[question.id]?.answers.join(", ") || answer;
+        const response = formatStructuredAnswer(structuredAnswers?.[question.id]) || answer;
         return (
           <div key={question.id} className="tool-question-result-item">
             {question.question && <div className="tool-question-result-question">{question.question}</div>}

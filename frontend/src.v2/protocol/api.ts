@@ -432,6 +432,16 @@ export type FetchTimeoutOptions = {
   timeoutMessage?: string;
 };
 
+const unconsumedBodyFinalizer = typeof FinalizationRegistry === "function"
+  ? new FinalizationRegistry<() => void>((release) => {
+    try {
+      release();
+    } catch {
+      // ignore release failures on GC
+    }
+  })
+  : null;
+
 /**
  * Fetch with one bounded lifetime while preserving caller cancellation.
  *
@@ -448,42 +458,89 @@ export const fetchWithTimeout = async (
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0
     ? configuredTimeout
     : DEFAULT_HTTP_TIMEOUT_MS;
+  const deadlineAt = Date.now() + timeoutMs;
   const controller = new AbortController();
   const callerSignal = init.signal;
+  let timeout: ReturnType<typeof globalThis.setTimeout> | undefined;
+  let callerListening = false;
+
+  const timeoutError = () => new Error(
+    options.timeoutMessage
+    || `请求超时：${Math.ceil(timeoutMs / 1000)} 秒内没有收到完整响应`,
+  );
+
+  const clearAuthority = () => {
+    if (timeout !== undefined) {
+      globalThis.clearTimeout(timeout);
+      timeout = undefined;
+    }
+    if (callerListening) {
+      callerSignal?.removeEventListener("abort", abortFromCaller);
+      callerListening = false;
+    }
+  };
 
   const abortFromCaller = () => {
     controller.abort(callerSignal?.reason);
-    cleanup();
+    clearAuthority();
   };
 
-  const timeout = globalThis.setTimeout(() => {
-    controller.abort(new Error(
-      options.timeoutMessage
-      || `请求超时：${Math.ceil(timeoutMs / 1000)} 秒内没有收到完整响应`,
-    ));
-    cleanup();
-  }, timeoutMs);
-  const cleanup = () => {
-    globalThis.clearTimeout(timeout);
-    callerSignal?.removeEventListener("abort", abortFromCaller);
+  const armAuthority = (remainingMs: number): boolean => {
+    if (callerSignal?.aborted) {
+      abortFromCaller();
+      return false;
+    }
+    if (remainingMs <= 0) {
+      controller.abort(timeoutError());
+      clearAuthority();
+      return false;
+    }
+    if (callerSignal && !callerListening) {
+      callerSignal.addEventListener("abort", abortFromCaller, { once: true });
+      callerListening = true;
+    }
+    if (timeout !== undefined) globalThis.clearTimeout(timeout);
+    timeout = globalThis.setTimeout(() => {
+      controller.abort(timeoutError());
+      clearAuthority();
+    }, remainingMs);
+    return true;
   };
 
-  if (callerSignal?.aborted) abortFromCaller();
-  else callerSignal?.addEventListener("abort", abortFromCaller, { once: true });
+  armAuthority(timeoutMs);
 
   try {
     const response = await fetch(input, { ...init, signal: controller.signal });
-    if (!response.body) {
-      cleanup();
+    // Clear the header timer and signal listener immediately once headers arrive so
+    // callers that only check response.ok and discard the body do not leak timers.
+    clearAuthority();
+    const sourceBody = response.body;
+    if (!sourceBody) {
       return response;
     }
-    // Fetch resolves at headers. The same request authority must remain alive
-    // through json/text/blob consumption, or a stalled body escapes its deadline.
-    const reader = response.body.getReader();
+    // Re-arm bounded timeout and caller abort lazily when the consumer actually
+    // pulls the body, and release unconsumed streams on cancel or GC.
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let bodyAuthorityArmed = false;
+    const gcToken = {};
+    const cleanup = () => {
+      clearAuthority();
+      unconsumedBodyFinalizer?.unregister(gcToken);
+    };
     const body = new ReadableStream<Uint8Array>({
       async pull(stream) {
+        if (!bodyAuthorityArmed) {
+          bodyAuthorityArmed = true;
+          unconsumedBodyFinalizer?.unregister(gcToken);
+          if (!armAuthority(deadlineAt - Date.now())) {
+            stream.error(controller.signal.reason);
+            void sourceBody.cancel(controller.signal.reason).catch(() => {});
+            return;
+          }
+          reader = sourceBody.getReader();
+        }
         try {
-          const chunk = await reader.read();
+          const chunk = await reader!.read();
           if (chunk.done) {
             cleanup();
             stream.close();
@@ -495,9 +552,12 @@ export const fetchWithTimeout = async (
       },
       cancel(reason) {
         cleanup();
-        return reader.cancel(reason);
+        return reader ? reader.cancel(reason) : sourceBody.cancel(reason);
       },
-    });
+    }, { highWaterMark: 0 });
+    unconsumedBodyFinalizer?.register(body, () => {
+      void sourceBody.cancel("response body discarded").catch(() => {});
+    }, gcToken);
     const boundedResponse = new Response(body, response);
     Object.defineProperties(boundedResponse, {
       url: { value: response.url },
@@ -506,7 +566,7 @@ export const fetchWithTimeout = async (
     });
     return boundedResponse;
   } catch (error) {
-    cleanup();
+    clearAuthority();
     throw controller.signal.aborted ? controller.signal.reason : error;
   }
 };
@@ -555,12 +615,13 @@ export type DraftModelSelection = import("./capabilities").AgentProviderCapabili
 };
 
 export const fetchDraftModelSelection = async (workspaceRoot: string, model = "", effort = "", signal?: AbortSignal, configCwd = workspaceRoot): Promise<DraftModelSelection> => {
-  const url = new URL(`${apiBase()}/api/llm/draft-selection`);
+  const url = safeURL(`${apiBase()}/api/llm/draft-selection`, currentHttpOrigin());
+  if (!url) throw new ApiError(400, "Invalid draft model selection URL");
   url.searchParams.set("workspace_root", workspaceRoot);
   if (configCwd) url.searchParams.set("config_cwd", configCwd);
   if (model) url.searchParams.set("model", model);
   if (effort) url.searchParams.set("reasoning_effort", effort);
-  const response = await fetchWithTimeout(url, { cache: "no-store", headers: authHeaders(), signal });
+  const response = await fetchWithTimeout(url.toString(), { cache: "no-store", headers: authHeaders(), signal });
   if (!response.ok) throw new ApiError(response.status, errorMessageFromResponseText(await response.text(), response.statusText));
   return response.json();
 };
@@ -618,7 +679,8 @@ export const fetchAttachmentOriginal = async (
   conversationId: string,
   artifactId: string,
 ): Promise<Blob> => {
-  const url = new URL(`${apiBase()}/api/attachments/raw`);
+  const url = safeURL(`${apiBase()}/api/attachments/raw`, currentHttpOrigin());
+  if (!url) throw new ApiError(400, "Invalid attachment download URL");
   url.searchParams.set("session_id", sessionId);
   url.searchParams.set("conversation_id", conversationId);
   url.searchParams.set("artifact_id", artifactId);
@@ -638,6 +700,9 @@ export const fetchArtifactOriginal = async (
   artifactId: string,
 ): Promise<Blob> => {
   const url = artifactRawResourceUrlWithToken(artifactId, sessionId, conversationId);
+  if (!url) {
+    throw new ApiError(400, "缺少产物下载参数");
+  }
   const response = await fetchWithTimeout(url, { headers: authHeaders() }, {
     timeoutMessage: "产物下载超时，请重试。",
   });

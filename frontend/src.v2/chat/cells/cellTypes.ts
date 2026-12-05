@@ -123,12 +123,23 @@ export interface SkillProcessMetadata {
   content?: string;
 }
 
+export type HookRunOutcome = "completed" | "blocked" | "failed" | "stopped";
+export type HookOutputKind = "message" | "feedback" | "error" | "stop_reason" | "output";
+export interface HookStructuredOutputEntry {
+  kind: HookOutputKind;
+  text: string;
+}
+
 export interface HookProcessMetadata {
   title?: string;
   summary?: string;
+  eventName?: string;
+  source?: string;
   sourceLevel?: string;
+  outcome?: HookRunOutcome;
   reason?: string;
   content?: string;
+  outputs?: HookStructuredOutputEntry[];
 }
 
 export interface ExecCellState {
@@ -198,9 +209,19 @@ export interface ErrorCellState {
   createdAt: number;
 }
 
+export interface TurnHookDiagnosticEntry {
+  title: string;
+  summary?: string;
+  status: string;
+  eventName?: string;
+  source?: string;
+  outcome?: HookRunOutcome;
+  outputs?: HookStructuredOutputEntry[];
+}
+
 export interface TurnDiagnosticsSummary {
   autoReviews: Array<{ id: string; status: string; riskLevel?: string; rationale?: string }>;
-  hooks: Array<{ title: string; summary?: string; status: string }>;
+  hooks: TurnHookDiagnosticEntry[];
   memoryCitations: Array<{ id: string; title: string; detail?: string }>;
   skills: Array<{ name: string; sourceLevel?: string; triggerMode?: string }>;
 }

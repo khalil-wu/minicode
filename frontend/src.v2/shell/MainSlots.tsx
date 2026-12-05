@@ -2,11 +2,13 @@ import { useI18n } from "../i18n";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Code2, Columns2, Folder, List, Maximize2, MessageCircle, Minimize2, Plus, Search, SlidersHorizontal, PanelRightOpen, SquarePen, X } from "../lib/icons";
+import { ArrowLeft, Check, Code2, Columns2, Folder, History, List, Maximize2, MessageCircle, Minimize2, Plus, Search, SlidersHorizontal, PanelRightOpen, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import type { PanelSlot } from "../stores/types";
 import { ChatPane } from "../chat/ChatPane";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { Tip } from "../components/Tooltip";
+import { workspaceRootsEqual } from "../lib/workspace-path";
 import { threadSummaryDisplayMode, threadSummarySurface } from "../chat/thread-summary-layout";
 import { openNewBrowserTab, returnToBrowserPage } from "../chat/openWebInBrowser";
 import { currentNewConversationOptions } from "../lib/new-conversation";
@@ -45,7 +47,8 @@ export const MainSlots = ({
   rightSidebarInline: rightSidebarInlineProp,
   onCodeChatVisibilityChange,
 }: MainSlotsProps) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const parentVisible = usePanelVisible();
   const nativeTitlebar = titlebarActions !== undefined;
   const floating = useAppStore((s) => s.rightPanelExpanded && s.rightPanelOpen);
@@ -65,7 +68,35 @@ export const MainSlots = ({
   const hasOpenEditor = useAppStore((s) => s.editorTabs.length > 0);
   const conversationId = useAppStore((s) => s.conversationId);
   const pendingConversationSwitchId = useAppStore((s) => s.pendingConversationSwitchId);
-  const conversationTitle = useAppStore((s) => s.conversations.find((item) => item.id === (s.pendingConversationSwitchId || s.conversationId))?.title);
+  const conversations = useAppStore((s) => s.conversations);
+  const workingDirectory = useAppStore((s) => s.workingDirectory);
+  const activeChatId = pendingConversationSwitchId || conversationId;
+  const conversationTitle = conversations.find((item) => item.id === activeChatId)?.title;
+  const [codeChatHistoryOpen, setCodeChatHistoryOpen] = useState(false);
+  const codeChatHistoryAnchorRef = useRef<HTMLButtonElement>(null);
+  const codeChatHistoryItems = useMemo<ContextMenuItem[]>(() => {
+    const activeList = conversations.filter((item) => !item.archived);
+    if (activeList.length === 0) {
+      return [{ label: isEn ? "No recent chats" : "暂无历史对话", disabled: true, onClick: () => {} }];
+    }
+    const sorted = [...activeList].sort((a, b) => {
+      const aMatch = workingDirectory && a.workspaceRoot && workspaceRootsEqual(a.workspaceRoot, workingDirectory) ? 1 : 0;
+      const bMatch = workingDirectory && b.workspaceRoot && workspaceRootsEqual(b.workspaceRoot, workingDirectory) ? 1 : 0;
+      if (aMatch !== bMatch) return bMatch - aMatch;
+      return (Date.parse(b.updatedAt || "") || 0) - (Date.parse(a.updatedAt || "") || 0);
+    }).slice(0, 20);
+    return sorted.map((item) => ({
+      label: item.title?.trim() || (isEn ? "Untitled chat" : tr("未命名会话")),
+      icon: item.id === activeChatId ? <Check size={14} aria-hidden="true" /> : <MessageCircle size={14} aria-hidden="true" />,
+      checked: item.id === activeChatId,
+      onClick: () => {
+        setCodeChatHistoryOpen(false);
+        if (item.id !== activeChatId) {
+          useAppStore.getState().requestConversationSwitch(item.id);
+        }
+      },
+    }));
+  }, [activeChatId, conversations, isEn, tr, workingDirectory]);
   const previewReturnTarget = useAppStore((s) => s.diffReview?.conversationId === s.conversationId
     && s.diffReview?.previewReturnTarget?.conversationId === s.conversationId ? s.diffReview.previewReturnTarget : undefined);
   const setRightStackTab = useAppStore((s) => s.setRightStackTab);
@@ -341,9 +372,9 @@ export const MainSlots = ({
               >
                 {appMode === "code" && showEditorLayout && slot.kind === "chat" && (
                   <div className="mc-code-chat-header">
-                    <span className="mc-code-chat-title" title={conversationTitle?.trim() || tr("主聊天")}>
+                    <span className="mc-code-chat-title" title={conversationTitle?.trim() || (isEn ? "New chat" : tr("新聊天"))}>
                       <MessageCircle size={14} aria-hidden="true" />
-                      <span>{tr("主聊天")}</span>
+                      <span>{conversationTitle?.trim() || (isEn ? "New chat" : tr("新聊天"))}</span>
                     </span>
                     <div className="mc-code-chat-actions">
                       {retainedToolLabel && (
@@ -364,37 +395,43 @@ export const MainSlots = ({
                           const state = useAppStore.getState();
                           state.startConversationDraft(currentNewConversationOptions(state));
                         }}
-                      ><SquarePen size={14} aria-hidden="true" /></button>
+                      ><Plus size={14} aria-hidden="true" /></button>
                       <button
+                        ref={codeChatHistoryAnchorRef}
                         type="button"
                         className="btn-ghost mc-icon-button"
-                        aria-label={tr("打开工具面板")}
-                        title={tr("打开工具面板")}
-                        onClick={() => setRightStackTab("newtab")}
-                      ><Plus size={14} aria-hidden="true" /></button>
+                        aria-label={isEn ? "Chat history" : "历史对话"}
+                        title={isEn ? "Chat history" : "历史对话"}
+                        aria-haspopup="menu"
+                        aria-expanded={codeChatHistoryOpen}
+                        onClick={() => setCodeChatHistoryOpen((open) => !open)}
+                      ><History size={14} aria-hidden="true" /></button>
+                      {codeChatHistoryOpen && (
+                        <ContextMenu
+                          position={{
+                            x: codeChatHistoryAnchorRef.current?.getBoundingClientRect().left ?? 0,
+                            y: (codeChatHistoryAnchorRef.current?.getBoundingClientRect().bottom ?? 0) + 4,
+                          }}
+                          anchor={codeChatHistoryAnchorRef.current ?? undefined}
+                          align="end"
+                          items={codeChatHistoryItems}
+                          ariaLabel={isEn ? "Chat history" : "历史对话"}
+                          onClose={() => setCodeChatHistoryOpen(false)}
+                        />
+                      )}
                       {conversationId && (
                         <Suspense fallback={null}>
                           <LazyChatActionsButton />
                         </Suspense>
                       )}
                       {!compact && (
-                        <>
-                          <button
-                            type="button"
-                            className="btn-ghost mc-icon-button"
-                            aria-label={effectiveMaximizedSlot?.id === slot.id ? tr("还原到侧栏") : tr("扩大到主工作区")}
-                            title={effectiveMaximizedSlot?.id === slot.id ? tr("还原到侧栏") : tr("扩大到主工作区")}
-                            aria-pressed={effectiveMaximizedSlot?.id === slot.id}
-                            onClick={() => togglePanelMaximized(slot.id)}
-                          >{effectiveMaximizedSlot?.id === slot.id ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}</button>
-                          <button
-                            type="button"
-                            className="btn-ghost mc-icon-button"
-                            aria-label={tr("关闭主聊天")}
-                            title={tr("关闭主聊天")}
-                            onClick={() => setCodeMainChatVisible(false, { auxiliarySlotId: auxiliarySlot?.id })}
-                          ><X size={14} aria-hidden="true" /></button>
-                        </>
+                        <button
+                          type="button"
+                          className="btn-ghost mc-icon-button"
+                          aria-label={tr("关闭主聊天")}
+                          title={tr("关闭主聊天")}
+                          onClick={() => setCodeMainChatVisible(false, { auxiliarySlotId: auxiliarySlot?.id })}
+                        ><X size={14} aria-hidden="true" /></button>
                       )}
                     </div>
                   </div>

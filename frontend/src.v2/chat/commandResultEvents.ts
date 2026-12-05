@@ -16,6 +16,7 @@ import type { PanelKind, RightStackTab, WorkspaceSlice } from "../stores/types";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { discardPendingUserMessagesForConversation, handleUserMessageAdmission } from "./sendChatMessage";
 import { deleteConversationComposerDrafts } from "../stores/composer-drafts";
+import { clearPromptHistory } from "../composer/prompt-history";
 import { clearDiffCommentScope } from "../lib/diff-comment-storage";
 import { cancelConversationComposerUploads } from "../composer/uploads";
 import { latestProjectionCommandIds } from "../protocol/command-projection";
@@ -426,6 +427,7 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
         retainedComposerInputs: Object.fromEntries(Object.entries(state.retainedComposerInputs)
           .filter(([, input]) => input.owner.kind !== "conversation" || input.owner.id !== id)) };
     });
+    clearPromptHistory({ conversationId: id });
     void deleteConversationComposerDrafts(id).catch(error => {
       useAppStore.setState({ composerDraftStorageError: error instanceof Error ? error.message : String(error) });
       pushToast(`无法删除会话的输入恢复数据：${error instanceof Error ? error.message : String(error)}`, "error");

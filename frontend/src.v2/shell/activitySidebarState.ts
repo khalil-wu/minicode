@@ -536,7 +536,9 @@ function browserAnnotationCoordinateLabel(annotation: Pick<BrowserAnnotation, "x
   const { xPercent, yPercent } = annotation;
   if (typeof xPercent !== "number" || typeof yPercent !== "number") return undefined;
   if (!Number.isFinite(xPercent) || !Number.isFinite(yPercent)) return undefined;
-  return `Point ${Math.round(xPercent)}%, ${Math.round(yPercent)}%`;
+  // BrowserPanel persists normalized [0, 1] viewport ratios; preserve legacy 0..100 values if encountered.
+  const toPercent = (value: number): number => Math.round(value >= 0 && value <= 1 ? value * 100 : value);
+  return `Point ${toPercent(xPercent)}%, ${toPercent(yPercent)}%`;
 }
 
 function buildSources(messages: ChatMessage[]): ActivitySourceItem[] {
@@ -608,6 +610,35 @@ function buildRuns(input: ActivitySidebarStateInput, tr: Translate = defaultTran
     });
   }
 
+  for (const subagent of input.subagents ?? []) {
+    if (subagent.role === "message" || subagent.role === "workflow") continue;
+    const status = subagentRunOutcome(subagent);
+    const label = cleanDisplayText(
+      subagent.displayName || subagent.teammateName || subagent.objective || subagent.role || "",
+    ) || tr("子智能体");
+    const rawDetail = subagent.cleanupPending
+      ? (subagent.cleanupReason
+        ? tr("清理未完成 · {reason}", { reason: subagent.cleanupReason })
+        : tr("清理未完成，进程退出尚未确认"))
+      : subagent.currentActivity || subagent.waitingOn || subagent.summary || subagent.objective || undefined;
+    const detail = rawDetail ? compactRuntimeDetail(rawDetail) : undefined;
+    items.push({
+      id: `agent:${subagent.id}`,
+      agentId: subagent.id,
+      kind: "agent",
+      label,
+      detail,
+      status,
+      startedAt: subagent.startedAt ?? subagent.acceptedAt ?? subagent.lastProgressAt,
+      attention: Boolean(
+        subagent.cleanupPending
+        || subagent.awaitingPlanApproval
+        || subagent.needsInput
+        || status === "failed",
+      ),
+    });
+  }
+
   for (const process of input.previewLaunchProcesses ?? []) {
     const running = ["starting", "running", "ready", "stopping"].includes(process.status);
     items.push({
@@ -663,6 +694,25 @@ function terminalOutcome(session: TerminalSessionInfo | TerminalSnapshotInfo): A
   if (session.exitCode === 0) return "completed";
   if (session.exitCode != null) return "failed";
   return "unknown";
+}
+
+function subagentRunOutcome(subagent: SubagentState): ActivityRunItem["status"] {
+  if (subagent.cleanupPending) return "cleanup_pending";
+  switch (subagent.status) {
+    case "done":
+    case "partial":
+      return "completed";
+    case "error":
+      return "failed";
+    case "cancelled":
+      return "cancelled";
+    case "blocked":
+      return "stalled";
+    case "pending":
+    case "running":
+    default:
+      return subagent.isIdle ? "idle" : "running";
+  }
 }
 
 function backgroundTaskDetail(task: BackgroundTaskEntry, tr: Translate = defaultTranslate): string | undefined {

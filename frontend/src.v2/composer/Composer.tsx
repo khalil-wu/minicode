@@ -22,7 +22,13 @@ import { PromptHistoryOverlay } from "./PromptHistoryOverlay";
 import { QueuedMessageList } from "./QueuedMessageList";
 import { cancelQueuedMessageEdit, installQueuedEditRecovery } from "./queued-message-edit";
 import { cancelRetainedInputEdit, completeRetainedInputEdit, discardRetainedComposerInput, installRetainedInputEditRecovery, retainFailedComposerInput, retainPendingComposerInput } from "./retainedComposerInputs";
-import { appendPromptHistory, clearPromptHistory, readPromptHistory } from "./prompt-history";
+import {
+  appendPromptHistory,
+  clearPromptHistory,
+  readPromptHistory,
+  readPromptHistoryEntries,
+  type PromptHistoryEntry,
+} from "./prompt-history";
 import { uploadComposerFiles, acceptAttachmentConversationOwner, deleteDraftUploadedAttachment } from "./uploads";
 import {
   detectComposerDragKind,
@@ -32,6 +38,7 @@ import {
 } from "./pastedText";
 import { TurnPlanProgress } from "../chat/components/TurnPlanProgress";
 import { ComposerHooksReviewBanner } from "./ComposerHooksReviewBanner";
+import { ComposerTipsBanner } from "./ComposerTipsBanner";
 import { MessageQuote } from "../chat/components/MessageQuote";
 import { SelectionQuoteStrip } from "../chat/SelectedTextOverlay";
 import { ThreadReferencePicker, ThreadReferenceStrip } from "./ThreadReferencePicker";
@@ -517,7 +524,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [reviewOwner, setReviewOwner] = useState<CodeReviewOwner>();
   const [guardianApprovalOwner, setGuardianApprovalOwner] = useState<{ conversationId: string; input: string; selectedCommand: string | null }>();
-  const [historyItems, setHistoryItems] = useState<string[]>([]);
+  const [historyEntries, setHistoryEntries] = useState<PromptHistoryEntry[]>([]);
+  const historyItems = useMemo(() => historyEntries.map((entry) => entry.text), [historyEntries]);
   // ArrowUp/ArrowDown recall cursor: -1 = live draft, 0..n-1 = position in
   // most-recent-first history. savedDraft preserves the in-progress text so
   // ArrowDown past the newest entry restores it.
@@ -677,7 +685,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     closeMentionPanel();
     setSkillPanelOpen(false);
     setMenuFilter("");
-    setHistoryItems(readPromptHistory(historyScope));
+    setHistoryEntries(readPromptHistoryEntries(historyScope));
     setHistoryOpen(true);
   }, [closeMentionPanel, closeSlashPanel, historyScope]);
 
@@ -719,8 +727,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
 
   const recallHistory = useCallback(
     (direction: "up" | "down"): string | { value: string; document?: RichComposerDocument } | null => {
-      const items = readPromptHistory(historyScope);
-      if (items.length === 0) return null;
+      const entries = readPromptHistoryEntries(historyScope);
+      if (entries.length === 0) return null;
       const cursor = historyCursorRef.current;
       if (direction === "up") {
         // Entering history from the live draft: save it so ArrowDown can return.
@@ -728,15 +736,20 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           historySavedDraftRef.current = useAppStore.getState().draft;
           historySavedDocumentRef.current = useAppStore.getState().richDraft;
         }
-        const next = Math.min(cursor + 1, items.length - 1);
+        const next = Math.min(cursor + 1, entries.length - 1);
         historyCursorRef.current = next;
-        return items[next];
+        const entry = entries[next];
+        return entry.document ? { value: entry.text, document: entry.document } : entry.text;
       }
       // direction === "down"
       if (cursor <= -1) return null; // already at live draft; let arrow move caret
       const next = cursor - 1;
       historyCursorRef.current = next;
-      return next === -1 ? { value: historySavedDraftRef.current, document: historySavedDocumentRef.current } : items[next];
+      if (next === -1) {
+        return { value: historySavedDraftRef.current, document: historySavedDocumentRef.current };
+      }
+      const entry = entries[next];
+      return entry.document ? { value: entry.text, document: entry.document } : entry.text;
     },
     [historyScope],
   );
@@ -1299,7 +1312,21 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         return;
       }
       clearSubmittedInput(capturedComposer.draft, conversationAtSend, workspaceAtSend, capturedDraft.command, sendConversationId, capturedDraft.draftId);
-      appendPromptHistory({ conversationId: sendConversationId, workspaceRoot: workspaceAtSend }, finalContent);
+      const shellRichDocument = capturedComposer.richDraft?.markdown.trim() === finalContent.trim()
+        ? capturedComposer.richDraft
+        : undefined;
+      appendPromptHistory(
+        { conversationId: sendConversationId, workspaceRoot: workspaceAtSend },
+        finalContent,
+        shellRichDocument ? { document: shellRichDocument } : undefined,
+      );
+      if (workspaceAtSend) {
+        appendPromptHistory(
+          { conversationId: null, workspaceRoot: workspaceAtSend },
+          finalContent,
+          shellRichDocument ? { document: shellRichDocument } : undefined,
+        );
+      }
       completeSubmission(editorKey, submittedOperation);
       const result = await sendClientCommandAwaitResult(
         {
@@ -1466,10 +1493,24 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         || draftContext?.executionCwd
         || workspaceAtSend;
       historyRecorded = true;
+      const submittedRichDocument = capturedComposer.richDraft?.markdown.trim() === finalContent.trim()
+        ? capturedComposer.richDraft
+        : undefined;
+      const historyMetadata = submittedRichDocument ? { document: submittedRichDocument } : undefined;
       appendPromptHistory(
         { conversationId: resolvedOwner || null, workspaceRoot: resolvedWorkspace },
         finalContent,
+        historyMetadata,
       );
+      // Mirror conversation submissions into the workspace-level history so new chats in the
+      // same workspace can recall prior prompts without leaking across conversations or to global.
+      if (resolvedOwner && resolvedWorkspace) {
+        appendPromptHistory(
+          { conversationId: null, workspaceRoot: resolvedWorkspace },
+          finalContent,
+          historyMetadata,
+        );
+      }
     };
     let sent = false;
     try { sent = await sendUserMessage(finalContent, readyAttachments, {
@@ -1869,6 +1910,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     <>
       {!minimal && <TurnPlanProgress wide={wideMode} />}
       {!minimal && <ComposerHooksReviewBanner wide={wideMode} />}
+      {!minimal && !isStreaming && emptyConversation && <ComposerTipsBanner wide={wideMode} />}
       <QueuedMessageList wide={wideMode} minimal={minimal} />
       <GoalBar hidden={hasPendingApproval || Boolean(planImplementation)} />
       {showFullAccessWarning && (
@@ -2047,13 +2089,14 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         onClose={() => closePromptHistory(true)}
         onSelect={(prompt) => {
           closePromptHistory(false);
+          const matchedEntry = historyEntries.find((entry) => entry.text === prompt);
           const selection = { start: prompt.length, end: prompt.length };
-          handleChange(prompt, selection);
+          handleChange(prompt, selection, matchedEntry?.document);
           setSelectionRequest(selection);
         }}
         onClear={() => {
           clearPromptHistory(historyScope);
-          setHistoryItems([]);
+          setHistoryEntries([]);
         }}
       />
       </div>

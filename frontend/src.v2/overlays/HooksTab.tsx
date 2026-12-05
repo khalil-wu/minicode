@@ -9,6 +9,7 @@ import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { Tip } from "../components/Tooltip";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { CircleAlert, ChevronDown, ChevronRight, X } from "../lib/icons";
+import { pushToast } from "./ToastContainer";
 import type { TranslationKey } from "../i18n";
 import "./HooksTab.css";
 
@@ -17,7 +18,14 @@ type Hook = { key: string; event: string; handler_type: string; matcher: string 
   source_path: string; source: string; plugin_id: string | null; enabled: boolean; is_managed: boolean; current_hash: string; trust_status: string; timeout_seconds: number | null };
 type HookLoadError = { path: string; message: string };
 type HookSourceEntry = { source: string; cwd?: string | null; plugin_id?: string | null; hooks: Hook[]; warnings?: string[]; errors?: HookLoadError[] };
-type Snapshot = { hooks: Hook[]; warnings: string[]; errors?: HookLoadError[]; entries?: HookSourceEntry[] };
+type Snapshot = {
+  hooks: Hook[];
+  warnings: string[];
+  errors?: HookLoadError[];
+  entries?: HookSourceEntry[];
+  trust_overridden?: boolean;
+  overridden_keys?: string[];
+};
 const hookHandlerLabel = (hook: Hook): string => hook.handler_type === "mcp_tool"
   ? [hook.server, hook.tool].filter(Boolean).join(".") || hook.handler_type
   : hook.command || hook.url || hook.handler_type;
@@ -41,6 +49,8 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
   const [busyHostId, setBusyHostId] = useState<string | null>(null);
   const [loading, setLoading] = useState(active);
   const [revision, setRevision] = useState(0);
+  const manualRefreshRef = useRef(false);
+  const [trustOverrideWarning, setTrustOverrideWarning] = useState("");
   const readOperation = useRef<AbortController>();
   const activeHostIdRef = useRef(hostId);
   activeHostIdRef.current = hostId;
@@ -89,8 +99,19 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
           if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
           return response.json() as Promise<Snapshot>;
         });
-    void load.then(value => { if (isCurrentRead()) setSnapshotState({ hostId: requestHostId, data: value }); })
-      .catch(reason => { if (isCurrentRead()) setError(String(reason), requestHostId); })
+    void load.then(value => {
+      if (isCurrentRead()) {
+        setSnapshotState({ hostId: requestHostId, data: value });
+        if (manualRefreshRef.current) {
+          manualRefreshRef.current = false;
+          pushToast(locale === "en-US" ? "Refreshed hooks" : "已刷新钩子", "success");
+        }
+      }
+    })
+      .catch(reason => {
+        manualRefreshRef.current = false;
+        if (isCurrentRead()) setError(String(reason), requestHostId);
+      })
       .finally(() => { if (isCurrentRead()) setLoading(false); });
     return () => controller.abort();
   }, [active, revision, hostId]);
@@ -103,6 +124,7 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
     setLoading(false);
     setBusyHostId(requestHostId);
     setError("", requestHostId);
+    setTrustOverrideWarning("");
     try {
       const next = (requestHostId !== currentSettingsHost().id || Boolean(desktop()?.settings))
         ? await settingsRequest<Snapshot>(requestHostId, "update-hooks", { workspace_root: "", updates })
@@ -113,9 +135,40 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
       if (!isCurrentHost()) return;
       setSnapshotState({ hostId: requestHostId, data: next });
       setError("", requestHostId);
+      const trustAttemptKeys = updates.filter((u) => Boolean(u.trusted_hash)).map((u) => u.key);
+      const allReturnedHooks = [
+        ...(next.hooks ?? []),
+        ...(next.entries ?? []).flatMap((entry) => entry.hooks ?? []),
+      ];
+      const overriddenByLayer = Boolean(
+        next.trust_overridden
+        || (next.overridden_keys && next.overridden_keys.length > 0)
+        || (trustAttemptKeys.length > 0 && trustAttemptKeys.some((key) => {
+          const updatedHook = allReturnedHooks.find((item) => item.key === key);
+          return updatedHook && (updatedHook.trust_status === "overridden" || hookNeedsTrust(updatedHook));
+        })),
+      );
+      if (overriddenByLayer) {
+        setTrustOverrideWarning(
+          locale === "en-US"
+            ? "Another configuration layer overrides this hook, so trust changes could not take effect."
+            : "另一配置层覆盖了此钩子，信任更改无法生效。",
+        );
+      }
       window.dispatchEvent(new CustomEvent("minicode:hooks-settings-updated"));
     } catch (reason) {
-      if (isCurrentHost()) setError(String(reason), requestHostId);
+      if (isCurrentHost()) {
+        const text = String(reason);
+        if (/override|overridden|higher[- ]precedence|configuration layer/i.test(text)) {
+          setTrustOverrideWarning(
+            locale === "en-US"
+              ? "Another configuration layer overrides this hook, so trust changes could not take effect."
+              : "另一配置层覆盖了此钩子，信任更改无法生效。",
+          );
+        } else {
+          setError(text, requestHostId);
+        }
+      }
     } finally {
       if (isCurrentHost()) {
         readOperation.current?.abort();
@@ -229,7 +282,13 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
   const events = new Map<string, Hook[]>();
   for (const hook of selected?.hooks || []) events.set(hook.event, [...(events.get(hook.event) || []), hook]);
   const errorMessage = error && <p role="alert" className="settings-hooks-error">{error}</p>;
-  const reload = <Tip content={t("重新加载钩子")}><button type="button" className="settings-icon-button settings-refresh-button settings-hooks-refresh" aria-label={t("重新加载钩子")} disabled={busy || loading} aria-busy={loading} onClick={() => setRevision(value => value + 1)}><SettingsSourceIcon icon="refresh" /></button></Tip>;
+  const trustOverrideNotice = trustOverrideWarning && (
+    <div role="alert" className="settings-hooks-trust-banner" data-testid="hooks-trust-overridden-banner">
+      <CircleAlert size={16} aria-hidden="true" />
+      <span>{trustOverrideWarning}</span>
+    </div>
+  );
+  const reload = <Tip content={t("重新加载钩子")}><button type="button" className="settings-icon-button settings-refresh-button settings-hooks-refresh" aria-label={t("重新加载钩子")} disabled={busy || loading} aria-busy={loading} onClick={() => { manualRefreshRef.current = true; setRevision(value => value + 1); }}><SettingsSourceIcon icon="refresh" /></button></Tip>;
   return <>
     {selectedHost && selectedHost.kind !== "local" && (
       <div className="settings-host-scope-banner" role="status" data-testid="hooks-remote-host-banner">
@@ -263,6 +322,7 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
     {dialogOpen && createPortal(<div className="settings-hooks-backdrop" onClick={event => { if (event.target === event.currentTarget) setSelectedKey(null); }}><div className="settings-hooks-dialog" role="dialog" aria-modal="true" aria-labelledby={dialogTitleId} ref={dialogRef} tabIndex={-1}>
       <header className="settings-hooks-dialog-heading"><h2 id={dialogTitleId}>{selected && <SettingsSourceIcon icon={sourceIcon(selected.source)} size={20} />}{selected?.title || t("来源")}</h2><p>{selected?.subtitle}</p><button type="button" className="settings-hooks-close" aria-label={t("关闭")} onClick={() => setSelectedKey(null)}><X size={14} /></button></header>
       {needsTrust.length > 0 && <div className="settings-hooks-trust-banner"><CircleAlert size={18} /><span>{t("钩子在沙箱外运行，可能不安全。")}</span><button type="button" className="settings-action-button" disabled={busy} onClick={() => void update(needsTrust.map(hook => ({ key: hook.key, trusted_hash: hook.current_hash })))}>{t("全部信任")}</button></div>}
+      {trustOverrideNotice}
       {errorMessage}
       <div className="settings-hooks-dialog-content">
         {!selected && loading ? <p role="status">{t("正在加载钩子…")}</p> : !selected ? <p>{t("未找到钩子")}</p> : <>

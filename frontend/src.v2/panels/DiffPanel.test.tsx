@@ -1686,15 +1686,14 @@ describe("Source ordinary Diff annotations", () => {
     expect(screen.queryByRole("button", { name: "评论", exact: true })).toBeNull();
   });
 
-  it("keeps an old approval draft bound to its original request when another request takes the view", () => {
+  it("keeps approval drafts isolated from global diff-comment-storage when another request takes the view", () => {
     useAppStore.setState({ diffReview: { ...review(), mode: "approval", status: "pending" } }); render(<DiffPanel />);
     fireEvent.click(screen.getByRole("button", { name: "评论 R200" }));
     fireEvent.change(screen.getByRole("textbox", { name: "评论 R200" }), { target: { value: "Only for the first request" } });
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
     act(() => useAppStore.setState({ diffReview: { ...review(), requestId: "replacement-request", mode: "approval", status: "pending" } }));
     expect(screen.queryByRole("textbox", { name: "评论 R200" })).toBeNull();
-    expect(Object.values(readDiffCommentState("conv-diff").drafts).map(draft => draft.text)).toEqual(["Only for the first request"]);
-    act(() => useAppStore.setState({ diffReview: { ...review(), mode: "approval", status: "pending" } }));
-    expect((screen.getByRole("textbox", { name: "评论 R200" }) as HTMLTextAreaElement).value).toBe("Only for the first request");
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
   });
 
   it("restores unsaved comments after switching conversations and after switching Diff sources", () => {
@@ -2006,5 +2005,60 @@ describe("Source ordinary Diff annotations", () => {
       openFileSpy.mockRestore();
       prLinks.resetConversationPrLinksForTests();
     }
+  });
+
+  it("W10FW12A-01: releases approval draft cleanly on synchronous clearDiffReview unmount without polluting global diff-comment-storage", () => {
+    const patch = "diff --git a/src/approval-leak.ts b/src/approval-leak.ts\n@@ -1 +1 @@\n-old\n+new";
+    useAppStore.setState({
+      conversationId: "conv-diff",
+      workingDirectory: "C:\\workspace",
+      diffReview: {
+        requestId: "approval-sync-clear",
+        conversationId: "conv-diff",
+        workspaceRoot: "C:\\workspace",
+        toolName: "edit_file",
+        diff: patch,
+        files: [{ path: "src/approval-leak.ts", patch }],
+        selectedPath: "src/approval-leak.ts",
+        status: "pending",
+        mode: "approval",
+        fileDecisions: {},
+        lineComments: [],
+      },
+    });
+    render(<DiffPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "评论 R1" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "评论 R1" }), { target: { value: "Transient approval note" } });
+    expect((screen.getByRole("textbox", { name: "评论 R1" }) as HTMLTextAreaElement).value).toBe("Transient approval note");
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
+
+    // Synchronously unmount <ActiveReviewTab /> via clearDiffReview (same path as InlineAgentPrompt approval completion).
+    act(() => {
+      useAppStore.getState().updateDiffReviewStatus("approval-sync-clear", { status: "approved", error: undefined });
+      useAppStore.getState().clearDiffReview("approval-sync-clear");
+    });
+    expect(screen.queryByRole("textbox", { name: "评论 R1" })).toBeNull();
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
+
+    // Re-opening the same file in a fresh approval request (or even the same requestId) starts clean with 0 stale drafts.
+    act(() => {
+      useAppStore.setState({
+        diffReview: {
+          requestId: "approval-sync-clear",
+          conversationId: "conv-diff",
+          workspaceRoot: "C:\\workspace",
+          toolName: "edit_file",
+          diff: patch,
+          files: [{ path: "src/approval-leak.ts", patch }],
+          selectedPath: "src/approval-leak.ts",
+          status: "pending",
+          mode: "approval",
+          fileDecisions: {},
+          lineComments: [],
+        },
+      });
+    });
+    expect(screen.queryByRole("textbox", { name: "评论 R1" })).toBeNull();
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
   });
 });

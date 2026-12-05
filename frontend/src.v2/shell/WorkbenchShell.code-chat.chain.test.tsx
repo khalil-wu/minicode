@@ -77,7 +77,7 @@ const resizeObservers = new Set<() => void>();
 const frame = (kind: "chat" | "editor") => document.querySelector<HTMLElement>(`.mc-main-slot-frame[data-panel-slot-kind="${kind}"]`)!;
 const headerToggle = () => screen.getByRole("banner").querySelector<HTMLButtonElement>(".mc-header-right-toggle")!;
 const openTools = async () => {
-  fireEvent.click(screen.getByRole("button", { name: "打开工具面板" }));
+  act(() => useAppStore.getState().setRightStackTab("newtab"));
   await screen.findByRole("button", { name: "文件", exact: true });
 };
 const browseDirectory = () => {
@@ -174,7 +174,7 @@ describe("Code main chat visibility across the real shell", () => {
     input.setSelectionRange(6, 12);
     composer.setSelectionRange(3, 8);
     expectChatVisible(true);
-    fireEvent.click(screen.getByRole("button", { name: "扩大到主工作区" }));
+    act(() => useAppStore.getState().togglePanelMaximized("main-chat"));
     expect(frame("editor").style.display).toBe("none");
     fireEvent.click(headerToggle());
     expectChatVisible(false);
@@ -293,7 +293,7 @@ describe("Code main chat visibility across the real shell", () => {
   it("closes a chat that remains maximized after entering a compact main pane with its target icon", async () => {
     render(<WorkbenchShell />);
     await screen.findByRole("textbox", { name: "Retained editor buffer" });
-    fireEvent.click(screen.getByRole("button", { name: "扩大到主工作区" }));
+    act(() => useAppStore.getState().togglePanelMaximized("main-chat"));
     dimensions(1200, 899);
     expectChatVisible(true);
     expectCompactSwitch(true);

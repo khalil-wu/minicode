@@ -151,7 +151,8 @@ export function BrowserDeviceToolbar({ conversationId, tabId, viewport, onChange
 }
 
 export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }: { conversationId: string; tabId: string; url: string; anchor?: HTMLElement; onClose: () => void }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const root = useRef<HTMLElement>(null);
   const [page, setPage] = useState<"home" | "connection" | "cookies" | "permissions">("home");
   const [site, setSite] = useState<{ origin?: string; hostname?: string; secure?: boolean; cookieCount?: number }>();
@@ -216,18 +217,31 @@ export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }:
     {site && page === "connection" && <div className="mc-browser-site-detail"><LockKeyhole size={20} /><strong>{t(site.secure ? "连接安全" : "连接不安全")}</strong><p>{t(site.secure ? "发送到此网站的信息通过 HTTPS 加密。" : "此网站未使用 HTTPS 加密连接。")}</p><span>{site.origin}</span></div>}
     {site && page === "cookies" && <div className="mc-browser-site-detail"><span>{site.origin}</span><p>{t("使用中的 Cookie：{count}", { count: site.cookieCount || 0 })}</p><button type="button" disabled={saving} onClick={() => void clearSite()}>{t("删除网站数据")}</button></div>}
     {page === "permissions" && policy && <div className="mc-browser-site-permissions">{policy.categories.filter(item => item.supportsSiteExceptions !== false && item.id !== "pdfDocuments").map(({ id, allowedSettings, defaultSettings }) => {
-      const labels = {
+      const i18nLabels = {
         camera: "摄像头", microphone: "麦克风", geolocation: "位置", notifications: "通知",
         "clipboard-read": "读取剪贴板", automaticDownloads: "自动下载", usb: "USB 设备",
         javascript: "JavaScript", images: "图片", popups: "弹出式窗口和重定向", sound: "声音",
         pdfDocuments: "PDF 文档", insecureContent: "不安全内容", mediaKeySystem: "受保护内容 ID",
-      } as const satisfies Record<BrowserSiteCategory, string>;
+      } as const;
+      const extendedLabels: Partial<Record<BrowserSiteCategory, { zh: string; en: string }>> = {
+        localNetwork: { zh: "本地网络", en: "Local network" },
+        loopbackNetwork: { zh: "设备上的应用", en: "Apps on this device" },
+        cookies: { zh: "第三方 Cookie", en: "Third-party cookies" },
+        ads: { zh: "侵入性广告", en: "Intrusive ads" },
+        backgroundSync: { zh: "后台同步", en: "Background sync" },
+        embeddedContent: { zh: "嵌入内容", en: "Embedded content" },
+        federatedIdentityApi: { zh: "嵌入内容", en: "Embedded content" },
+        handlers: { zh: "协议处理程序", en: "Protocol handlers" },
+      };
       const decisions = {
         ask: "询问", allow: "允许", block: "阻止", "open-in-browser": "在浏览器中打开 PDF", download: "下载 PDF",
       } as const satisfies Record<BrowserSiteDecision, string>;
       const value = policy.sites.find(item => item.origin === site?.origin)?.settings[id] ?? "default";
       const fallbackDefault = policy.defaults[id] ?? defaultSettings[0] ?? allowedSettings[0] ?? "block";
-      return <label key={id}><span>{t(labels[id])}</span><SelectMenu ariaLabel={t(labels[id])} value={value} disabled={saving} onValueChange={setting => void updatePermission(id, setting as BrowserSiteDecision | "default")}><option value="default">{t("默认设置：{setting}", { setting: t(decisions[fallbackDefault]) })}</option>{allowedSettings.map(setting => <option key={setting} value={setting}>{t(decisions[setting])}</option>)}</SelectMenu></label>;
+      const labelText = id in i18nLabels
+        ? t(i18nLabels[id as keyof typeof i18nLabels])
+        : (extendedLabels[id] ? (isEn ? extendedLabels[id]!.en : extendedLabels[id]!.zh) : id);
+      return <label key={id}><span>{labelText}</span><SelectMenu ariaLabel={labelText} value={value} disabled={saving} onValueChange={setting => void updatePermission(id, setting as BrowserSiteDecision | "default")}><option value="default">{t("默认设置：{setting}", { setting: t(decisions[fallbackDefault]) })}</option>{allowedSettings.map(setting => <option key={setting} value={setting}>{t(decisions[setting])}</option>)}</SelectMenu></label>;
     })}</div>}
   </section>;
 }

@@ -6,10 +6,14 @@ import { handleControlEvent } from "./controlEvents";
 import { InlineAgentPrompt } from "./InlineAgentPrompt";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 
-const mocks = vi.hoisted(() => ({ response: vi.fn(), install: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  response: vi.fn(),
+  install: vi.fn(),
+  ws: { current: { sessionId: "window" } as { sessionId: string } | null },
+}));
 vi.mock("../protocol/ws-outbox", async original => ({ ...await original<Record<string, unknown>>(), sendPromptResponseCommand: mocks.response }));
 vi.mock("../protocol/api", async original => ({ ...await original<Record<string, unknown>>(), fetchWithTimeout: mocks.install }));
-vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "window" }) }));
+vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => mocks.ws.current }));
 
 const event = () => ({ type: "control_request", request_id: "request_plugin_install_call", conversation_id: "owner", turn_id: "turn", message_id: "answer", replayed: true,
   workspace_root: "C:/project", request: { subtype: "elicitation", tool_use_id: "request_plugin_install_call", mode: "form",
@@ -17,6 +21,7 @@ const event = () => ({ type: "control_request", request_id: "request_plugin_inst
     _meta: { codex_approval_kind: "tool_suggestion", tool_type: "plugin", suggest_type: "install", tool_id: "review@market",
       tool_name: "Review Plugin", suggest_reason: "Use the requested review plugin", suggestion_id: "request_plugin_install_call", persist: "always" } } });
 beforeEach(() => {
+  mocks.ws.current = { sessionId: "window" };
   mocks.response.mockReset().mockResolvedValue({ type: "command.result", command: "control_response", level: "success", message: "" });
   mocks.install.mockReset().mockResolvedValue({ ok: true, json: async () => ({ installed: true }) });
   useAppStore.setState({ conversationId: "owner", pendingConversationSwitchId: null, workingDirectory: "C:/project", draft: "Retained draft",
@@ -76,4 +81,78 @@ it("keeps the installing request bound to its original conversation after naviga
   await waitFor(() => expect(mocks.response).toHaveBeenCalledOnce());
   expect(mocks.response.mock.calls[0][0].conversation_id).toBe("owner");
   expect(useAppStore.getState().draft).toBe("Other draft");
+});
+
+it("W7FE1-06: guards disconnected websocket, handles non-JSON 502 error text, gates persist button, and supports suggest_type=enable", async () => {
+  // 1. Disconnected websocket produces a clean inline error without throwing TypeError.
+  mocks.ws.current = null;
+  const view1 = render(<InlineAgentPrompt />);
+  fireEvent.click(screen.getByRole("button", { name: /安装插件/ }));
+  expect((await screen.findByRole("alert")).textContent).toContain("连接尚未就绪");
+  expect(mocks.install).not.toHaveBeenCalled();
+  view1.unmount();
+
+  // 2. Non-JSON 502 error response surfaces HTTP body text instead of JSON SyntaxError.
+  mocks.ws.current = { sessionId: "window" };
+  mocks.install.mockResolvedValueOnce({
+    ok: false,
+    status: 502,
+    statusText: "Bad Gateway",
+    text: async () => "502 Bad Gateway",
+  });
+  const view2 = render(<InlineAgentPrompt />);
+  fireEvent.click(screen.getByRole("button", { name: /安装插件/ }));
+  expect((await screen.findByRole("alert")).textContent).toContain("502 Bad Gateway");
+  view2.unmount();
+
+  // 3. suggest_type="enable" without persist hides "不再建议此插件", renders icon, and PUTs /api/plugins/{id}/state.
+  const enableEvent = {
+    type: "control_request",
+    request_id: "req_plugin_enable",
+    conversation_id: "owner",
+    turn_id: "turn",
+    message_id: "answer",
+    workspace_root: "C:/project",
+    request: {
+      subtype: "elicitation",
+      tool_use_id: "req_plugin_enable",
+      mode: "form",
+      question: "Enable the review plugin",
+      prompt: "Enable the review plugin",
+      schema: { type: "object", properties: {} },
+      _meta: {
+        codex_approval_kind: "tool_suggestion",
+        tool_type: "plugin",
+        suggest_type: "enable",
+        tool_id: "review@market",
+        tool_name: "Review Plugin",
+        suggest_reason: "Enable already installed plugin",
+        suggestion_id: "req_plugin_enable",
+      },
+    },
+  };
+  useAppStore.setState({ pendingAskUser: null, askUserQueue: [] });
+  const normalized = normalizeInboundServerEvent(enableEvent);
+  expect(normalized).not.toBeNull();
+  handleControlEvent(normalized!);
+
+  mocks.install.mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    text: async () => JSON.stringify({ enabled: true }),
+  });
+  render(<InlineAgentPrompt />);
+  expect(screen.queryByRole("button", { name: "不再建议此插件" })).toBeNull();
+  expect(document.querySelector(".inline-prompt-plugin-icon")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /启用插件/ }));
+  await waitFor(() => expect(mocks.response).toHaveBeenCalledOnce());
+  expect(mocks.install).toHaveBeenCalledWith(
+    expect.stringContaining("/api/plugins/review%40market/state"),
+    expect.objectContaining({
+      method: "PUT",
+      body: JSON.stringify({ enabled: true, workspace_root: "C:/project" }),
+    }),
+    expect.any(Object),
+  );
 });

@@ -512,4 +512,18 @@ describe("agent view model", () => {
       canStop: false,
     });
   });
+
+  it("W5FE1-13: links children referenced via parent taskId and keeps internal message/workflow nodes out of children", () => {
+    const views = projectAgentViews([
+      { id: "parent-run", taskId: "parent-task-1", role: "explore", status: "running", displayName: "Parent" },
+      { id: "child-via-task", parentRunId: "parent-task-1", role: "reviewer", status: "running", displayName: "Child Task" },
+      { id: "internal-msg", parentRunId: "parent-run", role: "message", status: "running", summary: "Internal" },
+      { id: "internal-wf", parentRunId: "parent-task-1", role: "workflow", status: "running", workflowName: "WF" },
+    ]);
+
+    const parent = views.find((view) => view.id === "parent-run")!;
+    const child = views.find((view) => view.id === "child-via-task")!;
+    expect(child.parent?.id).toBe("parent-run");
+    expect(parent.children.map((item) => item.id)).toEqual(["child-via-task"]);
+  });
 });

@@ -10,6 +10,7 @@ export interface PlainUserMessageLink {
 
 interface Props {
   text: string;
+  preserveCodeDelimiters?: boolean;
   sourceStartIndex?: number;
   sourceText?: string;
   renderLink: (link: PlainUserMessageLink) => ReactNode;
@@ -54,9 +55,16 @@ function renderText(text: string, renderLink: Props["renderLink"]): ReactNode[] 
   return parts;
 }
 
-export function UserMessagePlainText({ text, sourceStartIndex = 0, sourceText = text, renderLink }: Props) {
+export function UserMessagePlainText({
+  text,
+  preserveCodeDelimiters = false,
+  sourceStartIndex = 0,
+  sourceText = text,
+  renderLink,
+}: Props) {
   return segmentsOf(text).map((segment, index) => {
     if (segment.kind === "text") return renderText(segment.text, renderLink);
+    if (preserveCodeDelimiters) return segment.text;
     const start = sourceStartIndex + segment.start, end = sourceStartIndex + segment.end;
     const adjacentBacktick = sourceText[start - 1] === "`" || sourceText[end] === "`";
     const escaped = escapedAt(sourceText, start) || escapedAt(sourceText,

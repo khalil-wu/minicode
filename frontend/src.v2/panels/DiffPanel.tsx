@@ -465,7 +465,7 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
           allExpanded={allExpanded} onToggleAll={() => expansion.setExpanded(!allExpanded)}
           onRefresh={visibleScope === "git" ? () => { requestGitComparison(selection); setRefresh(value => value + 1); } : undefined}
           refreshing={visibleScope === "git" && comparison?.loading} refreshDisabled={Boolean(pendingSwitch || pendingCreate || selection.source === "commit" && !selection.commitSha)}
-          filesVisible={filesVisible} onToggleFiles={() => setFilesVisible(!filesVisible)} onJumpToFile={setJumpAnchor} jumpOpen={jumpAnchor !== null} />
+          filesVisible={filesVisible} onToggleFiles={() => setFilesVisible(!filesVisible)} onJumpToFile={(anchor) => setJumpAnchor((current) => (current === anchor ? null : anchor))} jumpOpen={jumpAnchor !== null} />
       </div>
       {selectedCommit && <div className="mc-diff-selected-commit" aria-label={tr("选中的提交")} title={selectedCommit.message}>{selectedCommit.subject}</div>}
       <div className="mc-changes-content flex flex-1 min-h-0 overflow-hidden">
@@ -683,7 +683,7 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
             .catch(error => pushToast(error.message, "error")); }} copyGitApplyDisabled={loading || !comparison?.isGitRepo || comparison.status === "expected"}
           allExpanded={expansion.state.expanded} onToggleAll={() => expansion.setExpanded(!expansion.state.expanded)}
           onRefresh={() => setRefresh(value => value + 1)} refreshing={loading} refreshDisabled={!connected}
-          filesVisible={filesVisible} onToggleFiles={() => setFilesVisible(!filesVisible)} onJumpToFile={setJumpAnchor} jumpOpen={jumpAnchor !== null} />
+          filesVisible={filesVisible} onToggleFiles={() => setFilesVisible(!filesVisible)} onJumpToFile={(anchor) => setJumpAnchor((current) => (current === anchor ? null : anchor))} jumpOpen={jumpAnchor !== null} />
       </div>
       {selectedCommit && <div className="mc-diff-selected-commit" aria-label={tr("选中的提交")} title={selectedCommit.message}>{selectedCommit.subject}</div>}
       <div className="mc-changes-content flex flex-1 min-h-0 overflow-hidden"><div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
