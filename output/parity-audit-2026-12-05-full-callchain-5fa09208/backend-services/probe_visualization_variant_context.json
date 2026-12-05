@@ -1,0 +1,109 @@
+{
+  "scope": "Exact injected template, host handlers and controller method with DOM/state/transport fixtures. Exact installed reducer, context builder and save-effect body; xs storage boundary is captured, not React mounted. Existing production passive projection is a positive control. No UI, HTTP, model or user-file write.",
+  "source_sha256": {
+    "frontend/src.v2/chat/visualizations/visualization-controller.ts": "8d992f9d00a6e1f011fc98eca7009f8d151aa7cdc3f26b5a7568c1807599a9f0",
+    "frontend/src.v2/chat/visualizations/visualization-host-handlers.ts": "d6edba61278eb9404b949a35fdb9122e8700d46546b88390baf2b7c770a12581",
+    "frontend/src.v2/chat/visualizations/native/visualization-native-templates.ts": "ebc91efcdae5fdc893db7772e2cfd394bfcd76c857d61486ff2674e73c0fcabc"
+  },
+  "reference_sha256": {
+    "236465.a5ba1ba67d.js": "79fea9a5922a8e6fb60eed18069e464d055829df8c27d273ff51dfee2f01c755"
+  },
+  "local_calls": [
+    {
+      "name": "__codex_visualization_annotations__",
+      "payload": {
+        "type": "variants",
+        "selectedVariants": [
+          {
+            "carousel": 0,
+            "label": "Palette",
+            "variant": "warm"
+          }
+        ]
+      },
+      "result": {
+        "ok": true,
+        "count": 0
+      }
+    },
+    {
+      "name": "__codex_visualization_annotations__",
+      "payload": {
+        "type": "variants",
+        "selectedVariants": [
+          {
+            "carousel": 0,
+            "label": "Palette",
+            "variant": "cool"
+          }
+        ]
+      },
+      "result": {
+        "ok": true,
+        "count": 0
+      }
+    }
+  ],
+  "local_storage_writes": 0,
+  "local_passive_context": null,
+  "flat_legacy_input_positive_control": {
+    "ok": true,
+    "count": 1
+  },
+  "reference_save_calls": [
+    {
+      "identity": {
+        "hostId": "local",
+        "threadId": "audit-thread",
+        "path": "/audit/widget.html"
+      },
+      "context": {
+        "edits": [],
+        "selectedVariants": [
+          {
+            "carousel": 0,
+            "label": "Palette",
+            "variant": "warm"
+          }
+        ]
+      }
+    },
+    {
+      "identity": {
+        "hostId": "local",
+        "threadId": "audit-thread",
+        "path": "/audit/widget.html"
+      },
+      "context": {
+        "edits": [],
+        "selectedVariants": [
+          {
+            "carousel": 0,
+            "label": "Palette",
+            "variant": "cool"
+          }
+        ]
+      }
+    }
+  ],
+  "passive_projection_positive_control": [
+    {
+      "type": "input_text",
+      "text": "{\"path\":\"/audit/widget.html\",\"interaction\":{\"edits\":[],\"selectedVariants\":[{\"carousel\":0,\"label\":\"Palette\",\"variant\":\"cool\"}]}}"
+    }
+  ],
+  "reference_ranges": {
+    "reducer": [
+      22936,
+      26226
+    ],
+    "builder": [
+      29559,
+      30209
+    ],
+    "effect": [
+      30375,
+      30415
+    ]
+  }
+}

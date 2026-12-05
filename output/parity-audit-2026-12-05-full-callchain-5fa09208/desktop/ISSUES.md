@@ -167,6 +167,17 @@
 - 去重/旧门禁：12/04主账NAT03标`[x]`并指向`c4bf9025`+`923622a7`/Gate122；`122-peer-gate-923622a7.md:18`只证明简单forbidden/needs_human_approval/needs_approval和进程超时/编码，未覆盖批准前缀后的复合命令、bypass条件、可信source规则。已检索主账与当前各域，backend-core确认无重复；作为NAT03回退语义部分重开，不计新平台功能。
 - SHA与图片：本地6个直接生产文件SHA存于探针结果；原版Rust实际读取范围和SHA存coverage。行为是策略/执行边界差异，以源码和内存参数捕获为证，没有生成参考截图或操作真实用户应用。等待主审独立复核。
 
+## AUDIT261205-DESK-014 — BROWSER-03 配额语义子项重开：WebMCP 按 frame 截断后合并，缺少页面总限额与反复注册停用
+
+- 状态：确认；P2；旧 `AUDIT261204-BROWSER-03` 的 WebMCP 配额子项重开。不重开鼠标侧键、拖图、toolchange 通知等已修复分支。
+- 触发与可达性：内置浏览器和 WebMCP 已启用，且会话显式启用 `browser_control`，或没有可用的默认原生 CUA 浏览器工具，调用 `webmcp_list_tools`。`backend/services/tool_registry_factory.py:273–274` 按 browser_use 注册真实工具；`backend/mcp/cua_selection.py:74–89` 在 requested policy 明确启用工具时不把它从目录剔除；`browser_control_tool.py:368–421` 准备后通过 `EmbeddedBrowserService`，后者`:443–476` 发往已认证 `/v1/command`。默认原生 CUA 的 `CUA_BROWSER_ACTIONS` 排除这两个 WebMCP action，因此本项不声称默认 CUA 自动触发，也不把默认工具暴露缺失混入。
+- 原版真实工具消费者：当前 `/Applications/ChatGPT.app/Contents/Resources/cua_node/lib/node_modules/@oai/browser-desktop/scripts/browser-service-core.mjs`，SHA-256 `9768c9624dfab3f67f8bf121e6a5b96295bf866fdb4c1d37b48fd1a51efe512a`。`fetchTools`（Unicode offset390170–392090）调用真实 WebMcpListTools command，注册导出在1199700–1201840；`nK`1679481起先审批再调用`hv`。`VG`1671371起跨全部frame汇集工具，`hv`1673619–1678392读取动态limits（缺省100工具、65536描述符字节、10次注册内容变化）。超数量或超总字节时把页面`disabled=true`并抛明确错误，不返回部分列表；注册内容第11次变化也禁用，此后同页面缩回限额仍拒绝，主frame导航才重置。独立原版UI inventory也在当前app.asar main2299634附近执行跨frame总限额，但本项以真实工具消费者为准，没有把UI库存当模型执行路径。
+- 本地实际行为：`desktop/browser-webmcp.js:3–17,64–77` 固定每frame64工具/262144字节，对超量工具break、超字节单项continue，静默返回部分列表；`desktop/embedded-browser-manager.js:2096–2103`总返回该固定policy，`:5113–5135`逐frame调用helper并把结果合并入registrations，没有页面总量/字节检查。`:2106–2110`仅递增generation并清除句柄，没有原版注册变化计数与页面禁用状态。权限deny与原document守卫仍有效，不是权限绕过。
+- 动态证据：`references/desk014-memory-probe.cjs`执行完整未修改的本地manager和page helper，window/frame/settings为纯内存fixture；执行原版未修改的limits/hv/rK/bv等真实consumer，native inventory、权限及合法schema解析用受控fixture。结果`references/desk014-memory-result.json`：2工具正控两端都返回2；80个合法工具原版返回80、本地仅64；单frame101原版停用、本地返回64；两个frame各60原版停用、本地返回120；单个70000字符描述符原版停用、本地返回1（响应70326字节）；缩小后原版继续禁用、本地立即返回；12次注册内容变化本地每次均返回，原版第11次起因registration_changes禁用。没有真实浏览器、网络、用户配置、shell或端到端审批执行。
+- 根因与影响：原版的页面级完整性/限额状态机被实现成独立frame的宽松过滤，合法65–100工具可能静默缺失，多frame目录总量可以随frame数量继续增长，频繁改变注册的页面不受原版停用约束。界面已有WebMCP开关不能替代该配额规则。
+- 去重与旧门禁：12/04主账BROWSER-03在261行标已完成，指向92b/619e1ddf。92b全文只复验相关拖图超时条目，未覆盖跨frame总量、65536字节和注册变化；旧04报告243–255明确要求原版配额，现实现仍有上述语义差异。检索12/01/12/04/当前分域主账未找到这些边界的新条目，backend-core确认无重复。按旧配额子项重开，不将固定常量差异孤立成另一条issue。
+- 参考边界与图片：两端函数的内存行为已核；原版完整bundle没有全部逐字审阅，仅上述实际consumer范围。无真实UI截图，采用源码及可重复目录结果，不制作参考示意图。主审已独立全文复核探针、实际helper/manager/可达性与原版hv/VG/nK，并复跑成功，确认此配额子项未闭合。
+
 ## 待核对队列
 
-主分配截至批次21已全文显示252文件（249源码/文档仍read-not-compared，3文本资源reviewed），另6 partial、125未记录；仍需逐分支对照真实参考，继续其余desktop文件、测试与skills资源。尚未完成文件不得因本项确认而标记全量已审。
+主分配截至批次24为306 read-not-compared、43 resource-reviewed、4 partial、30未记录。已逐行全文显示337文本文件（306源码/文档、31文本资源），另外12二进制仅完成资源检查，不冒充源码全文阅读。仍需逐分支对照真实参考，继续其余desktop文件、测试及配置；压缩历史配置/触发链仅候选待核。尚未完成文件不得因本项确认而标记全量已审。

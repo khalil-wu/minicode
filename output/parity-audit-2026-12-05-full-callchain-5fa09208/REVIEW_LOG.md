@@ -129,3 +129,21 @@
 - 稳定快照coverage：frontend129路径（122 read-not-compared、1 compared、6 partial）；backend-core150（133 read-not-compared、17 partial）；backend-services103（91 read-not-compared、12 partial）；desktop307（267 read-not-compared、3 resource-reviewed、37 partial）。跨域去重659路径，包含参考和跨域片段，不能当作659个已完全对齐文件。desktop主分配383中252全文、6partial、125未记录，其余域亦有大量待审。
 - 最新记录SHA、必填字段、状态与JSON解析通过；182个真实Markdown本地链接存在。行范围校验发现desktop域permissions/context.py记录sed请求上界235，但实际EOF228，交责任agent按实际范围修正；这不是新增产品问题。六个新受控探针均完整读后复跑，FE022/023为源码验证，保留边界。
 - 三域短暂冻结写入以稳定本批快照，冻结期继续阅读的文件暂不混入上述数字。精确提交本审计目录14个既有文件及12个被ignore的新探针/结果；不暂存已有产品修改、旧账本、其他任务测试或运行数据。不推送、不创建PR，纯审计不执行无关产品构建。
+
+## 第七批独立复核
+
+- FE025：根读AttachmentStrip150–212、pastedText50–95、composer-drafts178–199、Composer2035–2075及composer-slice98–151，确认重载new File可绕过WeakMap缓存进入异步路径，完成时全局事件消费当前draft。现装852088字符487500–489850/492224–493053实际pending/removed/generation/scope cleanup守卫已读。完整probe读后复跑：同owner正常，切A→B时旧A文本写入B且A附件删除；移除后仍插；原版对应守卫阻止。未挂React、真实store或IndexedDB。
+- CORE015：根完整读6探针工件，读command_actions39–40/306–340、tool_events242、activityCellHelpers40–73、ExecCell182–203；参考Rust parse_command1687–1704及1209–1224，现装400187 mapping5648484–5650284/exec5659758–5661558/ivPw5762294起与407859 m88r122439–127639真实显示消费者。Python生产parser及Vitest实际消费者7/7通过，4差异为webview/src、./dist、packages/app/node_modules、app/build，3正控正常。旧26.1120偏移明确与现装分开，展开原命令无损，优先级P3。
+- SVC011：根完整读真实注入document/nativeTemplate_b、host/service/owned-sender及controller217–255/550链；现装236465 uB7x4870–6335、callTool76100–76600、ex26500–27800、eb22936–26226、builder29559–30209、effect30375–30415、挂载93400–93800和400187完整D6SK。真实producer输出warm/cool均count0/writes0，平面旧格式正控能记录；参考原样reducer/builder/effect发两个正确save calls，xs只捕获边界，其真实实现另核源码。queued实际重读不能补回未保存的选择；普通提交是否读取已存状态留作独立候选，不混为已证。本项经前端交叉复核归旧功能漏子场景。
+- DESK014：根读完整probe与browser-webmcp、manager2085–2122/5101–5153、tool_registry_factory263–280、cua_selection55–100、browser_control355–426、embedded_browser_service435–480，并确认CUA_BROWSER_ACTIONS排除WebMCP两个action，触发须显式browser_control或默认CUA不可用。当前browser-service-core实际fetchTools390170–392090、注册1199700–1201840、VG1671371–1673619、hv/limits/rK1673619–1678392、nK1679481起完整范围已读；复跑完整本地模块及原版限额消费者，80→本地64/参考80，101及2×60参考禁用而本地返回，70k字节及第11次注册变化同样缺停用。原版缩小后仍禁用，本地恢复；原版真实主frame导航重置源码已核。未执行浏览器、网络、shell或端到端审批。
+- FE026：根读完整probe、Composer2035–2080/2890–2925、composer-slice74–105、RichComposerEditor340–417/730–767与composer-edit-history全文。现装579325的createTextInsertionTransaction和insertRestoredPastedTextAtSelection字符60873–62430全文读后复跑，同owner/plain模式/相同PM历史下两端文本相同；本地undoDepth1→0/caret19，原版1→2/caret14且undo恢复。真实view/store为内存fixture，history插件为真实实现，不称React挂载或真实UI验证。与FE025所有者竞态为不同根因。
+
+本批五处均为具体分支的证据复核；跨workspace引用、目标Plan计费、普通可视化上下文、WS取消复用与压缩配置仍有待核候选，未计入已确认数。未生成或冒用参考界面截图。
+
+## 第七批提交前校验
+
+- 总表75处与域内问题对应：23旧账本遗漏、2旧功能漏子场景、50旧项部分重开；4 P1、69 P2、2 P3。跨workspace引用探针明确是候选留档，不计确认数。
+- 稳定快照最新coverage：frontend171路径（150 read-not-compared、1 compared、20 partial）；backend-core195（173 read-not-compared、22 partial）；backend-services127（114 read-not-compared、13 partial）；desktop411（328 read-not-compared、43 resource-reviewed、40 partial）。跨域去重860，含参考、跨域及片段，绝非860个全对齐文件。desktop主分配中337文本全文、12二进制资源检查、4partial、30未记录；43 resource-reviewed中31是文本资源、12是二进制。
+- 4921项总清单仍未核尽；各域主分配未记录数为frontend1995、core364、services1730、desktop30。跨域已读可能覆盖其他域主分配项，以上只表示责任域记录缺口，不能直接相加声称全局剩余数。
+- 最新SHA-256、行范围、状态全部通过，45份JSON可解析，202个真实Markdown本地链接存在，git diff --check通过。本批未改产品代码；不用产品构建代替源码/真实消费者核对，也不声称Electron/视觉验收。
+- 三域短暂冻结审计写入用于稳定快照；精确纳入本审计目录14个既有文件和16个新增探针/结果，保护产品WIP、旧总账、其他测试与运行数据。提交后继续下一批，不推送、不创建PR。

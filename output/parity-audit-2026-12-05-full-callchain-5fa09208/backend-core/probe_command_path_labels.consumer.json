@@ -1,0 +1,61 @@
+{
+  "boundary": "Real inbound normalizer, reducer, turn projection and ExecCell rendered under JSDOM. Python captured production parser events; no shell, network, provider, or desktop window.",
+  "evidence": [
+    {
+      "case": "src",
+      "command": "rg --files webview/src",
+      "expectedReferenceTarget": "webview",
+      "actualLabel": "src",
+      "diverges": true,
+      "originalDisclosedCommand": "$ rg --files webview/src"
+    },
+    {
+      "case": "dist",
+      "command": "ls ./dist",
+      "expectedReferenceTarget": ".",
+      "actualLabel": "dist",
+      "diverges": true,
+      "originalDisclosedCommand": "$ ls ./dist"
+    },
+    {
+      "case": "modules",
+      "command": "rg TODO packages/app/node_modules/",
+      "expectedReferenceTarget": "TODO · app",
+      "actualLabel": "TODO · node_modules",
+      "diverges": true,
+      "originalDisclosedCommand": "$ rg TODO packages/app/node_modules/"
+    },
+    {
+      "case": "build",
+      "command": "find app/build -type f",
+      "expectedReferenceTarget": "app",
+      "actualLabel": "build",
+      "diverges": true,
+      "originalDisclosedCommand": "$ find app/build -type f"
+    },
+    {
+      "case": "ordinary",
+      "command": "ls packages/app",
+      "expectedReferenceTarget": "app",
+      "actualLabel": "app",
+      "diverges": false,
+      "originalDisclosedCommand": "$ ls packages/app"
+    },
+    {
+      "case": "sole_src",
+      "command": "rg --files src/",
+      "expectedReferenceTarget": "src",
+      "actualLabel": "src",
+      "diverges": false,
+      "originalDisclosedCommand": "$ rg --files src/"
+    },
+    {
+      "case": "read",
+      "command": "cat webview/src/main.ts",
+      "expectedReferenceTarget": "main.ts",
+      "actualLabel": "main.ts",
+      "diverges": false,
+      "originalDisclosedCommand": "$ cat webview/src/main.ts"
+    }
+  ]
+}

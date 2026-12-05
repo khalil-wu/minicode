@@ -174,3 +174,28 @@
 - 参考新读852088@232800–234900、430100–441000及380007等gw邻域、333642@19800–24650、391101@74816–81500、220329@42744邻域/44520–46620/116333–122333、346082@124908–132908、47960@73983–81983、148321@6651–8551。全包关键词搜索只用于定位；部分广泛命中输出被截断，不计完整；上面引用的关键consumer都已单独完整读到。原版巨型bundle不标全读。codex-src仅搜索了TUI composer位置，未把搜索命中记成阅读或桌面行为依据。
 - 排除首次侧聊Parent chat前缀候选：主审追实sendChatMessage573–577同时发送原display_content，dispatcher1804–1811保留该字段、2140–2145读取slash_input且只要求content.endsWith，2199–2273实际dispatch_slash，不要求content以/开头；因此不登记issue。过期重建只携带plain draft、context owner等其他线索尚待参考和旧账核对。
 - 本批已追加7个全读记录至coverage，共150记录/129唯一：122 read-not-compared、1 compared、6 partial，即123完整阅读；2166项中2037项仍无记录。前端确认24处，仍未修复。全部仅本域output写入；产品代码、Git、构建和测试套件无写操作。继续后续参考消费者与剩余文件，不宣称全量覆盖。
+
+## 批次 FE-19 · 附件展开异步归属与输入文档实际消费
+
+- 第六批冻结期间仅只读；主审提交c15514c8解冻后核目录/分支/HEAD/暂存区，才补本域审计。新增16个完整阅读：contextPayload267及测试244、workspace-owner135、ws-outbox240、imagePreparation91及测试83、AttachmentStrip334及测试297、pastedText127、ComposerTextarea468、composer-prompt-input68、composer-drafts480、composer-slice324、rich-composer-document546、RichComposerEditor1187、inputSelection21。均连续分段完整输出，未执行测试套件；SHA读取后保存在会话并落档前逐个复算一致。富文本/存储全读仍不是原版所有分支比较完成。
+- FE025追实重载new File→异步读取→全局insert-text当前owner→移除原附件的消费链，确认切会话或删除后迟到插入；主Composer只阅读2035–2075，登记partial，AST提取handler不冒充全文件阅读。受控探针精确执行本地四个函数与原版实际callback，内存fixture对比正常/切owner/删除/generation/scope cleanup，结果和边界落在probe_pasted_text_owner.cjs/.json；没有真实应用store、IndexedDB、网络或UI挂载。
+- 参考新读852088字符487500–490500、491900–493700、400000–400600/408200–408900/481000–481350及514000–514500局部入口，579325字符60600–63500最终editor消费者；关键async callback492224–493053以AST精确提取运行。其他bundle关键词查找仅定位，没有整包覆盖声明。原版新SHA与具体范围见FE025。
+- SideChat其他候选边界：正常UI按workspace/parent过滤（SideChatPanel104–112、SidebarRight426–472），暂排除“直接用active-main必然串台”的推断。过期重建sM已追898327字符309600–315000→zTux117392字符9700–28000：新建保留旧tab，但本地先discard，仍需真实过期生产触发与删除失败/新建时序，暂不登记。原版重建本身没有传草稿/附件，故不能仅凭本地只复制plain draft主张差异。原版同模块多bundle开头另读151898@18553–20653、342318@17710–19810、393100@129194–131294，未全读这些bundle。
+- 局部跨域读取backend/workspace/api240–300、conversation.py677–715/755–835及payload603–610用于owner/创建生产者定位；有一批755–835输出截断，不将其声称完整阅读。activityCellHelpers48–70、ExecCell55–110/191–192只为backend-core提供commandActions实际文案消费者定位，不冒领whole-file coverage；其命令路径缩短问题由backend-core域处理。
+- 本批coverage追加16全读+6partial，共172记录/151唯一：138 read-not-compared、1 compared、12 partial，即139完整阅读；2166项中2015项尚无记录。前端已登记25处未修复子问题；侧聊选区、恢复格式/undo以及重建删除均为待核，未混入FE025。产品未修改、无Git写操作/构建/测试套件；继续后续文件与参考反向功能。
+
+## 批次 FE-20 · 引用跨工作区输入链与可视化交叉复核
+
+- 按第六批解冻后既有授权，仅写本域审计；HEAD仍为c15514c8、暂存区空。新增11个全文读过文件：composer-references98、contextReferenceActions65、workspace-search.test63、ActionChipRegion180、ComposerReferenceIcon25、editUserMessage215、rich-composer-document.test270、contextReferenceActions.test105、workspace-request-path33、format-bytes7、workspace-path122；另完整重读已登记media-types119。分段输出未截断，SHA读取后保存并入账前逐一复算；所有测试只读未运行。
+- 跨工作区原生附件候选补到真实producer：Composer2020的@文件引用包含workspaceRoot；rich schema66–71序列化/解析完整reference属性，安装版ProseMirror实际copy input649–661及clipboard18–20/83–93使用同一schema，所以从A复制到B的普通富文本粘贴保留A。当前contextPayload79–103有意不带fetchOwner，但appendWorkspaceOwner默认参数33将undefined又变成活跃B会话；backend/api294–298在有执行环境时拒绝source root与B owner不匹配。FileViewerPanel643/DiffPanel1435其实为LSP参数，不能误当引用producer；Composer2703拖放也不保留root，不拿它证明这个分支。
+- 保存候选受控证据probe_cross_workspace_reference.cjs/.json：实际schema和PM DOM序列化/解析、实际contextPayload/owner/path/media/image准备模块，捕获A根+B会话的真实请求构造，同根正控正常。409仅是按已读后端分支构造的内存响应，未启动HTTP或真实环境；没有挂载Composer或访问系统剪贴板。原版addedFiles/fileAttachments/imageAttachments在提交处语义分离，现阶段不能直接推断“file mention必定转native图片”，因此不给该候选分配issue ID或将旧W5FE1-03重开；候选探针不是确认issue。
+- 现装原版新读579325字符32700–34400、60400–63600，400187字符2177600–2180800、2186600–2190600、4792000–4802400、4927500–4935500，298629字符15000–24100，以及852088字符473000–476000/490500–491900/519000–522000/380000–386700/436000–436700/440000–440800/530500–534900。其中td7D路径mention与LnAF原生图片是不同consumer，未把bundle检索当整包已读；codex-rs一次宽关键词搜索输出截断且含生成提示正文，仅用于定位，没有阅读覆盖声明。
+- 对主审SVC011只读交叉复核了真实nativeTemplate_b→host93→controller217–255及saveVisualizationInteraction定义无生产调用，确认variants结构被丢；不在前端重报。旧报告69:100/108只明确Design Tweak摘要/应用，未明确carousel selectedVariants被动持久化，建议分类“旧功能遗漏验收分支”并关联W11UI05，不能仅据摘要条PASS把同一验收判为重开。主审已收到证据与去重边界。
+- coverage新增12全读记录和9局部记录后共193记录/170唯一：149 read-not-compared、1 compared、20 partial，即150完整阅读；2166项中1996项没有记录。新增局部包括Composer、useWebSocket、QuickOpen及SVC011所需6个可视化文件。前端确认问题仍25项，未修复；所有产品源码、Git、构建/测试套件均未改动或执行。
+
+## 批次 FE-21 · 同owner粘贴展开的实际编辑器历史与选区
+
+- 新完整读取composer-edit-history47行，SHA已复核；重核先前完整文件AttachmentStrip/RichComposerEditor/composer-slice的相关真实消费者，Composer仅追加2890–2940挂载范围，不将局部升级为完整。现有history键盘与桌面路由直接调用当前state的undo，旧W7FE2-01短路已不存在，不能重报旧问题。
+- FE026确认展开正常完成时setDraft清richDraft、实际layout effect以EditorState.create重新初始化，导致此前Undo消失、实际caret到全文末尾。探针精确执行本地三callback及现装579325字符60873–61094/61094–62430两个editor方法，两端相同plain-mode ProseMirror输入、选区与history；本地1→0且undo失败，原版1→2并可恢复原文。新探针/JSON均在本域，边界写明插件工厂仅保留history、没有React/UI/真实store或网络，格式损失与侧聊append候选未并入。
+- 旧报告65:145/Gate126:39只验展开，AttachmentStrip.test仅事件/移除。FE026归旧功能遗漏编辑事务分支，与FE025 owner/取消不同触发和根因；主审待独立复核。前端现26处确认，产品均未修。
+- 追加1全读+4已有消费者记录后198记录/171唯一：150 read-not-compared、1 compared、20 partial，151个完整读取；2166项中1995项没有记录，参考全面对照仍远未完成。未改产品、未执行Git写操作/构建/测试套件。

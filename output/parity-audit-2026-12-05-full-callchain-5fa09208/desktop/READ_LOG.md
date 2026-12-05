@@ -192,3 +192,27 @@
 - 真实脚本覆盖release identity源文件/资源双端hash、发布闭包扫描、Windows owner/source/binary一致性、native execpolicy build与cold验收、network/PTY验证、Python/clangd/gh固定版本下载准备、official agent SDK安装检查、dictation Win32 hook/输入目标/快捷键冲突、沙箱交互用户owner核对、图标与第三方notice汇集。只读代码，没有执行脚本、编译、安装、下载、系统配置或真实输入。
 - DESK013补强可达性：verify-release-before-pack130–146状态里degradedFallbackAllowed=true，156–158缺mac架构产物只警告Python回退，非启动偶发故障才触发。原native验证脚本实际测分段/bypass/危险命令；未验证Python回退等价性。本批没有新增独立issue。
 - basic测试覆盖Starlark多来源、严格决策优先、多个命令、host_executable身份、绝对路径amendment与canonical unicode；当前tests源码已全文，不冒称测试执行通过或参考完整比较。继续桌面测试/资源与剩余unicode表、参考逆向功能对账。
+
+## 批次 22：冻结期桌面测试与发布资源全文补记
+
+- 第六批提交 c15514c8c1dcbdf72332f30a3131b9e49b671908 后主审解除冻结；已核目录、分支、HEAD和空暂存区，仅追加本desktop审计记录。53个此前已实际完整显示文件全部与分配清单SHA一致。累计305全文：299 read-not-compared、6 resource-reviewed；仍6 partial、72未记录。全文阅读不代表原版行为对照完成。
+- 本批43个测试/夹具及10个配置、启动、构建/文本资源：覆盖CDP/preload、browser wait/policy/password/autofill存储/import、附件保存、编辑viewport、弹出窗口、侧栏、终端owner与Windows PTY、worktree信任、通知音、宠物、插件/技能菜单、系统设置、深链、mini quick chat、维护、快捷键、窗口外观/lifecycle/unload、dictation setup/hotkey/bridge、appshot桥、文件计数、dock、字体、个性化与远端settings代理、启动恢复、Windows setup。精确文件名、SHA与范围逐条见coverage；UNSIGNED_BUILD、requirements-sidecar.lock和NOTICE三项作为文本资源审查。
+- notification-sounds、remaining-settings-bridge、appshots-bridge、dictation-setup-bridge以及window-unload-electron最初聚合有截断，均已独立补读相应缺段或全文，未把截断算作完整。仅阅读测试源码，没有运行会创建真实窗口、临时profile、网络监听、shell或原生初始化的测试。
+- 旧测试口径存在待核边界：system-fonts旧Linux异常stub得到null与新fc-list正常结果、general-maintenance旧startup-only和新syncPreferences触发；测试上下文/桩不同，不能据陈旧断言直接反推产品不对齐。维护原版eMo真实enablement consumer仅定位/局部显示，尚待完整producer和feature gate比较。无新确认issue。
+- 主审校验指出上批context.py记录上限235越过真实EOF228，已按实际显示修正为128–228并明确注释。其余未读与partial继续保留，下一步补齐partial及剩余文件、反向追踪原版功能开关/生命周期消费。
+
+## 批次 23：剩余partial补读与WebMCP真实工具配额消费者
+
+- 新完成全文5文件：menu-popup.test 336、multiwindow-electron.test 208、remote-desktop.test 724、startup-error.html 181、fixtures/external_backend_oracle.py 134。前三项与先前实读范围合并，后两项新全文；新增browser-capture.test 1–210和browser-lifecycle-audit.test 1–150 partial，扩展embedded-browser-manager.test至1–250、1810–1860、2260–2380。累计310全文（304 read-not-compared、6 resource-reviewed）、5 partial、68未记录；所有本域新增记录SHA与分配清单一致。只阅读测试，没有执行。
+- DESK014确认旧BROWSER-03配额语义子项未闭合。browser-webmcp全文重读，manager配额生成、跨frame汇集、句柄代际和执行路径实际重读；backend真实注册/选择/调用链已读。特别核明显式browser_control不受默认CUA目录排除，默认CUA action清单本身不含WebMCP，问题限定在前者或默认CUA不可用的可达链。跨域turn_iteration_runtime当前226–266与450–485重新显示、记录最新SHA，未沿用旧版本范围。
+- 当前原版browser-service-core.mjs实际显示Unicode范围390170–392090、1199700–1201840、1671200–1673619、1673500–1687000：fetchTools传输、实际command导出和nK审批→hv配额消费者，跨frame VG与注册变化生命周期。不再只根据UI库存推断模型工具路径。当前app.asar main仅重看2299634/2456081附近小段；旧26.1120 main实际显示2274200–2281900，browser-page-preload仅544547/544640附近，不把搜索或局部片段计作整bundle阅读。
+- references/desk014-memory-probe.cjs和result.json保留完整真实本地manager/page helper及原版hv等配额状态消费者的内存执行结果；2工具正控、80/101/多frame120、70000字符描述符、缩回后仍禁用、11次注册变化均已验证。权限/native inventory/schema边界为fixture，没有真实窗口、网络、用户配置、shell或审批端到端验证。原版SHA及精确offset见ISSUES和探针。
+- 去重实际读旧04报告243–285、92b全文，并检索12/01/12/04和各域账本；backend-core确认无重复。appshots 200–280/630–740重读发现的timer初始化疑点没有证明生产参数会同步spawn抛错，未登记为确认问题。其他文件仍需逐分支对照参考；本批不代表全量审计完成。
+
+## 批次 24：剩余图像/声音/授权资源与维护真实消费补核
+
+- 新完整源码2文件：browser-capture.test 211–449续齐原1–210、external-backend-electron.test 1–317全文；测试仅阅读，无Electron窗口、后端/网络服务、native输入或文件fixture执行。主分配现306 read-not-compared、43 resource-reviewed、4 partial、30未记录。43资源中31为全文显示的文本，12为二进制资源检查；因此文本全文累计337，另12资源检查，不能把349合称“逐行全文源码已读”。
+- 新25个文本资源逐项全文显示：9 SVG、5 Lucide license、4 NOTICE、7 Apache license；精确路径/SHA在coverage。首次4份Apache聚合输出有截断，windows sandbox license、UPSTREAM-ASSETS、imagegen license重新单独全文显示；其余creator/installer license完整聚合显示。SVG检查几何/颜色和来源说明，不将本地Lucide与原版图标是否一致未经比较就判正确。
+- 8 PNG通过view_image逐项实际查看，包含Dock深浅图1024px、app icon256px、tray44px、imagegen/creator/installer100px；ICO目录7个16–256px/32bit图像项边界有效，未逐尺寸渲染。2 WAV解析均48000Hz/16bit双声道PCM，classic1.384625s、notification0.570875s，未播放、未声称听感相同。PowerShell ModuleAnalysisCache4222字节仅签名/ASCII模块命令库存/散列检查，不把二进制标成逐行阅读。imagegen/skill-creator图片和小SVG、skill-installer PNG与codex-src相同；installer小SVG不等仅作后续格式/内容对照线索，不据此立项。
+- 当前原版main实际读3384800–3390561（eRM idle scheduler）、3675800–3679900（真实background启动、设置订阅、归档producer）、3531000–3536800（每connection execution assignments与config.features.local_thread_store_compression门禁、断线重置、rollout/compress）。原先旧版eMo符号在当前版已是artifact action类，不能按名字跨版直接认同。自动归档60s检查/900s idle+间隔/50项限额、pinned和heartbeat排除已见；是否所有失败/取消/恢复语义对齐仍待核。
+- 本地general-maintenance/dock-icon/notification-sounds全文重看，main2470–2535、ipc1510–1535；跨域general_maintenance.py和routes_general_maintenance.py全文、extended_handlers3090–3170、GeneralTab335–380与原Rust rollout.rs全文实际显示。压缩原版由config与账户gate触发，本地桌面独立偏好/REST调度，尚需原版设置producer、可达条件和旧账去重，保持候选未确认；前端责任方无重复项。只写本desktop审计目录，未改产品或执行Git写操作。

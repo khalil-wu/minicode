@@ -19,6 +19,7 @@
 - [ ] `[AUDIT261205-CORE-012]` [P2] end_turn=false保留的原生Responses message在快照导出和导入时均被白名单剔除，恢复后退化为无原生item身份的文本消息。
 - [ ] `[AUDIT261205-CORE-013]` [P2] 回合内已刷新技能目录后，steer 激活仍使用 runtime 构造时的旧 manager，已禁用技能仍注入、刚启用技能无法激活。
 - [ ] `[AUDIT261205-CORE-014]` [P2] Code Mode 的 store 写入在脚本完成前就进入会话共享存储，取消脚本后也保留，后续cell能读到未提交/已取消的值。
+- [ ] `[AUDIT261205-CORE-015]` [P3] 命令活动目录名只取末段，未跳过 src/build/dist/node_modules，列表/搜索标题显示通用目录而丢失参考保留的所属项目名称。
 
 ## 旧项重开（不计入净新项）
 
@@ -514,3 +515,22 @@
 **去重**：旧TOOLS-05是wait等待/steer；TOOLS-07和H-CODE-EXIT/NOTIFY/YIELD是VM控制与通知；W9BDR-14是terminate时输出segments错误报告running；ENV-08是worker隔离/CPU/清理；报告71的运行时BoundedOutput项是输出收集限额。均不覆盖store写入提交时点或取消后的共享值，因此计净新CORE014。
 
 **验收**：store写集合到正常完成发布时才对新cell可见；终止赢得完成竞争时不得提交，已有baseline保持；正常完成后的load、同cell内先store后load与既有cell的快照视图保持正确。
+
+
+## AUDIT261205-CORE-015
+
+**状态：生产命令开始事件、前端投影与实际 ExecCell JSDOM 消费者确认；P3，待修复。**
+
+**触发/参考期望**：`rg --files webview/src`、`ls ./dist`、`rg TODO packages/app/node_modules/`、`find app/build -type f` 等合法简单命令被识别为列表或搜索活动。`shell-command/src/parse_command.rs:1687–1703` 的 `short_display_path` 从末尾跳过 src/build/dist/node_modules，分别保留 webview、`.`、app、app；`:1212–1220` 还专门验证 `./dist` 应显示 `.`。当所有段都被排除（如单独 src/），回退完整去末斜杠路径，仍显示 src。
+
+**实际链路**：`backend/agent/command_actions.py:39–40` 仅取basename，`:259,316,321–336` 把该值放到列表/搜索 path。`tool_events.py:242` 由真实 tool_call_start_event 发布字段，结果路径 `tool_execution.py:2390–2392,2554` 同样重算。前端 `lib/tool-call-reducer.ts:480` 保留字段，`chat/chatSurfaceState.ts:244–245,295–308` 带入执行cell，`cells/activityCellHelpers.ts:58–65` 直接显示 path，`ExecCell.tsx:69,192–197` 最终渲染标题旁的目标。因此前四例分别显示 src、dist、TODO · node_modules、build；多项目中常见 src/build 的所有者信息被隐藏。
+
+**桌面参考消费者**：Rust `app-server-protocol/src/protocol/item_builders.rs:172–179` 原样传列表/搜索 path。本条桌面参考明确来自旧版26.1120.50957/build30866的已有抽取目录 `.tmp/codex-desktop-reference-26.1120.50957-30866/webview/assets/async/`，不是当前/Applications的26.1123，尚未据本条验证新版本bundle。该目录 `49792.d8d33ace73.js` 字符片段5361700–5362350将CommandAction映射为list_files/search，5372800–5374100逐项映射至exec.parsedCmd。`268134.7ec32865a9.js` 的m88r模块359700–362300以parsedCmd.path选择列表/搜索的folder标题；其ivPw依赖位于49792的5475617–5475732，仅trim、去前导`./`并规范斜杠，不补回父路径。这是旧版真实桌面活动标题链的静态核查，未运行参考桌面；文件完整SHA见本条随附 `probe_command_path_labels.reference.json`。
+
+**探针**：`probe_command_path_labels.py/.json` 调生产 tool_call_start_event/parser，七例事件经JSON进入 `probe_command_path_labels.test.tsx` 的真实入站normalizer、reducer、projectMessagesToTurns、ExecCell。最终7/7通过，`probe_command_path_labels.consumer.json` 保存4个差异与3个正控（普通目录、单独src、普通文件读取）；每例展开后原始完整命令保持。只在JSDOM显示，未启动完整Agent/模型/网络/命令执行/桌面窗口，也未读取命令所指文件。初版探针缺output外TSX的React解析别名、之后证据保存误用Vite改写的import.meta.url，两处夹具错误已纠正，不计产品问题。
+
+**现装版本追加核验**：直接只读 `/Applications/ChatGPT.app/Contents/Resources/webview.asar`，26.1123当前主模块 `webview/assets/async/400187.2ef54b8a93.js` 的5648484–5650284仍原样映射CommandAction.path，5659758–5661558仍生成exec.parsedCmd；5762294起ivPw仍仅规范显示路径。真实m88r标题消费者位于 `407859.5bc662e7bb.js:字符122439–127639` 与 `719845.cab377efad.js:字符364422–369622`，search/list均直接用path构造folder文案，与旧版相同。完整archive/entry/SHA/实际读取范围已追加到reference.json，保留旧版证据；本次只读源码，未运行原版窗口或把整包搜索当全文读取。
+
+**去重及边界**：旧W5AG1-13/报告25四子项为shell壳解包、head/tail旗标、AST/shlex异常和远端cwd解析，142验收同样没有short_display_path；不重开这些已修边界。前端FE001–024未报此项。这个展示偏差不改变命令执行路径、安全授权或展开后的原始命令，按P3独立记录。
+
+**验收**：列表/搜索路径缩短遵循参考跳过集合与全过滤回退规则，普通路径、Windows斜杠、单独src/、query包含斜杠及read的完整path保持正确；真实活动标题与原始命令展示同时核验。

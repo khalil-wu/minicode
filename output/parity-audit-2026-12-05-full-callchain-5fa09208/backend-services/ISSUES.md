@@ -106,6 +106,16 @@
 - **交互边界**：同根因还在interaction端点复现32768→32769误拒和32771→32768误放；后者原版/当前前端follow-up schema都会先拒，因此只作协议负控，不宣称当前UI会发送它。当前saveVisualizationInteraction缺实际产品调用，另沿设计调优链核对，不把这一独立接线问题混入尺寸问题。
 - **去重/验收**：旧W4GD-13覆盖损坏JSON读取、自愈与绝对路径；未覆盖数值序列化预算。本次表及两份旧总账按数值/JSON/预算关键词核对没有同根因条目。验收须以与JS相同的数值、Unicode、对象预算语义判断，保存/加载/投影一致；保留非法JSON、imageIds和整数/emoji正控。未运行Electron、HTTP服务器或真实会话，不附虚构截图。
 
+## AUDIT261205-SVC-011 · P2 · 可视化内置变体选择的实际消息被丢弃，交互状态保存与下一次输入断链
+
+- **状态/范围**：真实注入脚本、host handler与controller消费者的受控探针确认。按旧W11UI-05可视化交互入口的未验收范围补充，避免另算一套可视化功能；这里只确认`variants`选择，不据此重开已完成的工具栏、下载、轮播与警告。
+- **触发与影响**：具有`.viz-carousel[data-active-variant]`的可视化处于活动状态且有合法thread/path身份，用户切换方案后继续问“按我选的方案修改”。界面脚本发出了选择变化，但当前消费者返回成功且丢弃数据，没有保存`selectedVariants`；后续直接发送与队列重放都无法由交互状态得知用户所选方案。作者自行把同一信息写入widget state的额外脚本可以补足，不能据此当作内置链已经实现。
+- **本地实际链**：`frontend/src.v2/chat/visualizations/visualization-document.ts:91–95`始终注入`nativeTemplate_b`；`native/visualization-native-templates.ts:5`实际观察`data-active-variant`，调用`__codex_visualization_annotations__`并发送`{type:"variants",selectedVariants:[...]}`，不依赖annotation feature。`visualization-host-handlers.ts:92`转发到controller；`visualization-controller.ts:550`调用`recordDesignTweaks`，217–255只解析平面label/selector/property/after对象，variants没有这些顶层字段，逐项跳过却返回`{ok:true,count:0}`。`visualization-service.ts:134–142`虽定义interaction保存接口，全生产前端检索没有调用者。
+- **后续读取能力与实际重放消费者**：`visualization-state-projection.ts:15–17`具备读取服务state/interaction再投影的函数，`backend/conversations/visualization_state.py:131–154`返回已保存记录；`visualization_projection.mjs:67–92`能正确生成带interaction的untrusted_input。排队重放的实际入口`backend/ws/agent_runner.py:5937–5950`重新读取同一owner记录，也不能补回从未保存的选择。普通提交是否调用上述前端读取函数仍单独核验，不能以函数存在当作接线已完成；本项只确认variants上游丢弃与没有保存。
+- **原版真实链**：现装26.1123 `236465.a5ba1ba67d.js`（SHA-256 `79fea9a5922a8e6fb60eed18069e464d055829df8c27d273ff51dfee2f01c755`）uB7x协议约4870–6335包含variants；实际callTool字符76100–76600转发`nH.handleMessage`。ex约26500–27800允许variants在annotation feature关闭时进入，eb22936–26226保存selectedVariants；29559–30209生成`{edits:[],selectedVariants}`，30375–30415实际effect在active/有效identity时调用D6SK.xs，93400–93800实际挂载该owner。`400187.2ef54b8a93.js`完整D6SK（8923641起，SHA见SVC010）将interaction记录持久保存，QG按host/thread/path投影为untrusted_input供后续提交使用。
+- **探针/边界**：[probe_visualization_variant_context.cjs](probe_visualization_variant_context.cjs)与[结果](probe_visualization_variant_context.json)执行原样内置producer、完整本地host handler及AST提取的controller方法，DOM/存储/传输为内存fixture。warm→cool两次真实producer消息都被确认成功但count=0、保存0、passive context为空；平面旧格式可记录是正控。另执行现装原版完整reducer、真实context builder与save-effect，捕获到warm/cool两个正确interaction保存调用；xs持久层此探针只捕获，其真实实现另已源码核验。把该结构交给现有生产passive projection可正确输出，证明不是下游投影缺失。没有挂载React/Electron、HTTP或模型，也没有读写用户数据。
+- **去重/验收**：报告69:97–108及旧W11UI-05覆盖Design Tweak摘要应用条，未覆盖variants持久化/后续上下文；当前controller.test.ts:504–532直接喂平面自造对象，仅验证record/toggle/apply，没有真实模板协议或持久交互入口。经前端agent交叉复核，记“旧功能漏掉的子场景”，关联W11UI-05但不声称这项variants验收曾经通过。W4GD-13损坏JSON自愈、W4FE1-09缓存生命周期与SVC010数值预算均是不同根因。验收应覆盖原生variants新增/更新/清空、active及身份边界，直接提交与队列重放均读到最新选择。
+
 ## 继续核对的范围
 
 - 文档解析与附件存储全文已读，上传入口、资源访问、原文重取、provider 原生附件及 Desktop UI 的参考链仍在比对，不能据此宣称这部分全对齐。

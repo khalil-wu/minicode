@@ -82,3 +82,11 @@
 - visualization_state已读全文重新核49–89/145–187；host-handlers135–177、visualization-service35–68/90–153、routes90–131实际保存消费者逐段读取。前两文件本域只计partial，不因引用跨域agent全文记录而冒领全文。SVC010以完整现装D6SK/SKgO模块及真实本地保存函数内存对照确认，六组包含双向预算偏差、整数正控与当前UI先拒的interaction负控。完整probe已读后复跑。
 - 根继续复核CORE013/014、无效记忆引用旧子项、FE022–024、DESK013，两端范围和受控验证边界详根REVIEW_LOG。只有实际显示完整的范围才计全文；本批未将大文件的局部issue核验升级成全文件已对齐。
 - 原版可视化变体、设计交互状态保存及其实际提交/重放链继续追踪，尚未成项。没有当前状态真实截图，源码与内存行为证据明确标注，不把探针当作UI端到端验收。
+
+## 批次 11：方案选择真实消费者、目标与记忆服务
+
+- 完整逐段读取 memory_read/reset/settings、conversation_permission、review_delivery、goal_runtime及两份goal提示、approval_diff、diff、draft_model_selection、permission_content/rules、computer_use_controls、ws/handlers/memory；conversation_goal为已有全文记录，本批复读未重复计数。状态保留read-not-compared，各分支参考仍继续核对。
+- 前端 visualization-service/host-handlers/document/owned-sender/production-owner全文已读；controller1–310/470–558、OrdinaryVisualizationFrame195–233/290–344仅partial；native templates仅第5行的nativeTemplate_b解码脚本全文，其余模板不计阅读。composer-edit-history47行全文用于FE026交叉复核。最新service/host记录保留SVC010与SVC011两个历史关联。
+- SVC011：实际nativeTemplate_b producer发variants，经真实host/controller得到count0/无保存；原版现装236465实际schema、reducer、builder和effect保存selectedVariants，400187 D6SK实际存储/投影实现已读。探针两端保持边界，原版xs仅捕获调用，正确记录的本地下游投影正控有效；没有执行真实React/Electron/HTTP/model。归旧W11UI05漏子场景，不声称旧报告验收过variants。
+- 参考 ext/goal/src/accounting.rs691行已分段全文读完并补齐截断；app-server/request_processors/memory_status.rs全文64行已读。目标参考Plan不计费与本地WS入口候选、普通可视化passive_context提交接线仍待等价入口验证，暂不计确认问题。AppServer目标计费已有Plan门控，不能泛化成所有入口错误。
+- 其余goal测试和大文件仅读片段，未计全文。第七批FE025/026、CORE015、DESK014的根独立复核范围和验证见REVIEW_LOG，参考bundle仅实际范围，不把读取若干模块算整包完成。

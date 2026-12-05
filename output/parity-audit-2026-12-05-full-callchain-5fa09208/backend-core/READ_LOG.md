@@ -205,3 +205,29 @@
 - CORE014净新：store写集合在未完成的packet已发布到session，其他cell可读；终止后仍残留。实际V8运行生产JS，生产runtime.execute/_run/wait与Store全部参与，仅以同进程适配替代worker传输，无嵌套tools/provider/UI/完整Agent。已提交baseline正控通过，running writer与cancelled writer后的读者都得到tentative，参考提交门控与测试要求保留baseline。没有假造VM packet或真实60秒等待，timer立即由terminate取消。
 - 旧报告71的W11CRT-08输出限额当前仍有相关线索，但本批未复验完整多模态/滚动输出消费者，未因此新开或整项重开。CORE014与TOOLS05/07、H-CODE控制、ENV08、W9BDR14、W11CRT08的不同根因/边界已记录。
 - 当前14净新CORE+9旧子项，共23条unchecked；214条coverage，最新全文133路径，assigned交集131/545。全文与完整参考对齐继续严格区分。
+
+
+## 批次 25：命令活动目录标签、真实前端消费者与小型模块补读
+
+- 第六批提交c15514c8c1dcbdf72332f30a3131b9e49b671908解冻后核对分支/HEAD、工作树与空暂存区；产品保持只读。压缩摘要未保留冻结期10个模块和两份参考的确切文件名/范围，不虚补；本批重新实际读取再记录。
+- 新全文command_actions443、agent_identity133、agent_registry184、elicitation101、progress90、shell_version59、tool_common8、tool_issues30、turn_markers24、visualization_roots139、worktree_owner_upgrade55、diagnostic_store188、__init__1与agent_names101行。首轮合并输出截断的shell_version、四小模块、visualization_roots已独立补读。environment_prompt仅1–345，未计全文。
+- reference elicitation100行全文；agent/registry200–320、shell-command parse_command1180–1245/1680–1715/2365–2405、app-server item_builders140–190局部。desktop 49792的commandActions映射和exec消费者、268134 m88r的list/search标题、ivPw路径显示函数只读明确字符片段，不升级整个bundle覆盖。其余小模块没有完整reference比较，status保持read-not-compared。
+- CORE015新增P3：缩短目录名遗漏跳过src/build/dist/node_modules，4例标题只显示通用尾段。生产start event/parser→真实前端normalizer/reducer/turn projection/ExecCell JSDOM共7/7，另3正控及所有展开完整命令均正确。旧W5AG1-13四子项与前端FE问题不重复。无实际shell执行/网络/Agent/参考desktop运行，不夸大成权限或文件路径错误。探针两次夹具错误（output外React别名、import.meta.url证据路径）修正后通过。
+- 同SHA后续局部重读的tool_events/tool_execution按累计记录保留之前的全文范围、reference与issue_ids，不降级。当前15净新CORE+9旧子项，共24条unchecked；235有效coverage，最新全文147路径，assigned交集145/545。全责任域与所有参考分支尚未完成。
+
+
+## 批次 26：环境/指令全链、History/Notes、侧聊与采样完成边界
+
+- environment_prompt补346–508成为全文；instruction_discovery995、markdown_scopes225、history_notes276、side_conversation281、thread_sample193、extension_actions412、nested_tool_events230及tools/history_notes279、schemas439行全文。markdown_scopes、schemas尾部与参考environment首次总输出截断已独立补齐。context/config_layers/adapter局部复读按相同SHA累计，不覆盖已有完整读取信息。
+- reference environment/world_state590、agents_md560、history-notes/backend114/extension233/tools459、context-fragments/side_conversation105、tools/catalog_tool_message46行全文；app-server/thread_sample仅348–440，session/mod仅5170–5235。参考全文不代表本地所有行为完成动态对齐。
+- 排除新误报：project_root_markers经ConfigLayerStack.project_instruction_config排除项目层；原生sample capture分支实际跳过普通delta，仅传native done/指定tool added，不能把collect_sample的普通text fallback当作Responses必定接受未完成流；普通Notes images/加密输出拆分、并行写门控和legacy hint失败不回退链已源级对照。没有新的确认issue。空catalog描述字符串覆盖边界仅候选，未完成真实消费者与旧项去重，不登记。
+- 按主审要求补CORE015现装参考：版本26.1123.101703来自ChatGPT.app Info.plist，直接只读webview.asar中的400187/407859/719845的具体commandAction/exec/m88r/ivPw片段，完整SHA与entry进reference.json。旧26.1120参考保留，正文明确版本；ExecCell目标标题行校准为192。未在本轮再次运行已通过的consumer探针（主审独立复跑）。
+- 当前仍15净新CORE+9旧子项，共24unchecked；250条有效coverage，最新全文157路径，assigned155/545。产品只读、未暂存/提交；仍继续未读大文件及参考分支。
+
+
+## 批次 27：Query辅助、turn diff、worktree与LLM传输基础
+
+- 本批新增16个全文：attachment_policy500、plans391、conversation_query_guard351、query_recovery254、journal_compaction283、turn_diff_tracker406、runtime_spans223、tool_result_persistence221、worktree344；LLM的sse189、openai_streaming197、openai_usage215、openai_payloads123、responses_websocket393、model_request_policy166、reasoning_effort85。attachment/plans是在压缩恢复后重新逐段读取，所有范围按实际EOF记录；已有产品修改未触碰。
+- reference core/turn_diff_tracker.rs403全文，core/tools/events570–670局部。reconcile_local_paths全库搜索没有生产调用，不能将这个闲置helper与参考不重读磁盘的契约差异当作实际shell行为缺陷；新增/删除/rename的基本聚合实现与所列参考逐分支核对。其余LLM/Query模块参考仍待继续，不因全文读取升级parity通过。
+- 第七批冻结后只读追查Responses WebSocket取消复用链，loopback探针仍仅内存候选；没有写入正式issue或新probe工件，本批仍15净新CORE+9旧子项，共24unchecked。细节将在解冻后的批次单独登记与复验。
+- 当前266条有效coverage，195最新路径，173全文路径，其中assigned171/545。仅backend-core审计目录写入，无产品修改、无暂存/提交；全责任域和参考分支尚未审完。
