@@ -281,7 +281,16 @@ class TerminalSession:
             if end_cursor <= self._output_cursor:
                 return
             if start_cursor < self._output_cursor:
-                data = data.encode("utf-16-le", "surrogatepass")[(self._output_cursor - start_cursor) * 2:].decode("utf-16-le", "surrogatepass")
+                raw_utf16 = data.encode("utf-16-le", "surrogatepass")
+                byte_offset = (self._output_cursor - start_cursor) * 2
+                # Guard against slicing in the middle of a non-BMP UTF-16 surrogate pair
+                # (a lone low surrogate U+DC00..U+DFFF crashes subsequent UTF-8 encoding).
+                if byte_offset + 2 <= len(raw_utf16):
+                    code_unit = int.from_bytes(raw_utf16[byte_offset:byte_offset + 2], "little")
+                    if 0xDC00 <= code_unit <= 0xDFFF:
+                        byte_offset += 2
+                        self._output_cursor += 1
+                data = raw_utf16[byte_offset:].decode("utf-16-le", "replace")
             elif start_cursor > self._output_cursor:
                 self.clear_output()
                 self._output_cursor = start_cursor
@@ -490,6 +499,14 @@ class TerminalSession:
             while True:
                 chunk = await self._process.stdout.read(4096)
                 if not chunk:
+                    trailing = decoder.decode(b"", final=True)
+                    if trailing:
+                        start_cursor, end_cursor = self._append_output(trailing)
+                        if self._on_output:
+                            try:
+                                await self._on_output(self.session_id, trailing, start_cursor, end_cursor)
+                            except Exception:
+                                logger.debug("Terminal %s stdout EOF callback failed", self.session_id, exc_info=True)
                     break
                 decoded = decoder.decode(chunk)
                 if not decoded:
@@ -522,6 +539,14 @@ class TerminalSession:
             while True:
                 chunk = await self._process.stderr.read(4096)
                 if not chunk:
+                    trailing = decoder.decode(b"", final=True)
+                    if trailing:
+                        start_cursor, end_cursor = self._append_output(trailing)
+                        if self._on_output:
+                            try:
+                                await self._on_output(self.session_id, trailing, start_cursor, end_cursor)
+                            except Exception:
+                                logger.debug("Terminal %s stderr EOF callback failed", self.session_id, exc_info=True)
                     break
                 decoded = decoder.decode(chunk)
                 if not decoded:
@@ -547,6 +572,20 @@ class TerminalSessionManager:
     def __init__(self, max_sessions: int = MAX_SESSIONS) -> None:
         self._sessions: dict[str, TerminalSession] = {}
         self._max_sessions = max_sessions
+        self._global_max_sessions = max(32, max_sessions * 6)
+        self._pending_creates: dict[str, int] = {}
+
+    def _reap_dead(self) -> None:
+        dead_ids = [sid for sid, session in self._sessions.items() if not session.is_alive and not session.cleanup_pending]
+        for sid in dead_ids:
+            self._sessions.pop(sid, None)
+
+    def _active_count_for_owner(self, owner: str) -> int:
+        live = sum(1 for session in self._sessions.values() if session.conversation_id == owner)
+        return live + self._pending_creates.get(owner, 0)
+
+    def _total_active_count(self) -> int:
+        return len(self._sessions) + sum(self._pending_creates.values())
 
     async def create_session(
         self,
@@ -560,12 +599,12 @@ class TerminalSessionManager:
         # A session whose shell exit could not be proven keeps cleanup_pending
         # and stays registered as the recovery handle; only sessions that
         # actually exited are reaped from the registry.
-        dead_ids = [sid for sid, session in self._sessions.items() if not session.is_alive and not session.cleanup_pending]
-        for sid in dead_ids:
-            self._sessions.pop(sid, None)
+        self._reap_dead()
 
-        if len(self._sessions) >= self._max_sessions:
+        if self._active_count_for_owner(owner) >= self._max_sessions:
             raise RuntimeError(f"Too many terminal sessions (max {self._max_sessions})")
+        if self._total_active_count() >= self._global_max_sessions:
+            raise RuntimeError(f"Too many total terminal sessions (max {self._global_max_sessions})")
 
         session_id = f"term_{uuid.uuid4().hex[:8]}"
         session = TerminalSession(
@@ -579,9 +618,19 @@ class TerminalSessionManager:
             conversation_id=owner,
             shell=shell,
         )
-        await session.start()
-        self._sessions[session_id] = session
-        return session
+        # Reserve the slot synchronously before yielding to session.start() so
+        # concurrent create_session calls cannot bypass the per-conversation limit.
+        self._pending_creates[owner] = self._pending_creates.get(owner, 0) + 1
+        try:
+            await session.start()
+            self._sessions[session_id] = session
+            return session
+        finally:
+            remaining = self._pending_creates.get(owner, 1) - 1
+            if remaining <= 0:
+                self._pending_creates.pop(owner, None)
+            else:
+                self._pending_creates[owner] = remaining
 
     def get_session(self, session_id: str) -> TerminalSession | None:
         return self._sessions.get(session_id)
@@ -699,11 +748,11 @@ class TerminalSessionManager:
         owner = _require_conversation_owner(conversation_id)
         session = self._sessions.get(session_id)
         if session is None:
-            dead_ids = [sid for sid, existing in self._sessions.items() if not existing.is_alive and not existing.cleanup_pending]
-            for sid in dead_ids:
-                self._sessions.pop(sid, None)
-            if len(self._sessions) >= self._max_sessions:
+            self._reap_dead()
+            if self._active_count_for_owner(owner) >= self._max_sessions:
                 raise RuntimeError(f"Too many terminal sessions (max {self._max_sessions})")
+            if self._total_active_count() >= self._global_max_sessions:
+                raise RuntimeError(f"Too many total terminal sessions (max {self._global_max_sessions})")
             session = TerminalSession(session_id, cwd=cwd, conversation_id=owner)
             self._sessions[session_id] = session
         elif session.conversation_id != owner:

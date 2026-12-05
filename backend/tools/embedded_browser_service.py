@@ -380,9 +380,11 @@ class EmbeddedBrowserService:
         action = str(args["action"]).strip().lower()
         timeout = BROWSER_OPERATION_SECONDS
         if action == "wait_for_element" and args.get("timeout_ms", 5000):
-            # Reserve 5s outer transport headroom above the inner element wait
-            # so a normal element-missing timeout returns cleanly without racing.
-            timeout = (float(args.get("timeout_ms", 5000)) / 1000.0) + 5.0
+            # Reserve proportional outer transport headroom above the inner
+            # element wait so a normal element-missing timeout returns cleanly
+            # without racing or inflating short explicit deadlines.
+            timeout_s = float(args.get("timeout_ms", 5000)) / 1000.0
+            timeout = timeout_s + min(5.0, max(0.05, timeout_s * 0.25))
         deadline = _operation_deadline(context, timeout)
         submission = {"submitted": False, "mutates": action in BROWSER_WRITE_ACTIONS}
         deadline_token = browser_deadline.set(deadline)

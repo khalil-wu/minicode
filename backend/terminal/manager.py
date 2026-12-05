@@ -1154,10 +1154,20 @@ class BackgroundCommandManager:
                     intent = authority.review_requirement(current_policy, environment_id=context.environment_id)
                     strict = context.permission.strict_auto_review or context.permission_grants.strict_auto_review_enabled(context.turn_id)
                     if intent != "use_default" or strict:
+                        preapproved = False
+                        if intent == "with_additional_permissions" and authority.additional_permissions is not None:
+                            try:
+                                granted = context.permission_grants.granted(authority.environment_id, context.turn_id)
+                                if not granted.is_empty and granted == authority.additional_permissions:
+                                    preapproved = True
+                            except Exception:
+                                preapproved = False
                         action = TerminalInputApproval(command.original_tool_call_id, context.tool_call_id,
                             authority.environment_id, command_id,
                             process.process_id if isinstance(process, ExecutorCommandProcess) else process.pid, chars, command.cwd,
-                            command.tty, intent, authority.additional_permissions, authority.approval_reason(intent))
+                            command.tty, intent, authority.additional_permissions, authority.approval_reason(intent),
+                            original_command=str(getattr(command, "command", "") or ""),
+                            additional_permissions_preapproved=preapproved)
                         action.verify_reviewable()
                         if authorize_input is None:
                             raise StdinAuthorityError("terminal input requires approval but no approval channel is available")

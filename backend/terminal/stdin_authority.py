@@ -26,6 +26,10 @@ class TerminalPolicySnapshot:
     protect_workspace_metadata: bool
     proxy_environment: tuple[tuple[str, str], ...]
     executor_scope: str | None = None
+    managed_network_digest: str | None = None
+    enforce_managed_network: bool = False
+    network_proxy_restricting_sid: str | None = None
+    windows_sandbox_selection: str | None = None
 
     @classmethod
     def capture(cls, policy: SandboxPolicy) -> "TerminalPolicySnapshot":
@@ -45,14 +49,28 @@ class TerminalPolicySnapshot:
         # policy drift, never in the displayed approval action/reason.
         proxy_keys = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
         environment = {**os.environ, **policy.env_overrides}
-        return cls(policy.permission_profile, policy.policy_cwd, policy.workspace_roots,
-                   policy.protect_workspace_metadata,
-                   tuple((key, environment[key]) for key in proxy_keys if key in environment))
+        managed_net = getattr(policy, "managed_network", None)
+        managed_digest = (
+            json.dumps(managed_net, ensure_ascii=False, sort_keys=True, default=str)
+            if managed_net is not None
+            else None
+        )
+        return cls(
+            policy.permission_profile,
+            policy.policy_cwd,
+            policy.workspace_roots,
+            policy.protect_workspace_metadata,
+            tuple((key, environment[key]) for key in proxy_keys if key in environment),
+            managed_network_digest=managed_digest,
+            enforce_managed_network=bool(getattr(policy, "enforce_managed_network", False)),
+            network_proxy_restricting_sid=getattr(policy, "network_proxy_restricting_sid", None),
+            windows_sandbox_selection=getattr(policy, "windows_sandbox_selection", None),
+        )
 
     def filesystem_context(self) -> tuple:
         return (replace(self.permissions, network=NetworkSandboxPolicy.RESTRICTED),
                 self.cwd, self.workspace_roots, self.protect_workspace_metadata,
-                self.executor_scope)
+                self.executor_scope, self.windows_sandbox_selection)
 
 
 def _with_retained_permissions(policy: SandboxPolicy, *profiles: AdditionalPermissionProfile | None) -> SandboxPolicy:
@@ -148,25 +166,34 @@ class TerminalInputApproval:
     sandbox_permissions: SandboxIntent
     additional_permissions: AdditionalPermissionProfile | None
     reason: str
+    original_command: str = ""
+    additional_permissions_preapproved: bool = False
 
     def to_payload(self) -> dict:
         from backend.permissions.grants import permission_profile_payload
 
-        return {
+        payload = {
             "id": self.id, "approval_id": self.approval_id,
             "environment_id": self.environment_id, "command_id": self.command_id,
             "process_id": self.process_id, "input": self.input,
             "cwd": self.cwd, "tty": self.tty, "sandbox_permissions": self.sandbox_permissions,
             "additional_permissions": permission_profile_payload(self.additional_permissions) if self.additional_permissions is not None else None,
+            "additional_permissions_preapproved": self.additional_permissions_preapproved,
             "reason": self.reason,
             "display_command": shlex.join(["write_stdin", "--session-id", str(self.process_id), self.input]),
         }
+        if self.original_command:
+            payload["original_command"] = self.original_command
+        return payload
 
     def permission_hook_input(self) -> dict:
         payload = self.to_payload()
-        return {"session_id": self.process_id, "chars": self.input, "parent_call_id": self.id,
+        result = {"session_id": self.process_id, "chars": self.input, "parent_call_id": self.id,
                 **{key: payload[key] for key in ("approval_id", "environment_id", "cwd", "tty",
                 "sandbox_permissions", "additional_permissions")}}
+        if self.original_command:
+            result["original_command"] = self.original_command
+        return result
 
     def guardian_review_payload(self) -> dict:
         from backend.permissions.grants import permission_profile_payload
@@ -174,6 +201,8 @@ class TerminalInputApproval:
         payload = {"tool": "write_stdin", "session_id": self.process_id, "chars": self.input,
                    "cwd": self.cwd, "sandbox_permissions": self.sandbox_permissions, "tty": self.tty,
                    "environment_id": self.environment_id}
+        if self.original_command:
+            payload["original_command"] = self.original_command
         if self.additional_permissions is not None:
             payload["additional_permissions"] = permission_profile_payload(self.additional_permissions)
         return payload

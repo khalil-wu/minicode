@@ -12,6 +12,7 @@ has been replaced.  Every API/context operation checks the generation guard.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import inspect
@@ -1591,10 +1592,19 @@ class ExtensionRunner:
             raise ValueError("extension event requires a type")
         ctx = context or self.create_context()
         results: list[Any] = []
+        handler_timeout = float(getattr(self, "_handler_timeout_seconds", 5.0) or 5.0)
         for extension, handler in self._handlers_for(event_name):
             try:
-                results.append(await self._invoke_callback(handler,
-                    {"event": event_payload, "ctx": ctx, "context": ctx}, (event_payload, ctx)))
+                results.append(
+                    await asyncio.wait_for(
+                        self._invoke_callback(
+                            handler,
+                            {"event": event_payload, "ctx": ctx, "context": ctx},
+                            (event_payload, ctx),
+                        ),
+                        timeout=handler_timeout,
+                    )
+                )
             except ExtensionStaleError:
                 raise
             except Exception as exc:

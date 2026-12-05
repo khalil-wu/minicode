@@ -423,10 +423,12 @@ class BrowserControlTool(BaseTool):
         if action == "wait_for_element":
             timeout_ms = args.get("timeout_ms", 5000)
             if timeout_ms:
-                # Provide headroom above the inner selector poll deadline so
-                # normal element-missing timeout completes cleanly instead of
-                # racing with the outer operation timeout.
-                timeout = (float(timeout_ms) / 1000.0) + 5.0
+                # Provide proportional headroom above the inner selector poll
+                # deadline so normal element-missing timeout completes cleanly
+                # without racing the outer operation timeout or inflating short
+                # explicit deadlines.
+                timeout_s = float(timeout_ms) / 1000.0
+                timeout = timeout_s + min(5.0, max(0.05, timeout_s * 0.25))
         deadline = asyncio.get_running_loop().time() + timeout
         if context is not None and context.deadline_monotonic is not None:
             deadline = min(deadline, context.deadline_monotonic)

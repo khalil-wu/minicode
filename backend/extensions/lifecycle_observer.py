@@ -64,7 +64,7 @@ def _extension_usage(value: Any) -> dict[str, Any]:
         "output": first("output", "output_tokens"),
         "cache_read": first("cache_read", "cache_read_input_tokens"),
         "cache_write": first("cache_write", "cache_creation_input_tokens"),
-        "total_tokens": first("total_tokens", "total_tokens"),
+        "total_tokens": first("total_tokens", "total"),
         "cost": {
             "input": nonnegative_number(cost.get("input", source.get("cost_input", 0))),
             "output": nonnegative_number(cost.get("output", source.get("cost_output", 0))),
@@ -707,12 +707,37 @@ class ExtensionLifecycleObserver:
         self._assistant_text = str(text or "")
         self._rebuild_assistant_content()
 
+    def _has_handlers(self, event_name: str) -> bool:
+        if not self.active:
+            return False
+        handlers_for = getattr(self.runner, "_handlers_for", None)
+        if callable(handlers_for):
+            try:
+                return bool(handlers_for(event_name))
+            except Exception:
+                return True
+        return True
+
+    @staticmethod
+    def _shallow_assistant_snapshot(message: Mapping[str, Any] | None) -> dict[str, Any]:
+        if not isinstance(message, Mapping):
+            return {}
+        snapshot = dict(message)
+        content = message.get("content")
+        if isinstance(content, list):
+            snapshot["content"] = [
+                dict(block) if isinstance(block, Mapping) else block
+                for block in content
+            ]
+        return snapshot
+
     async def _message_update(self, event: Mapping[str, Any]) -> None:
         delta = str(event.get("delta") or "")
         if self._current_assistant is None:
             await self._begin_assistant_message({}, placeholder=True)
-        current = _message_text(self._current_assistant or {})
-        self._update_assistant_text(current + delta)
+        self._update_assistant_text(self._assistant_text + delta)
+        if not self._has_handlers("message_update"):
+            return
         assistant_event = {
             "type": "text_delta",
             "delta": delta,
@@ -720,7 +745,7 @@ class ExtensionLifecycleObserver:
         await self._emit(
             {
                 "type": "message_update",
-                "message": _clone(self._current_assistant or {}),
+                "message": self._shallow_assistant_snapshot(self._current_assistant),
                 "assistant_message_event": assistant_event,
             }
         )
@@ -728,11 +753,13 @@ class ExtensionLifecycleObserver:
     async def _assistant_update(self, assistant_event: Mapping[str, Any]) -> None:
         if self._current_assistant is None:
             await self._begin_assistant_message({}, placeholder=True)
+        if not self._has_handlers("message_update"):
+            return
         await self._emit(
             {
                 "type": "message_update",
-                "message": _clone(self._current_assistant or {}),
-                "assistant_message_event": _clone(dict(assistant_event)),
+                "message": self._shallow_assistant_snapshot(self._current_assistant),
+                "assistant_message_event": dict(assistant_event),
             }
         )
 
@@ -1028,7 +1055,7 @@ class ExtensionLifecycleObserver:
                         await self._flush_pending_message_end()
         elif event_type == "done":
             self._last_done_data = _clone(dict(data))
-            if self._current_assistant is not None:
+            if self._current_assistant is not None and not self._assistant_message_ended:
                 usage = data.get("usage")
                 if isinstance(usage, Mapping):
                     self._current_assistant["usage"] = _extension_usage(usage)
@@ -1036,12 +1063,13 @@ class ExtensionLifecycleObserver:
                 if isinstance(provider_raw, Mapping):
                     request_summary = provider_raw.get("request_summary")
                     if isinstance(request_summary, Mapping):
-                        for key, aliases in (
-                            ("api", ("wire_api", "api")),
-                            ("provider", ("provider", "provider_id")),
-                            ("model", ("model", "model_id", "response_model")),
+                        for key, aliases, placeholders in (
+                            ("api", ("wire_api", "api"), ("", "minicode")),
+                            ("provider", ("provider", "provider_id"), ("", "minicode")),
+                            ("model", ("model", "model_id", "response_model"), ("", "unknown")),
                         ):
-                            if not self._current_assistant.get(key):
+                            existing_val = str(self._current_assistant.get(key) or "").strip()
+                            if existing_val in placeholders:
                                 for alias in aliases:
                                     candidate = str(request_summary.get(alias) or "").strip()
                                     if candidate:
@@ -1136,6 +1164,17 @@ class ExtensionLifecycleObserver:
             await self._emit({"type": "agent_settled"})
         finally:
             self._finished = True
+            self._messages.clear()
+            self._tool_results.clear()
+            self._pending_tool_calls.clear()
+            self._announced_pending_tool_calls.clear()
+            self._started_tool_calls.clear()
+            self._finished_tool_calls.clear()
+            self._last_done_data.clear()
+            self._current_assistant = None
+            self._pending_message_end = None
+            self.images = ()
+            self.run_context = None
 
 
 def lifecycle_observer_factory(
