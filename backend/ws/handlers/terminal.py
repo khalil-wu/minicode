@@ -588,7 +588,18 @@ async def handle_terminal_exec(session: "WebSocketSession", data: dict[str, Any]
             log_context="terminal.output",
         )
         return True
+    command_receipt: dict[str, Any] = {}
+
     async def emit_tool_event(event: AgentEvent) -> None:
+        if event.type == "tool_result":
+            command_id = str(event.data.get("command_id") or "").strip()
+            manager = getattr(session, "background_manager", None)
+            if command_id and manager is not None:
+                owned_command = manager.get_status(command_id, conversation_id=conversation_id)
+                if owned_command is not None:
+                    command_receipt["command_id"] = owned_command.command_id
+                    if owned_command.status == "running" and owned_command.unified_session_id:
+                        command_receipt["session_id"] = owned_command.unified_session_id
         if event.type != "approval_request":
             return
         event.data["conversation_id"] = conversation_id
@@ -641,8 +652,11 @@ async def handle_terminal_exec(session: "WebSocketSession", data: dict[str, Any]
         completed_ms = int(time.time() * 1000)
         output_text = str(result_payload.get("output") or "")
         raw_exit = result_payload.get("exit_code")
-        exit_code = int(raw_exit) if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else 0
-        is_error = exit_code != 0
+        exit_code = int(raw_exit) if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else None
+        is_error = exit_code is not None and exit_code != 0
+        status = "pending" if exit_code is None else "failed" if is_error else "success"
+        tool_args = ({"cmd": command, "workdir": cwd}
+            if tool.name == "exec_command" else {"command": command, "cwd": cwd})
         turn_id = f"turn-{uuid4().hex[:12]}"
         user_msg_id = f"msg-{uuid4().hex[:12]}"
         assistant_msg_id = f"msg-{uuid4().hex[:12]}"
@@ -671,19 +685,20 @@ async def handle_terminal_exec(session: "WebSocketSession", data: dict[str, Any]
                     "turn_id": turn_id,
                     "timestamp": completed_ms,
                     "startedAtMs": started_ms,
-                    "completedAtMs": completed_ms,
+                    **({"completedAtMs": completed_ms} if exit_code is not None else {}),
                     "tool_calls": [{
                         "id": cmd_item_id,
                         "name": tool.name,
-                        "args": ({"cmd": command, "workdir": cwd}
-                            if tool.name == "exec_command" else {"command": command, "cwd": cwd}),
-                        "status": "failed" if is_error else "success",
+                        "args": tool_args,
+                        "status": status,
                         "summary": output_text,
                         "output": output_text,
                         "isError": is_error,
-                        "exitCode": exit_code,
+                        **({"commandId": command_receipt["command_id"]} if "command_id" in command_receipt else {}),
+                        **({"processId": str(command_receipt["session_id"])} if "session_id" in command_receipt else {}),
+                        **({"exitCode": exit_code} if exit_code is not None else {}),
                         "startedAtMs": started_ms,
-                        "completedAtMs": completed_ms,
+                        **({"completedAtMs": completed_ms} if exit_code is not None else {}),
                     }],
                 })
                 updated.transcript = transcript
@@ -697,7 +712,11 @@ async def handle_terminal_exec(session: "WebSocketSession", data: dict[str, Any]
                 "command": command,
                 "cwd": cwd,
                 "output": output_text,
-                "exit_code": exit_code,
+                **({"exit_code": exit_code} if exit_code is not None else {}),
+                "status": status,
+                "tool_name": tool.name,
+                "tool_args": tool_args,
+                **command_receipt,
                 "conversation_id": conversation_id,
                 "workspace_root": str(workspace_root),
                 "turn_id": turn_id,

@@ -142,3 +142,136 @@ async def test_terminal_exec_does_not_invent_exit_zero_for_a_yielded_process(tmp
     payload = await run_terminal_exec_command("long build", str(tmp_path), tool=YieldedCommand(), context=context, conversation_id="conversation-test")
     assert "exit_code" not in payload
     assert "bg_live" in payload["output"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_exit,status", [(None, "pending"), (True, "pending"), ("0", "pending"), (0, "success"), (7, "failed")])
+async def test_terminal_transcript_and_command_result_preserve_known_and_unknown_exit(tmp_path, monkeypatch, raw_exit, status):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from backend.conversations.repository import ConversationRepository
+    from backend.services.workspace_service import resolve_requested_workspace, resolve_workspace_cwd
+    from backend.tools.command_tool import ExecCommandTool
+    from backend.tools.registry import ToolRegistry
+    from backend.ws.handlers.terminal import handle_terminal_exec
+
+    repo = ConversationRepository(tmp_path / "conversations")
+    conversation = repo.create_conversation(title="Shell exit evidence", workspace_root=str(tmp_path))
+    checker = PermissionChecker(permission_settings_from_config({}), tmp_path)
+    store = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    registry = ToolRegistry()
+    registry.register(ExecCommandTool(store))
+    output = "Wall time: 0.1000 seconds\nOutput:\nactual shell output"
+    payload = {"type": "terminal.output", "command": "build", "output": output, "conversation_id": conversation.id}
+    if raw_exit is not None:
+        payload["exit_code"] = raw_exit
+    execute = AsyncMock(return_value=payload)
+    monkeypatch.setattr("backend.services.terminal_service.run_terminal_exec_command", execute)
+    session = SimpleNamespace(
+        session_id="shell-exit-session", active_conversation_id=conversation.id,
+        conversation_repo=repo, tool_registry=registry, permission_checker=checker,
+        artifact_store=store, background_manager=None, terminal_manager=None,
+        session_lifecycle=SimpleNamespace(workspace_root=tmp_path, current_workspace_root=lambda: tmp_path),
+        resolve_requested_workspace=lambda requested: resolve_requested_workspace(tmp_path, requested),
+        resolve_workspace_cwd=lambda cwd: resolve_workspace_cwd(tmp_path, cwd),
+        permission_context_for_conversation=lambda conversation, source: checker.build_context(mode="bypass", source=source),
+        approval_handler=None, send_payload=AsyncMock(), emit_command_result=AsyncMock(),
+        running_agent_task_for=lambda _conversation_id: None,
+    )
+    try:
+        assert await handle_terminal_exec(session, {"command": "build", "cwd": str(tmp_path),
+            "conversation_id": conversation.id, "record_transcript": True})
+        assert execute.await_count == 1
+        restored = repo.get_conversation(conversation.id)
+        assert len(restored.transcript) == 2
+        message = restored.transcript[-1]
+        record, = message["tool_calls"]
+        data = session.emit_command_result.await_args.kwargs["data"]
+        expected_args = {"cmd": "build", "workdir": str(tmp_path)}
+        assert record["name"] == data["tool_name"] == "exec_command"
+        assert record["args"] == data["tool_args"] == expected_args
+        assert record["status"] == data["status"] == status
+        assert record["summary"] == data["output"] == output
+        assert data["conversation_id"] == conversation.id
+        assert record["isError"] is (status == "failed")
+        assert data["recorded_in_transcript"] is True
+        if status == "pending":
+            assert "exitCode" not in record and "exit_code" not in data
+            assert "completedAtMs" not in record and "completedAtMs" not in message
+        else:
+            assert record["exitCode"] == data["exit_code"] == raw_exit
+            assert record["completedAtMs"] >= record["startedAtMs"]
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_owner", [False, True])
+async def test_terminal_transcript_projects_only_the_actual_owned_live_command_receipt(tmp_path, monkeypatch, same_owner):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from backend.agent.message import AgentEvent
+    from backend.conversations.repository import ConversationRepository
+    from backend.permissions.context import PermissionContext
+    from backend.sandbox import SandboxPolicy
+    from backend.services.terminal_service import terminal_output_payload
+    from backend.services.workspace_service import resolve_requested_workspace
+    from backend.terminal.manager import BackgroundCommandManager
+    from backend.tests.native_command_harness import configure_command_context, execute_command
+    from backend.tests.test_yielding_commands import python_command
+    from backend.tools.command_tool import ExecCommandTool
+    from backend.tools.registry import ToolRegistry
+    from backend.ws.handlers.terminal import handle_terminal_exec
+
+    repo = ConversationRepository(tmp_path / "conversations")
+    conversation = repo.create_conversation(title="Live shell receipt", workspace_root=str(tmp_path))
+    manager = BackgroundCommandManager(session_id="terminal-receipt")
+    store = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    tool = ExecCommandTool(store, manager)
+    context = ToolExecutionContext(permission=PermissionContext(mode="bypass"), workspace_root=tmp_path,
+        session_id="terminal-receipt", conversation_id=conversation.id if same_owner else "other-owner", background_manager=manager)
+    configure_command_context(tool, context, sandbox_policy=SandboxPolicy.bypass())
+    command = python_command("import sys; print('LIVE_RECEIPT', flush=True); sys.stdin.readline()")
+    try:
+        result = await execute_command(tool, {"cmd": command, "tty": True, "yield_time_ms": 250}, context)
+        assert not result.is_error, result.content
+        command_id = result.runtime_metadata["command_id"]
+        session_id = result.runtime_metadata["session_id"]
+        assert session_id is not None
+        payload = terminal_output_payload(command, result.content, None, conversation_id=conversation.id)
+
+        async def return_real_result(*args, **kwargs):
+            await kwargs["event_handler"](AgentEvent(type="tool_result", data={"command_id": command_id}))
+            return payload
+
+        monkeypatch.setattr("backend.services.terminal_service.run_terminal_exec_command", return_real_result)
+        checker = context.permission_checker
+        registry = ToolRegistry()
+        registry.register(tool)
+        session = SimpleNamespace(session_id="terminal-receipt", active_conversation_id=conversation.id,
+            conversation_repo=repo, tool_registry=registry, permission_checker=checker,
+            artifact_store=store, background_manager=manager, terminal_manager=None,
+            session_lifecycle=SimpleNamespace(workspace_root=tmp_path, current_workspace_root=lambda: tmp_path),
+            resolve_requested_workspace=lambda requested: resolve_requested_workspace(tmp_path, requested),
+            permission_context_for_conversation=lambda conversation, source: checker.build_context(mode="bypass", source=source),
+            approval_handler=None, send_payload=AsyncMock(), emit_command_result=AsyncMock(),
+            running_agent_task_for=lambda _conversation_id: None)
+        assert await handle_terminal_exec(session, {"command": command, "cwd": str(tmp_path),
+            "conversation_id": conversation.id, "record_transcript": True})
+        data = session.emit_command_result.await_args.kwargs["data"]
+        restored = repo.get_conversation(conversation.id)
+        record, = restored.transcript[-1]["tool_calls"]
+        assert data["status"] == record["status"] == "pending"
+        assert "exit_code" not in data and "exitCode" not in record
+        if same_owner:
+            assert data["command_id"] == record["commandId"] == command_id
+            assert data["session_id"] == session_id
+            assert record["processId"] == str(session_id)
+        else:
+            assert "command_id" not in data and "session_id" not in data
+            assert "commandId" not in record and "processId" not in record
+    finally:
+        await manager.shutdown()
+        await store.aclose()

@@ -83,6 +83,26 @@ def _context_tool_output_token_limit(context: Any) -> int | None:
     return None
 
 
+def unified_exec_response_text(payload: dict[str, Any]) -> str:
+    """Render the native exec/write_stdin response from its captured result.
+
+    codex-rs tools/context.rs:ExecCommandToolOutput.response_header shares this
+    contract for both tools; a live session and an exit code remain optional.
+    """
+    sections: list[str] = []
+    if chunk_id := payload.get("chunk_id"):
+        sections.append(f"Chunk ID: {chunk_id}")
+    sections.append(f"Wall time: {payload['wall_time_seconds']:.4f} seconds")
+    if payload.get("exit_code") is not None:
+        sections.append(f"Process exited with code {payload['exit_code']}")
+    if payload.get("session_id") is not None:
+        sections.append(f"Process running with session ID {payload['session_id']}")
+    if payload.get("original_token_count") is not None:
+        sections.append(f"Original token count: {payload['original_token_count']}")
+    sections.append("Output:")
+    return "\n".join(sections) + "\n" + payload["output"]
+
+
 def _command_timeout(args, context):
     if context_unified_exec_enabled(context):
         return _coerce_timeout(args.get("timeout"))
@@ -1847,4 +1867,6 @@ class ExecCommandTool(RunCommandTool):
                         unified["original_token_count"] = max(prior, orig_tokens)
                 result.runtime_metadata["unified_exec_output"] = unified
                 result.runtime_metadata["code_mode_result"] = unified
+                result.content = unified_exec_response_text(unified)
+                result.native_tool_output = result.content
         return result

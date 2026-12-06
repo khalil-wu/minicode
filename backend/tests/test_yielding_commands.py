@@ -270,3 +270,128 @@ def test_preview_end_cursor_follows_new_output_without_replaying_old_output(tmp_
         finally:
             await manager.shutdown()
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_mode", ["direct", "code_mode"])
+async def test_canonical_shell_history_resumes_one_owned_process_with_native_source_output(tmp_path, monkeypatch, tool_mode):
+    import json
+    import re
+
+    from backend.config import AgentSettings, AppConfig, LLMSettings, PermissionSettings
+    from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType, ToolCallEvent
+    from backend.permissions.checker import PermissionChecker
+    from backend.sdk import SDKSession
+
+    monkeypatch.setenv("MINICODE_STATE_ROOT", str(tmp_path / "state"))
+    # Match the actual codex-rs unified_exec.rs suite parser, rather than the
+    # production renderer, so headers/optional fields are independently checked.
+    native_output = re.compile(
+        r"(?s)^(?:Chunk ID: (?P<chunk>[^\n]+)\n)?"
+        r"Wall time: (?P<wall>-?\d+(?:\.\d+)?) seconds\n"
+        r"(?:Process exited with code (?P<exit>-?\d+)\n)?"
+        r"(?:Process running with session ID (?P<session>-?\d+)\n)?"
+        r"(?:Original token count: (?P<tokens>\d+)\n)?Output:\n?(?P<output>.*)$"
+    )
+    code = (
+        "import sys\nprint('READY_中文', flush=True)\n"
+        "first = sys.stdin.readline()\nprint('FIRST:' + first.strip(), flush=True)\n"
+        "second = sys.stdin.readline()\nprint('FINAL:' + second.strip(), flush=True)\n"
+        "sys.exit(7)\n"
+    )
+    observed = []
+    diagnostics = []
+    handles = []
+
+    class ShellModel(LLMAdapter):
+        calls = 0
+
+        def configured_tool_mode(self):
+            return tool_mode
+
+        async def simple_chat(self, messages, **kwargs):
+            raise AssertionError("This process regression does not use an auxiliary model")
+
+        async def stream_chat(self, messages, tools=None, metadata=None):
+            self.calls += 1
+            names = {item["function"]["name"] for item in tools or []}
+            assert {"exec_command", "write_stdin"} <= names
+            assert {"monitor", "run_command"}.isdisjoint(names)
+            assert ("exec" in names) == (tool_mode == "code_mode")
+            if self.calls == 1:
+                call = ToolCallEvent("launch-native", "exec_command", {
+                    "cmd": python_command(code), "workdir": str(tmp_path), "tty": True, "yield_time_ms": 500,
+                })
+            elif self.calls in {2, 3}:
+                latest = next(message for message in reversed(messages) if message.role == "tool")
+                diagnostics.append((latest.content, latest.native_tool_output))
+                assert latest.native_tool_output == latest.content
+                parsed = native_output.fullmatch(latest.content)
+                assert parsed is not None, latest.content
+                result = parsed.groupdict()
+                observed.append(result)
+                assert result["exit"] is None
+                assert result["session"] is not None
+                assert "monitor(" not in latest.content and "next_cursor:" not in latest.content
+                handle = int(result["session"])
+                handles.append(handle)
+                if self.calls == 2:
+                    assert result["output"].splitlines() == ["READY_中文"]
+                    call = ToolCallEvent("write-first-native", "write_stdin", {
+                        "session_id": handle, "chars": "hello\n", "yield_time_ms": 500,
+                    })
+                else:
+                    assert result["output"].splitlines()[-1] == "FIRST:hello"
+                    assert "READY_" not in result["output"]
+                    assert handles[0] == handle
+                    args = {"session_id": handle, "chars": "done\n", "yield_time_ms": 1000}
+                    call = (ToolCallEvent("write-final-native", "write_stdin", args)
+                        if tool_mode == "direct" else ToolCallEvent("write-final-code", "exec", {
+                            "code": "text(await tools.write_stdin(" + json.dumps(args) + "));",
+                            "yield_time_ms": 10000,
+                        }))
+            else:
+                assert self.calls == 4
+                latest = next(message for message in reversed(messages) if message.role == "tool")
+                if tool_mode == "direct":
+                    parsed = native_output.fullmatch(latest.content)
+                    assert parsed is not None, latest.content
+                    result = parsed.groupdict()
+                    assert result["exit"] == "7" and result["session"] is None
+                    assert result["output"].splitlines()[-1] == "FINAL:done"
+                    assert "FIRST:" not in result["output"]
+                else:
+                    assert latest.name == "exec" and latest.code_mode_output is not None
+                    body = "".join(item.get("text", "") for item in latest.code_mode_output)
+                    start = body.index("{")
+                    result = json.JSONDecoder().raw_decode(body[start:])[0]
+                    assert result["exit_code"] == 7 and "session_id" not in result
+                    assert result["output"].splitlines()[-1] == "FINAL:done"
+                    assert "FIRST:" not in result["output"]
+                    assert not any(message.name == "write_stdin" and message.tool_call_id != "write-first-native"
+                        for message in messages if message.role == "tool")
+                yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="Observed the owned process exit.", phase="final_answer")
+                yield StreamEvent(type=StreamEventType.DONE, finish_reason="stop")
+                return
+            yield StreamEvent(type=StreamEventType.TOOL_CALL, tool_calls=[call])
+            yield StreamEvent(type=StreamEventType.DONE, finish_reason="tool_calls")
+
+    config = AppConfig(llm=LLMSettings(api_key="offline", tool_mode=tool_mode),
+        agent=AgentSettings(code_mode_only=False, max_iterations=8),
+        permissions=PermissionSettings(require_confirm=[], require_diff_review=[]))
+    permission = PermissionChecker(config.permissions, tmp_path).build_context(mode="bypass", sandbox_mode="danger-full-access")
+    model = ShellModel()
+    store = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    async with SDKSession(session_id="native-shell-session", llm=model, config=config,
+        workspace_root=tmp_path, artifact_store=store, permission_context=permission,
+        metadata={"source": "sdk", "conversation_id": "native-shell-owner"}) as session:
+        events = [event async for event in session.query("Run and resume the exact process.")]
+        assert model.calls == 4, (diagnostics, [(event.type, event.data) for event in events])
+        commands = session._commands.list_commands(include_completed=True, conversation_id="native-shell-owner")
+        assert len(commands) == 1
+        command = session._commands.get_status(commands[0]["command_id"], conversation_id="native-shell-owner")
+        assert command.unified_session_id == handles[0]
+        assert command.exit_code == 7
+        assert not command.cleanup_pending
+        assert any(event.type == "done" and event.data.get("status") == "completed" for event in events), events
+    assert not session._commands._processes
