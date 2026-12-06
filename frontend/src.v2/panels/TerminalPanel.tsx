@@ -563,6 +563,14 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     viewKey: string;
     selectedText: string;
   } | null>(null);
+  const contextMenuOpenRef = useRef(false);
+  contextMenuOpenRef.current = Boolean(contextMenu);
+  const focusTerminalIfIdle = () => {
+    if (!visibleRef.current || contextMenuOpenRef.current) return;
+    const active = document.activeElement;
+    if (active instanceof Element && active.closest('[role="menu"], [role="dialog"], [role="listbox"]')) return;
+    termRef.current?.focus?.();
+  };
   const sessionShellProfileRef = useRef<Record<string, TerminalShellProfileName>>({});
   const [searchQuery, setSearchQuery] = useState("");
   const [searchMatches, setSearchMatches] = useState<TerminalBufferMatch[]>([]);
@@ -732,7 +740,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         setTerminalReady(true);
         requestAnimationFrame(() => {
           safeFit();
-          if (visibleRef.current) termRef.current?.focus?.();
+          focusTerminalIfIdle();
         });
       })
       .catch((error) => {
@@ -908,10 +916,11 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   useEffect(() => {
     redrawActiveSession();
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       safeFit();
-      if (visibleRef.current) termRef.current?.focus?.();
+      focusTerminalIfIdle();
     });
+    return () => cancelAnimationFrame(frame);
   }, [activeTerminalSessionId, splitSessionId, activeSession?.terminalMode, workingDirectory, conversationId]);
 
   useEffect(() => {
@@ -952,7 +961,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     const onVisibilityFit = () => {
       requestAnimationFrame(() => {
         safeFit();
-        if (visibleRef.current) termRef.current?.focus?.();
+        focusTerminalIfIdle();
       });
     };
     window.addEventListener("focus", onVisibilityFit);
@@ -1273,7 +1282,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           }
           useAppStore.getState().setActiveTerminalSession(null);
           redrawActiveSession();
-          requestAnimationFrame(() => { if (visibleRef.current) termRef.current?.focus?.(); });
+          requestAnimationFrame(() => { focusTerminalIfIdle(); });
           return null;
         }
         if (shellProfile) {
@@ -1296,8 +1305,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         useAppStore.getState().setActiveTerminalSession(session.sessionId);
         requestAnimationFrame(() => {
           safeFit();
-          const term = termRef.current;
-          if (visibleRef.current) term?.focus?.();
+          focusTerminalIfIdle();
         });
         return session.sessionId;
       } else {
@@ -1326,7 +1334,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         }
         requestAnimationFrame(() => {
           safeFit();
-          if (visibleRef.current) termRef.current?.focus?.();
+          focusTerminalIfIdle();
         });
         return null;
       }

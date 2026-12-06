@@ -45,7 +45,7 @@ const importState = { providers: [], history: [{ id: "actual-ledger-import", com
 const pages = [
   { name: "Config", render: () => <ConfigTab active />, request: { kind: "config", hostId: "local", workspaceRoot, editorWorkspaceRoot: workspaceRoot, scopeId: "user", ...executionOwner } as ManagedSettingsTarget,
     button: async () => { const button = screen.getByRole("button", { name: "打开" }); await waitFor(() => expect(button).toHaveProperty("disabled", false)); return button; } },
-  { name: "Hooks", render: () => <HooksTab />, request: { kind: "hook", hookKey: hook.key, editorWorkspaceRoot: workspaceRoot, ...executionOwner } as ManagedSettingsTarget,
+  { name: "Hooks", render: () => <HooksTab />, request: { kind: "hook", hostId: "local", hookKey: hook.key, editorWorkspaceRoot: workspaceRoot, ...executionOwner } as ManagedSettingsTarget,
     button: async () => {
       fireEvent.click(await screen.findByRole("button", { name: hook.plugin_id, exact: true }));
       const dialog = await screen.findByRole("dialog", { name: hook.plugin_id });
@@ -64,9 +64,14 @@ beforeEach(() => {
   const hosts = [{ id: "local", displayName: "Local", kind: "local" as const }];
   useSettingsHostStore.setState({ selectedHostId: "local", hosts, error: "" });
   mocks.listHosts.mockResolvedValue(hosts);
-  mocks.settingsRequest.mockImplementation(async (_host: string, _action: string, payload: { workspace_root: string | null }) => {
-    const url = new URL("/api/settings/agent-config", "http://registered-settings.test");
-    if (payload.workspace_root !== null) url.searchParams.set("workspace_root", payload.workspace_root);
+  mocks.settingsRequest.mockImplementation(async (_host: string, action: string, payload?: { workspace_root?: string | null }) => {
+    const endpoint = action === "read-hooks"
+      ? "/api/settings/hooks"
+      : action === "read-storage"
+        ? "/api/settings/storage"
+        : "/api/settings/agent-config";
+    const url = new URL(endpoint, "http://registered-settings.test");
+    if (payload?.workspace_root !== undefined && payload.workspace_root !== null) url.searchParams.set("workspace_root", payload.workspace_root);
     return (await mocks.fetch(url)).json();
   });
   mocks.fetch.mockImplementation(async url => Response.json(new URL(url).pathname.endsWith("/hooks") ? { hooks: [hook], warnings: [] }
@@ -286,7 +291,7 @@ it("opens a registered hook configuration in the internal editor when MiniCode i
   await waitFor(() => expect(useAppStore.getState().editorOpenRequests).toHaveLength(1));
   const after = useAppStore.getState();
   expect(mocks.openTarget).toHaveBeenCalledExactlyOnceWith({
-    kind: "hook", hookKey: hook.key, editorWorkspaceRoot: workspaceRoot, ...executionOwner,
+    kind: "hook", hostId: "local", hookKey: hook.key, editorWorkspaceRoot: workspaceRoot, ...executionOwner,
   });
   expect(mocks.openTarget.mock.calls[0][0]).not.toHaveProperty("path");
   expect(mocks.openTarget.mock.calls[0][0]).not.toHaveProperty("targetId");

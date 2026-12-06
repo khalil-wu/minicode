@@ -102,11 +102,11 @@ describe("settings and selected catalog ownership", () => {
     expect(useAppStore.getState().availableSkills).toEqual([]);
   });
 
-  it("does not offer the old model's effort slider after the current model changes", () => {
+  it("does not offer the old model's effort slider after the current model changes", async () => {
     useAppStore.setState({ runtimeCapabilities: { provider_capabilities: { model: "old-model", reasoning_effort_supported: true, reasoning_effort_levels: ["low", "high"] } } });
     render(<FooterRow sendState="send" onSend={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "model-a" }));
+    expect(await screen.findByRole("menu", { name: "模型与推理强度" })).toBeTruthy();
     expect(screen.queryByRole("slider", { name: "推理强度" })).toBeNull();
-    expect(screen.getByRole("menu", { name: "模型与推理强度" })).toBeTruthy();
   });
 });

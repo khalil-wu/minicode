@@ -284,6 +284,37 @@ async function readParsedEditorConfig(dirRel: string, workspaceRoot: string): Pr
   }
 }
 
+/** Synchronously resolve cached .editorconfig properties for a workspace file without triggering network I/O. */
+export function getCachedEditorConfigForFile(
+  workspaceRoot: string,
+  filePath: string,
+): ResolvedEditorConfig {
+  const rel = toRelativePosix(filePath, workspaceRoot);
+  if (!rel) return {};
+  const rootPrefix = cacheKey(workspaceRoot);
+  const parts = rel.split("/");
+  const chain: Array<{ dirPrefix: string; config: ParsedEditorConfig }> = [];
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const dirRel = parts.slice(0, i).join("/");
+    const relFile = dirRel ? `${dirRel}/.editorconfig` : ".editorconfig";
+    const cfg = editorConfigFileCache.get(`${rootPrefix}/${relFile}`);
+    if (cfg) {
+      chain.unshift({ dirPrefix: dirRel, config: cfg });
+      if (cfg.root) break;
+    }
+  }
+  const merged: ResolvedEditorConfig = {};
+  for (const { dirPrefix, config } of chain) {
+    const pathFromDir = dirPrefix ? rel.slice(dirPrefix.length + 1) : rel;
+    for (const section of config.sections) {
+      if (matchEditorConfigGlob(section.pattern, pathFromDir)) {
+        applySectionProps(merged, section.props);
+      }
+    }
+  }
+  return merged;
+}
+
 /** Resolve merged .editorconfig properties for a workspace file from parent directories. */
 export async function resolveEditorConfigForFile(
   workspaceRoot: string,

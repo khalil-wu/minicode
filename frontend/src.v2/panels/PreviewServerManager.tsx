@@ -130,7 +130,7 @@ const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnava
   useEffect(() => {
     if (!verification?.url) return;
     const matched = processes.filter(
-      (process) => !["exited", "crashed"].includes(process.status) && process.url === verification.url,
+      (process) => !["exited", "crashed", "unhealthy"].includes(process.status) && !process.cleanup_pending && process.url === verification.url,
     );
     if (matched.length === 0) return;
     setVerificationsByService((previous) => {
@@ -149,7 +149,7 @@ const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnava
   useEffect(() => {
     const activeKeys = new Set(
       processes
-        .filter((process) => !["exited", "crashed"].includes(process.status))
+        .filter((process) => !["exited", "crashed", "unhealthy"].includes(process.status) && !process.cleanup_pending)
         .map((process) => serviceVerificationKey(process.name, process)),
     );
     setVerificationsByService((previous) => {

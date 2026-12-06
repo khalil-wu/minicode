@@ -638,7 +638,7 @@ describe("EditorPanel", () => {
     }
   });
 
-  it.each([[8, 14], [12, 22], [14.5, 26], [15, 27], [24, 43]])("uses the effective %spx code size and %spx line height without changing an unsaved model", async (size, height) => {
+  it.each([[8, 12], [12, 19], [14.5, 22], [15, 23], [24, 37]])("uses the effective %spx code size and %spx line height without changing an unsaved model", async (size, height) => {
     const savedRoot = document.documentElement.style.cssText;
     const savedBody = document.body.style.cssText;
     try {
@@ -654,9 +654,9 @@ describe("EditorPanel", () => {
       expect(editor.getAttribute("data-model-path")).toBe(model);
       expect(editor.getAttribute("data-font-size")).toBe(String(size));
       expect(editor.getAttribute("data-line-height")).toBe(String(height));
-      expect(editor.getAttribute("data-padding-top")).toBe("0");
+      expect(editor.getAttribute("data-padding-top")).toBe("6");
       expect(editor.getAttribute("data-padding-bottom")).toBe("16");
-      expect(editor.getAttribute("data-line-number-min-chars")).toBe("1");
+      expect(editor.getAttribute("data-line-number-min-chars")).toBe("4");
       act(() => useAppStore.getState().setTextScale(16 / 14));
       expect(editor.getAttribute("data-font-size")).toBe(String(size));
       expect(editor.value).toBe("unsaved line\nsecond line");
@@ -673,7 +673,7 @@ describe("EditorPanel", () => {
     act(() => useAppStore.setState({ codeFontBase: 14.5 }));
     expect(screen.getByTestId("monaco-editor")).toBe(editor);
     expect(editor.getAttribute("data-font-size")).toBe("14.5");
-    expect(editor.getAttribute("data-line-height")).toBe("26");
+    expect(editor.getAttribute("data-line-height")).toBe("22");
   });
 
   it("passes the UI size and independent code size to Markdown while retaining its source and selection", async () => {
@@ -784,7 +784,11 @@ describe("EditorPanel", () => {
 
     expect(container.querySelector(".editor-empty-file-icon svg")).toBeTruthy();
     expect(screen.getAllByText("未打开文件").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("从项目文件中选择文件，或按 Ctrl+P 快速打开。")).toBeTruthy();
+    const watermark = screen.getByTestId("editor-empty-watermark");
+    const quickOpenRow = watermark.querySelector('[data-watermark-action="quick-open"]') as HTMLElement;
+    expect(quickOpenRow).toBeTruthy();
+    expect(quickOpenRow.textContent).toContain("转到文件");
+    expect(quickOpenRow.textContent).toContain("Ctrl+P");
   });
 
   it("keeps the explorer query and scroll position when collapsed with no open file", async () => {
@@ -1267,7 +1271,7 @@ describe("EditorPanel", () => {
     editor.setSelectionRange(content.indexOf(selected), content.indexOf(selected) + selected.length);
     fireEvent.select(editor);
     if (entry === "button") fireEvent.click(editorMocks.contentWidgets.find(widget => widget.getId() === "minicode.selection.question")!.getDomNode());
-    else fireEvent.keyDown(editor, { key: "k", metaKey: navigator.platform.startsWith("Mac"), ctrlKey: !navigator.platform.startsWith("Mac") });
+    else fireEvent.keyDown(editor, { key: "K", shiftKey: true, metaKey: navigator.platform.startsWith("Mac"), ctrlKey: !navigator.platform.startsWith("Mac") });
 
     expect(useAppStore.getState().sideChats["side-A"]).toBe(first);
     expect(useAppStore.getState().sideChats["side-B"]).toMatchObject({ draft: "B unsent draft", parentConversationId: "main-B",
@@ -1903,13 +1907,13 @@ describe("EditorPanel", () => {
     });
     render(<EditorPanel />);
     const editor = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
-    expect(screen.queryByRole("button", { name: "提问 · Ctrl+K" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeNull();
 
     act(() => editor.focus());
     fireEvent.select(editor, { target: { selectionStart: 0, selectionEnd: 2 } });
-    expect(screen.queryByRole("button", { name: "提问 · Ctrl+K" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeNull();
     fireEvent.select(editor, { target: { selectionStart: 2, selectionEnd: 7 } });
-    const ask = screen.getByRole("button", { name: "提问 · Ctrl+K" });
+    const ask = screen.getByRole("button", { name: "提问 · Ctrl+Shift+K" });
     editor.setSelectionRange(0, code.length);
     fireEvent.click(ask);
 
@@ -1932,8 +1936,9 @@ describe("EditorPanel", () => {
     expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: code, original: code });
   });
 
-  it.each(["src/answer.ts", "docs/readme.md"])("routes Ctrl+K to a draft question without editing or sending: %s", async (path) => {
+  it.each(["src/answer.ts", "docs/readme.md"])("routes the selection ask shortcut to a draft question without editing or sending: %s", async (path) => {
     const source = "first\nselected content\nlast";
+    const isMarkdown = path.endsWith(".md");
     useAppStore.setState({
       editorTabs: [{ id: "question-shortcut", path, content: source, original: source, loading: false }],
       activeTabPath: path,
@@ -1942,7 +1947,7 @@ describe("EditorPanel", () => {
     const editor = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
     act(() => editor.focus());
     fireEvent.select(editor, { target: { selectionStart: 6, selectionEnd: 22 } });
-    fireEvent.keyDown(editor, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(editor, isMarkdown ? { key: "k", ctrlKey: true } : { key: "K", ctrlKey: true, shiftKey: true });
 
     expect(useAppStore.getState().sideChatPendingContext).toEqual({
       text: "selected content", source: path, workspaceRoot: "C:\\projects\\demo",
@@ -1964,21 +1969,21 @@ describe("EditorPanel", () => {
     const editor = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
     act(() => editor.focus());
     fireEvent.select(editor, { target: { selectionStart: 0, selectionEnd: editor.value.length } });
-    expect(screen.getByRole("button", { name: "提问 · Ctrl+K" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: "second.ts", exact: true }));
-    expect(screen.queryByRole("button", { name: "提问 · Ctrl+K" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeNull();
     act(() => editor.focus());
     fireEvent.select(editor, { target: { selectionStart: 0, selectionEnd: editor.value.length } });
-    fireEvent.click(screen.getByRole("button", { name: "提问 · Ctrl+K" }));
+    fireEvent.click(screen.getByRole("button", { name: "提问 · Ctrl+Shift+K" }));
     expect(useAppStore.getState().sideChatPendingContext).toEqual({ text: "const second = 1;", source: "second.ts", workspaceRoot: "C:\\projects\\demo",
       range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 18 } });
 
     fireEvent.click(screen.getByRole("tab", { name: "first.ts", exact: true }));
-    expect(screen.getByRole("button", { name: "提问 · Ctrl+K" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeTruthy();
     act(() => editor.focus());
     fireEvent.select(editor, { target: { selectionStart: 0, selectionEnd: 0 } });
-    expect(screen.queryByRole("button", { name: "提问 · Ctrl+K" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeNull();
   });
 
   it("keeps generated tool results read-only while allowing search and selection questions", async () => {
@@ -1990,10 +1995,10 @@ describe("EditorPanel", () => {
     act(() => editor.focus());
     fireEvent.select(editor, { target: { selectionStart: 0, selectionEnd: editor.value.length } });
     expect(editor.readOnly).toBe(true);
-    expect(screen.getByRole("button", { name: "提问 · Ctrl+K" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeTruthy();
     expect(screen.getByRole("navigation", { name: "文件路径" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "查找" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "提问 · Ctrl+K" }));
+    fireEvent.click(screen.getByRole("button", { name: "提问 · Ctrl+Shift+K" }));
     expect(useAppStore.getState().sideChatPendingContext).toEqual({ text: "generated output", source: tab.path, workspaceRoot: "C:\\projects\\demo",
       range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 17 } });
     expect(useAppStore.getState().editorTabs[0].readOnly).toBe(true);
@@ -2864,12 +2869,13 @@ describe("EditorPanel", () => {
         runtimeCapabilities: null,
       });
       const rendered = render(<EditorPanel />);
-      expect(screen.getByText("从项目文件中选择文件，或按 ⌘P 快速打开。")).toBeTruthy();
+      const quickOpenRow = () => screen.getByTestId("editor-empty-watermark").querySelector('[data-watermark-action="quick-open"]');
+      expect(quickOpenRow()?.querySelector(".mc-editor-watermark-kbd")?.textContent).toBe("⌘P");
       expect(screen.queryByText(/Ctrl\+P/)).toBeNull();
 
       setPlatform("Win32");
       rendered.rerender(<EditorPanel key="win32" />);
-      expect(screen.getByText("从项目文件中选择文件，或按 Ctrl+P 快速打开。")).toBeTruthy();
+      expect(quickOpenRow()?.querySelector(".mc-editor-watermark-kbd")?.textContent).toBe("Ctrl+P");
 
       setPlatform("MacIntel");
       act(() => {
@@ -2878,14 +2884,15 @@ describe("EditorPanel", () => {
         });
       });
       rendered.rerender(<EditorPanel key="mac-custom" />);
-      expect(screen.getByText("从项目文件中选择文件，或按 ⌥⌘O 快速打开。")).toBeTruthy();
+      expect(quickOpenRow()?.querySelector(".mc-editor-watermark-kbd")?.textContent).toBe("⌥⌘O");
 
       act(() => {
         useAppStore.setState({
           shortcutBindings: { ...previousBindings, globalSearch: [] },
         });
       });
-      expect(screen.getByText("从项目文件中选择文件。")).toBeTruthy();
+      expect(quickOpenRow()).toBeTruthy();
+      expect(quickOpenRow()?.querySelector(".mc-editor-watermark-kbd")).toBeNull();
 
       act(() => {
         useAppStore.setState({
@@ -2893,7 +2900,7 @@ describe("EditorPanel", () => {
           runtimeCapabilities: { feature_flags: { global_search: { enabled: false } } },
         });
       });
-      expect(screen.getByText("从项目文件中选择文件。")).toBeTruthy();
+      expect(quickOpenRow()).toBeNull();
     } finally {
       if (originalPlatform) Object.defineProperty(window.navigator, "platform", originalPlatform);
       else delete (window.navigator as { platform?: string }).platform;
@@ -3286,7 +3293,7 @@ describe("EditorPanel", () => {
       draft: "Keep code workspace UI draft",
     });
     expect(screen.getAllByText("未打开文件").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/从项目文件中选择文件/)).toBeTruthy();
+    expect(screen.getByTestId("editor-empty-watermark")).toBeTruthy();
     expect(document.querySelector<HTMLElement>(".mc-editor-explorer")!.style.display).toBe("flex");
 
     // Cancelling close on a dirty file keeps both the tab and Code mode intact.
@@ -3339,8 +3346,8 @@ describe("EditorPanel", () => {
       act(() => macEditor.focus());
       fireEvent.select(macEditor, { target: { selectionStart: 6, selectionEnd: 17 } });
       expect(macWidget.getPosition()).toEqual({ position: { lineNumber: 1, column: 18 }, preference: [2, 1] });
-      expect(screen.getByRole("button", { name: "提问 · ⌘K" })).toBeTruthy();
-      expect(macWidget.getDomNode().textContent).toBe("提问 · ⌘K");
+      expect(screen.getByRole("button", { name: "提问 · ⇧⌘K" })).toBeTruthy();
+      expect(macWidget.getDomNode().textContent).toBe("提问 · ⇧⌘K");
 
       fireEvent.click(macWidget.getDomNode());
       expect(useAppStore.getState().sideChatPendingContext).toEqual({
@@ -3362,8 +3369,8 @@ describe("EditorPanel", () => {
       act(() => winEditor.focus());
       fireEvent.select(winEditor, { target: { selectionStart: 6, selectionEnd: 17 } });
       expect(winWidget.getPosition()).toEqual({ position: { lineNumber: 1, column: 18 }, preference: [2, 1] });
-      expect(screen.getByRole("button", { name: "提问 · Ctrl+K" })).toBeTruthy();
-      expect(winWidget.getDomNode().textContent).toBe("提问 · Ctrl+K");
+      expect(screen.getByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeTruthy();
+      expect(winWidget.getDomNode().textContent).toBe("提问 · Ctrl+Shift+K");
     } finally {
       if (originalPlatform) Object.defineProperty(navigator, "platform", originalPlatform);
       else Reflect.deleteProperty(navigator, "platform");
@@ -3430,7 +3437,7 @@ describe("EditorPanel", () => {
       // The Code title keeps primary commands inline and secondary commands in its menu.
       act(() => emitToolbarWidth(495));
       expect(toolbar.hasAttribute("data-compact")).toBe(false);
-      expect(within(toolbar).getByRole("button", { name: "提问 · Ctrl+K" })).toBeTruthy();
+      expect(within(toolbar).getByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeTruthy();
       expect(within(toolbar).queryByRole("button", { name: "查找" })).toBeNull();
       expect(within(toolbar).getByRole("button", { name: "在右侧拆分编辑器" })).toBeTruthy();
       expect(within(toolbar).queryByRole("button", { name: "返回上一位置" })).toBeNull();
@@ -3443,7 +3450,7 @@ describe("EditorPanel", () => {
       act(() => emitToolbarWidth(340));
       await waitFor(() => expect(toolbar.getAttribute("data-compact")).toBe("true"));
       expect(within(toolbar).queryByRole("button", { name: "返回上一位置" })).toBeNull();
-      expect(within(toolbar).getByRole("button", { name: "提问" }).getAttribute("title")).toBe("将当前所选代码带入侧边对话 · Ctrl+K");
+      expect(within(toolbar).getByRole("button", { name: "提问" }).getAttribute("title")).toBe("将当前所选代码带入侧边对话 · Ctrl+Shift+K");
       expect(within(toolbar).queryByRole("button", { name: "查找" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "跳转到行" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "自动换行" })).toBeNull();
@@ -3477,7 +3484,7 @@ describe("EditorPanel", () => {
       // Restoring width keeps the same command grouping and restores the full fallback label.
       act(() => emitToolbarWidth(495));
       await waitFor(() => expect(toolbar.hasAttribute("data-compact")).toBe(false));
-      expect(within(toolbar).getByRole("button", { name: "提问 · Ctrl+K" })).toBeTruthy();
+      expect(within(toolbar).getByRole("button", { name: "提问 · Ctrl+Shift+K" })).toBeTruthy();
       expect(within(toolbar).queryByRole("button", { name: "跳转到行" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "自动换行" })).toBeNull();
       expect(within(toolbar).queryByRole("button", { name: "文件大纲" })).toBeNull();
@@ -3747,7 +3754,7 @@ describe("EditorPanel", () => {
     expect(container.querySelector(".mc-editor-selection-action")).toBeNull();
     act(() => widget.afterRender?.(null, null));
     expect(container.querySelector(".mc-editor-selection-action")).toBeTruthy();
-    expect(widget.getDomNode().textContent).toBe("提问 · Ctrl+K");
+    expect(widget.getDomNode().textContent).toBe("提问 · Ctrl+Shift+K");
   });
 
   it("activates the existing gotoLine command from the status and suppresses unsupported actions", async () => {

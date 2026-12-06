@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { clearEditorWorkspaceBufferCacheForTests } from "../stores/shared-helpers";
@@ -135,7 +135,8 @@ describe("toolbar dismissal preserves the clicked input's focus", () => {
     try {
       fireEvent.click(screen.getByRole("button", { name: "更多文件操作" }));
       await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole("menuitem")[0]));
-      external.focus(); fireEvent.click(external);
+      act(() => { external.focus(); });
+      fireEvent.click(external);
       expect(screen.queryByRole("menu")).toBeNull(); expect(document.activeElement).toBe(external); retained();
     } finally { external.remove(); }
   });

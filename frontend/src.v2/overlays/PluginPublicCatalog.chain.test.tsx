@@ -15,7 +15,7 @@ vi.mock("../protocol/api", () => ({ apiBase: () => "http://test.local", authHead
     available_permission_modes: ["confirm"], config_version: "fixture", config_cwd: "", feature_flags: {}, composer_commands: [] }) }));
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn() }));
 vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
-vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, isDesktop: () => false, pickDirectory: vi.fn() }));
+vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, isDesktop: () => false, runtime: () => undefined, pickDirectory: vi.fn() }));
 vi.mock("../chat/messages/MarkdownRenderer", () => ({ MarkdownRenderer: ({ content }: { content: string }) => <p>{content}</p> }));
 
 let style: HTMLStyleElement;

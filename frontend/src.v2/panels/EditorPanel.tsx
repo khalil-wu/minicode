@@ -68,9 +68,9 @@ import {
 } from "./editorMergeConflict";
 import {
   applyEditorConfigToContent,
+  getCachedEditorConfigForFile,
   invalidateWorkspaceEditorConfigCache,
   resolveEditorConfigForFile,
-  type ResolvedEditorConfig,
 } from "./workspaceEditorConfig";
 import { AgentEditReviewBar } from "../components/AgentEditReviewBar";
 import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewWorkspace";
@@ -594,7 +594,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const rebindEditorTabOwners = useAppStore((s) => s.rebindEditorTabOwners);
   const shortcutBindings = useAppStore((s) => s.shortcutBindings);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
-  const quickOpenShortcut = capabilityFeatureEnabled(runtimeCapabilities, "global_search", true)
+  const quickOpenEnabled = capabilityFeatureEnabled(runtimeCapabilities, "global_search", true);
+  const quickOpenShortcut = quickOpenEnabled
     ? formatShortcutForDisplay((shortcutBindings.globalSearch ?? []).filter(Boolean))
     : "";
 
@@ -1929,8 +1930,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             useAppStore.getState().adoptEditorModelChanges([{ path: savePath, content: saveContent, original: saveOriginal, contentHash: expectedHash }], saveWorkspace);
           }
         }
-        // Apply .editorconfig formatting rules (trim_trailing_whitespace, end_of_line, insert_final_newline)
-        const resolvedCfg = await resolveEditorConfigForFile(saveWorkspace, savePath).catch(() => ({} as ResolvedEditorConfig));
+        // Apply cached .editorconfig formatting rules (trim_trailing_whitespace, end_of_line, insert_final_newline)
+        const resolvedCfg = getCachedEditorConfigForFile(saveWorkspace, savePath);
         const normalizedContent = applyEditorConfigToContent(saveContent, resolvedCfg);
         if (normalizedContent !== saveContent) {
           saveContent = normalizedContent;
@@ -4026,12 +4027,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   shortcut: formatShortcutForDisplay((shortcutBindings.commandPalette ?? ["Mod+K"]).filter(Boolean)),
                   run: () => useAppStore.getState().toggleCommandPalette(),
                 },
-                {
+                ...(quickOpenEnabled ? [{
                   id: "quick-open",
                   label: isEn ? "Go to File" : "转到文件",
-                  shortcut: quickOpenShortcut || formatShortcutForDisplay("Mod+P"),
+                  shortcut: quickOpenShortcut,
                   run: () => useAppStore.getState().toggleQuickOpen(),
-                },
+                }] : []),
                 {
                   id: "workspace-search",
                   label: isEn ? "Find in Files" : "在文件中查找",

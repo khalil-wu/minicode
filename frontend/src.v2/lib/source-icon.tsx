@@ -14,7 +14,7 @@ export function createSourceIconElementFactory<Name extends string>(artwork: Rea
     svg.setAttribute("fill", "none");
     svg.setAttribute("aria-hidden", "true");
     svg.setAttribute("data-source-icon", name);
-    svg.innerHTML = icon.body;
+    svg.innerHTML = icon.body.replace(/>\s+</g, "><");
     return svg;
   };
 }
@@ -28,7 +28,7 @@ export function createSourceIconFactory<Name extends string>(artwork: Readonly<R
       return <svg ref={ref} width={size} height={size} viewBox={icon.viewBox} fill="none" xmlns="http://www.w3.org/2000/svg"
         data-source-icon={name} color={color} style={mergedStyle} {...props}>
         <g transform={mirrorX || mirrorY ? `translate(${mirrorX ? icon.viewBox.split(" ")[2] : 0} ${mirrorY ? icon.viewBox.split(" ")[3] : 0}) scale(${mirrorX ? -1 : 1} ${mirrorY ? -1 : 1})` : undefined}
-          dangerouslySetInnerHTML={{ __html: icon.body }} />
+          dangerouslySetInnerHTML={{ __html: icon.body.replace(/>\s+</g, "><") }} />
       </svg>;
     });
   };

@@ -346,9 +346,8 @@ it("provides an inline retry action for initial and paginated archive directory 
     expect(await screen.findByText("AUDIT archive page unavailable")).toBeTruthy();
     const retryBtn = screen.getByRole("button", { name: "重试" });
     fireEvent.click(retryBtn);
-    await waitFor(() => expect((screen.getByRole("button", { name: "重试" }) as HTMLButtonElement).disabled).toBe(true));
-    expect(screen.getByRole("button", { name: "重试" }).getAttribute("aria-busy")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "重试" })).toBeNull());
+    expect(screen.getByRole("status").textContent).toContain("正在搜索…");
     expect(readArchive).toHaveBeenCalledTimes(2);
 
     await act(async () => {

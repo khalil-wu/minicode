@@ -211,7 +211,8 @@ describe(`actual Markdown shortcut consumers on ${fixture.platform}`, () => {
     const outside = screen.getByTestId("outside"); act(() => outside.focus()); await settle();
     fireEvent.keyDown(outside, { key: "S", code: "KeyS", shiftKey: true, metaKey: fixture.platform.startsWith("Mac"), ctrlKey: !fixture.platform.startsWith("Mac") });
     await settle(); expect(useAppStore.getState().leftSidebarWidth).toBe(0); expect(fixture.write).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "查找", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "更多编辑器操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^查找(?!并替换)/ }));
     const search = document.querySelector<HTMLInputElement>('.cm-search input[name="search"]')!;
     act(() => search.focus()); await settle();
     expect(menu.setState).toHaveBeenLastCalledWith(expect.objectContaining({ editorFocused: false }));

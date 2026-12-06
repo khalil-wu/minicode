@@ -484,7 +484,7 @@ it("aligns dictionary and capture input surfaces without global 2px glow or mobi
   const polishCss = readFileSync(resolve(process.cwd(), "src.v2/styles/ui-polish.css"), "utf8");
   expect(voiceCss).toContain("var(--codex-background-control)");
   expect(voiceCss).toContain("var(--border-strong)");
-  expect(voiceCss).toContain("var(--codex-ring-secondary)");
+  expect(voiceCss).toContain("var(--focus-ring)");
   expect(voiceCss).toContain("box-shadow: none");
   expect(polishCss).toContain(".voice-dictionary-entry input");
   expect(polishCss).toContain(".voice-shortcut-capture-input");

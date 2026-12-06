@@ -348,7 +348,7 @@ describe("SidebarRight activity", () => {
       openThreadAutomationEditor(ownerA);
     });
     expect(within(screen.getByRole("tabpanel")).getByPlaceholderText("要运行的提示词")).toHaveProperty("value", "Unsaved A heartbeat");
-    fireEvent.click(within(screen.getByRole("tabpanel")).getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭A scheduled task draft标签页" }));
     expect(useAppStore.getState()).toMatchObject({ conversationId: ownerA.id, workingDirectory: ownerA.workspaceRoot,
       draft: "Main A draft", rightPanelOpen: false });
     act(() => openThreadAutomationEditor(ownerA));

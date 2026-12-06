@@ -691,7 +691,7 @@ describe("SubagentsTab", () => {
     const view = render(<SubagentsTab />);
     await waitFor(() => expect(view.container.querySelector(".subagents-transcript .error-cell-notice")).toBeTruthy());
     expect(screen.getAllByRole("alert")).toHaveLength(alerts);
-    expect(screen.getByText("模型请求被拒绝")).toBeTruthy();
+    expect(within(view.container.querySelector(".subagents-transcript .error-cell-notice") as HTMLElement).getByText("模型请求被拒绝")).toBeTruthy();
     if (alerts === 2) expect(screen.getByText(result)).toBeTruthy();
   });
 
@@ -780,7 +780,7 @@ describe("SubagentsTab", () => {
     const { container } = render(<SubagentsTab />);
     expect(await screen.findByText("正在读取真实文件")).toBeTruthy();
     expect(screen.getByText("正在核对后续读取结果")).toBeTruthy();
-    expect(screen.getByText("真实子任务读取错误")).toBeTruthy();
+    expect(within(screen.getByRole("alert")).getByText("真实子任务读取错误")).toBeTruthy();
     expect(container.querySelector(".user-cell-wrap,.agent-loop-user-cell")).toBeNull();
     expect(useAppStore.getState().subagents[0].transcriptMessages).toBe(messages);
 
@@ -791,7 +791,7 @@ describe("SubagentsTab", () => {
     act(() => useAppStore.setState({ subagents: [{ ...useAppStore.getState().subagents[0], status: "done",
       transcriptSeq: 2, transcriptMessages: completedMessages }] }));
     expect(await screen.findByText("真实子任务最终答案")).toBeTruthy();
-    expect(screen.getByText("真实子任务读取错误")).toBeTruthy();
+    expect(within(screen.getByRole("alert")).getByText("真实子任务读取错误")).toBeTruthy();
     expect(container.querySelector(".user-cell-wrap,.agent-loop-user-cell")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "展开处理步骤" }));
     expect(screen.getByText("正在读取真实文件")).toBeTruthy();

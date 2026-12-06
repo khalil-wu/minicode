@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PluginsTab } from "./PluginsTab";
 import { useAppStore } from "../stores";
+import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { pushToast } from "./ToastContainer";
 import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
@@ -34,6 +35,7 @@ const settings = (workspaceRoot = "C:/project") => ({ skills: [], plugin_skills:
 beforeEach(() => {
   enabled = true; bodyError = false; toggleError = false; skillPrompt = "";
   delete window.__MINICODE_RUNTIME__;
+  useSettingsHostStore.setState({ selectedHostId: "local", hosts: [{ id: "local", displayName: "Local", kind: "local" }], error: "" });
   vi.clearAllMocks();
   vi.mocked(sendClientCommand).mockImplementation(command => {
     if (command.type === "skills.list") handleCommandCatalogEvent({ type: "skills.list", conversation_id: command.conversation_id || "",
@@ -278,7 +280,9 @@ it("surfaces the native catalog rejection and keeps remote-host reveal disabled"
   await waitFor(() => expect(pushToast).toHaveBeenCalledWith("Skill is no longer registered", "error"));
   expect(screen.getByRole("dialog", { name: "Review notes" })).toBeTruthy();
   act(() => {
-    window.__MINICODE_RUNTIME__ = { ...window.__MINICODE_RUNTIME__, remoteHost: { id: "remote" } } as never;
+    const remoteHost = { id: "remote", displayName: "Remote", kind: "ssh" as const };
+    window.__MINICODE_RUNTIME__ = { ...window.__MINICODE_RUNTIME__, remoteHost } as never;
+    useSettingsHostStore.setState({ selectedHostId: "remote", hosts: [{ id: "local", displayName: "Local", kind: "local" }, remoteHost], error: "" });
     useAppStore.setState({ resolvedTheme: useAppStore.getState().resolvedTheme === "dark" ? "light" : "dark" });
   });
   fireEvent.click(within(dialog).getByRole("button", { name: "更多操作" }));

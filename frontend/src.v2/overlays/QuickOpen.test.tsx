@@ -15,6 +15,7 @@ vi.mock("../protocol/workspace", () => ({
 vi.mock("../desktop/runtime", () => ({
   desktop: () => undefined,
   isDesktop: () => mocks.isDesktop,
+  runtime: () => undefined,
   fsSearchFiles: (...args: unknown[]) => mocks.fsSearchFiles(...args),
 }));
 vi.mock("../hooks/useFocusTrap", () => ({

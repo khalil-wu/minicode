@@ -39,7 +39,6 @@ it("opens the Source Create modal before choosing folders and creates a named mu
   fireEvent.change(within(dialog).getByRole("textbox", { name: "项目名称" }), { target: { value: "Research folders" } });
   for (const folder of ["C:/A", "C:/B"]) {
     fireEvent.click(within(dialog).getByRole("button", { name: "添加此电脑上的文件夹" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "添加此电脑上的文件夹" }));
     await within(dialog).findByText(folder);
   }
   fireEvent.click(within(dialog).getByRole("button", { name: "创建", exact: true }));
@@ -90,7 +89,6 @@ it("keeps the modal and entered folders when persistence is rejected", async () 
   const dialog = await screen.findByRole("dialog", { name: "创建项目" });
   fireEvent.change(within(dialog).getByRole("textbox", { name: "项目名称" }), { target: { value: "Unfinished project" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "添加此电脑上的文件夹" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "添加此电脑上的文件夹" }));
   await within(dialog).findByText("C:/A");
   fireEvent.click(within(dialog).getByRole("button", { name: "创建", exact: true }));
   await within(dialog).findByRole("alert");
@@ -381,7 +379,6 @@ it.each([
   const createNameInput = within(createDialog).getByRole("textbox", { name: nameLabel }) as HTMLInputElement;
   fireEvent.change(createNameInput, { target: { value: "项目草稿中" } });
   fireEvent.click(within(createDialog).getByRole("button", { name: addFolderLabel }));
-  fireEvent.click(screen.getByRole("menuitem", { name: addFolderLabel }));
   await within(createDialog).findByText("C:/Added");
 
   createNameInput.focus();
@@ -396,10 +393,11 @@ it.each([
   }
 
   // Nested source menu & marker picker consume composing/plain Escape without closing ProjectDialog.
-  fireEvent.click(within(createDialog).getByRole("button", { name: addFolderLabel }));
-  expect(screen.getByRole("menuitem", { name: addFolderLabel })).toBeTruthy();
+  const nestedMenuItemLabel = locale === "en-US" ? "Start from scratch (blank project)" : "从零开始创建空白项目";
+  fireEvent.click(within(createDialog).getByTestId("project-folder-more-options"));
+  expect(screen.getByRole("menuitem", { name: nestedMenuItemLabel })).toBeTruthy();
   fireEvent.keyDown(createNameInput, { key: "Escape" });
-  expect(screen.queryByRole("menuitem", { name: addFolderLabel })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: nestedMenuItemLabel })).toBeNull();
   expect(screen.getByRole("dialog", { name: createTitle })).toBe(createDialog);
 
   const markerBtn = within(createDialog).getByRole("button", { name: new RegExp(`^${markerBtnPrefix}`) });
@@ -438,7 +436,6 @@ it.each([
   const editNameInput = within(editDialog).getByRole("textbox", { name: nameLabel }) as HTMLInputElement;
   fireEvent.change(editNameInput, { target: { value: "编辑中项目" } });
   fireEvent.click(within(editDialog).getByRole("button", { name: addFolderLabel }));
-  fireEvent.click(screen.getByRole("menuitem", { name: addFolderLabel }));
   await within(editDialog).findByText("C:/Added");
 
   editNameInput.focus();

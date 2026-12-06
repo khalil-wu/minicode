@@ -42,7 +42,7 @@ export function FileTimelineModal({
   const contentControllerRef = useRef<AbortController | null>(null);
   const contentReqSeqRef = useRef(0);
   const dialogRef = useFocusTrap(true);
-  useEscapeKey(onClose, true);
+  useEscapeKey(onClose, true, dialogRef);
 
   const relPath = workspaceRequestPath(filePath, workingDirectory);
 

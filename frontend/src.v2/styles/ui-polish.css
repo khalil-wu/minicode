@@ -1573,8 +1573,8 @@ html[data-debug-disable-scroll-fade-animation="true"] * {
 }
 
 html[data-debug-disable-backdrop-blur="true"] * {
-  backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 html[data-debug-disable-css-motion="true"] *,

@@ -206,7 +206,8 @@ describe('Live Markdown reference definitions reach prose, table and image consu
     const source = '[Unsafe][bad]\n\n| Target |\n| --- |\n| [Unsafe][bad] |\n\n![Diagram][bad]\n\n[bad]: javascript:alert(1)'
     const state = fixture(source, true), rendered = render(<LiveMarkdownEditor {...state.props} />)
     await waitFor(() => expect(rendered.container.querySelector('table a')).not.toBeNull())
-    expect(bodyLink(rendered.container)?.getAttribute('href')).toBe('')
+    expect(bodyLink(rendered.container)).toBeUndefined()
+    expect(rendered.container.querySelector('.cm-content span.live-md-link-blocked[data-blocked-link="true"]')).not.toBeNull()
     expect(rendered.container.querySelector('table a')?.getAttribute('href')).toBe('')
     expect(rendered.container.querySelector('.live-md-rendered img')?.getAttribute('src')).toBe('')
     expect(state.resolveUrl).not.toHaveBeenCalledWith('javascript:alert(1)')

@@ -21,7 +21,7 @@ vi.mock("../protocol/api", async original => ({
     available_models: ["fixture-model"], models_source: "configured", available_permission_modes: ["auto"],
     config_version: "fixture", config_cwd: workspaceRoot, feature_flags: {}, composer_commands: [] })),
 }));
-vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, isDesktop: () => false, pickDirectory: vi.fn() }));
+vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, isDesktop: () => false, runtime: () => undefined, pickDirectory: vi.fn() }));
 vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
 vi.mock("./DialogService", () => ({ showAlert: vi.fn(), showConfirm: vi.fn(async () => true), showPrompt: vi.fn(async () => "C:/skills/local") }));
 
