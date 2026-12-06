@@ -285,7 +285,8 @@ def test_app_server_emits_turn_plan_updated_once_per_valid_update_plan(
 def test_revert_across_compaction_retains_turn_a_tool_observations_and_excludes_b(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Turn A (read_file with marker + final reply) -> Turn B -> manual compact -> revert before B -> Turn D."""
+    """A canonical shell observation survives compact, revert before B, and cold continuation."""
+    import shlex
     import backend.config as cfg_mod
     from backend.app_server import service as svc_mod
 
@@ -307,8 +308,8 @@ def test_revert_across_compaction_retains_turn_a_tool_observations_and_excludes_
             tool_calls=[
                 ToolCallEvent(
                     id="call_read_a",
-                    name="read_file",
-                    arguments={"file_path": str(evidence)},
+                    name="exec_command",
+                    arguments={"cmd": shlex.join(["cat", str(evidence)]), "workdir": str(tmp_path), "login": False},
                 )
             ]
         ),
@@ -326,7 +327,7 @@ def test_revert_across_compaction_retains_turn_a_tool_observations_and_excludes_
     service, session = _make_service(tmp_path, llm, repo=repo)
 
     async def _run() -> None:
-        started = await service.handle_thread_start({"cwd": str(tmp_path)}, session)
+        started = await service.handle_thread_start({"cwd": str(tmp_path), "approvalPolicy": "never", "sandbox": "danger-full-access"}, session)
         tid = started["thread"]["id"]
 
         # Turn A

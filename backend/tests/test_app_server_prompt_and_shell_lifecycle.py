@@ -47,7 +47,7 @@ class _RpcHarness:
         self._task = asyncio.create_task(self.session.serve_forever())
 
     async def init(self) -> None:
-        await self.rpc(1, "initialize", {"clientInfo": {"name": "test", "version": "1.0"}})
+        await self.rpc(1, "initialize", {"clientInfo": {"name": "test", "version": "1.0"}, "capabilities": {"experimentalApi": True}})
         await self.transport.incoming.put(
             json.dumps({"jsonrpc": "2.0", "method": "initialized", "params": {}})
         )
@@ -171,7 +171,19 @@ class _ScriptedShellLLM(LLMAdapter):
 
 def _isolate_settings_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     from backend import config_helpers as backend_config_helpers
+    from backend import config_layers as config_layers_mod
 
+    original_toml_loader = config_layers_mod._load_toml_object
+    fixture_root = tmp_path.resolve()
+    packaged_root = Path(config_layers_mod.__file__).resolve().parent
+
+    def _fixture_toml(path: Path, *, required: bool) -> dict[str, Any]:
+        resolved = Path(path).expanduser().resolve()
+        if not resolved.is_relative_to(fixture_root) and not resolved.is_relative_to(packaged_root):
+            return {}
+        return original_toml_loader(path, required=required)
+
+    monkeypatch.setattr(config_layers_mod, "_load_toml_object", _fixture_toml)
     user_home = tmp_path / "home"
     user_home.mkdir(parents=True, exist_ok=True)
     settings_file = user_home / "settings.json"
@@ -191,10 +203,24 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _extract_command_id(text: str) -> str:
-    match = re.search(r"(?:command_id='|Background command |ID: )([A-Za-z0-9_-]+)", text)
-    assert match, f"Could not extract command_id from tool output: {text!r}"
-    return match.group(1)
+def _extract_session_id(text: str) -> int:
+    match = re.search(r"Process running with session ID (\d+)", text)
+    assert match, f"Could not extract session_id from tool output: {text!r}"
+    return int(match.group(1))
+
+
+def _select_direct_canonical_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+    from backend.app_server import service as svc_mod
+
+    original = backend_config.load_config
+
+    def _direct(*args: Any, **kwargs: Any) -> Any:
+        cfg = original(*args, **kwargs)
+        return replace(cfg, agent=replace(cfg.agent, code_mode_only=False))
+
+    monkeypatch.setattr(backend_config, "load_config", _direct)
+    monkeypatch.setattr(svc_mod, "load_config", _direct)
 
 
 def _start_responses_capture_server():
@@ -535,6 +561,145 @@ def test_thread_resume_empty_instructions_clears_policy_without_cwd_across_resta
     asyncio.run(_run())
 
 
+def test_canonical_background_poll_terminate_and_clean_keep_scoped_command_items(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shlex
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+    _select_direct_canonical_tools(monkeypatch)
+    workspace = tmp_path / "canonical_shell_workspace"
+    workspace.mkdir()
+    state: dict[str, Any] = {"phase": "idle", "session_id": None, "command": "", "call_id": ""}
+
+    def _script_handler(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        last = next((m for m in reversed(messages) if m.get("role") != "developer"), {})
+        if last.get("role") == "tool":
+            state["output"] = str(last.get("content") or "")
+            if state["phase"] == "launch":
+                state["session_id"] = _extract_session_id(state["output"])
+            state["phase"] = "idle"
+            return {"kind": "text", "text": "finished"}
+        if state["phase"] == "launch":
+            return {
+                "kind": "tool_call",
+                "id": state["call_id"],
+                "name": "exec_command",
+                "arguments": {"cmd": state["command"], "workdir": str(workspace), "yield_time_ms": 250, "login": False},
+            }
+        if state["phase"] == "poll":
+            return {
+                "kind": "tool_call",
+                "id": state["call_id"],
+                "name": "write_stdin",
+                "arguments": {"session_id": state["session_id"], "chars": "", "yield_time_ms": 5000},
+            }
+        return {"kind": "text", "text": "finished"}
+
+    async def _run() -> None:
+        service = AppServerService(
+            repository=ConversationRepository(tmp_path / "canonical_shell_repo"),
+            default_workspace=workspace,
+            llm_factory=lambda _cfg: _ScriptedShellLLM(_script_handler),
+        )
+        rpc = _RpcHarness(service)
+        request_id = 1
+
+        async def _request(method: str, params: dict[str, Any]) -> dict[str, Any]:
+            nonlocal request_id
+            request_id += 1
+            return await rpc.rpc(request_id, method, params)
+
+        async def _start_thread() -> str:
+            return (await _request("thread/start", {"cwd": str(workspace), "approvalPolicy": "never", "sandbox": "danger-full-access"}))["thread"]["id"]
+
+        async def _turn(tid: str, phase: str, call_id: str) -> tuple[dict[str, Any], int]:
+            state["phase"] = phase
+            state["call_id"] = call_id
+            before = len(rpc.transport.all_messages)
+            started = await _request("turn/start", {"threadId": tid, "input": [{"type": "text", "text": phase}]})
+            completed = await rpc.wait_for_notification("turn/completed", after_index=before)
+            assert completed["params"]["turn"]["status"] == "completed"
+            return started["turn"], before
+
+        async def _launch(tid: str, call_id: str, seconds: float) -> tuple[int, int, str]:
+            state["command"] = shlex.join([sys.executable, "-u", "-c", f"import time; print('START', flush=True); time.sleep({seconds}); print('END', flush=True)"])
+            turn, _ = await _turn(tid, "launch", call_id)
+            sid = state["session_id"]
+            listed = (await _request("thread/backgroundTerminals/list", {"threadId": tid}))["data"]
+            owned = next(entry for entry in listed if entry["itemId"] == call_id)
+            assert owned["processId"] == str(sid)
+            assert owned["command"] == state["command"]
+            assert _pid_alive(owned["osPid"])
+            return sid, owned["osPid"], turn["id"]
+
+        async def _wait_dead(pid: int) -> None:
+            deadline = time.monotonic() + 3
+            while _pid_alive(pid) and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            assert not _pid_alive(pid)
+
+        try:
+            await rpc.init()
+            thread_a, thread_b = await _start_thread(), await _start_thread()
+            sid_a, pid_a, turn_a = await _launch(thread_a, "call_poll_live", 60)
+            sid_b, pid_b, _ = await _launch(thread_b, "call_foreign_live", 60)
+            assert sid_a != sid_b
+            state["session_id"] = sid_a
+            poll_turn, poll_before = await _turn(thread_a, "poll", "call_poll_empty")
+            interactions = [m["params"] for m in rpc.transport.all_messages[poll_before:] if m.get("method") == "item/commandExecution/terminalInteraction"]
+            assert interactions == [{"threadId": thread_a, "turnId": poll_turn["id"], "itemId": "call_poll_live", "processId": str(sid_a), "stdin": ""}]
+            read_live = await _request("thread/read", {"threadId": thread_a, "includeTurns": True})
+            live_items = [i for t in read_live["thread"]["turns"] for i in t["items"] if i.get("type") == "commandExecution"]
+            assert len(live_items) == 1
+            assert live_items[0]["id"] == "call_poll_live"
+            assert live_items[0]["status"] == "inProgress"
+            assert live_items[0]["exitCode"] is None
+
+            denied = await _request("thread/backgroundTerminals/terminate", {"threadId": thread_b, "processId": str(sid_a)})
+            assert denied == {"terminated": False}
+            assert _pid_alive(pid_a) and _pid_alive(pid_b)
+            terminated = await _request("thread/backgroundTerminals/terminate", {"threadId": thread_a, "processId": str(sid_a)})
+            assert terminated == {"terminated": True}
+            await _wait_dead(pid_a)
+            completed = await rpc.wait_for_notification("item/completed", predicate=lambda m: m.get("params", {}).get("item", {}).get("id") == "call_poll_live")
+            assert completed["params"]["turnId"] == turn_a
+            assert completed["params"]["item"]["processId"] == str(sid_a)
+            assert completed["params"]["item"]["status"] == "failed"
+            assert (await _request("thread/backgroundTerminals/list", {"threadId": thread_a}))["data"] == []
+            assert len((await _request("thread/backgroundTerminals/list", {"threadId": thread_b}))["data"]) == 1
+            assert await _request("thread/backgroundTerminals/clean", {"threadId": thread_b}) == {}
+            await _wait_dead(pid_b)
+            assert (await _request("thread/backgroundTerminals/list", {"threadId": thread_b}))["data"] == []
+
+            state["command"] = shlex.join([sys.executable, "-u", "-c", "import time; print('NATURAL_START', flush=True); time.sleep(0.65); print('NATURAL_END', flush=True)"])
+            natural_turn, natural_before = await _turn(thread_a, "launch", "call_poll_finished")
+            sid_finished = state["session_id"]
+            finished = await rpc.wait_for_notification("item/completed", after_index=natural_before, predicate=lambda m: m.get("params", {}).get("item", {}).get("id") == "call_poll_finished")
+            assert finished["params"]["turnId"] == natural_turn["id"]
+            assert finished["params"]["item"]["exitCode"] == 0
+            state["session_id"] = sid_finished
+            _, finished_poll_before = await _turn(thread_a, "poll", "call_poll_finished_empty")
+            assert not any(m.get("method") == "item/commandExecution/terminalInteraction" for m in rpc.transport.all_messages[finished_poll_before:])
+            state["command"] = shlex.join([sys.executable, "-u", "-c", "import time; print('POLL_START', flush=True); time.sleep(0.8); print('POLL_END', flush=True)"])
+            during_turn, during_before = await _turn(thread_a, "launch", "call_poll_finishes_during_wait")
+            _, during_poll_before = await _turn(thread_a, "poll", "call_empty_poll_finishes")
+            assert not any(m.get("method") == "item/commandExecution/terminalInteraction" for m in rpc.transport.all_messages[during_poll_before:])
+            during_completion = await rpc.wait_for_notification("item/completed", after_index=during_before, predicate=lambda m: m.get("params", {}).get("item", {}).get("id") == "call_poll_finishes_during_wait")
+            assert during_completion["params"]["turnId"] == during_turn["id"]
+            assert during_completion["params"]["item"]["exitCode"] == 0
+            assert "POLL_END" in during_completion["params"]["item"]["aggregatedOutput"]
+            after_poll = await _request("thread/read", {"threadId": thread_a, "includeTurns": True})
+            final_items = [i for t in after_poll["thread"]["turns"] for i in t["items"] if i.get("type") == "commandExecution"]
+            assert [i["id"] for i in final_items] == ["call_poll_live", "call_poll_finished", "call_poll_finishes_during_wait"]
+        finally:
+            await rpc.close()
+            await service.shutdown()
+
+    asyncio.run(_run())
+
+
 # ---------------------------------------------------------------------------
 # Issues 3 & 4: H-APP-SHELL-TURN-OWNER + H-APP-SHELL-YIELD-PROJECTION
 # ---------------------------------------------------------------------------
@@ -545,13 +710,14 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _isolate_settings_env(monkeypatch, tmp_path)
+    _select_direct_canonical_tools(monkeypatch)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     repo_dir = tmp_path / "shell_lifecycle_repo"
 
     state: dict[str, Any] = {
         "phase": "turn1_launch",
-        "command_id": None,
+        "session_id": None,
         "foreign_result": None,
         "turn2_result": None,
     }
@@ -568,18 +734,19 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
         phase = state["phase"]
         if phase == "turn1_launch":
             if last_role == "tool":
-                state["command_id"] = _extract_command_id(str(last_non_dev.get("content") or ""))
+                state["session_id"] = _extract_session_id(str(last_non_dev.get("content") or ""))
                 state["phase"] = "turn1_done"
                 return {"kind": "text", "text": "background started"}
             return {
                 "kind": "tool_call",
                 "id": "call_shell_1",
-                "name": "run_command",
+                "name": "exec_command",
                 "arguments": {
-                    "command": interactive_cmd,
-                    "cwd": str(workspace),
-                    "yield_time_ms": 200,
+                    "cmd": interactive_cmd,
+                    "workdir": str(workspace),
+                    "yield_time_ms": 250,
                     "tty": True,
+                    "login": False,
                 },
             }
         if phase == "foreign_probe":
@@ -590,10 +757,11 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             return {
                 "kind": "tool_call",
                 "id": "call_foreign_status",
-                "name": "monitor",
+                "name": "write_stdin",
                 "arguments": {
-                    "action": "status",
-                    "command_id": state["command_id"],
+                    "session_id": state["session_id"],
+                    "chars": "",
+                    "yield_time_ms": 5000,
                 },
             }
         if phase == "turn2_stdin":
@@ -604,10 +772,9 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             return {
                 "kind": "tool_call",
                 "id": "call_stdin_1",
-                "name": "monitor",
+                "name": "write_stdin",
                 "arguments": {
-                    "action": "write_stdin",
-                    "command_id": state["command_id"],
+                    "session_id": state["session_id"],
                     "chars": "HELLO_TURN_2\n",
                     "yield_time_ms": 2000,
                 },
@@ -645,7 +812,7 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             )
             thread_b = started_b["thread"]["id"]
 
-            # Turn 1 on thread A: run_command yields while still running.
+            # Turn 1 on thread A: exec_command yields while still running.
             before_t1 = len(rpc.transport.all_messages)
             await rpc.rpc(
                 4,
@@ -654,20 +821,20 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             )
             t1_done = await rpc.wait_for_notification("turn/completed", after_index=before_t1)
             assert t1_done["params"]["turn"]["status"] == "completed"
-            command_id = state["command_id"]
-            assert command_id
+            session_id = state["session_id"]
+            assert session_id
 
             # Verify live process survived Turn 1 completion and is listed in backgroundTerminals/list.
             bg_list = await rpc.rpc(5, "thread/backgroundTerminals/list", {"threadId": thread_a})
             terminals = bg_list["data"]
             assert len(terminals) == 1
-            assert terminals[0]["processId"] == command_id
+            assert terminals[0]["processId"] == str(session_id)
             assert terminals[0]["itemId"] == "call_shell_1"
             os_pid = terminals[0]["osPid"]
             assert isinstance(os_pid, int) and _pid_alive(os_pid)
 
             # Verify yield projection: NO item/completed yet for call_shell_1, and warm thread/read
-            # exposes commandExecution with status="inProgress" and processId=command_id.
+            # exposes commandExecution with status="inProgress" and processId=session_id.
             t1_events = rpc.transport.all_messages[before_t1:]
             completed_shell_events = [
                 m
@@ -682,12 +849,13 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
                 for m in t1_events
                 if m.get("method") == "item/started"
                 and m.get("params", {}).get("item", {}).get("id") == "call_shell_1"
-                and m.get("params", {}).get("item", {}).get("processId") == command_id
+                and m.get("params", {}).get("item", {}).get("processId") == str(session_id)
             ]
             assert len(started_with_pid) == 1
             assert started_with_pid[0]["type"] == "commandExecution"
             assert started_with_pid[0]["status"] == "inProgress"
-            assert "exitCode" not in started_with_pid[0]
+            assert started_with_pid[0]["exitCode"] is None
+            assert started_with_pid[0]["command"] == interactive_cmd
 
             read_running = await rpc.rpc(6, "thread/read", {"threadId": thread_a, "includeTurns": True})
             t1_items = read_running["thread"]["turns"][0]["items"]
@@ -695,10 +863,11 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             assert len(cmd_items_running) == 1
             assert cmd_items_running[0]["id"] == "call_shell_1"
             assert cmd_items_running[0]["status"] == "inProgress"
-            assert cmd_items_running[0]["processId"] == command_id
-            assert "exitCode" not in cmd_items_running[0]
+            assert cmd_items_running[0]["processId"] == str(session_id)
+            assert cmd_items_running[0]["exitCode"] is None
+            assert cmd_items_running[0]["command"] == interactive_cmd
 
-            # Cross-thread isolation: thread B cannot inspect thread A's command_id.
+            # Cross-thread isolation: thread B cannot inspect thread A's session_id.
             state["phase"] = "foreign_probe"
             before_foreign = len(rpc.transport.all_messages)
             await rpc.rpc(
@@ -709,12 +878,14 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             await rpc.wait_for_notification("turn/completed", after_index=before_foreign)
             assert "not found" in (state["foreign_result"] or "").lower()
             assert _pid_alive(os_pid), "Foreign thread probe must never kill thread A's process"
+            foreign_read = await rpc.rpc(70, "thread/read", {"threadId": thread_b, "includeTurns": True})
+            assert not any(i.get("type") == "commandExecution" for t in foreign_read["thread"]["turns"] for i in t["items"])
 
-            # Turn 2 on thread A: write_stdin to the SAME command_id -> merges into call_shell_1
+            # Turn 2 on thread A: write_stdin to the SAME session_id -> merges into call_shell_1
             # with terminalInteraction + outputDelta + item/completed (NO dynamicToolCall).
             state["phase"] = "turn2_stdin"
             before_t2 = len(rpc.transport.all_messages)
-            await rpc.rpc(
+            t2_started = await rpc.rpc(
                 8,
                 "turn/start",
                 {"threadId": thread_a, "input": [{"type": "text", "text": "send input"}]},
@@ -730,7 +901,10 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             assert completed_item["type"] == "commandExecution"
             assert completed_item["status"] == "completed"
             assert completed_item["exitCode"] == 0
-            assert completed_item["processId"] == command_id
+            assert completed_item["processId"] == str(session_id)
+            assert completed_item["command"] == interactive_cmd
+            assert completed_item["commandActions"] == cmd_items_running[0]["commandActions"]
+            assert completed_item_msg["params"]["turnId"] == t1_done["params"]["turn"]["id"]
             assert "ECHO:HELLO_TURN_2" in completed_item["aggregatedOutput"]
 
             t2_events = rpc.transport.all_messages[before_t2:]
@@ -741,7 +915,8 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             ]
             assert len(interactions) == 1
             assert interactions[0]["itemId"] == "call_shell_1"
-            assert interactions[0]["processId"] == command_id
+            assert interactions[0]["processId"] == str(session_id)
+            assert interactions[0]["turnId"] == t2_started["turn"]["id"]
             assert interactions[0]["stdin"] == "HELLO_TURN_2\n"
 
             stray_dynamic = [
@@ -764,7 +939,7 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             assert warm_cmd_items[0]["id"] == "call_shell_1"
             assert warm_cmd_items[0]["status"] == "completed"
             assert warm_cmd_items[0]["exitCode"] == 0
-            assert warm_cmd_items[0]["processId"] == command_id
+            assert warm_cmd_items[0]["processId"] == str(session_id)
             assert "ECHO:HELLO_TURN_2" in warm_cmd_items[0]["aggregatedOutput"]
             warm_dynamic = [
                 i
@@ -804,6 +979,7 @@ def test_background_shell_nonzero_exit_cancel_archive_cleanup_and_cold_orphan_re
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _isolate_settings_env(monkeypatch, tmp_path)
+    _select_direct_canonical_tools(monkeypatch)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     repo_dir = tmp_path / "shell_failures_repo"
@@ -817,34 +993,36 @@ def test_background_shell_nonzero_exit_cancel_archive_cleanup_and_cold_orphan_re
         step = mode["step"]
         if step == "launch_fail":
             if last_role == "tool":
-                mode["cmd_id"] = _extract_command_id(str(last_non_dev.get("content") or ""))
+                mode["cmd_id"] = _extract_session_id(str(last_non_dev.get("content") or ""))
                 mode["step"] = "done"
                 return {"kind": "text", "text": "launched failing worker"}
             return {
                 "kind": "tool_call",
                 "id": "call_fail_1",
-                "name": "run_command",
+                "name": "exec_command",
                 "arguments": {
-                    "command": f'{py} -u -c "import time, sys; print(\'START_FAIL\', flush=True); time.sleep(0.45); print(\'EXIT_7\', flush=True); sys.exit(7)"',
-                    "cwd": str(workspace),
-                    "yield_time_ms": 120,
+                    "cmd": f'{py} -u -c "import time, sys; print(\'START_FAIL\', flush=True); time.sleep(0.65); print(\'EXIT_7\', flush=True); sys.exit(7)"',
+                    "workdir": str(workspace),
+                    "yield_time_ms": 250,
                     "tty": False,
+                    "login": False,
                 },
             }
         if step == "launch_archive":
             if last_role == "tool":
-                mode["cmd_id"] = _extract_command_id(str(last_non_dev.get("content") or ""))
+                mode["cmd_id"] = _extract_session_id(str(last_non_dev.get("content") or ""))
                 mode["step"] = "done"
                 return {"kind": "text", "text": "launched long sleeper"}
             return {
                 "kind": "tool_call",
                 "id": "call_sleep_1",
-                "name": "run_command",
+                "name": "exec_command",
                 "arguments": {
-                    "command": f'{py} -u -c "import time; print(\'SLEEPING\', flush=True); time.sleep(60)"',
-                    "cwd": str(workspace),
-                    "yield_time_ms": 120,
+                    "cmd": f'{py} -u -c "import time; print(\'SLEEPING\', flush=True); time.sleep(60)"',
+                    "workdir": str(workspace),
+                    "yield_time_ms": 250,
                     "tty": False,
+                    "login": False,
                 },
             }
         return {"kind": "text", "text": "ok"}
@@ -923,8 +1101,7 @@ def test_background_shell_nonzero_exit_cancel_archive_cleanup_and_cold_orphan_re
             await rpc.close()
             await service.shutdown()
 
-        # 3. Cold restart reconciliation: a stale persisted inProgress tool_call with a dead/unowned
-        # processId is reconciled to terminal "failed" on thread/read(includeTurns=True).
+        # 3. A fresh manager has no live owner; history without an exit event remains inProgress.
         repo2 = ConversationRepository(repo_dir)
         stale_rec = repo2.create_conversation(
             title="Stale BG",
@@ -952,10 +1129,10 @@ def test_background_shell_nonzero_exit_cancel_archive_cleanup_and_cold_orphan_re
                 "tool_calls": [
                     {
                         "id": "call_orphan_1",
-                        "name": "run_command",
-                        "args": {"command": "sleep 60", "cwd": str(workspace)},
+                        "name": "exec_command",
+                        "args": {"cmd": "sleep 60", "workdir": str(workspace)},
                         "status": "inProgress",
-                        "processId": "cmd_dead_orphan",
+                        "processId": "12345",
                         "summary": "partial",
                         "isError": False,
                     }
@@ -979,8 +1156,12 @@ def test_background_shell_nonzero_exit_cancel_archive_cleanup_and_cold_orphan_re
             ]
             assert len(stale_items) == 1
             assert stale_items[0]["id"] == "call_orphan_1"
-            assert stale_items[0]["status"] == "failed"
-            assert stale_items[0]["processId"] == "cmd_dead_orphan"
+            assert stale_items[0]["status"] == "inProgress"
+            assert stale_items[0]["exitCode"] is None
+            assert stale_items[0]["command"] == "sleep 60"
+            stale_background = await rpc2.rpc(3, "thread/backgroundTerminals/list", {"threadId": stale_rec.id})
+            assert stale_background["data"] == []
+            assert stale_items[0]["processId"] == "12345"
         finally:
             await rpc2.close()
             await service2.shutdown()

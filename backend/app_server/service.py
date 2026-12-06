@@ -103,6 +103,7 @@ from .turn_bridge import (
     _parse_turn_input,
     build_restored_context_builder,
     build_v2_tool_item,
+    map_tool_name_to_v2_item_type,
     normalize_collaboration_mode,
     normalize_dynamic_tools,
     normalize_sandbox_policy,
@@ -1393,6 +1394,8 @@ def _extract_transcript_turns(
                     continue
                 call_id = str(call.get("id") or call.get("tool_call_id") or call.get("toolCallId") or f"{msg_id}_tool_{t_idx}")
                 tool_name = str(call.get("name") or call.get("tool_name") or call.get("toolName") or "run_command")
+                if tool_name == "write_stdin":
+                    continue
                 args = dict(call.get("args")) if isinstance(call.get("args"), dict) else (
                     dict(call.get("arguments")) if isinstance(call.get("arguments"), dict) else {}
                 )
@@ -1408,6 +1411,7 @@ def _extract_transcript_turns(
                     raw_status in {"pending", "running", "in_progress", "inprogress"}
                     and not is_active_turn
                     and turn.get("status") == "interrupted"
+                    and map_tool_name_to_v2_item_type(tool_name) != "commandExecution"
                 )
                 is_error = bool(call.get("isError") or call.get("is_error")) or is_crashed_in_progress or raw_status in {
                     "failed",
@@ -4158,6 +4162,31 @@ class AppServerService(AppServerExtendedHandlersMixin):
     def _invalidate_skills_cache(self) -> None:
         self._skills_list_cache.clear()
 
+    def resolve_command_execution_id(self, thread_id: str, process_id: Any) -> str | None:
+        """Resolve the public unified-exec session id within its owning thread."""
+        manager = self._background_manager
+        resolver = getattr(manager, "resolve_command_id", None)
+        if callable(resolver):
+            resolved = resolver(process_id, conversation_id=thread_id)
+            return str(resolved).strip() if resolved else None
+        candidate = str(process_id or "").strip()
+        getter = getattr(manager, "get_status", None)
+        if candidate and callable(getter) and getter(candidate, conversation_id=thread_id) is not None:
+            return candidate
+        return None
+
+    def command_execution_process_id(self, command_id: str, *, thread_id: str, bg_cmd: Any = None) -> str:
+        """Keep manager command ids private; the wire uses the tool's numeric session id."""
+        if bg_cmd is None:
+            getter = getattr(self._background_manager, "get_status", None)
+            if callable(getter):
+                bg_cmd = getter(command_id, conversation_id=thread_id)
+        session_id = getattr(bg_cmd, "unified_session_id", None)
+        if isinstance(session_id, int) and not isinstance(session_id, bool) and session_id > 0:
+            return str(session_id)
+        tracked = self.get_tracked_command_execution(thread_id, command_id)
+        return str((tracked or {}).get("process_id") or command_id)
+
     def register_command_execution(
         self,
         *,
@@ -4177,6 +4206,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return
         self._command_executions[cid] = {
             "command_id": cid,
+            "process_id": self.command_execution_process_id(cid, thread_id=thread_id),
+            "started_at_ms": call_record.get("startedAtMs"),
             "thread_id": str(thread_id or "").strip(),
             "turn_id": str(turn_id or "").strip(),
             "assistant_msg_id": str(assistant_msg_id or "").strip(),
@@ -4288,17 +4319,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if isinstance(call_record, dict):
             call_record["summary"] = latest_output
             call_record["status"] = "inProgress"
-            call_record["processId"] = command_id
+            call_record["processId"] = tracked["process_id"]
         try:
             await to_thread_cancel_safe(
                 self.repository.update_transcript_tool_call,
                 thread_id,
                 message_id=tracked["assistant_msg_id"],
                 tool_call_id=tracked["item_id"],
-                process_id=command_id,
+                process_id=tracked["process_id"],
                 updates={
                     "status": "inProgress",
-                    "processId": command_id,
+                    "processId": tracked["process_id"],
                     "summary": latest_output,
                     "isError": False,
                 },
@@ -4375,7 +4406,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             call_record = tracked.get("call_record")
             if isinstance(call_record, dict):
                 call_record["status"] = v2_status
-                call_record["processId"] = cid
+                call_record["processId"] = tracked["process_id"]
                 call_record["summary"] = final_output
                 call_record["isError"] = is_failed
                 call_record["completedAtMs"] = completed_at_ms
@@ -4384,7 +4415,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
             updates: dict[str, Any] = {
                 "status": v2_status,
-                "processId": cid,
+                "processId": tracked["process_id"],
                 "summary": final_output,
                 "isError": is_failed,
                 "completedAtMs": completed_at_ms,
@@ -4397,7 +4428,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     thread_id,
                     message_id=assistant_msg_id,
                     tool_call_id=item_id,
-                    process_id=cid,
+                    process_id=tracked["process_id"],
                     updates=updates,
                 )
             except Exception:
@@ -4419,8 +4450,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 output=final_output,
                 is_error=is_failed,
                 exit_code=exit_code,
-                process_id=cid,
+                process_id=tracked["process_id"],
                 duration_ms=duration_ms,
+                command_actions=call_record.get("commandActions") if isinstance(call_record, Mapping) else None,
+                cwd=call_record.get("cwd") if isinstance(call_record, Mapping) else None,
             )
             completed_item["startedAtMs"] = int(started_at_ms) if isinstance(started_at_ms, (int, float)) else None
             completed_item["completedAtMs"] = completed_at_ms
@@ -4443,104 +4476,58 @@ class AppServerService(AppServerExtendedHandlersMixin):
         await self.finalize_command_execution(command_id, bg_cmd)
 
     async def _reconcile_thread_command_executions(self, record: Any) -> Any:
-        """Ensure persisted inProgress background commands match live/orphan process truth."""
+        """Persist observed exits without inferring a terminal event from a missing live owner."""
         if record is None:
             return None
         tid = str(getattr(record, "id", "") or "").strip()
         transcript = getattr(record, "transcript", None)
         if not tid or not isinstance(transcript, list):
             return record
-        active_turn_ids = set(self._active_turn_ids_for(tid))
-        mgr = self._background_manager
-        orphans_checked = False
+        manager = self._background_manager
         reconciled_any = False
-
         for msg in transcript:
-            if not isinstance(msg, dict) or str(msg.get("role") or "").strip().lower() != "assistant":
+            if not isinstance(msg, dict) or str(msg.get("role") or "").lower() != "assistant":
                 continue
             msg_id = str(msg.get("id") or "").strip()
-            msg_turn_id = str(msg.get("turn_id") or "").strip()
-            calls = msg.get("tool_calls")
-            if not isinstance(calls, list):
-                continue
-            for call in calls:
-                if not isinstance(call, dict):
+            for call in msg.get("tool_calls") or ():
+                if not isinstance(call, dict) or map_tool_name_to_v2_item_type(call.get("name") or call.get("tool_name") or "") != "commandExecution":
                     continue
-                raw_status = str(call.get("status") or "").strip().lower()
-                if raw_status not in {"pending", "running", "in_progress", "inprogress"}:
+                if str(call.get("status") or "").lower() not in {"pending", "running", "in_progress", "inprogress"}:
                     continue
-                process_id = str(
-                    call.get("processId")
-                    or call.get("process_id")
-                    or call.get("commandId")
-                    or call.get("command_id")
-                    or ""
-                ).strip()
-                if not process_id:
+                process_id = str(call.get("processId") or call.get("process_id") or call.get("commandId") or call.get("command_id") or "").strip()
+                command_id = self.resolve_command_execution_id(tid, process_id)
+                if not command_id:
                     continue
-                call_id = str(call.get("id") or call.get("tool_call_id") or call.get("toolCallId") or "").strip()
-                live_cmd = (
-                    mgr.get_status(process_id, conversation_id=tid)
-                    if mgr is not None and callable(getattr(mgr, "get_status", None))
-                    else None
-                )
-                if live_cmd is not None:
-                    live_status = str(getattr(live_cmd, "status", "") or "").strip().lower()
-                    if live_status == "running":
-                        continue
-                    if process_id in self._command_executions and not self._command_executions[process_id].get("finalized"):
-                        await self.finalize_command_execution(process_id, live_cmd)
-                        reconciled_any = True
-                        continue
-                    raw_exit = getattr(live_cmd, "exit_code", None)
-                    exit_code = int(raw_exit) if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else None
-                    is_failed = live_status in {"failed", "cancelled", "error", "timeout"} or (exit_code is not None and exit_code != 0)
-                    updates: dict[str, Any] = {
-                        "status": "failed" if is_failed else "completed",
-                        "processId": process_id,
-                        "summary": self._read_background_command_output(process_id, thread_id=tid, bg_cmd=live_cmd, fallback=str(call.get("summary") or "")),
-                        "isError": is_failed,
-                        "completedAtMs": int((getattr(live_cmd, "completed_at", None) or time.time()) * 1000),
-                    }
-                    if exit_code is not None:
-                        updates["exitCode"] = exit_code
-                    await to_thread_cancel_safe(
-                        self.repository.update_transcript_tool_call,
-                        tid,
-                        message_id=msg_id,
-                        tool_call_id=call_id,
-                        process_id=process_id,
-                        updates=updates,
-                    )
+                live_cmd = manager.get_status(command_id, conversation_id=tid)
+                if live_cmd is None or str(getattr(live_cmd, "status", "") or "").lower() == "running":
+                    continue
+                tracked = self.get_tracked_command_execution(tid, command_id)
+                if tracked is not None and not tracked.get("finalized"):
+                    await self.finalize_command_execution(command_id, live_cmd)
                     reconciled_any = True
                     continue
-
-                if msg_turn_id and msg_turn_id in active_turn_ids:
-                    continue
-                if not orphans_checked and mgr is not None and callable(getattr(mgr, "cleanup_orphaned_tasks_for_conversation", None)):
-                    orphans_checked = True
-                    try:
-                        await to_thread_cancel_safe(mgr.cleanup_orphaned_tasks_for_conversation, tid)
-                    except Exception:
-                        logger.debug("Orphan cleanup check failed for thread %s", tid, exc_info=True)
-                # Not owned by this service's live manager and not part of an active turn:
-                # reconcile stale inProgress process record to terminal failed so cold reads
-                # never display an unreachable dead background command as still running.
+                raw_exit = getattr(live_cmd, "exit_code", None)
+                exit_code = int(raw_exit) if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else None
+                live_status = str(getattr(live_cmd, "status", "") or "").lower()
+                is_failed = live_status in {"failed", "cancelled", "error", "timeout"} or (exit_code is not None and exit_code != 0)
+                updates: dict[str, Any] = {
+                    "status": "failed" if is_failed else "completed",
+                    "processId": self.command_execution_process_id(command_id, thread_id=tid, bg_cmd=live_cmd),
+                    "summary": self._read_background_command_output(command_id, thread_id=tid, bg_cmd=live_cmd, fallback=str(call.get("summary") or "")),
+                    "isError": is_failed,
+                    "completedAtMs": int((getattr(live_cmd, "completed_at", None) or time.time()) * 1000),
+                }
+                if exit_code is not None:
+                    updates["exitCode"] = exit_code
                 await to_thread_cancel_safe(
                     self.repository.update_transcript_tool_call,
                     tid,
                     message_id=msg_id,
-                    tool_call_id=call_id,
+                    tool_call_id=str(call.get("id") or call.get("tool_call_id") or call.get("toolCallId") or ""),
                     process_id=process_id,
-                    updates={
-                        "status": "failed",
-                        "processId": process_id,
-                        "isError": True,
-                        "completedAtMs": int(time.time() * 1000),
-                    },
+                    updates=updates,
                 )
                 reconciled_any = True
-
         if reconciled_any:
             refreshed = await to_thread_cancel_safe(self.repository.get_conversation, tid)
             if refreshed is not None:
@@ -7828,20 +7815,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        cleaned: list[str] = []
         if self._background_manager is not None:
             running = self._background_manager.list_commands(include_completed=False, conversation_id=tid)
             for item in running:
                 command_id = str(item.get("command_id") or "").strip()
                 if not command_id:
                     continue
-                if await self._background_manager.cancel(command_id, conversation_id=tid):
-                    cleaned.append(command_id)
-        return {
-            "threadId": tid,
-            "cleanedCount": len(cleaned),
-            "cleanedCommandIds": cleaned,
-        }
+                await self._background_manager.cancel(command_id, conversation_id=tid)
+        return {}
 
     async def handle_thread_background_terminals_list(
         self,
@@ -7883,7 +7864,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     or item.get("command_id")
                     or ""
                 ),
-                "processId": str(item.get("command_id") or ""),
+                "processId": self.command_execution_process_id(str(item.get("command_id") or ""), thread_id=tid),
                 "command": str(item.get("command") or ""),
                 "cwd": str(item.get("cwd") or record.workspace_root or self.default_workspace),
                 "osPid": item.get("pid") if isinstance(item.get("pid"), int) else None,
@@ -7911,9 +7892,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        if self._background_manager is not None:
-            await self._background_manager.cancel(process_id, conversation_id=tid)
-        return {}
+        command_id = self.resolve_command_execution_id(tid, process_id)
+        terminated = bool(command_id and await self._background_manager.cancel(command_id, conversation_id=tid))
+        return {"terminated": terminated}
 
     @staticmethod
     def _goal_epoch_seconds(value: Any, *, fallback: int) -> int:
