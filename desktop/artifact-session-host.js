@@ -608,6 +608,10 @@ function createInitialDocumentState(artifactType, initialState = null) {
         cells: s.cells && typeof s.cells === "object" ? { ...s.cells } : {},
         charts: Array.isArray(s.charts) ? [...s.charts] : [],
         objects: Array.isArray(s.objects) ? [...s.objects] : [],
+        ...(s.columnWidths && typeof s.columnWidths === "object" ? { columnWidths: { ...s.columnWidths } } : {}),
+        ...(s.rowHeights && typeof s.rowHeights === "object" ? { rowHeights: { ...s.rowHeights } } : {}),
+        ...(Array.isArray(s.mergedCells) ? { mergedCells: [...s.mergedCells] } : {}),
+        ...(s.freeze && typeof s.freeze === "object" ? { freeze: { ...s.freeze } } : {}),
       }))
       : [{ id: "sheet-1", name: "Sheet1", cells: {}, charts: [], objects: [] }];
     const state = { sheets, activeSheetId: sheets[0].id };
@@ -922,16 +926,462 @@ function applySharedAnnotationOp(session, op, clock, actorId) {
 }
 
 // ---------------------------------------------------------------------------
-// OpenXML (.xlsx / .pptx) & HTML / JSON Export Snapshots
+// OpenXML (.xlsx / .pptx) & HTML / JSON Export Snapshots (High-Fidelity OOXML)
 // ---------------------------------------------------------------------------
+
+const NAMED_CSS_HEX_COLORS = Object.freeze({
+  black: "000000",
+  white: "FFFFFF",
+  red: "FF0000",
+  green: "008000",
+  lime: "00FF00",
+  blue: "0000FF",
+  yellow: "FFFF00",
+  orange: "FFA500",
+  purple: "800080",
+  pink: "FFC0CB",
+  gray: "808080",
+  grey: "808080",
+  silver: "C0C0C0",
+  navy: "000080",
+  teal: "008080",
+  cyan: "00FFFF",
+  aqua: "00FFFF",
+  magenta: "FF00FF",
+  maroon: "800000",
+  olive: "808000",
+  gold: "FFD700",
+  indigo: "4B0082",
+  violet: "EE82EE",
+  coral: "FF7F50",
+  slate: "708090",
+});
+
+const DEFAULT_CHART_PALETTE = ["4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47", "264478", "9E480E"];
+const EMU_PER_PX = 9525;
+
+function pxToEmu(px, fallback = 0) {
+  const num = Number(px);
+  if (!Number.isFinite(num)) return Math.round(fallback * EMU_PER_PX);
+  return Math.max(0, Math.round(num * EMU_PER_PX));
+}
+
+function normalizeHexRgb(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "transparent" || trimmed.toLowerCase() === "none") return null;
+  const hexMatch = trimmed.match(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/);
+  if (hexMatch) {
+    const body = hexMatch[1];
+    if (body.length === 3 || body.length === 4) {
+      return `${body[0]}${body[0]}${body[1]}${body[1]}${body[2]}${body[2]}`.toUpperCase();
+    }
+    return body.slice(0, 6).toUpperCase();
+  }
+  const rgbMatch = trimmed.match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)/i);
+  if (rgbMatch) {
+    const parts = [rgbMatch[1], rgbMatch[2], rgbMatch[3]].map((v) => {
+      const n = Math.max(0, Math.min(255, Math.round(Number(v))));
+      return n.toString(16).padStart(2, "0").toUpperCase();
+    });
+    return parts.join("");
+  }
+  const named = NAMED_CSS_HEX_COLORS[trimmed.toLowerCase()];
+  return named || null;
+}
+
+function normalizeArgb(raw) {
+  const rgb = normalizeHexRgb(raw);
+  return rgb ? `FF${rgb}` : null;
+}
+
+function decodeImageDataUrl(rawSrc) {
+  if (typeof rawSrc !== "string") return null;
+  const trimmed = rawSrc.trim();
+  const match = trimmed.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+  if (!match) return null;
+  const subtype = match[1].toLowerCase();
+  let ext = "png";
+  let contentType = "image/png";
+  if (subtype === "jpeg" || subtype === "jpg") { ext = "jpeg"; contentType = "image/jpeg"; }
+  else if (subtype === "gif") { ext = "gif"; contentType = "image/gif"; }
+  else if (subtype === "webp") { ext = "webp"; contentType = "image/webp"; }
+  else if (subtype === "bmp") { ext = "bmp"; contentType = "image/bmp"; }
+  else if (subtype === "svg+xml" || subtype === "svg") { ext = "svg"; contentType = "image/svg+xml"; }
+  else if (subtype === "png") { ext = "png"; contentType = "image/png"; }
+  const b64 = match[2].replace(/\s+/g, "");
+  const bytes = Buffer.from(b64, "base64");
+  if (bytes.length === 0) return null;
+  return { ext, contentType, bytes };
+}
+
+function isSafeHttpImageUrl(rawSrc) {
+  if (typeof rawSrc !== "string") return false;
+  try {
+    const parsed = new URL(rawSrc.trim());
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function normalizeOoxmlChartSeries(chart) {
+  const rawSeries = Array.isArray(chart?.series) ? chart.series : [];
+  if (rawSeries.length === 0) {
+    return { categories: ["Item 1"], seriesList: [{ name: chart?.title || "Series 1", values: [0], color: DEFAULT_CHART_PALETTE[0] }] };
+  }
+  // Format 1: multi-series [{ name, values: [...], categories?: [...], color }]
+  if (rawSeries.some((s) => Array.isArray(s?.values))) {
+    const maxLen = Math.max(1, ...rawSeries.map((s) => (Array.isArray(s?.values) ? s.values.length : 0)));
+    const firstWithCats = rawSeries.find((s) => Array.isArray(s?.categories) && s.categories.length > 0);
+    const categories = firstWithCats
+      ? Array.from({ length: maxLen }, (_, idx) => String(firstWithCats.categories[idx] ?? `Item ${idx + 1}`))
+      : Array.from({ length: maxLen }, (_, idx) => `Item ${idx + 1}`);
+    const seriesList = rawSeries.map((s, idx) => ({
+      name: String(s?.name || s?.label || `Series ${idx + 1}`),
+      values: Array.from({ length: maxLen }, (_, i) => {
+        const v = Number(Array.isArray(s?.values) ? s.values[i] : 0);
+        return Number.isFinite(v) ? v : 0;
+      }),
+      color: normalizeHexRgb(s?.color) || DEFAULT_CHART_PALETTE[idx % DEFAULT_CHART_PALETTE.length],
+    }));
+    return { categories, seriesList };
+  }
+  // Format 2: scatter points [{ x, y, label }]
+  if (String(chart?.type || chart?.chartType || "").toLowerCase() === "scatter" && rawSeries.some((s) => s && s.x !== undefined && s.y !== undefined)) {
+    return {
+      isScatterXY: true,
+      categories: rawSeries.map((s, i) => String(s?.label ?? s?.x ?? i + 1)),
+      seriesList: [{
+        name: String(chart?.title || "Series 1"),
+        xValues: rawSeries.map((s, i) => (Number.isFinite(Number(s?.x)) ? Number(s.x) : i + 1)),
+        values: rawSeries.map((s) => (Number.isFinite(Number(s?.y ?? s?.value)) ? Number(s.y ?? s.value) : 0)),
+        color: normalizeHexRgb(rawSeries[0]?.color) || DEFAULT_CHART_PALETTE[0],
+      }],
+    };
+  }
+  // Format 3: labeled point array [{ label, value, color }]
+  const categories = rawSeries.map((pt, idx) => String(pt?.label || pt?.name || `Item ${idx + 1}`));
+  const values = rawSeries.map((pt) => {
+    const n = Number(pt?.value ?? pt?.y ?? 0);
+    return Number.isFinite(n) ? n : 0;
+  });
+  const pointColors = rawSeries.map((pt, idx) => normalizeHexRgb(pt?.color) || DEFAULT_CHART_PALETTE[idx % DEFAULT_CHART_PALETTE.length]);
+  return {
+    categories,
+    seriesList: [{
+      name: String(chart?.title || "Series 1"),
+      values,
+      color: pointColors[0] || DEFAULT_CHART_PALETTE[0],
+      pointColors,
+    }],
+  };
+}
+
+function buildChartPartXml(chart) {
+  const chartType = String(chart?.type || chart?.chartType || "bar").trim().toLowerCase();
+  const titleText = typeof chart?.title === "string" && chart.title.trim() ? chart.title.trim() : "";
+  const normalized = normalizeOoxmlChartSeries(chart);
+  const { categories, seriesList, isScatterXY } = normalized;
+
+  const strLitXml = `<c:strLit><c:ptCount val="${categories.length}"/>${categories.map((cat, i) => `<c:pt idx="${i}"><c:v>${escapeXml(cat)}</c:v></c:pt>`).join("")}</c:strLit>`;
+
+  const buildStandardSerXml = (ser, sIdx) => {
+    const numLitXml = `<c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="${ser.values.length}"/>${ser.values.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join("")}</c:numLit>`;
+    const dPtXml = Array.isArray(ser.pointColors) && ser.pointColors.length > 1
+      ? ser.pointColors.map((rgb, i) => `<c:dPt><c:idx val="${i}"/><c:spPr><a:solidFill><a:srgbClr val="${rgb}"/></a:solidFill></c:spPr></c:dPt>`).join("")
+      : "";
+    const spPrXml = chartType === "line"
+      ? `<c:spPr><a:ln w="25400"><a:solidFill><a:srgbClr val="${ser.color}"/></a:solidFill></a:ln></c:spPr>`
+      : `<c:spPr><a:solidFill><a:srgbClr val="${ser.color}"/></a:solidFill></c:spPr>`;
+    return `<c:ser><c:idx val="${sIdx}"/><c:order val="${sIdx}"/><c:tx><c:v>${escapeXml(ser.name)}</c:v></c:tx>${spPrXml}${dPtXml}<c:cat>${strLitXml}</c:cat><c:val>${numLitXml}</c:val></c:ser>`;
+  };
+
+  let plotChartsXml = "";
+  let axesXml = "";
+  const catAxId = 1001;
+  const valAxId = 1002;
+
+  if (chartType === "pie") {
+    const serXml = seriesList.slice(0, 1).map((ser, sIdx) => buildStandardSerXml(ser, sIdx)).join("");
+    plotChartsXml = `<c:pieChart><c:varyColors val="1"/>${serXml}</c:pieChart>`;
+  } else if (chartType === "scatter") {
+    const serXml = seriesList.map((ser, sIdx) => {
+      const xs = isScatterXY ? ser.xValues : ser.values.map((_, i) => i + 1);
+      const xXml = `<c:xVal><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="${xs.length}"/>${xs.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join("")}</c:numLit></c:xVal>`;
+      const yXml = `<c:yVal><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="${ser.values.length}"/>${ser.values.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join("")}</c:numLit></c:yVal>`;
+      return `<c:ser><c:idx val="${sIdx}"/><c:order val="${sIdx}"/><c:tx><c:v>${escapeXml(ser.name)}</c:v></c:tx><c:spPr><a:ln w="19050"><a:solidFill><a:srgbClr val="${ser.color}"/></a:solidFill></a:ln></c:spPr>${xXml}${yXml}</c:ser>`;
+    }).join("");
+    plotChartsXml = `<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>${serXml}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:scatterChart>`;
+    axesXml = `<c:valAx><c:axId val="${catAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="${valAxId}"/></c:valAx><c:valAx><c:axId val="${valAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="${catAxId}"/></c:valAx>`;
+  } else if (chartType === "line") {
+    const serXml = seriesList.map((ser, sIdx) => buildStandardSerXml(ser, sIdx)).join("");
+    plotChartsXml = `<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${serXml}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:lineChart>`;
+    axesXml = `<c:catAx><c:axId val="${catAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="${valAxId}"/></c:catAx><c:valAx><c:axId val="${valAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="${catAxId}"/></c:valAx>`;
+  } else if (chartType === "area") {
+    const serXml = seriesList.map((ser, sIdx) => buildStandardSerXml(ser, sIdx)).join("");
+    plotChartsXml = `<c:areaChart><c:grouping val="standard"/><c:varyColors val="0"/>${serXml}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:areaChart>`;
+    axesXml = `<c:catAx><c:axId val="${catAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="${valAxId}"/></c:catAx><c:valAx><c:axId val="${valAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="${catAxId}"/></c:valAx>`;
+  } else if (chartType === "combo" && seriesList.length >= 2) {
+    const barSer = buildStandardSerXml(seriesList[0], 0);
+    const lineSer = seriesList.slice(1).map((ser, idx) => buildStandardSerXml(ser, idx + 1)).join("");
+    plotChartsXml = `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>${barSer}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:barChart><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${lineSer}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:lineChart>`;
+    axesXml = `<c:catAx><c:axId val="${catAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="${valAxId}"/></c:catAx><c:valAx><c:axId val="${valAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="${catAxId}"/></c:valAx>`;
+  } else {
+    const barDir = chartType === "funnel" ? "bar" : "col";
+    const gapWidthXml = chartType === "histogram" ? `<c:gapWidth val="0"/>` : "";
+    const serXml = seriesList.map((ser, sIdx) => buildStandardSerXml(ser, sIdx)).join("");
+    plotChartsXml = `<c:barChart><c:barDir val="${barDir}"/><c:grouping val="clustered"/><c:varyColors val="0"/>${serXml}${gapWidthXml}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:barChart>`;
+    axesXml = `<c:catAx><c:axId val="${catAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="${valAxId}"/></c:catAx><c:valAx><c:axId val="${valAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="${catAxId}"/></c:valAx>`;
+  }
+
+  const titleXml = titleText
+    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr b="1" sz="1400"/></a:pPr><a:r><a:rPr lang="en-US" b="1" sz="1400"/><a:t>${escapeXml(titleText)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`
+    : `<c:autoTitleDeleted val="1"/>`;
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <c:lang val="en-US"/>
+  <c:roundedCorners val="0"/>
+  <c:chart>
+    ${titleXml}
+    <c:plotArea>
+      <c:layout/>
+      ${plotChartsXml}
+      ${axesXml}
+    </c:plotArea>
+    <c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend>
+    <c:plotVisOnly val="1"/>
+  </c:chart>
+</c:chartSpace>`;
+}
+
+function createXlsxStyleRegistry() {
+  const numFmts = [];
+  const numFmtIndex = new Map();
+  let nextNumFmtId = 164;
+
+  const fonts = [`<font><sz val="11"/><name val="Calibri"/></font>`];
+  const fontIndex = new Map([["__default__", 0]]);
+
+  // SpreadsheetML mandates fills[0]=none and fills[1]=gray125.
+  const fills = [
+    `<fill><patternFill patternType="none"/></fill>`,
+    `<fill><patternFill patternType="gray125"/></fill>`,
+  ];
+  const fillIndex = new Map([["__none__", 0], ["__gray125__", 1]]);
+
+  const borders = [`<border><left/><right/><top/><bottom/><diagonal/></border>`];
+  const borderIndex = new Map([["__none__", 0]]);
+
+  const cellXfs = [`<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`];
+  const xfIndex = new Map([["__default__", 0]]);
+
+  const resolveNumberFormatId = (rawFormat) => {
+    if (typeof rawFormat !== "string" || !rawFormat.trim()) return 0;
+    const trimmed = rawFormat.trim();
+    const lower = trimmed.toLowerCase();
+    let code = trimmed;
+    if (lower === "currency") code = "$#,##0.00";
+    else if (lower === "percent" || lower === "percentage") code = "0.0%";
+    else if (lower === "integer") code = "#,##0";
+    else if (lower === "decimal" || lower === "number") code = "#,##0.00";
+    else if (lower === "date") code = "yyyy-mm-dd";
+    else if (lower === "general") return 0;
+    if (numFmtIndex.has(code)) return numFmtIndex.get(code);
+    const id = nextNumFmtId++;
+    numFmtIndex.set(code, id);
+    numFmts.push(`<numFmt numFmtId="${id}" formatCode="${escapeXml(code)}"/>`);
+    return id;
+  };
+
+  const resolveFontId = (style) => {
+    const bold = Boolean(style.bold || style.fontWeight === "bold" || Number(style.fontWeight) >= 600);
+    const italic = Boolean(style.italic || style.fontStyle === "italic");
+    const underline = Boolean(style.underline || style.textDecoration === "underline");
+    const strike = Boolean(style.strike || style.strikethrough || style.textDecoration === "line-through");
+    const fontSize = Number.isFinite(Number(style.fontSize)) && Number(style.fontSize) > 0
+      ? Math.min(200, Math.max(6, Number(style.fontSize)))
+      : 11;
+    const fontFamily = typeof style.fontFamily === "string" && style.fontFamily.trim()
+      ? style.fontFamily.trim().slice(0, 64)
+      : "Calibri";
+    const colorArgb = normalizeArgb(style.color || style.textColor || style.fontColor);
+    if (!bold && !italic && !underline && !strike && fontSize === 11 && fontFamily === "Calibri" && !colorArgb) {
+      return 0;
+    }
+    const key = JSON.stringify([bold, italic, underline, strike, fontSize, fontFamily, colorArgb]);
+    if (fontIndex.has(key)) return fontIndex.get(key);
+    const parts = [];
+    if (bold) parts.push("<b/>");
+    if (italic) parts.push("<i/>");
+    if (underline) parts.push("<u/>");
+    if (strike) parts.push("<strike/>");
+    parts.push(`<sz val="${fontSize}"/>`);
+    if (colorArgb) parts.push(`<color rgb="${colorArgb}"/>`);
+    parts.push(`<name val="${escapeXml(fontFamily)}"/>`);
+    const id = fonts.length;
+    fonts.push(`<font>${parts.join("")}</font>`);
+    fontIndex.set(key, id);
+    return id;
+  };
+
+  const resolveFillId = (style) => {
+    const bgRaw = style.backgroundColor ?? style.background ?? style.fill ?? style.bgColor;
+    const argb = normalizeArgb(bgRaw);
+    if (!argb) return 0;
+    if (fillIndex.has(argb)) return fillIndex.get(argb);
+    const id = fills.length;
+    fills.push(`<fill><patternFill patternType="solid"><fgColor rgb="${argb}"/><bgColor indexed="64"/></patternFill></fill>`);
+    fillIndex.set(argb, id);
+    return id;
+  };
+
+  const mapSpreadsheetBorderStyle = (rawStyle) => {
+    const s = String(rawStyle || "thin").trim().toLowerCase();
+    if (s === "none") return "";
+    if (s === "dashed") return "dashed";
+    if (s === "dotted") return "dotted";
+    if (s === "double") return "double";
+    if (s === "medium") return "medium";
+    if (s === "thick") return "thick";
+    return "thin";
+  };
+
+  const resolveBorderId = (style) => {
+    const raw = style.border;
+    if (!raw) return 0;
+    const sides = { left: null, right: null, top: null, bottom: null };
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.toLowerCase() === "none") return 0;
+      const colorToken = trimmed.split(/\s+/).find((tok) => normalizeArgb(tok) !== null);
+      const styleToken = trimmed.split(/\s+/).find((tok) => ["thin", "medium", "thick", "solid", "dashed", "dotted", "double"].includes(tok.toLowerCase()));
+      const bStyle = mapSpreadsheetBorderStyle(styleToken || "thin");
+      const bColor = normalizeArgb(colorToken || "#000000");
+      for (const side of Object.keys(sides)) sides[side] = { style: bStyle, color: bColor };
+    } else if (typeof raw === "object") {
+      const hasExplicitSides = ["left", "right", "top", "bottom"].some((s) => raw[s] !== undefined);
+      if (hasExplicitSides) {
+        for (const side of Object.keys(sides)) {
+          const val = raw[side];
+          if (!val || val === "none") continue;
+          if (typeof val === "object") {
+            const bStyle = mapSpreadsheetBorderStyle(val.style || "thin");
+            if (bStyle) sides[side] = { style: bStyle, color: normalizeArgb(val.color || "#000000") };
+          } else {
+            const bStyle = mapSpreadsheetBorderStyle(typeof val === "string" ? val : "thin");
+            if (bStyle) sides[side] = { style: bStyle, color: normalizeArgb(raw.color || "#000000") };
+          }
+        }
+      } else {
+        const bStyle = mapSpreadsheetBorderStyle(raw.style || "thin");
+        if (bStyle) {
+          const bColor = normalizeArgb(raw.color || "#000000");
+          for (const side of Object.keys(sides)) sides[side] = { style: bStyle, color: bColor };
+        }
+      }
+    }
+    if (!sides.left && !sides.right && !sides.top && !sides.bottom) return 0;
+    const key = JSON.stringify(sides);
+    if (borderIndex.has(key)) return borderIndex.get(key);
+    const renderSide = (name, spec) => (spec
+      ? `<${name} style="${spec.style}"><color rgb="${spec.color}"/></${name}>`
+      : `<${name}/>`);
+    const id = borders.length;
+    borders.push(`<border>${renderSide("left", sides.left)}${renderSide("right", sides.right)}${renderSide("top", sides.top)}${renderSide("bottom", sides.bottom)}<diagonal/></border>`);
+    borderIndex.set(key, id);
+    return id;
+  };
+
+  const registerCellStyle = (style) => {
+    if (!style || typeof style !== "object") return 0;
+    const numFmtId = resolveNumberFormatId(style.numberFormat);
+    const fontId = resolveFontId(style);
+    const fillId = resolveFillId(style);
+    const borderId = resolveBorderId(style);
+    const alignRaw = String(style.align || style.textAlign || style.horizontalAlign || "").trim().toLowerCase();
+    const horizontal = ["left", "center", "right", "justify"].includes(alignRaw) ? alignRaw : "";
+    const vAlignRaw = String(style.verticalAlign || "").trim().toLowerCase();
+    const vertical = ["top", "center", "bottom"].includes(vAlignRaw) ? vAlignRaw : "";
+    const wrapText = Boolean(style.wrapText || style.wrap);
+    const hasAlignment = Boolean(horizontal || vertical || wrapText);
+    if (numFmtId === 0 && fontId === 0 && fillId === 0 && borderId === 0 && !hasAlignment) {
+      return 0;
+    }
+    const key = JSON.stringify([numFmtId, fontId, fillId, borderId, horizontal, vertical, wrapText]);
+    if (xfIndex.has(key)) return xfIndex.get(key);
+    const attrs = [
+      `numFmtId="${numFmtId}"`,
+      `fontId="${fontId}"`,
+      `fillId="${fillId}"`,
+      `borderId="${borderId}"`,
+      `xfId="0"`,
+    ];
+    if (numFmtId > 0) attrs.push(`applyNumberFormat="1"`);
+    if (fontId > 0) attrs.push(`applyFont="1"`);
+    if (fillId > 0) attrs.push(`applyFill="1"`);
+    if (borderId > 0) attrs.push(`applyBorder="1"`);
+    if (hasAlignment) attrs.push(`applyAlignment="1"`);
+    let body = "";
+    if (hasAlignment) {
+      const aAttrs = [];
+      if (horizontal) aAttrs.push(`horizontal="${horizontal}"`);
+      if (vertical) aAttrs.push(`vertical="${vertical}"`);
+      if (wrapText) aAttrs.push(`wrapText="1"`);
+      body = `<alignment ${aAttrs.join(" ")}/>`;
+    }
+    const id = cellXfs.length;
+    cellXfs.push(body ? `<xf ${attrs.join(" ")}>${body}</xf>` : `<xf ${attrs.join(" ")}/>`);
+    xfIndex.set(key, id);
+    return id;
+  };
+
+  const toXml = () => {
+    const numFmtsXml = numFmts.length > 0 ? `<numFmts count="${numFmts.length}">${numFmts.join("")}</numFmts>` : "";
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${numFmtsXml}<fonts count="${fonts.length}">${fonts.join("")}</fonts><fills count="${fills.length}">${fills.join("")}</fills><borders count="${borders.length}">${borders.join("")}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${cellXfs.length}">${cellXfs.join("")}</cellXfs></styleSheet>`;
+  };
+
+  return { registerCellStyle, toXml };
+}
+
+function positionToSpreadsheetAnchor(position = {}, defaultWidth = 400, defaultHeight = 240) {
+  const x = Math.max(0, Number(position?.x) || 0);
+  const y = Math.max(0, Number(position?.y) || 0);
+  const width = Math.max(24, Number(position?.width) || defaultWidth);
+  const height = Math.max(24, Number(position?.height) || defaultHeight);
+  const defaultColPx = 64;
+  const defaultRowPx = 20;
+  const fromCol = Math.floor(x / defaultColPx);
+  const fromColOff = Math.round((x % defaultColPx) * EMU_PER_PX);
+  const fromRow = Math.floor(y / defaultRowPx);
+  const fromRowOff = Math.round((y % defaultRowPx) * EMU_PER_PX);
+  const endX = x + width;
+  const endY = y + height;
+  const toCol = Math.max(fromCol + 1, Math.floor(endX / defaultColPx));
+  const toColOff = Math.round((endX % defaultColPx) * EMU_PER_PX);
+  const toRow = Math.max(fromRow + 1, Math.floor(endY / defaultRowPx));
+  const toRowOff = Math.round((endY % defaultRowPx) * EMU_PER_PX);
+  return { fromCol, fromColOff, fromRow, fromRowOff, toCol, toColOff, toRow, toRowOff };
+}
 
 function buildXlsxExportBuffer(session) {
   const wb = session.state;
   evaluateWorkbookFormulas(wb);
-  const sheetEntries = [];
+  const styleRegistry = createXlsxStyleRegistry();
+  const extraEntries = [];
   const wbSheetsXml = [];
   const wbRelsXml = [];
   const contentTypeOverrides = [];
+  const defaultExtensions = new Map([
+    ["rels", "application/vnd.openxmlformats-package.relationships+xml"],
+    ["xml", "application/xml"],
+  ]);
+
+  let nextDrawingNum = 1;
+  let nextChartNum = 1;
+  let nextMediaNum = 1;
 
   wb.sheets.forEach((sheet, idx) => {
     const sheetNum = idx + 1;
@@ -941,48 +1391,199 @@ function buildXlsxExportBuffer(session) {
     contentTypeOverrides.push(`<Override PartName="/xl/worksheets/sheet${sheetNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`);
 
     const rowsByNum = new Map();
-    for (const [ref, cell] of Object.entries(sheet.cells)) {
+    for (const [ref, cell] of Object.entries(sheet.cells || {})) {
       const parsed = parseCellRef(ref);
       if (!parsed) continue;
       if (!rowsByNum.has(parsed.row)) rowsByNum.set(parsed.row, []);
       rowsByNum.get(parsed.row).push({ col: parsed.col, ref: parsed.canonical, cell });
     }
+    const rowHeights = sheet.rowHeights && typeof sheet.rowHeights === "object" ? sheet.rowHeights : {};
     const rowXmlParts = [];
     for (const rowNum of [...rowsByNum.keys()].sort((a, b) => a - b)) {
       const cells = rowsByNum.get(rowNum).sort((a, b) => a.col - b.col);
       const cellXml = cells.map(({ ref, cell }) => {
+        const styleId = styleRegistry.registerCellStyle(cell?.style);
+        const sAttr = styleId > 0 ? ` s="${styleId}"` : "";
         const val = cell.computed !== undefined && cell.computed !== null ? cell.computed : cell.value;
         const formulaTag = typeof cell.formula === "string" && cell.formula.startsWith("=")
           ? `<f>${escapeXml(cell.formula.slice(1))}</f>`
           : "";
         if (typeof val === "number" && Number.isFinite(val)) {
-          return `<c r="${ref}">${formulaTag}<v>${val}</v></c>`;
+          return `<c r="${ref}"${sAttr}>${formulaTag}<v>${val}</v></c>`;
         }
         if (typeof val === "boolean") {
-          return `<c r="${ref}" t="b">${formulaTag}<v>${val ? 1 : 0}</v></c>`;
+          return `<c r="${ref}"${sAttr} t="b">${formulaTag}<v>${val ? 1 : 0}</v></c>`;
         }
         if (val === null || val === undefined) {
-          return formulaTag ? `<c r="${ref}">${formulaTag}</c>` : "";
+          if (formulaTag) return `<c r="${ref}"${sAttr}>${formulaTag}</c>`;
+          return styleId > 0 ? `<c r="${ref}"${sAttr}/>` : "";
         }
         if (formulaTag) {
-          return `<c r="${ref}" t="str">${formulaTag}<v>${escapeXml(String(val))}</v></c>`;
+          return `<c r="${ref}"${sAttr} t="str">${formulaTag}<v>${escapeXml(String(val))}</v></c>`;
         }
-        return `<c r="${ref}" t="inlineStr"><is><t>${escapeXml(String(val))}</t></is></c>`;
+        return `<c r="${ref}"${sAttr} t="inlineStr"><is><t>${escapeXml(String(val))}</t></is></c>`;
       }).filter(Boolean).join("");
-      rowXmlParts.push(`<row r="${rowNum}">${cellXml}</row>`);
+      const customHt = Number(rowHeights[rowNum] ?? rowHeights[String(rowNum)]);
+      const htAttr = Number.isFinite(customHt) && customHt > 0 ? ` ht="${customHt}" customHeight="1"` : "";
+      rowXmlParts.push(`<row r="${rowNum}"${htAttr}>${cellXml}</row>`);
     }
+
+    // Column widths
+    let colsXml = "";
+    if (sheet.columnWidths && typeof sheet.columnWidths === "object") {
+      const colTags = [];
+      for (const [colKey, widthVal] of Object.entries(sheet.columnWidths)) {
+        const w = Number(widthVal);
+        if (!Number.isFinite(w) || w <= 0) continue;
+        const colIdx = /^\d+$/.test(colKey) ? Number.parseInt(colKey, 10) : (colLettersToIndex(colKey) + 1);
+        if (colIdx >= 1) {
+          colTags.push(`<col min="${colIdx}" max="${colIdx}" width="${w}" customWidth="1"/>`);
+        }
+      }
+      if (colTags.length > 0) colsXml = `<cols>${colTags.join("")}</cols>`;
+    }
+
+    // Freeze panes
+    let sheetViewsXml = "";
+    const freezeRows = Number(sheet.freeze?.rows ?? sheet.frozenRows ?? 0);
+    const freezeCols = Number(sheet.freeze?.cols ?? sheet.frozenCols ?? 0);
+    if ((Number.isInteger(freezeRows) && freezeRows > 0) || (Number.isInteger(freezeCols) && freezeCols > 0)) {
+      const ySplit = freezeRows > 0 ? ` ySplit="${freezeRows}"` : "";
+      const xSplit = freezeCols > 0 ? ` xSplit="${freezeCols}"` : "";
+      const topLeft = `${colIndexToLetters(Math.max(0, freezeCols))}${Math.max(1, freezeRows + 1)}`;
+      sheetViewsXml = `<sheetViews><sheetView workbookViewId="0"><pane${xSplit}${ySplit} topLeftCell="${topLeft}" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>`;
+    }
+
+    // Merged cells
+    let mergeCellsXml = "";
+    const merges = Array.isArray(sheet.mergedCells) ? sheet.mergedCells.filter((m) => typeof m === "string" && m.includes(":")) : [];
+    if (merges.length > 0) {
+      mergeCellsXml = `<mergeCells count="${merges.length}">${merges.map((m) => `<mergeCell ref="${escapeXml(m)}"/>`).join("")}</mergeCells>`;
+    }
+
+    // DrawingML parts for charts & objects (images, textboxes, checkboxes)
+    const charts = Array.isArray(sheet.charts) ? sheet.charts : [];
+    const objects = Array.isArray(sheet.objects) ? sheet.objects : [];
+    let drawingRefXml = "";
+    if (charts.length > 0 || objects.length > 0) {
+      const drawingNum = nextDrawingNum++;
+      const drawingRels = [];
+      const anchorParts = [];
+      let drawingRelSeq = 1;
+      let shapeIdSeq = 2;
+
+      for (const chart of charts) {
+        const chartNum = nextChartNum++;
+        const chartRelId = `rId${drawingRelSeq++}`;
+        const chartPartPath = `xl/charts/chart${chartNum}.xml`;
+        extraEntries.push({ name: chartPartPath, data: Buffer.from(buildChartPartXml(chart), "utf8") });
+        contentTypeOverrides.push(`<Override PartName="/${chartPartPath}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`);
+        drawingRels.push(`<Relationship Id="${chartRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${chartNum}.xml"/>`);
+
+        const a = positionToSpreadsheetAnchor(chart.position, 480, 300);
+        const cNvId = shapeIdSeq++;
+        anchorParts.push(`<xdr:twoCellAnchor>
+  <xdr:from><xdr:col>${a.fromCol}</xdr:col><xdr:colOff>${a.fromColOff}</xdr:colOff><xdr:row>${a.fromRow}</xdr:row><xdr:rowOff>${a.fromRowOff}</xdr:rowOff></xdr:from>
+  <xdr:to><xdr:col>${a.toCol}</xdr:col><xdr:colOff>${a.toColOff}</xdr:colOff><xdr:row>${a.toRow}</xdr:row><xdr:rowOff>${a.toRowOff}</xdr:rowOff></xdr:to>
+  <xdr:graphicFrame macro="">
+    <xdr:nvGraphicFramePr><xdr:cNvPr id="${cNvId}" name="${escapeXml(chart.title || chart.id || `Chart ${chartNum}`)}"/>
+      <xdr:cNvGraphicFramePr/>
+    </xdr:nvGraphicFramePr>
+    <xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>
+    <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${chartRelId}"/></a:graphicData></a:graphic>
+  </xdr:graphicFrame>
+  <xdr:clientData/>
+</xdr:twoCellAnchor>`);
+      }
+
+      for (const obj of objects) {
+        const a = positionToSpreadsheetAnchor(obj.position, 240, 160);
+        const cNvId = shapeIdSeq++;
+        if (obj.kind === "image") {
+          const decoded = decodeImageDataUrl(obj.src);
+          let imgRelId = null;
+          let blipAttr = "";
+          if (decoded) {
+            const mediaNum = nextMediaNum++;
+            const mediaPath = `xl/media/image${mediaNum}.${decoded.ext}`;
+            extraEntries.push({ name: mediaPath, data: decoded.bytes });
+            defaultExtensions.set(decoded.ext, decoded.contentType);
+            imgRelId = `rId${drawingRelSeq++}`;
+            drawingRels.push(`<Relationship Id="${imgRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image${mediaNum}.${decoded.ext}"/>`);
+            blipAttr = `r:embed="${imgRelId}"`;
+          } else if (isSafeHttpImageUrl(obj.src)) {
+            imgRelId = `rId${drawingRelSeq++}`;
+            drawingRels.push(`<Relationship Id="${imgRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${escapeXml(obj.src.trim())}" TargetMode="External"/>`);
+            blipAttr = `r:link="${imgRelId}"`;
+          }
+          if (blipAttr) {
+            anchorParts.push(`<xdr:twoCellAnchor>
+  <xdr:from><xdr:col>${a.fromCol}</xdr:col><xdr:colOff>${a.fromColOff}</xdr:colOff><xdr:row>${a.fromRow}</xdr:row><xdr:rowOff>${a.fromRowOff}</xdr:rowOff></xdr:from>
+  <xdr:to><xdr:col>${a.toCol}</xdr:col><xdr:colOff>${a.toColOff}</xdr:colOff><xdr:row>${a.toRow}</xdr:row><xdr:rowOff>${a.toRowOff}</xdr:rowOff></xdr:to>
+  <xdr:pic>
+    <xdr:nvPicPr><xdr:cNvPr id="${cNvId}" name="${escapeXml(obj.id || `Image ${cNvId}`)}" descr="${escapeXml(obj.alt || "")}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>
+    <xdr:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ${blipAttr}/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>
+    <xdr:spPr><a:xfrm><a:off x="${pxToEmu(obj.position?.x)}" y="${pxToEmu(obj.position?.y)}"/><a:ext cx="${pxToEmu(obj.position?.width, 240)}" cy="${pxToEmu(obj.position?.height, 160)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>
+  </xdr:pic>
+  <xdr:clientData/>
+</xdr:twoCellAnchor>`);
+          }
+        } else {
+          const textContent = obj.kind === "checkbox"
+            ? `${obj.checked ? "[x]" : "[ ]"} ${obj.label || ""}`.trim()
+            : String(obj.text || "");
+          anchorParts.push(`<xdr:twoCellAnchor>
+  <xdr:from><xdr:col>${a.fromCol}</xdr:col><xdr:colOff>${a.fromColOff}</xdr:colOff><xdr:row>${a.fromRow}</xdr:row><xdr:rowOff>${a.fromRowOff}</xdr:rowOff></xdr:from>
+  <xdr:to><xdr:col>${a.toCol}</xdr:col><xdr:colOff>${a.toColOff}</xdr:colOff><xdr:row>${a.toRow}</xdr:row><xdr:rowOff>${a.toRowOff}</xdr:rowOff></xdr:to>
+  <xdr:sp macro="" textlink="">
+    <xdr:nvSpPr><xdr:cNvPr id="${cNvId}" name="${escapeXml(obj.id || `Shape ${cNvId}`)}"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>
+    <xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="D0D7DE"/></a:solidFill></a:ln></xdr:spPr>
+    <xdr:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:t>${escapeXml(textContent)}</a:t></a:r></a:p></xdr:txBody>
+  </xdr:sp>
+  <xdr:clientData/>
+</xdr:twoCellAnchor>`);
+        }
+      }
+
+      if (anchorParts.length > 0) {
+        const drawingPath = `xl/drawings/drawing${drawingNum}.xml`;
+        const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+${anchorParts.join("\n")}
+</xdr:wsDr>`;
+        extraEntries.push({ name: drawingPath, data: Buffer.from(drawingXml, "utf8") });
+        contentTypeOverrides.push(`<Override PartName="/${drawingPath}" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`);
+        if (drawingRels.length > 0) {
+          extraEntries.push({
+            name: `xl/drawings/_rels/drawing${drawingNum}.xml.rels`,
+            data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${drawingRels.join("")}</Relationships>`, "utf8"),
+          });
+        }
+        extraEntries.push({
+          name: `xl/worksheets/_rels/sheet${sheetNum}.xml.rels`,
+          data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDrawing1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${drawingNum}.xml"/></Relationships>`, "utf8"),
+        });
+        drawingRefXml = `<drawing r:id="rIdDrawing1"/>`;
+      }
+    }
+
     const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowXmlParts.join("")}</sheetData></worksheet>`;
-    sheetEntries.push({ name: `xl/worksheets/sheet${sheetNum}.xml`, data: Buffer.from(sheetXml, "utf8") });
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${sheetViewsXml}${colsXml}<sheetData>${rowXmlParts.join("")}</sheetData>${mergeCellsXml}${drawingRefXml}</worksheet>`;
+    extraEntries.push({ name: `xl/worksheets/sheet${sheetNum}.xml`, data: Buffer.from(sheetXml, "utf8") });
   });
+
+  const defaultContentTypesXml = Array.from(defaultExtensions.entries())
+    .map(([ext, ct]) => `<Default Extension="${ext}" ContentType="${ct}"/>`)
+    .join("\n  ");
 
   const entries = [
     {
       name: "[Content_Types].xml",
       data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
+  ${defaultContentTypesXml}
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
   ${contentTypeOverrides.join("\n  ")}
@@ -1012,20 +1613,119 @@ function buildXlsxExportBuffer(session) {
     },
     {
       name: "xl/styles.xml",
-      data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="1"><xf/></cellXfs></styleSheet>`, "utf8"),
+      data: Buffer.from(styleRegistry.toXml(), "utf8"),
     },
-    ...sheetEntries,
+    ...extraEntries,
   ];
   return buildBoundedZipBuffer(entries).buffer;
 }
 
+function buildDrawingBorderXml(border) {
+  if (!border || typeof border !== "object") return "";
+  const style = String(border.style || "solid").trim().toLowerCase();
+  if (style === "none") return "";
+  const widthPx = Number.isFinite(Number(border.width)) ? Math.max(0.5, Number(border.width)) : 1;
+  const widthEmu = Math.round(widthPx * EMU_PER_PX);
+  const rgb = normalizeHexRgb(border.color) || "000000";
+  const dashMap = {
+    dashed: `<a:prstDash val="dash"/>`,
+    dotted: `<a:prstDash val="dot"/>`,
+    solid: `<a:prstDash val="solid"/>`,
+    double: `<a:prstDash val="solid"/>`,
+  };
+  const cmpdAttr = style === "double" ? ` cmpd="dbl"` : "";
+  return `<a:ln w="${widthEmu}"${cmpdAttr}><a:solidFill><a:srgbClr val="${rgb}"/></a:solidFill>${dashMap[style] || ""}</a:ln>`;
+}
+
+function buildSlideBackgroundXml(background) {
+  if (typeof background !== "string" || !background.trim()) return "";
+  const trimmed = background.trim();
+  const solidHex = normalizeHexRgb(trimmed);
+  if (solidHex) {
+    return `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${solidHex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>`;
+  }
+  const gradMatch = trimmed.match(/^linear-gradient\(\s*([^,]+)\s*,\s*([\s\S]+)\)$/i);
+  if (gradMatch) {
+    const firstPart = gradMatch[1].trim();
+    const angleMatch = firstPart.match(/^([+-]?\d+(?:\.\d+)?)deg$/i);
+    const angleDeg = angleMatch ? Number(angleMatch[1]) : 180;
+    const stopCandidates = angleMatch ? gradMatch[2].split(",") : [firstPart, ...gradMatch[2].split(",")];
+    const colors = stopCandidates
+      .map((token) => normalizeHexRgb(token.trim().split(/\s+/)[0]))
+      .filter(Boolean);
+    if (colors.length >= 2) {
+      const gsXml = colors.map((rgb, i) => {
+        const pos = Math.round((i / (colors.length - 1)) * 100000);
+        return `<a:gs pos="${pos}"><a:srgbClr val="${rgb}"/></a:gs>`;
+      }).join("");
+      const ooxmlAng = Math.round((((angleDeg % 360) + 360) % 360) * 60000);
+      return `<p:bg><p:bgPr><a:gradFill><a:gsLst>${gsXml}</a:gsLst><a:lin ang="${ooxmlAng}" scaled="1"/></a:gradFill><a:effectLst/></p:bgPr></p:bg>`;
+    }
+  }
+  return "";
+}
+
+function mapPresentationPresetGeom(shapeName) {
+  const s = String(shapeName || "rect").trim().toLowerCase();
+  if (s === "ellipse" || s === "oval" || s === "circle") return "ellipse";
+  if (s === "rounded" || s === "roundrect" || s === "roundedrect") return "roundRect";
+  if (s === "callout") return "wedgeRoundRectCallout";
+  if (s === "triangle") return "triangle";
+  if (s === "diamond") return "diamond";
+  if (s === "arrow" || s === "rightarrow") return "rightArrow";
+  return "rect";
+}
+
+function buildPptxTextBodyXml(el, { defaultColor = "1F2328", defaultFontSizePt = 18 } = {}) {
+  const rawText = typeof el.text === "string" ? el.text : "";
+  const lines = rawText.split(/\r?\n/);
+  const fontSizePt = Number.isFinite(Number(el.fontSize)) && Number(el.fontSize) > 0
+    ? Math.min(200, Math.max(6, Number(el.fontSize)))
+    : defaultFontSizePt;
+  const sz = Math.round(fontSizePt * 100);
+  const rgb = normalizeHexRgb(el.color) || defaultColor;
+  const rPrAttrs = [`lang="en-US"`, `sz="${sz}"`, `dirty="0"`];
+  if (el.bold) rPrAttrs.push(`b="1"`);
+  if (el.italic) rPrAttrs.push(`i="1"`);
+  if (el.underline) rPrAttrs.push(`u="sng"`);
+  const alignMap = { left: "l", center: "ctr", right: "r", justify: "just" };
+  const algn = alignMap[String(el.align || el.textAlign || "").trim().toLowerCase()] || "";
+  const pPrXml = algn ? `<a:pPr algn="${algn}"/>` : "";
+  const fontFamilyXml = typeof el.fontFamily === "string" && el.fontFamily.trim()
+    ? `<a:latin typeface="${escapeXml(el.fontFamily.trim().slice(0, 64))}"/>`
+    : "";
+  const paragraphs = lines.map((line) => (
+    `<a:p>${pPrXml}<a:r><a:rPr ${rPrAttrs.join(" ")}><a:solidFill><a:srgbClr val="${rgb}"/></a:solidFill>${fontFamilyXml}</a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`
+  )).join("");
+  return `<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>${paragraphs}</p:txBody>`;
+}
+
 function buildPptxExportBuffer(session) {
   const deck = session.state;
-  const slideEntries = [];
+  const aspectRatio = String(deck.aspectRatio || "16:9");
+  const slideSize = aspectRatio === "4:3"
+    ? { cx: 9144000, cy: 6858000, type: "screen4x3" }
+    : (aspectRatio === "16:10"
+      ? { cx: 9144000, cy: 5715000, type: "screen16x10" }
+      : { cx: 9144000, cy: 5143500, type: "screen16x9" });
+
+  const extraEntries = [];
   const sldIdLst = [];
-  const presRels = [];
-  const overrides = [];
+  const presRels = [
+    `<Relationship Id="rIdSlideMaster" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>`,
+  ];
+  const overrides = [
+    `<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>`,
+    `<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>`,
+    `<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>`,
+  ];
+  const defaultExtensions = new Map([
+    ["rels", "application/vnd.openxmlformats-package.relationships+xml"],
+    ["xml", "application/xml"],
+  ]);
+
+  let nextMediaNum = 1;
+  let nextChartNum = 1;
 
   deck.slides.forEach((slide, idx) => {
     const n = idx + 1;
@@ -1034,38 +1734,176 @@ function buildPptxExportBuffer(session) {
     presRels.push(`<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${n}.xml"/>`);
     overrides.push(`<Override PartName="/ppt/slides/slide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`);
 
-    const shapesXml = slide.elements.map((el, eIdx) => {
-      const text = el.text || el.title || el.alt || `[${el.kind}]`;
-      return `<p:sp><p:nvSpPr><p:cNvPr id="${eIdx + 2}" name="${escapeXml(el.id)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escapeXml(text)}</a:t></a:r></a:p></p:txBody></p:sp>`;
-    }).join("");
+    const slideRels = [
+      `<Relationship Id="rIdLayout" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`,
+    ];
+    let slideRelSeq = 1;
+    let elementIdSeq = 2;
+
+    const elementsXml = (slide.elements || []).map((el) => {
+      const cNvId = elementIdSeq++;
+      const xEmu = pxToEmu(el.x, 0);
+      const yEmu = pxToEmu(el.y, 0);
+      const cxEmu = Math.max(EMU_PER_PX, pxToEmu(el.width, 320));
+      const cyEmu = Math.max(EMU_PER_PX, pxToEmu(el.height, 180));
+      const rotAttr = Number.isFinite(Number(el.rotation)) && Number(el.rotation) !== 0
+        ? ` rot="${Math.round(Number(el.rotation) * 60000)}"`
+        : "";
+      const xfrmXml = `<a:xfrm${rotAttr}><a:off x="${xEmu}" y="${yEmu}"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></a:xfrm>`;
+      const borderLnXml = buildDrawingBorderXml(el.border);
+
+      if (el.kind === "image") {
+        const decoded = decodeImageDataUrl(el.src);
+        let blipAttr = "";
+        if (decoded) {
+          const mediaNum = nextMediaNum++;
+          const mediaPath = `ppt/media/image${mediaNum}.${decoded.ext}`;
+          extraEntries.push({ name: mediaPath, data: decoded.bytes });
+          defaultExtensions.set(decoded.ext, decoded.contentType);
+          const relId = `rIdImg${slideRelSeq++}`;
+          slideRels.push(`<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image${mediaNum}.${decoded.ext}"/>`);
+          blipAttr = `r:embed="${relId}"`;
+        } else if (isSafeHttpImageUrl(el.src)) {
+          const relId = `rIdImg${slideRelSeq++}`;
+          slideRels.push(`<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${escapeXml(el.src.trim())}" TargetMode="External"/>`);
+          blipAttr = `r:link="${relId}"`;
+        }
+        const crop = el.crop && typeof el.crop === "object" ? el.crop : null;
+        const srcRectAttrs = [];
+        if (crop) {
+          const l = Math.round(Math.max(0, Math.min(1, Number(crop.left) || 0)) * 100000);
+          const t = Math.round(Math.max(0, Math.min(1, Number(crop.top) || 0)) * 100000);
+          const r = Math.round(Math.max(0, Math.min(1, Number(crop.right) || 0)) * 100000);
+          const b = Math.round(Math.max(0, Math.min(1, Number(crop.bottom) || 0)) * 100000);
+          if (l > 0) srcRectAttrs.push(`l="${l}"`);
+          if (t > 0) srcRectAttrs.push(`t="${t}"`);
+          if (r > 0) srcRectAttrs.push(`r="${r}"`);
+          if (b > 0) srcRectAttrs.push(`b="${b}"`);
+        }
+        const srcRectXml = srcRectAttrs.length > 0 ? `<a:srcRect ${srcRectAttrs.join(" ")}/>` : "";
+        return `<p:pic>
+  <p:nvPicPr><p:cNvPr id="${cNvId}" name="${escapeXml(el.id || `Picture ${cNvId}`)}" descr="${escapeXml(el.alt || "")}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
+  <p:blipFill>${blipAttr ? `<a:blip ${blipAttr}/>` : `<a:blip/>`}${srcRectXml}<a:stretch><a:fillRect/></a:stretch></p:blipFill>
+  <p:spPr>${xfrmXml}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${borderLnXml}</p:spPr>
+</p:pic>`;
+      }
+
+      if (el.kind === "chart") {
+        const chartNum = nextChartNum++;
+        const chartPartPath = `ppt/charts/chart${chartNum}.xml`;
+        extraEntries.push({ name: chartPartPath, data: Buffer.from(buildChartPartXml(el), "utf8") });
+        overrides.push(`<Override PartName="/${chartPartPath}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`);
+        const relId = `rIdChart${slideRelSeq++}`;
+        slideRels.push(`<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${chartNum}.xml"/>`);
+        return `<p:graphicFrame>
+  <p:nvGraphicFramePr><p:cNvPr id="${cNvId}" name="${escapeXml(el.title || el.id || `Chart ${chartNum}`)}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+  <p:xfrm${rotAttr}><a:off x="${xEmu}" y="${yEmu}"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></p:xfrm>
+  <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${relId}"/></a:graphicData></a:graphic>
+</p:graphicFrame>`;
+      }
+
+      if (el.kind === "shape") {
+        const prst = mapPresentationPresetGeom(el.shape);
+        const fillHex = normalizeHexRgb(el.fill);
+        const fillXml = fillHex ? `<a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill>` : `<a:noFill/>`;
+        const txBodyXml = typeof el.text === "string" && el.text.length > 0
+          ? buildPptxTextBodyXml(el, { defaultColor: "1F2328", defaultFontSizePt: 16 })
+          : "";
+        return `<p:sp>
+  <p:nvSpPr><p:cNvPr id="${cNvId}" name="${escapeXml(el.id || `Shape ${cNvId}`)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+  <p:spPr>${xfrmXml}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml}${borderLnXml}</p:spPr>
+  ${txBodyXml}
+</p:sp>`;
+      }
+
+      // Text element
+      const fillHex = normalizeHexRgb(el.fill);
+      const fillXml = fillHex ? `<a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill>` : `<a:noFill/>`;
+      return `<p:sp>
+  <p:nvSpPr><p:cNvPr id="${cNvId}" name="${escapeXml(el.id || `TextBox ${cNvId}`)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+  <p:spPr>${xfrmXml}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${fillXml}${borderLnXml}</p:spPr>
+  ${buildPptxTextBodyXml(el)}
+</p:sp>`;
+    }).join("\n");
+
+    const bgXml = buildSlideBackgroundXml(slide.background);
     const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
-  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shapesXml}</p:spTree></p:cSld>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>${bgXml}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${elementsXml}</p:spTree></p:cSld>
 </p:sld>`;
-    slideEntries.push({ name: `ppt/slides/slide${n}.xml`, data: Buffer.from(slideXml, "utf8") });
+    extraEntries.push({ name: `ppt/slides/slide${n}.xml`, data: Buffer.from(slideXml, "utf8") });
 
     if (slide.speakerNotes) {
       overrides.push(`<Override PartName="/ppt/notesSlides/notesSlide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`);
       const notesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
-  <p:cSld><p:spTree><p:sp><p:txBody><a:bodyPr/><a:p><a:r><a:t>${escapeXml(slide.speakerNotes)}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes Placeholder"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escapeXml(slide.speakerNotes)}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
 </p:notes>`;
-      slideEntries.push({ name: `ppt/notesSlides/notesSlide${n}.xml`, data: Buffer.from(notesXml, "utf8") });
-      const slideRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${n}.xml"/>
-</Relationships>`;
-      slideEntries.push({ name: `ppt/slides/_rels/slide${n}.xml.rels`, data: Buffer.from(slideRelsXml, "utf8") });
+      extraEntries.push({ name: `ppt/notesSlides/notesSlide${n}.xml`, data: Buffer.from(notesXml, "utf8") });
+      slideRels.push(`<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${n}.xml"/>`);
     }
+
+    extraEntries.push({
+      name: `ppt/slides/_rels/slide${n}.xml.rels`,
+      data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${slideRels.join("")}</Relationships>`, "utf8"),
+    });
   });
+
+  // Minimal valid SlideMaster, SlideLayout, and Theme for full PowerPoint/Keynote/LibreOffice compatibility
+  const slideMasterXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>
+  <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
+  <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rIdLayout1"/></p:sldLayoutIdLst>
+</p:sldMaster>`;
+  const slideMasterRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdLayout1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rIdTheme1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>
+</Relationships>`;
+  const slideLayoutXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank">
+  <p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>
+</p:sldLayout>`;
+  const slideLayoutRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdMaster1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+</Relationships>`;
+  const themeXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="MiniCode Theme">
+  <a:themeElements>
+    <a:clrScheme name="Office">
+      <a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+      <a:dk2><a:srgbClr val="1F497D"/></a:dk2><a:lt2><a:srgbClr val="EEECE1"/></a:lt2>
+      <a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2>
+      <a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4>
+      <a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6>
+      <a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink>
+    </a:clrScheme>
+    <a:fontScheme name="Office">
+      <a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>
+      <a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>
+    </a:fontScheme>
+    <a:fmtScheme name="Office">
+      <a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>
+      <a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>
+      <a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>
+      <a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>
+    </a:fmtScheme>
+  </a:themeElements>
+</a:theme>`;
+
+  const defaultContentTypesXml = Array.from(defaultExtensions.entries())
+    .map(([ext, ct]) => `<Default Extension="${ext}" ContentType="${ct}"/>`)
+    .join("\n  ");
 
   const entries = [
     {
       name: "[Content_Types].xml",
       data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
+  ${defaultContentTypesXml}
   <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
   ${overrides.join("\n  ")}
 </Types>`, "utf8"),
@@ -1081,7 +1919,10 @@ function buildPptxExportBuffer(session) {
       name: "ppt/presentation.xml",
       data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rIdSlideMaster"/></p:sldMasterIdLst>
   <p:sldIdLst>${sldIdLst.join("")}</p:sldIdLst>
+  <p:sldSz cx="${slideSize.cx}" cy="${slideSize.cy}" type="${slideSize.type}"/>
+  <p:notesSz cx="6858000" cy="9144000"/>
 </p:presentation>`, "utf8"),
     },
     {
@@ -1089,7 +1930,12 @@ function buildPptxExportBuffer(session) {
       data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${presRels.join("")}</Relationships>`, "utf8"),
     },
-    ...slideEntries,
+    { name: "ppt/slideMasters/slideMaster1.xml", data: Buffer.from(slideMasterXml, "utf8") },
+    { name: "ppt/slideMasters/_rels/slideMaster1.xml.rels", data: Buffer.from(slideMasterRelsXml, "utf8") },
+    { name: "ppt/slideLayouts/slideLayout1.xml", data: Buffer.from(slideLayoutXml, "utf8") },
+    { name: "ppt/slideLayouts/_rels/slideLayout1.xml.rels", data: Buffer.from(slideLayoutRelsXml, "utf8") },
+    { name: "ppt/theme/theme1.xml", data: Buffer.from(themeXml, "utf8") },
+    ...extraEntries,
   ];
   return buildBoundedZipBuffer(entries).buffer;
 }
@@ -1097,14 +1943,53 @@ function buildPptxExportBuffer(session) {
 function buildPresentationHtmlExport(session) {
   const deck = session.state;
   const sections = deck.slides.map((slide, idx) => {
-    const items = slide.elements.map((el) => {
-      const label = escapeHtml(el.text || el.title || el.alt || el.kind);
-      return `<div class="el el-${escapeHtml(el.kind)}">${label}</div>`;
+    const items = (slide.elements || []).map((el) => {
+      const left = Number.isFinite(Number(el.x)) ? Number(el.x) : 0;
+      const top = Number.isFinite(Number(el.y)) ? Number(el.y) : 0;
+      const width = Number.isFinite(Number(el.width)) ? Number(el.width) : 320;
+      const height = Number.isFinite(Number(el.height)) ? Number(el.height) : 180;
+      const borderCss = el.border && el.border.style !== "none"
+        ? `border:${Number(el.border.width) || 1}px ${escapeHtml(el.border.style || "solid")} ${escapeHtml(sanitizeCssBackground(el.border.color || "#000000"))};`
+        : "";
+      const baseStyle = `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;box-sizing:border-box;${borderCss}`;
+      if (el.kind === "image") {
+        const safeSrc = decodeImageDataUrl(el.src) || isSafeHttpImageUrl(el.src) ? el.src.trim() : "";
+        const crop = el.crop && typeof el.crop === "object"
+          ? `clip-path:inset(${Math.round((Number(el.crop.top) || 0) * 100)}% ${Math.round((Number(el.crop.right) || 0) * 100)}% ${Math.round((Number(el.crop.bottom) || 0) * 100)}% ${Math.round((Number(el.crop.left) || 0) * 100)}%);`
+          : "";
+        return safeSrc
+          ? `<img class="el el-image" src="${escapeHtml(safeSrc)}" alt="${escapeHtml(el.alt || "")}" style="${baseStyle}object-fit:cover;${crop}"/>`
+          : `<div class="el el-image" style="${baseStyle}">${escapeHtml(el.alt || "")}</div>`;
+      }
+      if (el.kind === "shape") {
+        const fill = el.fill ? `background:${escapeHtml(sanitizeCssBackground(el.fill))};` : "";
+        const radius = el.shape === "ellipse" ? "border-radius:50%;" : (el.shape === "rounded" ? "border-radius:12px;" : "");
+        const color = el.color ? `color:${escapeHtml(sanitizeCssBackground(el.color))};` : "";
+        return `<div class="el el-shape" data-shape="${escapeHtml(el.shape || "rect")}" style="${baseStyle}${fill}${radius}${color}display:flex;align-items:center;justify-content:center;">${escapeHtml(el.text || "")}</div>`;
+      }
+      if (el.kind === "chart") {
+        const { categories, seriesList } = normalizeOoxmlChartSeries(el);
+        const vals = seriesList[0]?.values || [0];
+        const maxVal = Math.max(1, ...vals.map((v) => Math.abs(v)));
+        const bars = vals.map((v, bi) => {
+          const bh = Math.max(2, Math.round((Math.abs(v) / maxVal) * 70));
+          const bw = Math.max(8, Math.floor(180 / Math.max(1, vals.length)) - 4);
+          const bx = 10 + bi * (bw + 4);
+          const fill = (seriesList[0]?.pointColors?.[bi]) || seriesList[0]?.color || "4472C4";
+          return `<rect x="${bx}" y="${85 - bh}" width="${bw}" height="${bh}" fill="#${fill}"><title>${escapeHtml(`${categories[bi] || ""}: ${v}`)}</title></rect>`;
+        }).join("");
+        return `<figure class="el el-chart" data-chart-type="${escapeHtml(el.chartType || "bar")}" style="${baseStyle}margin:0;padding:8px;"><figcaption>${escapeHtml(el.title || "")}</figcaption><svg viewBox="0 0 200 100" width="100%" height="85%">${bars}</svg></figure>`;
+      }
+      const color = el.color ? `color:${escapeHtml(sanitizeCssBackground(el.color))};` : "";
+      const fill = el.fill ? `background:${escapeHtml(sanitizeCssBackground(el.fill))};` : "";
+      const fontSize = Number.isFinite(Number(el.fontSize)) ? `font-size:${Number(el.fontSize)}px;` : "";
+      const weight = el.bold ? "font-weight:700;" : "";
+      return `<div class="el el-text" style="${baseStyle}${fill}${color}${fontSize}${weight}white-space:pre-wrap;">${escapeHtml(el.text || "")}</div>`;
     }).join("\n");
     const notes = slide.speakerNotes
       ? `<aside class="notes">${escapeHtml(slide.speakerNotes)}</aside>`
       : "";
-    return `<section class="slide" data-index="${idx}" style="background:${escapeHtml(sanitizeCssBackground(slide.background))}"><h2>Slide ${idx + 1}</h2>${items}${notes}</section>`;
+    return `<section class="slide" data-index="${idx}" style="position:relative;width:960px;height:540px;overflow:hidden;background:${escapeHtml(sanitizeCssBackground(slide.background))}">${items}${notes}</section>`;
   }).join("\n");
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(session.title)}</title></head><body>${sections}</body></html>\n`;
 }

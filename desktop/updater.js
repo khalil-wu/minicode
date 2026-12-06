@@ -389,7 +389,15 @@ async function createRollbackBackup(app) {
       errorOnExist: false,
       verbatimSymlinks: true,
     }),
-    logger: (...args) => updaterState.logger?.(...args),
+    logger: (...args) => {
+      try {
+        if (typeof appendDesktopLog === "function") {
+          appendDesktopLog(...args);
+        }
+      } catch {
+        // Logging failure must not abort EFS streaming fallback.
+      }
+    },
   });
   if (!fs.existsSync(path.resolve(stagingDirectory, executableRelativePath))) {
     await fs.promises.rm(stagingDirectory, { recursive: true, force: true });

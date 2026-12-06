@@ -473,3 +473,123 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
   const applyOpsBlock = ipcSrc.match(/ipcMain\.handle\("minicode:artifactSession:applyOps"[\s\S]*?\}\)\);/)[0];
   assert.equal(applyOpsBlock.includes("syncPresentationSlideshow"), false, "applyOps must not duplicate main.js slideshow sync");
 });
+
+test("DESK-004: macOS closing the last primary window hides and preserves resources, handles fullscreen exit, restores on activate, and destroys on real quit", async () => {
+  const vm = require("node:vm");
+  const crypto = require("node:crypto");
+  class MemoryWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.destroyed = false;
+      this.hidden = false;
+      this.shownCount = 0;
+      this.focusedCount = 0;
+      this.fullScreen = false;
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler() {},
+        send() {},
+        isDestroyed: () => this.destroyed,
+        getZoomFactor: () => 1,
+      });
+    }
+    close() {
+      const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+      this.emit("close", event);
+      this.closePrevented = event.defaultPrevented;
+      if (!event.defaultPrevented) {
+        this.destroyed = true;
+        this.emit("closed");
+      }
+    }
+    isDestroyed() { return this.destroyed; }
+    isMinimized() { return false; }
+    isFocused() { return false; }
+    hide() { this.hidden = true; }
+    show() { this.hidden = false; this.shownCount += 1; }
+    focus() { this.focusedCount += 1; }
+    isFullScreen() { return this.fullScreen; }
+    setFullScreen(value) { this.fullScreen = value; if (!value) this.emit("leave-full-screen"); }
+    setWindowButtonPosition() {}
+    isMaximized() { return false; }
+    getBounds() { return { x: 0, y: 0, width: 1280, height: 820 }; }
+    getNormalBounds() { return this.getBounds(); }
+    async loadURL() {}
+    async loadFile() {}
+  }
+  let closedCallbacks = 0;
+  let persistedGeometry = 0;
+  const electron = {
+    BrowserWindow: MemoryWindow,
+    shell: {},
+    dialog: {},
+    nativeTheme: { shouldUseDarkColors: true },
+    app: { getPath: () => "/audit/user-data", getLocale: () => "en-US", isPackaged: false },
+  };
+  const source = fs.readFileSync(path.join(__dirname, "window-manager.js"), "utf8");
+  const box = { exports: {} };
+  vm.runInNewContext(source, {
+    module: box,
+    exports: box.exports,
+    process: { platform: "darwin", cwd: () => "/audit", env: {} },
+    Buffer,
+    URL,
+    setTimeout: () => ({ unref() {} }),
+    clearTimeout() {},
+    require(name) {
+      if (name === "node:fs") return { existsSync: () => false };
+      if (name === "node:path") return path;
+      if (name === "node:crypto") return crypto;
+      if (name === "electron") return electron;
+      if (name === "./preferences") return { getPreferences: () => ({}), needsCloseConfirmation: () => false };
+      if (name === "./utils") return { atomicWriteTextSync() { persistedGeometry += 1; } };
+      return require(name);
+    },
+  });
+  const manager = box.exports;
+  manager.init({
+    frontendDevUrl: "http://fixture.invalid",
+    onMainWindowClosed() { closedCallbacks += 1; },
+  });
+
+  // 1) Normal last primary window close hides instead of destroying
+  const win1 = await manager.createNewWindow();
+  win1.close();
+  assert.equal(win1.closePrevented, true);
+  assert.equal(win1.hidden, true);
+  assert.equal(win1.destroyed, false);
+  assert.equal(manager.getMainWindows().length, 1);
+  assert.equal(closedCallbacks, 0);
+  assert.ok(persistedGeometry >= 1);
+
+  // 2) showLastActivePrimaryWindow restores the hidden live window
+  const restored = manager.showLastActivePrimaryWindow();
+  assert.equal(restored, win1);
+  assert.equal(win1.hidden, false);
+  assert.ok(win1.shownCount >= 1);
+  assert.ok(win1.focusedCount >= 1);
+
+  // 3) Fullscreen last primary window exits fullscreen first, then hides
+  win1.fullScreen = true;
+  win1.close();
+  assert.equal(win1.closePrevented, true);
+  assert.equal(win1.fullScreen, false);
+  assert.equal(win1.hidden, true);
+  assert.equal(win1.destroyed, false);
+  assert.equal(closedCallbacks, 0);
+
+  // 4) With a second primary window open, closing one destroys it normally while keeping the remaining one
+  const win2 = await manager.createNewWindow();
+  win2.close();
+  assert.equal(win2.closePrevented, false);
+  assert.equal(win2.destroyed, true);
+  assert.equal(closedCallbacks, 1);
+  assert.equal(manager.getMainWindows().length, 1);
+
+  // 5) Real quit destroys the remaining primary window
+  manager.markAppQuitting();
+  win1.close();
+  assert.equal(win1.closePrevented, false);
+  assert.equal(win1.destroyed, true);
+  assert.equal(closedCallbacks, 2);
+  assert.equal(manager.getMainWindows().length, 0);
+});

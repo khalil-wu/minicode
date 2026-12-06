@@ -722,3 +722,103 @@ test("W10DW7-03: scheduleReconnect and onNetworkOnline permanently stop retrying
   assert.equal(oldCliAttempts, 1, "onNetworkOnline must not retry update-required host");
   assert.equal(loggedOutAttempts, 1, "onNetworkOnline must not retry login-required host");
 });
+
+test("DESK-006: auto-reconnect preserves exponential backoff attempt count, enforces maxReconnectAttempts, and resets only after successful connect", async () => {
+  const vm = require("node:vm");
+  const queue = [];
+  const scheduledDelays = [];
+  let transportFailures = 0;
+  let shouldSucceed = false;
+  class MemoryRemoteHosts {
+    constructor() {
+      this.catalog = [{ id: "backoff-host" }];
+      this.hosts = new Map();
+    }
+    list() { return []; }
+    async connect(id) {
+      if (!shouldSucceed) {
+        transportFailures += 1;
+        const err = new Error("fixture refused");
+        err.code = "ECONNREFUSED";
+        throw err;
+      }
+      const host = {
+        id,
+        closed: false,
+        status: "connected",
+        desktopBound: true,
+        runtime: () => ({ apiBaseUrl: "http://127.0.0.1:9", wsBaseUrl: "ws://127.0.0.1:9", remoteHost: { id, generation: "g1" } }),
+        on() {},
+      };
+      this.hosts.set(id, host);
+      return host;
+    }
+  }
+  const source = fs.readFileSync(path.join(__dirname, "remote-desktop.js"), "utf8");
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(source, {
+    module: moduleBox,
+    exports: moduleBox.exports,
+    process,
+    Buffer,
+    URL,
+    setTimeout(callback, delay) {
+      const timer = { callback, cancelled: false, unref() {} };
+      queue.push(timer);
+      scheduledDelays.push(delay);
+      return timer;
+    },
+    clearTimeout(timer) {
+      if (timer) timer.cancelled = true;
+    },
+    require(name) {
+      if (name === "./remote-host") {
+        return {
+          RemoteHosts: MemoryRemoteHosts,
+          isSshAuthenticationError: () => false,
+          isRemoteLoginRequiredError: () => false,
+          validateRemoteProjectPath: (v) => v,
+        };
+      }
+      if (name === "./window-lifecycle") return { releaseEditorWindow() {} };
+      return require(name);
+    },
+  });
+
+  const manager = new moduleBox.exports.RemoteDesktop({
+    userData: "/audit/user-data",
+    bridgeEndpoint: "fixture",
+    windowManager: { getMainWindows: () => [] },
+    browserBridge: { registerRemoteHost() {}, unregisterRemoteHost() {} },
+    maxReconnectAttempts: 3,
+    reconnectInitialDelayMs: 1000,
+    reconnectMaxDelayMs: 30000,
+  });
+
+  assert.equal(manager.scheduleReconnect("backoff-host"), true);
+  for (let i = 0; i < 5; i += 1) {
+    const timer = queue.shift();
+    if (!timer || timer.cancelled) break;
+    timer.callback();
+    for (let m = 0; m < 12; m += 1) await Promise.resolve();
+  }
+  assert.equal(transportFailures, 3, "must stop after maxReconnectAttempts=3");
+  assert.deepEqual(scheduledDelays, [1000, 2000, 4000], "must apply exponential backoff");
+  assert.equal(manager.reconnectStates.has("backoff-host"), false, "state must clear once cap reached");
+
+  // Verify successful reconnect resets attempt counter so a later disconnect restarts from initial delay
+  scheduledDelays.length = 0;
+  transportFailures = 0;
+  assert.equal(manager.scheduleReconnect("backoff-host"), true); // attempt 1 -> 1000
+  queue.shift().callback();
+  for (let m = 0; m < 12; m += 1) await Promise.resolve();
+  assert.equal(scheduledDelays.at(-1), 2000); // attempt 2 -> 2000
+  shouldSucceed = true;
+  queue.shift().callback();
+  for (let m = 0; m < 12; m += 1) await Promise.resolve();
+  assert.equal(manager.reconnectStates.has("backoff-host"), false, "successful connect clears reconnect state");
+  manager.hosts.hosts.clear();
+  shouldSucceed = false;
+  assert.equal(manager.scheduleReconnect("backoff-host"), true);
+  assert.equal(scheduledDelays.at(-1), 1000, "after success, next disconnect restarts backoff at initial delay");
+});

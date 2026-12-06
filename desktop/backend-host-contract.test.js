@@ -807,3 +807,161 @@ test("W10DW8-05: codex-app-pipe handles critical 4-byte LE frame lengths (123, 2
   await assert.rejects(relayPromise, (err) => err.code === "ERR_WINDOW_CLOSED");
   assert.ok(Date.now() - startedAt < 2000, "window close must fail relay immediately instead of waiting 15s");
 });
+
+test("DESK-008: XLSX and PPTX exporters preserve cell styles, images, charts, shapes, geometry, backgrounds, layouts, and valid OOXML XML parts", (t) => {
+  const os = require("node:os");
+  const { execFileSync } = require("node:child_process");
+  const { createArtifactSessionHost } = require("./artifact-session-host");
+  const host = createArtifactSessionHost();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-desk008-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const pythonBin = process.env.MINICODE_TEST_PYTHON || "python3";
+
+  const tinyPngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+  const wb = host.createSession({
+    artifactType: "spreadsheet",
+    title: "Revenue Model",
+    initialState: {
+      sheets: [{
+        id: "sheet1",
+        name: "Summary",
+        columnWidths: { A: 24, B: 18 },
+        rowHeights: { 1: 28 },
+        mergedCells: ["A1:B1"],
+        freeze: { rows: 1, cols: 0 },
+        cells: {
+          A1: { value: "Styled Header", style: { bold: true, italic: true, backgroundColor: "#ff0000", color: "#ffffff", align: "center", border: "thin #333333" } },
+          B2: { value: 1234.5, style: { numberFormat: "currency", bold: true } },
+          B3: { formula: "=B2*2", value: null, style: { numberFormat: "currency" } },
+        },
+        charts: [{
+          id: "chart1",
+          type: "bar",
+          title: "Revenue chart",
+          series: [{ name: "Q1-Q3", values: [10, 25, 40], color: "#3366cc" }],
+          position: { x: 20, y: 80, width: 480, height: 300 },
+        }],
+        objects: [
+          { id: "image1", kind: "image", src: `data:image/png;base64,${tinyPngB64}`, alt: "Logo", position: { x: 10, y: 20, width: 120, height: 60 } },
+          { id: "tb1", kind: "textbox", text: "Notes box", position: { x: 200, y: 20, width: 160, height: 40 } },
+          { id: "cb1", kind: "checkbox", label: "Approved", checked: true, position: { x: 200, y: 70, width: 120, height: 24 } },
+        ],
+      }],
+    },
+  });
+  const xlsxOut = host.exportSession({ sessionId: wb.sessionId, format: "xlsx" });
+  const xlsxPath = path.join(tmpDir, "rich.xlsx");
+  fs.writeFileSync(xlsxPath, Buffer.from(xlsxOut.dataBase64, "base64"));
+
+  const xlsxAudit = JSON.parse(execFileSync(pythonBin, [
+    "-c",
+    `import json, sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.testzip() is None
+    names = z.namelist()
+    xml_texts = {}
+    for name in names:
+        if name.endswith(".xml") or name.endswith(".rels"):
+            raw = z.read(name).decode("utf-8")
+            ET.fromstring(raw)
+            xml_texts[name] = raw
+    print(json.dumps({"names": names, "xml": xml_texts, "mediaSize": len(z.read("xl/media/image1.png"))}))`,
+    xlsxPath,
+  ], { encoding: "utf8" }));
+
+  assert.ok(xlsxAudit.names.includes("xl/styles.xml"));
+  assert.ok(xlsxAudit.names.includes("xl/drawings/drawing1.xml"));
+  assert.ok(xlsxAudit.names.includes("xl/drawings/_rels/drawing1.xml.rels"));
+  assert.ok(xlsxAudit.names.includes("xl/charts/chart1.xml"));
+  assert.ok(xlsxAudit.names.includes("xl/media/image1.png"));
+  assert.ok(xlsxAudit.names.includes("xl/worksheets/_rels/sheet1.xml.rels"));
+  assert.ok(xlsxAudit.mediaSize > 0);
+  const stylesXml = xlsxAudit.xml["xl/styles.xml"];
+  assert.match(stylesXml, /<b\s*\/>/);
+  assert.match(stylesXml, /<i\s*\/>/);
+  assert.match(stylesXml, /FFFF0000/i);
+  assert.ok(stylesXml.includes("$#,##0.00"));
+  const sheetXml = xlsxAudit.xml["xl/worksheets/sheet1.xml"];
+  assert.match(sheetXml, /<c r="A1" s="[1-9]\d*"/);
+  assert.ok(sheetXml.includes("<cols>"));
+  assert.ok(sheetXml.includes("<mergeCells"));
+  assert.ok(sheetXml.includes("<pane"));
+  assert.ok(sheetXml.includes("<drawing r:id=\"rIdDrawing1\""));
+  assert.ok(xlsxAudit.xml["xl/charts/chart1.xml"].includes("Revenue chart"));
+  assert.ok(xlsxAudit.xml["xl/drawings/drawing1.xml"].includes("<xdr:pic>"));
+  assert.ok(xlsxAudit.xml["xl/drawings/drawing1.xml"].includes("<xdr:graphicFrame"));
+
+  // Rich Presentation (.pptx + .html)
+  const deck = host.createSession({
+    artifactType: "presentation",
+    title: "Launch Pitch",
+    initialState: {
+      aspectRatio: "16:9",
+      slides: [{
+        id: "slide1",
+        background: "#ff0000",
+        speakerNotes: "Fixture speaker notes",
+        elements: [
+          {
+            id: "image1", kind: "image", src: `data:image/png;base64,${tinyPngB64}`, alt: "Picture alt",
+            x: 123, y: 456, width: 300, height: 200,
+            crop: { top: 0.1, right: 0.05, bottom: 0.1, left: 0.05 },
+            border: { style: "dashed", color: "#222222", width: 2 },
+          },
+          { id: "shape1", kind: "shape", shape: "ellipse", fill: "#00ff00", x: 10, y: 20, width: 50, height: 50 },
+          { id: "chart1", kind: "chart", chartType: "bar", title: "Revenue chart", x: 400, y: 50, width: 420, height: 260, series: [{ values: [1, 2, 3] }] },
+          { id: "text1", kind: "text", text: "Headline", color: "#ffffff", fontSize: 28, bold: true, align: "center", x: 40, y: 30, width: 300, height: 60 },
+        ],
+      }],
+    },
+  });
+  const pptxOut = host.exportSession({ sessionId: deck.sessionId, format: "pptx" });
+  const pptxPath = path.join(tmpDir, "rich.pptx");
+  fs.writeFileSync(pptxPath, Buffer.from(pptxOut.dataBase64, "base64"));
+
+  const pptxAudit = JSON.parse(execFileSync(pythonBin, [
+    "-c",
+    `import json, sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.testzip() is None
+    names = z.namelist()
+    xml_texts = {}
+    for name in names:
+        if name.endswith(".xml") or name.endswith(".rels"):
+            raw = z.read(name).decode("utf-8")
+            ET.fromstring(raw)
+            xml_texts[name] = raw
+    print(json.dumps({"names": names, "xml": xml_texts, "mediaSize": len(z.read("ppt/media/image1.png"))}))`,
+    pptxPath,
+  ], { encoding: "utf8" }));
+
+  assert.ok(pptxAudit.names.includes("ppt/media/image1.png"));
+  assert.ok(pptxAudit.names.includes("ppt/charts/chart1.xml"));
+  assert.ok(pptxAudit.names.includes("ppt/notesSlides/notesSlide1.xml"));
+  assert.ok(pptxAudit.names.includes("ppt/slideMasters/slideMaster1.xml"));
+  assert.ok(pptxAudit.names.includes("ppt/slideLayouts/slideLayout1.xml"));
+  assert.ok(pptxAudit.names.includes("ppt/theme/theme1.xml"));
+  assert.ok(pptxAudit.mediaSize > 0);
+
+  const slide1Xml = pptxAudit.xml["ppt/slides/slide1.xml"];
+  assert.ok(slide1Xml.includes("<p:bg>"));
+  assert.match(slide1Xml, /FF0000/i);
+  assert.ok(slide1Xml.includes("<p:pic>"));
+  assert.ok(slide1Xml.includes("<a:srcRect"));
+  assert.ok(slide1Xml.includes("<a:xfrm"));
+  assert.ok(slide1Xml.includes('prst="ellipse"'));
+  assert.match(slide1Xml, /00FF00/i);
+  assert.ok(slide1Xml.includes("<p:graphicFrame>"));
+  assert.equal(slide1Xml.includes("<a:t>Picture alt</a:t>"), false, "image alt must not be flattened into placeholder text");
+  assert.equal(slide1Xml.includes("<a:t>[shape]</a:t>"), false, "empty shape must not emit [shape] placeholder text");
+  assert.ok(slide1Xml.includes("<a:t>Headline</a:t>"));
+  assert.ok(pptxAudit.xml["ppt/charts/chart1.xml"].includes("Revenue chart"));
+  assert.ok(pptxAudit.xml["ppt/notesSlides/notesSlide1.xml"].includes("Fixture speaker notes"));
+  assert.ok(pptxAudit.xml["ppt/presentation.xml"].includes("<p:sldSz"));
+
+  const htmlOut = host.exportSession({ sessionId: deck.sessionId, format: "html" });
+  const htmlText = Buffer.from(htmlOut.dataBase64, "base64").toString("utf8");
+  assert.ok(htmlText.includes("<img "));
+  assert.ok(htmlText.includes("<svg "));
+  assert.ok(htmlText.includes("border-radius:50%"));
+});

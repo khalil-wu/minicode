@@ -3950,3 +3950,501 @@ test("W4FE2-07: inline permission prompt mode emits permission-requested, enforc
 
   manager.disposeAll();
 });
+
+test("DESK-003: open link in new window registers popup webContents so shared session onBeforeRequest allows mainFrame navigation", async () => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const root = makeTestDirectory(path.join(os.tmpdir(), "minicode-desk003-"));
+  const settingsFile = path.join(root, "browser-settings.json");
+
+  let beforeRequestHandler = null;
+  const sharedSession = {
+    setPermissionCheckHandler() {},
+    setPermissionRequestHandler() {},
+    setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {},
+    on() {},
+    webRequest: {
+      onBeforeRequest(_filter, handler) { beforeRequestHandler = handler; },
+      onHeadersReceived() {},
+      onBeforeSendHeaders() {},
+    },
+    setProxy: async () => {},
+  };
+
+  let nextWcId = 500;
+  const createdPopups = [];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.destroyed = false;
+      this.loadedUrls = [];
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: ++nextWcId,
+        session: sharedSession,
+        isDestroyed: () => this.destroyed,
+        setWindowOpenHandler() {},
+      });
+      createdPopups.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    async loadURL(url) {
+      this.loadedUrls.push(url);
+      return new Promise((resolve) => {
+        beforeRequestHandler(
+          { id: 1, url, resourceType: "mainFrame", webContentsId: this.webContents.id },
+          (resp) => { this.lastGuardResponse = resp; resolve(); },
+        );
+      });
+    }
+  }
+  class FakeWebContentsView {
+    constructor() {
+      const wc = new EventEmitter();
+      let currentUrl = "about:blank";
+      let destroyed = false;
+      wc.id = ++nextWcId;
+      wc.session = sharedSession;
+      wc.isDestroyed = () => destroyed;
+      wc.getURL = () => currentUrl;
+      wc.getTitle = () => "Source Tab";
+      wc.isLoading = () => false;
+      wc.navigationHistory = { canGoBack: () => false, canGoForward: () => false };
+      wc.setWindowOpenHandler = () => {};
+      wc.setBackgroundThrottling = () => {};
+      wc.loadURL = async (url) => { currentUrl = url; };
+      wc.close = () => { destroyed = true; };
+      this.bounds = { x: 0, y: 0, width: 800, height: 600 };
+      this.webContents = wc;
+    }
+    getBounds() { return this.bounds; }
+    setBounds(b) { this.bounds = b; }
+    setVisible() {}
+  }
+
+  const ownerWin = {
+    isDestroyed: () => false,
+    getContentBounds: () => ({ width: 1000, height: 700 }),
+    webContents: { id: 101, getZoomFactor: () => 1, send() {} },
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+  const managerSource = fs.readFileSync(path.join(__dirname, "embedded-browser-manager.js"), "utf8");
+  const modBox = { exports: {} };
+  vm.runInNewContext(managerSource, {
+    module: modBox, exports: modBox.exports, __dirname, process, console, URL, Buffer, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          BrowserWindow: FakeBrowserWindow,
+          WebContentsView: FakeWebContentsView,
+          app: { getLocale: () => "en-US", getPath: () => root },
+          clipboard: {},
+          dialog: { showMessageBox: async () => ({ response: 0 }) },
+          ipcMain: {},
+          session: { fromPartition: () => sharedSession },
+          shell: { openExternal: async () => {} },
+          Menu: { getApplicationMenu: () => null },
+        };
+      }
+      return require(name);
+    },
+  });
+  const mgr = modBox.exports;
+  mgr.init({
+    browserSettingsPath: settingsFile,
+    getWindowByInstanceId: (id) => (id === "win-desk003" ? ownerWin : null),
+    getMainWindows: () => [ownerWin],
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  await mgr.create({ id: "tab_src", conversation_id: "conv_desk003", window_instance_id: "win-desk003", url: "https://example.com/" });
+  assert.ok(typeof beforeRequestHandler === "function");
+
+  // Unregistered foreign webContentsId must still be rejected fail-closed
+  const foreignResult = await new Promise((resolve) => {
+    beforeRequestHandler({ id: 2, url: "https://example.org/x", resourceType: "mainFrame", webContentsId: 999999 }, resolve);
+  });
+  assert.equal(foreignResult.cancel, true);
+
+  // Open link in new window via registerStandaloneBrowserWindow (same path as main.js)
+  const popup = new FakeBrowserWindow({});
+  const registered = mgr.registerStandaloneBrowserWindow(popup, { conversationId: "conv_desk003", windowInstanceId: "win-desk003" }, "https://example.org/new-win");
+  assert.ok(registered);
+  await popup.loadURL("https://example.org/new-win");
+  assert.equal(popup.lastGuardResponse.cancel, false);
+
+  // Child window opened from popup via did-create-window is also registered
+  const childWin = new FakeBrowserWindow({});
+  popup.webContents.emit("did-create-window", childWin, { url: "https://example.org/child" });
+  await childWin.loadURL("https://example.org/child");
+  assert.equal(childWin.lastGuardResponse.cancel, false);
+
+  // After popup closes, its webContentsId is unregistered and future mainFrame requests are blocked
+  popup.destroyed = true;
+  popup.emit("closed");
+  const afterClose = await new Promise((resolve) => {
+    beforeRequestHandler({ id: 3, url: "https://example.org/after", resourceType: "mainFrame", webContentsId: popup.webContents.id }, resolve);
+  });
+  assert.equal(afterClose.cancel, true);
+
+  mgr.disposeAll();
+});
+
+test("DESK-014: WebMCP enforces page-level 100-tool and 65536-byte quotas across frames and disables after >10 registration changes until main-frame navigation", async () => {
+  const vm = require("node:vm");
+  const crypto = require("node:crypto");
+  const { createRequire } = require("node:module");
+  const managerPath = path.join(__dirname, "embedded-browser-manager.js");
+  const managerSource = fs.readFileSync(managerPath, "utf8");
+  const managerRequire = createRequire(managerPath);
+  const documentPolicy = require("./tests/browser-use-fixtures").browserUseDocument();
+
+  const makeDescriptors = (count, descLen = 10, prefix = "tool") => Array.from({ length: count }, (_, idx) => ({
+    name: `${prefix}_${idx}`,
+    title: `Tool ${idx}`,
+    description: "x".repeat(descLen),
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+    origin: "https://audit.invalid",
+  }));
+
+  function setupPage(initialGroups) {
+    let currentGroups = initialGroups;
+    const box = { exports: {} };
+    vm.runInNewContext(managerSource + `
+      module.exports.__installEntry = (entry, policy) => {
+        views.set(viewKey(entry.windowInstanceId, entry.id), entry);
+        browserSettings = { ...DEFAULT_BROWSER_SETTINGS, browserUse: policy };
+        browserSettingsLoaded = true;
+        getBrowserUseRequirements = () => ({});
+        getWindowByInstanceId = () => ({ isDestroyed: () => false });
+      };`, {
+      module: box, exports: box.exports, __dirname: path.dirname(managerPath),
+      process, console, URL, Buffer, AbortController, Date, setTimeout, clearTimeout,
+      require(name) {
+        if (name === "electron") return { app: { getLocale: () => "en-US" } };
+        return managerRequire(name);
+      },
+    }, { filename: managerPath });
+
+    const frames = initialGroups.map((_, idx) => {
+      const ctx = vm.createContext({
+        location: { href: `https://audit.invalid/frame${idx}`, origin: "https://audit.invalid" },
+        origin: "https://audit.invalid",
+        crypto,
+        TextEncoder,
+        AbortSignal,
+      });
+      vm.runInContext("window = globalThis", ctx);
+      const frameWin = vm.runInContext("window", ctx);
+      ctx.document = {
+        modelContext: {
+          getTools: async () => currentGroups[idx].map(t => ({ ...t, window: frameWin })),
+          addEventListener() {},
+        },
+      };
+      return {
+        url: ctx.location.href,
+        frameToken: `frame_${idx}`,
+        detached: false,
+        isDestroyed: () => false,
+        executeJavaScript: (expr) => vm.runInContext(expr, ctx),
+      };
+    });
+    const contents = {
+      mainFrame: { framesInSubtree: frames },
+      isDestroyed: () => false,
+      getURL: () => "https://audit.invalid/page",
+      getTitle: () => "WebMCP Test",
+      isLoading: () => false,
+    };
+    const entry = {
+      id: "desk014_page",
+      conversationId: "conv_desk014",
+      windowInstanceId: "win_desk014",
+      view: { webContents: contents },
+      activeBrowserRequests: new Map(),
+      webMcpGeneration: 1,
+      webMcpRegistrations: new Map(),
+    };
+    box.exports.__installEntry(entry, documentPolicy);
+    return {
+      entry,
+      update(nextGroups) { currentGroups = nextGroups; },
+      list: () => box.exports.executeControlCommand({
+        action: "webmcp_list_tools",
+        target_id: entry.id,
+        conversation_id: entry.conversationId,
+        window_instance_id: entry.windowInstanceId,
+      }),
+    };
+  }
+
+  // 1) 80 tools under 100-tool limit must NOT be truncated at 64
+  const under100 = setupPage([makeDescriptors(80)]);
+  const res80 = await under100.list();
+  assert.equal(res80.value.tools.length, 80);
+
+  // 2) Single frame 101 tools -> disabled with reason=tool_count
+  const over100One = setupPage([makeDescriptors(101)]);
+  await assert.rejects(() => over100One.list(), (err) => err.code === "ERR_WEBMCP_DISABLED" && err.reason === "tool_count");
+  assert.equal(over100One.entry.webMcpState.disabled, true);
+
+  // 3) Cross-frame 60 + 60 = 120 tools -> disabled with reason=tool_count
+  const over100Two = setupPage([makeDescriptors(60, 10, "a"), makeDescriptors(60, 10, "b")]);
+  await assert.rejects(() => over100Two.list(), (err) => err.code === "ERR_WEBMCP_DISABLED" && err.reason === "tool_count");
+
+  // 4) Single 70000-byte descriptor -> disabled with reason=descriptor_bytes and stays disabled even after shrinking
+  const overBytes = setupPage([makeDescriptors(1, 70000)]);
+  await assert.rejects(() => overBytes.list(), (err) => err.code === "ERR_WEBMCP_DISABLED" && err.reason === "descriptor_bytes");
+  overBytes.update([makeDescriptors(1, 10)]);
+  await assert.rejects(() => overBytes.list(), (err) => err.code === "ERR_WEBMCP_DISABLED" && err.reason === "descriptor_bytes");
+
+  // 5) 10 registration content changes allowed, 11th triggers registration_changes disable
+  const churn = setupPage([makeDescriptors(1, 10, "init")]);
+  assert.equal((await churn.list()).value.tools.length, 1);
+  for (let i = 1; i <= 10; i += 1) {
+    churn.update([makeDescriptors(1, 10, `rev_${i}`)]);
+    assert.equal((await churn.list()).value.tools.length, 1);
+  }
+  churn.update([makeDescriptors(1, 10, "rev_11")]);
+  await assert.rejects(() => churn.list(), (err) => err.code === "ERR_WEBMCP_DISABLED" && err.reason === "registration_changes");
+  churn.update([makeDescriptors(1, 10, "rev_12")]);
+  await assert.rejects(() => churn.list(), (err) => err.code === "ERR_WEBMCP_DISABLED" && err.reason === "registration_changes");
+});
+
+test("DESK-001: live-detached tab budget suspends eligible tabs by rank, verifies ACK re-activation guard, persists snapshots, and restores full navigationHistory stack", async () => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const root = makeTestDirectory(path.join(os.tmpdir(), "minicode-desk001-"));
+  const settingsFile = path.join(root, "browser-settings.json");
+  const snapshotsFile = path.join(root, "browser-page-snapshots.json");
+
+  let fakeNow = 1_700_000_000_000;
+  let nextWcId = 1000;
+  const restoredHistories = [];
+  const teardownRequests = [];
+  const sentEvents = [];
+
+  const sharedSession = {
+    setPermissionCheckHandler() {},
+    setPermissionRequestHandler() {},
+    setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {},
+    on() {},
+    webRequest: { onBeforeRequest() {}, onHeadersReceived() {}, onBeforeSendHeaders() {} },
+    setProxy: async () => {},
+  };
+
+  class HistoryWebContentsView {
+    constructor() {
+      const wc = new EventEmitter();
+      let destroyed = false;
+      let entries = [];
+      let activeIndex = -1;
+      let title = "Untitled";
+      wc.id = ++nextWcId;
+      wc.session = sharedSession;
+      wc.isDestroyed = () => destroyed;
+      wc.isLoading = () => false;
+      wc.isLoadingMainFrame = () => false;
+      wc.isCurrentlyAudible = () => false;
+      wc.isCapturingUserMedia = () => false;
+      wc.isBeingCaptured = () => false;
+      wc.getURL = () => (activeIndex >= 0 && entries[activeIndex] ? entries[activeIndex].url : "");
+      wc.getTitle = () => (activeIndex >= 0 && entries[activeIndex]?.title ? entries[activeIndex].title : title);
+      wc.setWindowOpenHandler = () => {};
+      wc.setBackgroundThrottling = () => {};
+      wc.navigationHistory = {
+        getAllEntries: () => entries.map(e => ({ ...e })),
+        getActiveIndex: () => activeIndex,
+        canGoBack: () => activeIndex > 0,
+        canGoForward: () => activeIndex >= 0 && activeIndex < entries.length - 1,
+        restore: async ({ entries: restored, index }) => {
+          entries = restored.map(e => ({ ...e }));
+          activeIndex = index;
+          restoredHistories.push({ entries: entries.map(e => ({ ...e })), index });
+        },
+      };
+      wc.loadURL = async (url) => {
+        entries = entries.slice(0, activeIndex + 1);
+        title = `Title for ${url}`;
+        entries.push({ url, title });
+        activeIndex = entries.length - 1;
+        wc.emit("did-navigate", {}, url);
+        wc.emit("did-stop-loading");
+      };
+      wc.destroy = () => { destroyed = true; wc.emit("destroyed"); };
+      wc.close = () => { destroyed = true; wc.emit("destroyed"); };
+      this.bounds = { x: 0, y: 0, width: 800, height: 600 };
+      this.webContents = wc;
+    }
+    getBounds() { return this.bounds; }
+    setBounds(b) { this.bounds = b; }
+    setVisible() {}
+  }
+
+  const makeMainWin = (winId, wcId) => ({
+    id: winId,
+    isDestroyed: () => false,
+    getContentBounds: () => ({ width: 1000, height: 700 }),
+    webContents: {
+      id: wcId,
+      getZoomFactor: () => 1,
+      send(channel, payload) {
+        if (channel === "minicode:embeddedBrowser:teardownRequest") teardownRequests.push(payload);
+        sentEvents.push({ channel, payload });
+      },
+    },
+    contentView: { addChildView() {}, removeChildView() {} },
+  });
+
+  const win1 = makeMainWin(1, 101);
+  const win2 = makeMainWin(2, 102);
+
+  function loadManager() {
+    const src = fs.readFileSync(path.join(__dirname, "embedded-browser-manager.js"), "utf8");
+    const box = { exports: {} };
+    vm.runInNewContext(src, {
+      module: box, exports: box.exports, __dirname, process, console, URL, Buffer, setTimeout, clearTimeout,
+      require(name) {
+        if (name === "electron") {
+          return {
+            BrowserWindow: class {},
+            WebContentsView: HistoryWebContentsView,
+            app: { getLocale: () => "en-US", getPath: () => root },
+            clipboard: {},
+            dialog: { showMessageBox: async () => ({ response: 0 }) },
+            ipcMain: {},
+            session: { fromPartition: () => sharedSession },
+            shell: { openExternal: async () => {} },
+            Menu: { getApplicationMenu: () => null },
+          };
+        }
+        return require(name);
+      },
+    });
+    const m = box.exports;
+    m.init({
+      browserSettingsPath: settingsFile,
+      pageSnapshotsFile: snapshotsFile,
+      tabBudget: 2,
+      now: () => fakeNow,
+      getWindowByInstanceId: (id) => (id === "win-1" ? win1 : id === "win-2" ? win2 : null),
+      getMainWindows: () => [win1, win2],
+      lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+    });
+    return m;
+  }
+
+  const mgr = loadManager();
+  // Create 3 tabs across 2 conversations; tab_inactive_sec builds multi-entry navigation history
+  await mgr.create({ id: "tab_inactive_sel", conversation_id: "conv_old", window_instance_id: "win-1", url: "https://example.com/old-sel" });
+  mgr.activate("tab_inactive_sel", "conv_old", "win-1");
+  await mgr.create({ id: "tab_inactive_sec", conversation_id: "conv_old", window_instance_id: "win-1", url: "https://example.com/step1" });
+  await mgr.create({ id: "tab_inactive_sec", conversation_id: "conv_old", window_instance_id: "win-1", url: "https://example.com/step2" });
+  await mgr.create({ id: "tab_inactive_sec", conversation_id: "conv_old", window_instance_id: "win-1", url: "https://example.com/step3" });
+
+  // Switch to conv_cur so conv_old's selectedAt is refreshed (protected for 30 min) and tab_inactive_sec is inactive-secondary
+  await mgr.create({ id: "tab_cur_main", conversation_id: "conv_cur", window_instance_id: "win-1", url: "https://example.com/cur-main" });
+  mgr.activate("tab_cur_main", "conv_cur", "win-1");
+  // Now 3 live-detached tabs exist (tab_inactive_sel [protected workingSetSelected], tab_inactive_sec [inactive-secondary], tab_cur_main [activeTab])
+  // Add a 4th tab to exceed budget=2 of live-detached tabs (tab_inactive_sec should be selected first!)
+  await mgr.create({ id: "tab_cur_sec", conversation_id: "conv_cur", window_instance_id: "win-1", url: "https://example.com/cur-sec" });
+
+  assert.ok(teardownRequests.length >= 1, "budget overflow must emit teardown request");
+  const firstReq = teardownRequests[0];
+  assert.equal(firstReq.id, "tab_inactive_sec", "inactive-secondary must be selected ahead of inactive-selected and current-thread-secondary");
+  assert.equal(firstReq.reason, "suspended");
+  assert.ok(firstReq.teardownId && firstReq.browserStorageId);
+
+  // If tab is re-activated before ACK arrives, ACK must cancel suspension and NOT destroy renderer
+  mgr.activate("tab_inactive_sec", "conv_old", "win-1");
+  const cancelledAck = mgr.acknowledgeTeardown({
+    id: firstReq.id,
+    window_instance_id: "win-1",
+    teardownId: firstReq.teardownId,
+    mountGeneration: firstReq.mountGeneration,
+  });
+  assert.equal(cancelledAck.finalized, false);
+
+  // Switch back to conv_cur so tab_inactive_sec becomes eligible again and trigger explicit suspend -> ACK
+  mgr.activate("tab_cur_main", "conv_cur", "win-1");
+  // Advance past 30-min workingSet protection so tab_inactive_sec (now selected of conv_old) is eligible
+  fakeNow += 31 * 60 * 1000;
+  const req2 = mgr.suspendTab({ id: "tab_inactive_sec", conversation_id: "conv_old", window_instance_id: "win-1" });
+  assert.ok(req2 && req2.teardownId);
+  const ack2 = mgr.acknowledgeTeardown({
+    id: "tab_inactive_sec",
+    window_instance_id: "win-1",
+    teardownId: req2.teardownId,
+    mountGeneration: req2.mountGeneration,
+  });
+  assert.equal(ack2.finalized, true);
+  assert.equal(ack2.suspended, true);
+  assert.equal(ack2.snapshot.canGoBack, true);
+  assert.equal(ack2.snapshot.navigation.entries.length, 3);
+  assert.equal(ack2.snapshot.navigation.currentIndex, 2);
+
+  // Retained tab still appears in listTargets with isSuspended=true and canGoBack=true
+  const convOldTargets = mgr.listTargets("conv_old", "win-1");
+  const suspendedTarget = convOldTargets.find(t => t.id === "tab_inactive_sec");
+  assert.equal(suspendedTarget.isSuspended, true);
+  assert.equal(suspendedTarget.sessionState, "suspended");
+  assert.equal(suspendedTarget.canGoBack, true);
+
+  // getPageRestoreResults distinguishes all 4 Codex statuses
+  const liveStorageId = mgr.listTargets("conv_cur", "win-1").find(t => t.id === "tab_cur_main").browserStorageId;
+  const restoreResultsWin1 = mgr.getPageRestoreResults({
+    window_instance_id: "win-1",
+    requests: [
+      { browserStorageId: req2.browserStorageId, browserTabId: "tab_inactive_sec", conversationId: "conv_old" },
+      { browserStorageId: liveStorageId, browserTabId: "tab_cur_main", conversationId: "conv_cur" },
+      { browserStorageId: "bst_missing", browserTabId: "tab_missing", conversationId: "conv_old" },
+    ],
+  });
+  assert.equal(restoreResultsWin1[0].status, "snapshot-ready");
+  assert.equal(restoreResultsWin1[0].snapshot.canGoBack, true);
+  assert.equal(restoreResultsWin1[1].status, "already-live");
+  assert.equal(restoreResultsWin1[2].status, "missing");
+
+  const restoreResultsWin2 = mgr.getPageRestoreResults({
+    window_instance_id: "win-2",
+    requests: [{ browserStorageId: req2.browserStorageId, browserTabId: "tab_inactive_sec", conversationId: "conv_old" }],
+  });
+  assert.equal(restoreResultsWin2[0].status, "owned-by-another-window");
+
+  // Restore suspended tab invokes navigationHistory.restore({ entries, index }) with full 3-entry stack
+  const restored = await mgr.restoreTab({
+    id: "tab_inactive_sec",
+    conversation_id: "conv_old",
+    window_instance_id: "win-1",
+  });
+  assert.equal(restored.restored, true);
+  assert.equal(restored.usedNavigationHistory, true);
+  assert.equal(restored.target.isSuspended, false);
+  assert.equal(restored.target.canGoBack, true);
+  assert.equal(restoredHistories.at(-1).entries.length, 3);
+  assert.equal(restoredHistories.at(-1).index, 2);
+
+  // Cold restart: dispose manager, create fresh instance reading same browser-page-snapshots.json, and restore!
+  mgr.disposeAll();
+  const coldMgr = loadManager();
+  const coldCheck = coldMgr.getPageRestoreResults({
+    window_instance_id: "win-1",
+    requests: [{ browserStorageId: req2.browserStorageId, browserTabId: "tab_inactive_sec", conversationId: "conv_old" }],
+  });
+  assert.equal(coldCheck[0].status, "snapshot-ready");
+  assert.equal(coldCheck[0].snapshot.navigation.entries.length, 3);
+  const coldRestored = await coldMgr.restoreTab({
+    id: "tab_inactive_sec",
+    conversation_id: "conv_old",
+    window_instance_id: "win-1",
+    browserStorageId: req2.browserStorageId,
+  });
+  assert.equal(coldRestored.restored, true);
+  assert.equal(coldRestored.usedNavigationHistory, true);
+  assert.equal(coldRestored.target.canGoBack, true);
+  coldMgr.disposeAll();
+});

@@ -15,6 +15,12 @@ const {
   webMcpExpression,
   DEFAULT_WEBMCP_MAX_TOOLS,
   DEFAULT_WEBMCP_MAX_TOTAL_DESCRIPTOR_BYTES,
+  DEFAULT_WEBMCP_MAX_REGISTRATION_CHANGES,
+  normalizeWebMcpLimits,
+  createWebMcpPageState,
+  computeWebMcpDescriptorBytes,
+  canonicalWebMcpToolsFingerprint,
+  createWebMcpDisabledError,
 } = require("./browser-webmcp");
 const { canonicalJson, publicBrowserCommand } = require("./browser-command-capture");
 const { isConnectorOAuthCallbackUrl } = require("./deep-link");
@@ -23,6 +29,17 @@ const {
   readManagedBlockedHosts,
   markManagedNetworkSession,
 } = require("./managed-network-policy");
+const {
+  DEFAULT_DETACHED_LIVE_TAB_BUDGET,
+  WORKING_SET_SELECTED_PROTECTION_MS,
+  capturePageSnapshot,
+  buildRestoredSnapshotSummary,
+  restoreNavigationHistoryToWebContents,
+  BrowserPageSnapshotStore,
+  BrowserTabBudgetController,
+  computeEntrySessionState,
+  generateBrowserStorageId,
+} = require("./browser-tab-lifecycle");
 
 const DEFAULT_PARTITION = "persist:minicode-browser";
 const GUEST_WEB_PREFERENCES = {
@@ -46,6 +63,7 @@ let appendDesktopLog = () => {};
 let onMenuStateChanged = () => {};
 let assessBrowserNavigationPolicy = null;
 let getBrowserUseRequirements = () => readBrowserUseRequirements();
+let getWebMcpLimits = null;
 let isOwnedPreviewUrl = () => false;
 let lookupHostAddresses = (host) => dns.lookup(host, { all: true, verbatim: true });
 let getManagedBlockedHosts = () => readManagedBlockedHosts({
@@ -55,8 +73,39 @@ let nativeBrowserProxy = null;
 const DEFAULT_DRAGGED_IMAGE_FETCH_TIMEOUT_MS = 10_000;
 let draggedImageFetchTimeoutMs = DEFAULT_DRAGGED_IMAGE_FETCH_TIMEOUT_MS;
 let views = new Map();
+const standaloneWindowEntries = new Map();
 const activeViewIds = new Map();
 const pendingNavigations = new Map();
+let initialPersistenceWindowInstanceId = null;
+let onTabBudgetEvent = () => {};
+const pageSnapshotStore = new BrowserPageSnapshotStore({
+  logger: (...args) => appendDesktopLog(...args),
+});
+const tabBudgetController = new BrowserTabBudgetController({
+  budget: DEFAULT_DETACHED_LIVE_TAB_BUDGET,
+  workingSetProtectionMs: WORKING_SET_SELECTED_PROTECTION_MS,
+  getWindowEntries: (windowInstanceId) => Array.from(views.values()).filter(e => e.windowInstanceId === windowInstanceId),
+  getActiveTabForWindow: (windowInstanceId) => {
+    const tabId = activeViewIds.get(windowInstanceId) ?? null;
+    const entry = tabId ? views.get(viewKey(windowInstanceId, tabId)) : null;
+    return { conversationId: entry?.conversationId ?? null, tabId };
+  },
+  hasActiveDownload: (entry) => (
+    Boolean(entry) && Array.isArray(downloadRecords) && downloadRecords.some(rec => (
+      rec.state === "progressing"
+      && downloadItems.has(rec.id)
+      && rec.tabId === entry.id
+      && rec.windowInstanceId === entry.windowInstanceId
+    ))
+  ),
+  isNavigationPending: (entry) => Boolean(entry && pendingNavigations.has(entry.key)),
+  onSuspendCandidate: (windowInstanceId, entry) => {
+    suspendDetachedEntry(windowInstanceId, entry);
+  },
+  onBudgetEvent: (event) => {
+    try { onTabBudgetEvent(event); } catch {}
+  },
+});
 const configuredSessions = new WeakSet();
 const sessionNativeProxyAttach = new WeakMap();
 const NATIVE_PROXY_READY_TIMEOUT_MS = 1500;
@@ -637,6 +686,26 @@ function init(deps = {}) {
   }
   if (typeof deps.getBrowserUseRequirements === "function") {
     getBrowserUseRequirements = deps.getBrowserUseRequirements;
+  }
+  if (typeof deps.getWebMcpLimits === "function") {
+    getWebMcpLimits = deps.getWebMcpLimits;
+  }
+  if (typeof deps.onTabBudgetEvent === "function") {
+    onTabBudgetEvent = deps.onTabBudgetEvent;
+  }
+  if (typeof deps.pageSnapshotsFile === "string") {
+    pageSnapshotStore.configure({ filePath: deps.pageSnapshotsFile, logger: (...args) => appendDesktopLog(...args) });
+  }
+  if (
+    Number.isInteger(deps.tabBudget)
+    || Number.isFinite(deps.workingSetProtectionMs)
+    || typeof deps.now === "function"
+  ) {
+    tabBudgetController.configure({
+      budget: deps.tabBudget,
+      workingSetProtectionMs: deps.workingSetProtectionMs,
+      now: deps.now,
+    });
   }
   if (typeof deps.isOwnedPreviewUrl === "function") isOwnedPreviewUrl = deps.isOwnedPreviewUrl;
   if (typeof deps.lookupHostAddresses === "function") lookupHostAddresses = deps.lookupHostAddresses;
@@ -2093,13 +2162,19 @@ function handleAnnotationEvent(event, payload) {
   return true;
 }
 
+function resolveWebMcpLimits() {
+  const dynamic = typeof getWebMcpLimits === "function" ? getWebMcpLimits() : null;
+  return normalizeWebMcpLimits(dynamic || browserSettings?.webMcpLimits || {
+    maxTools: DEFAULT_WEBMCP_MAX_TOOLS,
+    maxTotalDescriptorBytes: DEFAULT_WEBMCP_MAX_TOTAL_DESCRIPTOR_BYTES,
+    maxRegistrationChanges: DEFAULT_WEBMCP_MAX_REGISTRATION_CHANGES,
+  });
+}
+
 function getWebMcpPolicy(_event, _payload) {
   return {
     enabled: true,
-    limits: {
-      maxTools: DEFAULT_WEBMCP_MAX_TOOLS,
-      maxTotalDescriptorBytes: DEFAULT_WEBMCP_MAX_TOTAL_DESCRIPTOR_BYTES,
-    },
+    limits: resolveWebMcpLimits(),
   };
 }
 
@@ -2798,12 +2873,17 @@ function configureGuestSession(session) {
         callback({ cancel: true });
         return;
       }
+      const isRegisteredEntry = (candidate) => (
+        candidate?.standaloneWindow
+          ? standaloneWindowEntries.get(candidate.key) === candidate
+          : views.get(candidate.key) === candidate
+      );
       const request = pendingNavigations.get(entry.key);
       const control = request?.control || browserNavigationControl(entry);
       const navigation = confirmNavigationUrl(details.url, entry.conversationId, entry, control)
         .then((navigation) => {
           control.signal?.throwIfAborted();
-          if (views.get(entry.key) !== entry || entry.view.webContents.isDestroyed()
+          if (!isRegisteredEntry(entry) || entry.view.webContents.isDestroyed()
             || (request && pendingNavigations.get(entry.key) !== request)) {
             throw new Error("Browser navigation was cancelled.");
           }
@@ -2848,19 +2928,26 @@ function configureGuestSession(session) {
 }
 
 function navigationState(entry, type, extra = {}) {
-  const webContents = entry.view.webContents;
-  const history = webContents.navigationHistory;
+  const webContents = entry.view?.webContents ?? null;
+  const live = Boolean(webContents && !webContents.isDestroyed?.());
+  const history = live ? webContents.navigationHistory : null;
+  const suspendedSummary = !live && entry.serializedPageState
+    ? buildRestoredSnapshotSummary(entry.serializedPageState, { isSuspended: Boolean(entry.isSuspended) })
+    : null;
   return {
     id: entry.id,
     conversationId: entry.conversationId,
     conversation_id: entry.conversationId,
+    browserStorageId: entry.browserStorageId || null,
+    sessionState: entry.sessionState || computeEntrySessionState(entry),
+    isSuspended: Boolean(entry.isSuspended),
     type,
-    url: webContents.getURL() || entry.url || "",
-    title: webContents.getTitle() || entry.title || "新标签页",
-    faviconUrl: entry.faviconUrl || "",
-    loading: webContents.isLoading(),
-    canGoBack: Boolean(history?.canGoBack?.()),
-    canGoForward: Boolean(history?.canGoForward?.()),
+    url: (live ? webContents.getURL() : suspendedSummary?.url) || entry.url || "",
+    title: (live ? webContents.getTitle() : suspendedSummary?.title) || entry.title || "新标签页",
+    faviconUrl: entry.faviconUrl || suspendedSummary?.faviconUrl || "",
+    loading: live ? Boolean(webContents.isLoading?.()) : false,
+    canGoBack: live ? Boolean(history?.canGoBack?.()) : Boolean(suspendedSummary?.canGoBack),
+    canGoForward: live ? Boolean(history?.canGoForward?.()) : Boolean(suspendedSummary?.canGoForward),
     ...(entry.loadError ? { loadError: entry.loadError } : {}),
     ...(entry.unresponsive ? { unresponsive: true } : {}),
     ...(entry.crashed ? { crashed: entry.crashed } : {}),
@@ -2876,6 +2963,9 @@ function targetState(entry) {
     title: state.title,
     url: state.url,
     faviconUrl: state.faviconUrl,
+    browserStorageId: entry.browserStorageId || null,
+    sessionState: state.sessionState,
+    isSuspended: state.isSuspended,
     active: entry.id === activeViewIds.get(entry.windowInstanceId),
     loading: state.loading,
     canGoBack: state.canGoBack,
@@ -2894,7 +2984,7 @@ function listTargets(conversationId, windowInstanceId) {
     .map(targetState);
 }
 
-function selectEntry(id, conversationId, windowInstanceId) {
+function selectEntry(id, conversationId, windowInstanceId, { allowSuspended = false } = {}) {
   const owner = requireConversationId(conversationId);
   requireWindow(windowInstanceId);
   const activeViewId = activeViewIds.get(windowInstanceId);
@@ -2909,7 +2999,8 @@ function selectEntry(id, conversationId, windowInstanceId) {
       );
   if (!entry) throw new Error("No embedded browser tab is available. Open the browser panel first.");
   if (entry.conversationId !== owner) throw new Error("Embedded browser tab belongs to another conversation.");
-  if (entry.view.webContents.isDestroyed()) throw new Error("Embedded browser tab is no longer available.");
+  if (allowSuspended && entry.isSuspended) return entry;
+  if (!entry.view?.webContents || entry.view.webContents.isDestroyed()) throw new Error("Embedded browser tab is no longer available.");
   return entry;
 }
 
@@ -3112,11 +3203,415 @@ const REGION_PICKER_SCRIPT = `new Promise((resolve) => {
 })`;
 
 function emit(entry, type, extra = {}) {
+  // Standalone popup windows are independent webpage hosts, not MiniCode renderers.
+  if (entry?.standaloneWindow) return;
   // Live callbacks from a disposed tab must not republish it after closure.
   if (views.get(entry.key) !== entry) return;
   const mainWindow = entry.window;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.webContents.send("minicode:embeddedBrowser:event", navigationState(entry, type, extra));
+}
+
+function syncWindowPresentation(windowInstanceId) {
+  if (!windowInstanceId) return;
+  for (const candidate of views.values()) {
+    if (candidate.windowInstanceId === windowInstanceId) {
+      syncViewPresentation(candidate);
+    }
+  }
+}
+
+function updateEntrySessionState(entry) {
+  if (!entry) return;
+  entry.sessionState = computeEntrySessionState(entry);
+}
+
+function suspendDetachedEntry(windowInstanceId, entry) {
+  if (!entry || views.get(entry.key) !== entry) return null;
+  if (entry.presented || entry.isSuspended || !entry.view?.webContents || entry.view.webContents.isDestroyed?.()) {
+    return null;
+  }
+  if (tabBudgetController.isTabProtectedFromSuspension(windowInstanceId, entry)) {
+    return null;
+  }
+  if (entry.pendingTeardown?.reason === "suspended") {
+    return {
+      requested: true,
+      teardownId: entry.pendingTeardown.teardownId,
+      mountGeneration: entry.pendingTeardown.mountGeneration,
+      browserStorageId: entry.browserStorageId,
+    };
+  }
+  pageSnapshotStore.persistCurrentAndFlush(entry);
+  const suspensionId = randomUUID();
+  entry.pendingSuspensionId = suspensionId;
+  if (tabBudgetController.isTabProtectedFromSuspension(windowInstanceId, entry)) {
+    entry.pendingSuspensionId = null;
+    tabBudgetController.enforceDetachedPageBudget(windowInstanceId);
+    return null;
+  }
+  const teardownId = randomUUID();
+  entry.pendingTeardown = {
+    mountGeneration: entry.mountGeneration,
+    reason: "suspended",
+    teardownId,
+  };
+  const payload = {
+    id: entry.id,
+    browserTabId: entry.id,
+    conversationId: entry.conversationId,
+    browserStorageId: entry.browserStorageId,
+    mountGeneration: entry.mountGeneration,
+    reason: "suspended",
+    teardownId,
+  };
+  const mainWindow = entry.window;
+  if (mainWindow && !mainWindow.isDestroyed?.()) {
+    try {
+      mainWindow.webContents?.send?.("minicode:embeddedBrowser:teardownRequest", payload);
+    } catch {}
+  }
+  emit(entry, "teardown-requested", payload);
+  return {
+    requested: true,
+    teardownId,
+    mountGeneration: entry.mountGeneration,
+    browserStorageId: entry.browserStorageId,
+  };
+}
+
+function acknowledgeTeardown(payload = {}) {
+  const windowInstanceId = payload.window_instance_id || payload.windowInstanceId;
+  const requestedId = typeof (payload.id ?? payload.browserTabId) === "string"
+    ? String(payload.id ?? payload.browserTabId).trim()
+    : "";
+  const teardownId = typeof payload.teardownId === "string" ? payload.teardownId.trim() : "";
+  if (!windowInstanceId || !requestedId || !teardownId) {
+    return { finalized: false, reason: "invalid-request" };
+  }
+  const entry = views.get(viewKey(windowInstanceId, assertViewId(requestedId)));
+  if (!entry || entry.pendingTeardown?.teardownId !== teardownId) {
+    return { finalized: false, reason: "stale-teardown" };
+  }
+  const pending = entry.pendingTeardown;
+  const reason = pending.reason;
+  const ackMountGeneration = payload.mountGeneration;
+  if (
+    reason === "suspended"
+    && (
+      entry.presented
+      || tabBudgetController.isTabProtectedFromSuspension(windowInstanceId, entry)
+      || pending.mountGeneration !== entry.mountGeneration
+      || (ackMountGeneration != null && ackMountGeneration !== entry.mountGeneration)
+    )
+  ) {
+    entry.pendingTeardown = null;
+    entry.pendingSuspensionId = null;
+    updateEntrySessionState(entry);
+    tabBudgetController.enforceDetachedPageBudget(windowInstanceId);
+    return { finalized: false, cancelled: true, reason: "re-activated-or-protected" };
+  }
+  if (reason === "suspended") {
+    pageSnapshotStore.persistCurrentAndFlush(entry);
+    dismissGuestPermissions(entry);
+    closeBrowserDebugger(entry);
+    const oldView = entry.view;
+    const oldWc = oldView?.webContents ?? null;
+    const mainWindow = entry.window;
+    if (mainWindow && !mainWindow.isDestroyed?.() && oldView) {
+      try { mainWindow.contentView?.removeChildView?.(oldView); } catch {}
+    }
+    if (oldWc && entriesByWebContentsId.get(oldWc.id) === entry) {
+      entriesByWebContentsId.delete(oldWc.id);
+    }
+    if (oldWc && !oldWc.isDestroyed?.()) {
+      try {
+        if (typeof oldWc.destroy === "function") oldWc.destroy();
+        else oldWc.close?.();
+      } catch {}
+    }
+    entry.view = null;
+    entry.presented = false;
+    entry.isRestoring = false;
+    entry.isSuspended = true;
+    entry.pendingTeardown = null;
+    entry.pendingSuspensionId = null;
+    entry.sessionState = "suspended";
+    syncNativeBrowserTargets();
+    const summary = buildRestoredSnapshotSummary(entry.serializedPageState, { isSuspended: true });
+    emit(entry, "suspended", {
+      isSuspended: true,
+      browserStorageId: entry.browserStorageId,
+      snapshot: summary,
+    });
+    try {
+      onTabBudgetEvent({
+        kind: "browser-tab-budget-tab-suspended",
+        windowInstanceId,
+        entry,
+        pressureReason: "count",
+      });
+    } catch {}
+    tabBudgetController.enforceDetachedPageBudget(windowInstanceId);
+    return {
+      finalized: true,
+      suspended: true,
+      browserStorageId: entry.browserStorageId,
+      snapshot: summary,
+    };
+  }
+  entry.pendingTeardown = null;
+  entry.pendingSuspensionId = null;
+  closeEntry(entry);
+  return { finalized: true, closed: true };
+}
+
+function suspendTab(payload = {}) {
+  const windowInstanceId = payload.window_instance_id || payload.windowInstanceId;
+  const owner = conversationIdFrom(payload);
+  const entry = selectEntry(payload.id ?? payload.browserTabId, owner, windowInstanceId);
+  return suspendDetachedEntry(windowInstanceId, entry);
+}
+
+async function restoreSuspendedEntry(entry, { snapshotOverride = null } = {}) {
+  if (!entry || views.get(entry.key) !== entry) {
+    throw new Error("Embedded browser tab is no longer available.");
+  }
+  if (entry.view?.webContents && !entry.view.webContents.isDestroyed?.() && !entry.isSuspended) {
+    return { restored: true, alreadyLive: true, target: targetState(entry) };
+  }
+  const mainWindow = entry.window || requireWindow(entry.windowInstanceId);
+  if (!mainWindow || mainWindow.isDestroyed?.()) {
+    throw new Error("Embedded browser window owner is unavailable.");
+  }
+  const storedSnapshot = snapshotOverride
+    || entry.serializedPageState
+    || pageSnapshotStore.get({ browserStorageId: entry.browserStorageId });
+  const view = new WebContentsView({ webPreferences: { ...GUEST_WEB_PREFERENCES } });
+  entry.mountGeneration = (entry.mountGeneration || 1) + 1;
+  entry.view = view;
+  entry.isSuspended = false;
+  entry.isRestoring = true;
+  entry.isColdRestore = true;
+  entry.pendingTeardown = null;
+  entry.pendingSuspensionId = null;
+  entry.serializedPageState = storedSnapshot || entry.serializedPageState;
+  entriesByWebContentsId.set(view.webContents.id, entry);
+  configureGuestSession(view.webContents.session);
+  attachViewEvents(entry);
+  mainWindow.contentView.addChildView(view);
+  const { width, height } = mainWindow.getContentBounds();
+  view.setBounds({ x: 0, y: 0, width, height });
+  view.setVisible(false);
+  updateEntrySessionState(entry);
+  const startNavVersion = entry.navigationVersion;
+  let historyResult = { restored: false, usedNavigationHistory: false };
+  try {
+    if (storedSnapshot) {
+      historyResult = await restoreNavigationHistoryToWebContents(view.webContents, storedSnapshot, {
+        isSuperseded: () => entry.navigationVersion !== startNavVersion || views.get(entry.key) !== entry,
+      });
+    } else if (entry.url) {
+      await view.webContents.loadURL(entry.url);
+      historyResult = { restored: true, usedNavigationHistory: false };
+    }
+  } finally {
+    if (views.get(entry.key) === entry) {
+      entry.isRestoring = false;
+      entry.isColdRestore = false;
+      updateEntrySessionState(entry);
+      if (entry.lastRequestedBounds && entry.view === view) {
+        const { payload: boundsPayload, bounds, zoomFactor } = entry.lastRequestedBounds;
+        applyBoundsAndViewport(entry, boundsPayload, bounds, zoomFactor);
+      } else {
+        syncViewPresentation(entry);
+      }
+      syncNativeBrowserTargets();
+      emit(entry, "restored", {
+        usedNavigationHistory: Boolean(historyResult.usedNavigationHistory),
+        browserStorageId: entry.browserStorageId,
+      });
+      tabBudgetController.enforceDetachedPageBudget(entry.windowInstanceId);
+    }
+  }
+  return {
+    restored: Boolean(historyResult.restored),
+    usedNavigationHistory: Boolean(historyResult.usedNavigationHistory),
+    target: targetState(entry),
+  };
+}
+
+function getPageRestoreResults(payload = {}) {
+  const windowInstanceId = payload.window_instance_id || payload.windowInstanceId || "";
+  const requests = Array.isArray(payload.requests) ? payload.requests : [];
+  if (!windowInstanceId) {
+    return requests.map(() => ({ status: "owned-by-another-window" }));
+  }
+  if (initialPersistenceWindowInstanceId === null) {
+    initialPersistenceWindowInstanceId = windowInstanceId;
+  }
+  if (initialPersistenceWindowInstanceId !== windowInstanceId) {
+    return requests.map(() => ({ status: "owned-by-another-window" }));
+  }
+  return requests.map((req) => {
+    const browserStorageId = typeof req?.browserStorageId === "string" ? req.browserStorageId.trim() : "";
+    const browserTabId = typeof (req?.browserTabId ?? req?.id) === "string" ? String(req.browserTabId ?? req.id).trim() : "";
+    const conversationId = typeof (req?.conversationId ?? req?.conversation_id) === "string"
+      ? String(req.conversationId ?? req.conversation_id).trim()
+      : "";
+    if (!browserStorageId) {
+      return { status: "missing" };
+    }
+    const owners = Array.from(views.values()).filter(
+      (candidate) => candidate.browserStorageId === browserStorageId
+        && (candidate.view?.webContents != null && !candidate.view.webContents.isDestroyed?.() || candidate.isSuspended),
+    );
+    if (owners.some((candidate) => candidate.windowInstanceId !== windowInstanceId)) {
+      return { status: "owned-by-another-window" };
+    }
+    const liveMatch = owners.find(
+      (candidate) => candidate.windowInstanceId === windowInstanceId
+        && candidate.id === browserTabId
+        && candidate.conversationId === conversationId
+        && !candidate.isSuspended
+        && candidate.view?.webContents != null
+        && !candidate.view.webContents.isDestroyed?.(),
+    );
+    if (liveMatch) {
+      return {
+        status: "already-live",
+        browserStorageId: liveMatch.browserStorageId,
+        snapshot: targetState(liveMatch),
+      };
+    }
+    const suspendedMatch = owners.find(
+      (candidate) => candidate.windowInstanceId === windowInstanceId
+        && candidate.id === browserTabId
+        && candidate.conversationId === conversationId
+        && candidate.isSuspended,
+    );
+    if (suspendedMatch) {
+      const snap = suspendedMatch.serializedPageState || pageSnapshotStore.get({ browserStorageId });
+      if (!snap) return { status: "missing" };
+      return {
+        status: "snapshot-ready",
+        browserStorageId,
+        snapshot: buildRestoredSnapshotSummary(snap, { isSuspended: true }),
+      };
+    }
+    if (
+      owners.length > 0
+      || !pageSnapshotStore.isDurableStorageIdentityOwnedBy({ browserStorageId, browserTabId, conversationId })
+    ) {
+      return { status: "missing" };
+    }
+    pageSnapshotStore.enablePersistence({ browserStorageId });
+    const stored = pageSnapshotStore.get({ browserStorageId });
+    if (!stored) {
+      return { status: "missing" };
+    }
+    return {
+      status: "snapshot-ready",
+      browserStorageId,
+      snapshot: buildRestoredSnapshotSummary(stored, { isSuspended: true }),
+    };
+  });
+}
+
+async function restoreTab(payload = {}) {
+  const windowInstanceId = payload.window_instance_id || payload.windowInstanceId;
+  const conversationId = conversationIdFrom(payload);
+  const mainWindow = requireWindow(windowInstanceId);
+  const requestedId = assertViewId(payload.id ?? payload.browserTabId);
+  const key = viewKey(windowInstanceId, requestedId);
+  let entry = views.get(key);
+  if (entry) {
+    if (entry.conversationId !== conversationId) {
+      throw new Error("Embedded browser tab belongs to another conversation.");
+    }
+    return restoreSuspendedEntry(entry);
+  }
+  const browserStorageId = typeof payload.browserStorageId === "string" ? payload.browserStorageId.trim() : "";
+  const stored = browserStorageId
+    ? pageSnapshotStore.get({ browserStorageId })
+    : null;
+  if (!stored) {
+    throw new Error("No persisted browser tab snapshot is available to restore.");
+  }
+  if (!pageSnapshotStore.isDurableStorageIdentityOwnedBy({ browserStorageId, browserTabId: requestedId, conversationId })) {
+    throw new Error("Persisted browser tab snapshot belongs to another tab or conversation.");
+  }
+  const restoreUrl = stored.url || stored.navigation?.entries?.[stored.navigation.currentIndex]?.url || "";
+  entry = createViewEntry(
+    { id: requestedId, conversationId, windowInstanceId, mainWindow, url: restoreUrl },
+    {
+      browserStorageId,
+      serializedPageState: stored,
+      isColdRestore: true,
+      skipBudgetEnforce: true,
+    },
+  );
+  entry.title = stored.title || entry.title;
+  entry.faviconUrl = stored.faviconUrl || "";
+  entry.isRestoring = true;
+  const startNavVersion = entry.navigationVersion;
+  let historyResult = { restored: false, usedNavigationHistory: false };
+  try {
+    historyResult = await restoreNavigationHistoryToWebContents(entry.view.webContents, stored, {
+      isSuperseded: () => entry.navigationVersion !== startNavVersion || views.get(entry.key) !== entry,
+    });
+  } finally {
+    if (views.get(entry.key) === entry) {
+      entry.isRestoring = false;
+      entry.isColdRestore = false;
+      updateEntrySessionState(entry);
+      emit(entry, "restored", {
+        usedNavigationHistory: Boolean(historyResult.usedNavigationHistory),
+        browserStorageId: entry.browserStorageId,
+      });
+      tabBudgetController.enforceDetachedPageBudget(windowInstanceId);
+    }
+  }
+  return {
+    restored: Boolean(historyResult.restored),
+    usedNavigationHistory: Boolean(historyResult.usedNavigationHistory),
+    target: targetState(entry),
+  };
+}
+
+function getTabLifecycleState(payload = {}) {
+  const windowInstanceId = payload.window_instance_id || payload.windowInstanceId || "";
+  const entries = windowInstanceId
+    ? Array.from(views.values()).filter(e => e.windowInstanceId === windowInstanceId)
+    : Array.from(views.values());
+  return {
+    budget: tabBudgetController.budget,
+    workingSetProtectionMs: tabBudgetController.workingSetProtectionMs,
+    liveDetachedCount: entries.filter(e => e.sessionState === "live-detached" && e.view?.webContents && !e.view.webContents.isDestroyed?.()).length,
+    suspendedCount: entries.filter(e => e.isSuspended).length,
+    tabs: entries.map(e => ({
+      id: e.id,
+      conversationId: e.conversationId,
+      windowInstanceId: e.windowInstanceId,
+      browserStorageId: e.browserStorageId,
+      sessionState: e.sessionState,
+      isSuspended: Boolean(e.isSuspended),
+      isRestoring: Boolean(e.isRestoring),
+      mountGeneration: e.mountGeneration,
+      pendingTeardown: e.pendingTeardown ? { ...e.pendingTeardown } : null,
+      candidateRank: tabBudgetController.getCandidateRank(e.windowInstanceId, e),
+      protection: tabBudgetController.getProtection(e.windowInstanceId, e),
+    })),
+  };
+}
+
+function persistWindowSnapshots(windowInstanceId = null) {
+  for (const entry of views.values()) {
+    if (windowInstanceId && entry.windowInstanceId !== windowInstanceId) continue;
+    if (entry.pendingTeardown?.reason === "closed") continue;
+    pageSnapshotStore.persistCurrent(entry);
+  }
+  return pageSnapshotStore.flush();
 }
 
 function activate(id, conversationId, windowInstanceId) {
@@ -3127,11 +3622,23 @@ function activate(id, conversationId, windowInstanceId) {
       clearViewHandoffState(direct);
     }
   }
-  const entry = selectEntry(id, conversationId, windowInstanceId);
+  const entry = selectEntry(id, conversationId, windowInstanceId, { allowSuspended: true });
+  if (entry.pendingTeardown?.reason === "suspended") {
+    entry.pendingTeardown = null;
+    entry.pendingSuspensionId = null;
+    entry.mountGeneration = (entry.mountGeneration || 1) + 1;
+  }
   activeViewIds.set(windowInstanceId, entry.id);
+  tabBudgetController.markTabSelected(windowInstanceId, entry);
+  if (entry.isSuspended || !entry.view) {
+    void restoreSuspendedEntry(entry).catch((error) => {
+      appendDesktopLog(`[desktop] failed to restore suspended browser tab ${entry.id}: ${error?.message || error}`);
+    });
+  }
   for (const candidate of views.values()) {
     if (candidate.windowInstanceId === windowInstanceId) syncViewPresentation(candidate);
   }
+  tabBudgetController.enforceDetachedPageBudget(windowInstanceId);
   return true;
 }
 
@@ -3260,19 +3767,37 @@ function syncFrameCapture(entry) {
 }
 
 function syncViewPresentation(entry) {
+  if (!entry.view || entry.isSuspended) {
+    entry.presented = false;
+    updateEntrySessionState(entry);
+    return;
+  }
   const bounds = entry.view.getBounds();
   const wasPresented = entry.presented;
   entry.presented = entry.layoutBound && activeViewIds.get(entry.windowInstanceId) === entry.id && bounds.width > 0 && bounds.height > 0;
   entry.view.setVisible(entry.presented);
-  if (entry.presented) void presentGuestPermission(entry);
-  else {
+  if (entry.presented) {
+    if (entry.pendingTeardown?.reason === "suspended") {
+      entry.pendingTeardown = null;
+      entry.pendingSuspensionId = null;
+      entry.mountGeneration = (entry.mountGeneration || 1) + 1;
+    }
+    void presentGuestPermission(entry);
+  } else {
     entry.permissionPrompt?.controller.abort();
     if (entry.occlusionCapture && !entry.occlusionCapture.settled) {
       settleOcclusionCapture(entry, entry.occlusionCapture, null, occlusionCaptureUnavailableError(), { flushDeferredHide: true });
     }
     failHiddenCaptureWaiters(entry);
   }
-  if (wasPresented !== entry.presented) onMenuStateChanged(entry.window);
+  updateEntrySessionState(entry);
+  if (wasPresented !== entry.presented) {
+    onMenuStateChanged(entry.window);
+    if (!entry.presented) {
+      pageSnapshotStore.persistCurrent(entry);
+      tabBudgetController.enforceDetachedPageBudget(entry.windowInstanceId);
+    }
+  }
   syncFrameCapture(entry);
 }
 
@@ -3524,8 +4049,67 @@ async function fetchImagePayloadForAttach(entry, imageInfo = {}) {
   };
 }
 
+function registerStandaloneBrowserWindow(popupWindow, ownerEntry = null, initialUrl = "") {
+  const contents = popupWindow?.webContents;
+  if (!popupWindow || !contents) return null;
+  const wcId = Number(contents.id);
+  const existing = Number.isFinite(wcId) ? entriesByWebContentsId.get(wcId) : null;
+  if (existing && existing.standaloneWindow && standaloneWindowEntries.get(existing.key) === existing) {
+    return existing;
+  }
+  if (contents.session) {
+    configureGuestSession(contents.session);
+  }
+  const id = `standalone-${randomUUID()}`;
+  const key = Number.isFinite(wcId) ? `standalone:${wcId}` : `standalone:${id}`;
+  const entry = {
+    id,
+    key,
+    standaloneWindow: true,
+    conversationId: ownerEntry?.conversationId || "",
+    windowInstanceId: ownerEntry?.windowInstanceId || "",
+    window: popupWindow,
+    view: { webContents: contents },
+    webContentsId: Number.isFinite(wcId) ? wcId : null,
+    url: typeof initialUrl === "string" ? initialUrl : "",
+    title: "",
+    manualNavigation: true,
+    agentControls: new Set(),
+    activeBrowserRequests: new Map(),
+    approvedPrivateOrigins: new Set(ownerEntry?.approvedPrivateOrigins || []),
+    networkStarted: new Map(),
+    networkEvents: [],
+    consoleMessages: [],
+  };
+  standaloneWindowEntries.set(key, entry);
+  if (Number.isFinite(wcId)) {
+    entriesByWebContentsId.set(wcId, entry);
+  }
+  const cleanup = () => {
+    if (standaloneWindowEntries.get(key) === entry) {
+      standaloneWindowEntries.delete(key);
+    }
+    if (Number.isFinite(wcId) && entriesByWebContentsId.get(wcId) === entry) {
+      entriesByWebContentsId.delete(wcId);
+    }
+    pendingNavigations.delete(key);
+  };
+  popupWindow.once?.("closed", cleanup);
+  contents.once?.("destroyed", cleanup);
+  contents.on?.("did-create-window", (childWin, details) => {
+    registerStandaloneBrowserWindow(childWin, entry, details?.url || "");
+  });
+  contents.on?.("did-navigate", (_event, url) => {
+    entry.url = url || entry.url;
+  });
+  contents.on?.("page-title-updated", (_event, title) => {
+    entry.title = title || entry.title;
+  });
+  return entry;
+}
+
 function openContextLinkInNewWindow(entry, linkURL) {
-  if (!entry || views.get(entry.key) !== entry) return false;
+  if (!entry || (views.get(entry.key) !== entry && standaloneWindowEntries.get(entry.key) !== entry)) return false;
   const decision = assessNavigationTarget(linkURL, entry.conversationId, entry, { manualNavigation: true });
   if (!decision.allowed) return false;
   if (typeof onOpenLinkInNewWindow === "function") {
@@ -3546,6 +4130,7 @@ function openContextLinkInNewWindow(entry, linkURL) {
       autoHideMenuBar: true,
       webPreferences: GUEST_WEB_PREFERENCES,
     });
+    const registered = registerStandaloneBrowserWindow(popup, entry, linkURL);
     popup.webContents?.setWindowOpenHandler?.(({ url }) => {
       if (isAllowedNavigationUrl(url)) return { action: "allow" };
       return { action: "deny" };
@@ -3553,7 +4138,7 @@ function openContextLinkInNewWindow(entry, linkURL) {
     void popup.loadURL(linkURL).catch(error => {
       appendDesktopLog(`[desktop] new browser window navigation failed: ${error?.message || error}`);
     });
-    return true;
+    return Boolean(registered || popup);
   }
   return openContextLinkInNewTab(entry, linkURL);
 }
@@ -3620,6 +4205,7 @@ function attachViewEvents(entry) {
     entry.webMcpGeneration++;
     entry.webMcpRegistrations.clear();
     if (details.isMainFrame) {
+      entry.webMcpState = createWebMcpPageState();
       entry.navigationGeneration++;
       entry.documentVersion++;
       entry.fileChoosers.clear();
@@ -3827,12 +4413,19 @@ function attachViewEvents(entry) {
     entry.url = url;
     applyAudioPolicy(entry);
     if (browserHistory) entry.historyId = browserHistory.recordVisit(url, entry.title || "", entry.visitSource);
+    pageSnapshotStore.persistCurrent(entry);
     emit(entry, "updated");
+  });
+  webContents.on("did-stop-loading", () => {
+    entry.pageLoaded = true;
+    pageSnapshotStore.persistCurrent(entry);
+    tabBudgetController.enforceDetachedPageBudget(entry.windowInstanceId);
   });
   webContents.on("page-title-updated", (event, title) => {
     event.preventDefault();
     entry.title = title;
     if (browserHistory) browserHistory.updateTitle(entry.historyId, title);
+    pageSnapshotStore.persistCurrent(entry);
     emit(entry, "updated");
   });
   webContents.on("page-favicon-updated", (_event, favicons) => {
@@ -3924,7 +4517,7 @@ function createViewEntry({ id, conversationId, windowInstanceId, mainWindow, url
     id, key: viewKey(windowInstanceId, id), windowInstanceId, window: mainWindow,
     conversationId, view, url, title: "新标签页", faviconUrl: "", visitSource: "other",
     consoleLogs: [], networkLogs: [], navigationVersion: 0, navigationGeneration: 0, lastFailedNavigationGeneration: -1, documentVersion: 0, documentGrants: new Map(),
-    fileChoosers: new Map(), webMcpGeneration: 0, webMcpRegistrations: new Map(),
+    fileChoosers: new Map(), webMcpGeneration: 0, webMcpRegistrations: new Map(), webMcpState: createWebMcpPageState(),
     permissionRequests: new Set(), permissionPrompt: null, agentControls: new Map(), activeBrowserRequests: new Map(), manualNavigation: false, allowedDownload: null,
     blobDownload: null, browserDebugger: null,
     loadError: null, unresponsive: false, crashed: null,
@@ -3936,7 +4529,26 @@ function createViewEntry({ id, conversationId, windowInstanceId, mainWindow, url
     downloadBurstSeq: -1, downloadBurstCount: 0, downloadBurstOrigin: "", downloadBurstAt: 0,
     approvedPrivateOrigins: new Set(),
     layoutBound: false, presented: false, captureWaiters: new Set(), captureInFlight: false, occlusionCapture: null,
+    browserStorageId: typeof options.browserStorageId === "string" && options.browserStorageId.trim()
+      ? options.browserStorageId.trim()
+      : generateBrowserStorageId(),
+    mountGeneration: 1,
+    sessionState: "live-detached",
+    isSuspended: false,
+    isRestoring: false,
+    isColdRestore: Boolean(options.isColdRestore),
+    isTabCaptureActive: false,
+    isAudible: false,
+    isCapturingUserMedia: false,
+    pendingTeardown: null,
+    pendingSuspensionId: null,
+    serializedPageState: options.serializedPageState || null,
+    lastTabActivitySequence: 0,
+    lastTabActivityTime: 0,
   };
+  if (initialPersistenceWindowInstanceId === null && windowInstanceId) {
+    initialPersistenceWindowInstanceId = windowInstanceId;
+  }
   views.set(entry.key, entry);
   entriesByWebContentsId.set(view.webContents.id, entry);
   configureGuestSession(view.webContents.session);
@@ -3947,6 +4559,12 @@ function createViewEntry({ id, conversationId, windowInstanceId, mainWindow, url
   const { width, height } = mainWindow.getContentBounds();
   view.setBounds({ x: 0, y: 0, width, height });
   view.setVisible(false);
+  tabBudgetController.updateTabActivity(entry);
+  pageSnapshotStore.enablePersistence({ browserStorageId: entry.browserStorageId });
+  updateEntrySessionState(entry);
+  if (!options.skipBudgetEnforce) {
+    tabBudgetController.enforceDetachedPageBudget(windowInstanceId);
+  }
   return entry;
 }
 
@@ -4160,8 +4778,19 @@ async function create(payload = {}, control = {}) {
     // Approval/DNS can yield; only this still-owned request may publish a view.
     entry = views.get(key);
     if (!entry) {
-      entry = createViewEntry({ id: requestedId, conversationId: request.conversationId, windowInstanceId, mainWindow, url: requestedUrl });
+      entry = createViewEntry({
+        id: requestedId,
+        conversationId: request.conversationId,
+        windowInstanceId,
+        mainWindow,
+        url: requestedUrl,
+      }, {
+        browserStorageId: payload.browserStorageId,
+      });
       control.onTargetCreated?.(entry);
+    } else if (entry.isSuspended || !entry.view) {
+      await restoreSuspendedEntry(entry);
+      assertCurrent();
     } else if (entry.awaitingHandoff) {
       clearViewHandoffState(entry);
     }
@@ -4255,7 +4884,7 @@ function setBounds(payload = {}) {
   if (existing.awaitingHandoff && isAuthorizedHandoffClaim(existing, { windowInstanceId: payload.window_instance_id, conversationId: owner })) {
     clearViewHandoffState(existing);
   }
-  const entry = selectEntry(id, owner, payload.window_instance_id);
+  const entry = selectEntry(id, owner, payload.window_instance_id, { allowSuspended: true });
   const mainWindow = entry.window;
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   validateViewportPayload(payload);
@@ -4266,6 +4895,16 @@ function setBounds(payload = {}) {
   const zoomFactor = Number(mainWindow.webContents.getZoomFactor?.()) || 1;
   const bounds = normalizeViewBounds({ x, y, width, height }, content, zoomFactor);
   const hiding = bounds.width <= 0 || bounds.height <= 0;
+  if (entry.isSuspended || !entry.view) {
+    entry.lastRequestedBounds = { payload, bounds, zoomFactor };
+    entry.layoutBound = !hiding;
+    if (!hiding && activeViewIds.get(entry.windowInstanceId) === entry.id) {
+      void restoreSuspendedEntry(entry).catch((error) => {
+        appendDesktopLog(`[desktop] failed to restore suspended tab on setBounds: ${error?.message || error}`);
+      });
+    }
+    return true;
+  }
   const pendingOcclusion = entry.occlusionCapture;
   if (pendingOcclusion && !pendingOcclusion.settled) {
     if (hiding) {
@@ -5111,30 +5750,108 @@ async function dispatchControlCommand(payload = {}, control = {}) {
     return { ok: true, action, target: targetState(entry), value };
   }
   if (action === "webmcp_list_tools") {
+    const webMcpState = (entry.webMcpState ??= createWebMcpPageState());
+    if (webMcpState.disabled) {
+      throw createWebMcpDisabledError(webMcpState.disabledReason);
+    }
     const generation = entry.webMcpGeneration, pageUrl = webContents.getURL();
-    const registrations = new Map();
+    const policy = getWebMcpPolicy();
+    const limits = normalizeWebMcpLimits(policy.limits);
+    const allCollected = [];
+    const deniedOrigins = new Set();
     for (const frame of webContents.mainFrame.framesInSubtree) {
-      if (browserUseDecision(permissionDocument(browserSettings), frame.url, "webMcp", getBrowserUseRequirements()) === "deny") continue;
+      const frameOrigin = normalizeOrigin(frame.url);
+      if (browserUseDecision(permissionDocument(browserSettings), frame.url, "webMcp", getBrowserUseRequirements()) === "deny") {
+        if (frameOrigin) deniedOrigins.add(frameOrigin);
+        continue;
+      }
       const frameUrl = frame.url;
       const tools = await frame.executeJavaScript(webMcpExpression({
         action: "list",
         frameUrl,
         pageUrl,
         generation,
-        policy: getWebMcpPolicy(),
+        policy: { enabled: policy.enabled !== false, limits },
       }));
       control.assertOriginalDocument?.();
+      if (webMcpState.disabled) {
+        throw createWebMcpDisabledError(webMcpState.disabledReason);
+      }
       if (frame.isDestroyed() || frame.detached || frame.url !== frameUrl || entry.webMcpGeneration !== generation) {
         throw new Error("The original WebMCP frame changed. Call webmcp_list_tools again.");
       }
-      for (const descriptor of tools) if (browserUseDecision(permissionDocument(browserSettings), descriptor.origin, "webMcp", getBrowserUseRequirements()) !== "deny") {
-        registrations.set(descriptor.registration_id, { descriptor, frame, frameUrl, generation, pageUrl });
+      for (const descriptor of (Array.isArray(tools) ? tools : [])) {
+        allCollected.push({ descriptor, frame, frameUrl });
       }
     }
+    if (allCollected.length > limits.maxTools) {
+      webMcpState.disabled = true;
+      webMcpState.disabledReason = "tool_count";
+      entry.webMcpRegistrations.clear();
+      emit(entry, "webmcp-disabled", { reason: "tool_count", toolCount: allCollected.length, limit: limits.maxTools });
+      throw createWebMcpDisabledError("tool_count");
+    }
+    const registrations = new Map();
+    const allowedDescriptors = [];
+    for (const item of allCollected) {
+      const descriptor = item.descriptor;
+      const decision = browserUseDecision(permissionDocument(browserSettings), descriptor.origin, "webMcp", getBrowserUseRequirements());
+      if (decision === "deny") {
+        if (descriptor.origin) deniedOrigins.add(descriptor.origin);
+        continue;
+      }
+      registrations.set(descriptor.registration_id, {
+        descriptor,
+        frame: item.frame,
+        frameUrl: item.frameUrl,
+        generation,
+        pageUrl,
+      });
+      allowedDescriptors.push(descriptor);
+    }
+    const totalDescriptorBytes = computeWebMcpDescriptorBytes(allowedDescriptors);
+    if (totalDescriptorBytes > limits.maxTotalDescriptorBytes) {
+      webMcpState.disabled = true;
+      webMcpState.disabledReason = "descriptor_bytes";
+      entry.webMcpRegistrations.clear();
+      emit(entry, "webmcp-disabled", {
+        reason: "descriptor_bytes",
+        descriptorBytes: totalDescriptorBytes,
+        limit: limits.maxTotalDescriptorBytes,
+      });
+      throw createWebMcpDisabledError("descriptor_bytes");
+    }
+    const prevSnapshot = webMcpState.snapshot;
+    if (prevSnapshot != null) {
+      const excludedOrigins = new Set([...deniedOrigins, ...(prevSnapshot.deniedOrigins || [])]);
+      const prevFingerprint = canonicalWebMcpToolsFingerprint(prevSnapshot.tools, excludedOrigins);
+      const nextFingerprint = canonicalWebMcpToolsFingerprint(allowedDescriptors, excludedOrigins);
+      if (prevFingerprint !== nextFingerprint) {
+        webMcpState.registrationChanges += 1;
+        if (webMcpState.registrationChanges > limits.maxRegistrationChanges) {
+          webMcpState.disabled = true;
+          webMcpState.disabledReason = "registration_changes";
+          entry.webMcpRegistrations.clear();
+          emit(entry, "webmcp-disabled", {
+            reason: "registration_changes",
+            registrationChanges: webMcpState.registrationChanges,
+            limit: limits.maxRegistrationChanges,
+          });
+          throw createWebMcpDisabledError("registration_changes");
+        }
+      }
+    }
+    webMcpState.snapshot = {
+      tools: allowedDescriptors,
+      deniedOrigins,
+    };
     entry.webMcpRegistrations = registrations;
-    return { ok: true, action, target: targetState(entry), value: { tools: [...registrations.values()].map(item => item.descriptor) } };
+    return { ok: true, action, target: targetState(entry), value: { tools: allowedDescriptors } };
   }
   if (action === "webmcp_invoke_tool") {
+    if (entry.webMcpState?.disabled) {
+      throw createWebMcpDisabledError(entry.webMcpState.disabledReason);
+    }
     const registration = entry.webMcpRegistrations.get(payload.registration_id), captured = control.browserCapture.siteTool;
     if (!registration || registration.generation !== entry.webMcpGeneration || registration.frame.frameToken !== captured.frameToken
       || canonicalJson(registration.descriptor) !== captured.fingerprint || registration.frame.url !== captured.frameUrl) {
@@ -6164,14 +6881,21 @@ async function runPageCommand(payload = {}) {
   throw new Error(`Unsupported browser page command: ${payload.action}`);
 }
 
-function closeEntry(entry) {
+function closeEntry(entry, { deleteSnapshot = true } = {}) {
   const requestedId = entry.id;
+  if (deleteSnapshot) {
+    pageSnapshotStore.deleteClosedPageAndFlush(entry);
+  } else {
+    pageSnapshotStore.persistCurrent(entry);
+  }
   clearViewHandoffState(entry);
   clearDraggedImagesForEntry(entry);
   clearPendingCursorArrivalsForEntry(entry.key);
   dismissGuestPermissions(entry);
   entry.agentControls.clear();
   entry.allowedDownload = null;
+  entry.pendingTeardown = null;
+  entry.pendingSuspensionId = null;
   closeBrowserDebugger(entry);
   if (entry.occlusionCapture && !entry.occlusionCapture.settled) {
     settleOcclusionCapture(entry, entry.occlusionCapture, null, new Error("Browser tab closed before screenshot presentation completed."), { flushDeferredHide: false });
@@ -6181,7 +6905,7 @@ function closeEntry(entry) {
   }
   pendingNavigations.delete(entry.key);
   const mainWindow = entry.window;
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  if (mainWindow && !mainWindow.isDestroyed() && entry.view) {
     try { mainWindow.contentView.removeChildView(entry.view); } catch { /* already detached */ }
   }
   views.delete(entry.key);
@@ -6218,8 +6942,8 @@ function close(payload = {}) {
     pendingNavigations.delete(key);
     return true;
   }
-  const entry = selectEntry(id, owner, windowInstanceId);
-  return closeEntry(entry);
+  const entry = selectEntry(id, owner, windowInstanceId, { allowSuspended: true });
+  return closeEntry(entry, { deleteSnapshot: true });
 }
 
 function closeConversation(conversationId, windowInstanceId) {
@@ -6232,8 +6956,9 @@ function closeConversation(conversationId, windowInstanceId) {
   let closed = 0;
   for (const entry of Array.from(views.values())) {
     if (entry.conversationId !== owner || entry.windowInstanceId !== windowInstanceId) continue;
-    if (closeEntry(entry)) closed += 1;
+    if (closeEntry(entry, { deleteSnapshot: true })) closed += 1;
   }
+  pageSnapshotStore.deleteConversationAndFlush(owner);
   return closed;
 }
 
@@ -6251,6 +6976,7 @@ function transferOwner(fromOwner, toOwner, windowInstanceId) {
   for (const entry of views.values()) {
     if (entry.windowInstanceId !== windowInstanceId || entry.conversationId !== source) continue;
     entry.conversationId = target;
+    pageSnapshotStore.reassociateAndFlush(entry);
     transferred++;
   }
   return transferred;
@@ -6364,11 +7090,23 @@ function disposeAll() {
   pendingGuestPermissionPrompts.clear();
   inlinePermissionPromptWindows.clear();
   pendingNavigations.clear();
-  for (const entry of Array.from(views.values())) closeEntry(entry);
+  persistWindowSnapshots();
+  for (const entry of Array.from(views.values())) closeEntry(entry, { deleteSnapshot: false });
+  for (const entry of Array.from(standaloneWindowEntries.values())) {
+    standaloneWindowEntries.delete(entry.key);
+    if (Number.isFinite(entry.webContentsId) && entriesByWebContentsId.get(entry.webContentsId) === entry) {
+      entriesByWebContentsId.delete(entry.webContentsId);
+    }
+  }
+  tabBudgetController.dispose();
+  pageSnapshotStore.clearInMemory();
+  initialPersistenceWindowInstanceId = null;
   activeViewIds.clear();
 }
 
 function releaseWindow(windowInstanceId) {
+  persistWindowSnapshots(windowInstanceId);
+  tabBudgetController.handleWindowClosed(windowInstanceId);
   clearDraggedImagesForWindow(windowInstanceId);
   clearBrowserOwnerPermissions(windowInstanceId);
   const ownerWin = getWindowByInstanceId(windowInstanceId);
@@ -6383,7 +7121,10 @@ function releaseWindow(windowInstanceId) {
     if (request.windowInstanceId === windowInstanceId) pendingNavigations.delete(key);
   }
   for (const entry of Array.from(views.values())) {
-    if (entry.windowInstanceId === windowInstanceId) closeEntry(entry);
+    if (entry.windowInstanceId === windowInstanceId) closeEntry(entry, { deleteSnapshot: false });
+  }
+  if (initialPersistenceWindowInstanceId === windowInstanceId) {
+    initialPersistenceWindowInstanceId = null;
   }
   activeViewIds.delete(windowInstanceId);
 }
@@ -6404,7 +7145,18 @@ module.exports = {
   recover,
   classifyLoadError,
   fetchImagePayloadForAttach,
+  registerStandaloneBrowserWindow,
   openContextLinkInNewWindow,
+  syncWindowPresentation,
+  suspendDetachedEntry,
+  suspendTab,
+  acknowledgeTeardown,
+  restoreSuspendedEntry,
+  restoreTab,
+  getPageRestoreResults,
+  getTabLifecycleState,
+  persistWindowSnapshots,
+  capturePageSnapshot,
   refreshDownloadFileExistsAsync,
   listDownloads,
   getActiveDownloadIds,

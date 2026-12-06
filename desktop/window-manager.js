@@ -76,6 +76,8 @@ const mainWindows = new Map();
 const auxiliaryWindows = new Map();
 const windowStateSaveTimers = new Map();
 let systemFocusSuppressed = false;
+let isAppQuitting = false;
+let lastActivePrimaryWindow = null;
 
 // Dependencies injected via init()
 let appendDesktopLog = () => {};
@@ -88,6 +90,8 @@ let getAppRoot = () => process.cwd();
 let onMainWindowCreated = null;
 let onMainWindowClosed = null;
 let onMainWindowCloseCancelled = () => {};
+let onPrimaryWindowClosing = null;
+let isAppQuittingFn = null;
 let onDiagnosticIncident = null;
 let appProtocolReady = false;
 
@@ -106,8 +110,36 @@ function init(deps) {
   if (typeof deps.onMainWindowCreated === "function") onMainWindowCreated = deps.onMainWindowCreated;
   if (typeof deps.onMainWindowClosed === "function") onMainWindowClosed = deps.onMainWindowClosed;
   if (typeof deps.onMainWindowCloseCancelled === "function") onMainWindowCloseCancelled = deps.onMainWindowCloseCancelled;
+  if (typeof deps.onPrimaryWindowClosing === "function") onPrimaryWindowClosing = deps.onPrimaryWindowClosing;
+  if (typeof deps.isAppQuitting === "function") isAppQuittingFn = deps.isAppQuitting;
   if (typeof deps.onDiagnosticIncident === "function") onDiagnosticIncident = deps.onDiagnosticIncident;
   if (typeof deps.appProtocolReady === "boolean") appProtocolReady = deps.appProtocolReady;
+}
+
+function markAppQuitting() {
+  isAppQuitting = true;
+  const primary = getPrimaryWindows()[0] || getMainWindow();
+  if (primary && !primary.isDestroyed?.()) {
+    try { persistWindowState(primary); } catch {}
+  }
+}
+
+function resetAppQuitting() {
+  isAppQuitting = false;
+}
+
+function getAppQuitting() {
+  return isAppQuitting || (typeof isAppQuittingFn === "function" && isAppQuittingFn() === true);
+}
+
+function isPrimaryMainWindowRecord(record) {
+  return Boolean(record && !record.popout && !record.detached);
+}
+
+function getPrimaryWindows() {
+  return Array.from(mainWindows.values())
+    .filter((record) => isPrimaryMainWindowRecord(record) && record.window && !record.window.isDestroyed?.())
+    .map((record) => record.window);
 }
 
 function setAppProtocolReady(ready) {
@@ -431,6 +463,9 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     closeDialogPending: false,
     unsentReviewComments: { count: 0, conversationId: "", summary: "" } };
   mainWindows.set(record.webContents, record);
+  if (isPrimaryMainWindowRecord(record)) {
+    lastActivePrimaryWindow = mainWindow;
+  }
 
   if (onMainWindowCreated) onMainWindowCreated(mainWindow, record);
 
@@ -438,6 +473,13 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     record.readyToShow = true;
     if (!record.deferShow && !mainWindow.isDestroyed?.()) {
       mainWindow.show();
+    }
+  });
+
+  mainWindow.on("focus", () => {
+    if (isPrimaryMainWindowRecord(record)) {
+      lastActivePrimaryWindow = mainWindow;
+      record.hiddenOnClose = false;
     }
   });
 
@@ -496,14 +538,50 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
       });
       return;
     }
-    record.nativeCloseAttempt = true;
-    record.requestedReload = null;
     clearWindowStateSaveTimer(mainWindow);
     persistWindowState(mainWindow);
+    const isPrimary = isPrimaryMainWindowRecord(record);
+    const hasOtherPrimary = isPrimary && getPrimaryWindows().some((candidate) => candidate !== mainWindow);
+    if (
+      process.platform === "darwin"
+      && !getAppQuitting()
+      && isPrimary
+      && !hasOtherPrimary
+      && typeof mainWindow.hide === "function"
+    ) {
+      record.closeConfirmed = false;
+      record.nativeCloseAttempt = false;
+      record.hiddenOnClose = true;
+      if (typeof onPrimaryWindowClosing === "function") {
+        try { onPrimaryWindowClosing(mainWindow, record); } catch {}
+      }
+      if (mainWindow.isFullScreen?.()) {
+        event.preventDefault();
+        if (!record.pendingHideAfterFullScreen) {
+          record.pendingHideAfterFullScreen = true;
+          mainWindow.once("leave-full-screen", () => {
+            record.pendingHideAfterFullScreen = false;
+            if (!getAppQuitting() && record.hiddenOnClose && !mainWindow.isDestroyed?.()) {
+              mainWindow.hide();
+            }
+          });
+          mainWindow.setFullScreen(false);
+        }
+        return;
+      }
+      event.preventDefault();
+      mainWindow.hide();
+      return;
+    }
+    record.nativeCloseAttempt = true;
+    record.requestedReload = null;
   });
 
   mainWindow.on("closed", () => {
     clearWindowStateSaveTimer(mainWindow);
+    if (lastActivePrimaryWindow === mainWindow) {
+      lastActivePrimaryWindow = null;
+    }
     mainWindows.delete(record.webContents);
     if (onMainWindowClosed) onMainWindowClosed(mainWindow, record);
   });
@@ -622,6 +700,26 @@ function focusSourceWindow(win) {
   if (!sourceWin) return null;
   focusMainWindow(sourceWin);
   return sourceWin;
+}
+
+function showLastActivePrimaryWindow() {
+  const candidate = lastActivePrimaryWindow && !lastActivePrimaryWindow.isDestroyed?.()
+    ? lastActivePrimaryWindow
+    : (getPrimaryWindows()[0] || null);
+  if (!candidate || candidate.isDestroyed?.()) {
+    lastActivePrimaryWindow = null;
+    return null;
+  }
+  const record = getWindowRecord(candidate);
+  if (record) {
+    record.hiddenOnClose = false;
+    record.pendingHideAfterFullScreen = false;
+    record.deferShow = false;
+  }
+  if (candidate.isMinimized?.()) candidate.restore();
+  candidate.show?.();
+  candidate.focus?.();
+  return candidate;
 }
 
 function getMainWindow() {
@@ -1015,6 +1113,11 @@ module.exports = {
   revealMainWindow,
   focusMainWindow,
   focusSourceWindow,
+  showLastActivePrimaryWindow,
+  getPrimaryWindows,
+  markAppQuitting,
+  resetAppQuitting,
+  getAppQuitting,
   getMainWindow,
   getMainWindows,
   getWindowRecord,

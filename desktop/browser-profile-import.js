@@ -113,46 +113,207 @@ function parseBooleanPolicyFlag(value) {
   return null;
 }
 
+function stripTomlInlineComment(line) {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inDouble) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === "#") {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function parseStrictTomlBoolean(rawValue) {
+  const trimmed = String(rawValue || "").trim();
+  if (trimmed === "true") return true;
+  if (trimmed === "false") return false;
+  return null;
+}
+
+function readInAppBrowserImportFlagFromObject(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  // Check official camelCase & snake_case paths first:
+  // requirements.inAppBrowser.allowExternalBrowserSettingsImport (Codex Desktop)
+  // in_app_browser.allow_external_browser_settings_import (Codex Rust requirements.toml)
+  const nestedCandidates = [
+    obj.requirements?.inAppBrowser?.allowExternalBrowserSettingsImport,
+    obj.requirements?.in_app_browser?.allow_external_browser_settings_import,
+    obj.inAppBrowser?.allowExternalBrowserSettingsImport,
+    obj.in_app_browser?.allow_external_browser_settings_import,
+    obj.inAppBrowser?.allow_external_browser_settings_import,
+    obj.in_app_browser?.allowExternalBrowserSettingsImport,
+    obj.allowExternalBrowserSettingsImport,
+    obj.allow_external_browser_settings_import,
+  ];
+  for (const val of nestedCandidates) {
+    if (val === false) return false;
+    if (val === true) return true;
+  }
+  // Legacy / custom alias support
+  if (
+    obj.allowBrowserProfileImport === false
+    || obj.allowExternalBrowserImport === false
+    || obj.allow_browser_profile_import === false
+    || obj.allow_external_browser_import === false
+    || obj.disableBrowserProfileImport === true
+    || obj.disable_browser_profile_import === true
+    || obj.browser?.allowProfileImport === false
+    || obj.browser?.allowExternalImport === false
+    || obj.browser?.disableProfileImport === true
+    || obj.browser?.allowExternalBrowserSettingsImport === false
+    || obj.browser?.allow_external_browser_settings_import === false
+  ) {
+    return false;
+  }
+  return null;
+}
+
+function parseInAppBrowserRequirementsToml(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      return readInAppBrowserImportFlagFromObject(JSON.parse(trimmed));
+    } catch {
+      return null;
+    }
+  }
+  let currentSection = "";
+  let officialDecision = null;
+  let legacyDeny = false;
+  const lines = raw.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = stripTomlInlineComment(rawLine).trim();
+    if (!line) continue;
+    const sectionMatch = line.match(/^\[\s*([^\[\]]+?)\s*\]$/);
+    if (sectionMatch) {
+      currentSection = sectionMatch[1].trim().replace(/^["']|["']$/g, "");
+      continue;
+    }
+    const eqIndex = line.indexOf("=");
+    if (eqIndex <= 0) continue;
+    const key = line.slice(0, eqIndex).trim();
+    const value = line.slice(eqIndex + 1).trim();
+
+    // 1) Official `[in_app_browser]` section key
+    if (
+      (currentSection === "in_app_browser" || currentSection === "inAppBrowser")
+      && (key === "allow_external_browser_settings_import" || key === "allowExternalBrowserSettingsImport")
+    ) {
+      const boolVal = parseStrictTomlBoolean(value);
+      if (boolVal !== null) officialDecision = boolVal;
+      continue;
+    }
+
+    // 2) Official top-level dotted key: `in_app_browser.allow_external_browser_settings_import = false`
+    if (
+      !currentSection
+      && (
+        key === "in_app_browser.allow_external_browser_settings_import"
+        || key === "inAppBrowser.allowExternalBrowserSettingsImport"
+        || key === "allow_external_browser_settings_import"
+        || key === "allowExternalBrowserSettingsImport"
+      )
+    ) {
+      const boolVal = parseStrictTomlBoolean(value);
+      if (boolVal !== null) officialDecision = boolVal;
+      continue;
+    }
+
+    // 3) Official inline table: `in_app_browser = { allow_external_browser_settings_import = false }`
+    if (!currentSection && (key === "in_app_browser" || key === "inAppBrowser") && value.startsWith("{") && value.endsWith("}")) {
+      const inner = value.slice(1, -1);
+      const inlineMatch = inner.match(/(?:^|,)\s*(?:allow_external_browser_settings_import|allowExternalBrowserSettingsImport)\s*=\s*(true|false)\b/);
+      if (inlineMatch) {
+        officialDecision = inlineMatch[1] === "true";
+      }
+      continue;
+    }
+
+    // 4) Legacy aliases
+    if (
+      (key === "allow_browser_profile_import" || key === "allow_external_browser_import")
+      && parseStrictTomlBoolean(value) === false
+    ) {
+      legacyDeny = true;
+    } else if (key === "disable_browser_profile_import" && parseStrictTomlBoolean(value) === true) {
+      legacyDeny = true;
+    }
+  }
+  if (officialDecision === false || legacyDeny) return false;
+  if (officialDecision === true) return true;
+  return null;
+}
+
 function isExternalBrowserImportAllowed({
   env = process.env,
   managedSettingsDir = env?.MINICODE_MANAGED_SETTINGS_DIR || "",
   requirementsFile = env?.MINICODE_REQUIREMENTS_FILE || "",
   preferences = null,
+  requirements = null,
 } = {}) {
   const disableEnv = parseBooleanPolicyFlag(env?.MINICODE_DISABLE_BROWSER_PROFILE_IMPORT);
   if (disableEnv === true) return false;
   const allowEnv = parseBooleanPolicyFlag(env?.MINICODE_ALLOW_BROWSER_PROFILE_IMPORT);
   if (allowEnv === false) return false;
+  const officialAllowEnv = parseBooleanPolicyFlag(env?.MINICODE_ALLOW_EXTERNAL_BROWSER_SETTINGS_IMPORT);
+  if (officialAllowEnv === false) return false;
 
-  if (preferences && typeof preferences === "object") {
-    if (preferences.allowExternalBrowserImport === false || preferences.allowBrowserProfileImport === false) {
+  if (requirements && typeof requirements === "object") {
+    if (readInAppBrowserImportFlagFromObject(requirements) === false) {
       return false;
     }
-    if (preferences.disableBrowserProfileImport === true) {
+  }
+
+  if (preferences && typeof preferences === "object") {
+    if (readInAppBrowserImportFlagFromObject(preferences) === false) {
       return false;
     }
   }
 
   if (typeof managedSettingsDir === "string" && managedSettingsDir.trim()) {
     const baseDir = managedSettingsDir.trim();
-    for (const filename of ["managed-settings.json", "settings.json"]) {
+    for (const filename of ["managed-settings.json", "settings.json", "requirements.json"]) {
       const candidate = path.join(baseDir, filename);
       if (!fs.existsSync(candidate)) continue;
       try {
         const parsed = JSON.parse(fs.readFileSync(candidate, "utf8"));
-        if (!parsed || typeof parsed !== "object") continue;
-        if (
-          parsed.allowBrowserProfileImport === false
-          || parsed.allowExternalBrowserImport === false
-          || parsed.disableBrowserProfileImport === true
-          || parsed.browser?.allowProfileImport === false
-          || parsed.browser?.allowExternalImport === false
-          || parsed.browser?.disableProfileImport === true
-        ) {
+        if (readInAppBrowserImportFlagFromObject(parsed) === false) {
           return false;
         }
       } catch {
         // Ignore unreadable/malformed managed policy file
+      }
+    }
+    const managedToml = path.join(baseDir, "requirements.toml");
+    if (fs.existsSync(managedToml)) {
+      try {
+        if (parseInAppBrowserRequirementsToml(fs.readFileSync(managedToml, "utf8")) === false) {
+          return false;
+        }
+      } catch {
+        // Ignore unreadable requirements file
       }
     }
   }
@@ -160,10 +321,7 @@ function isExternalBrowserImportAllowed({
   if (typeof requirementsFile === "string" && requirementsFile.trim() && fs.existsSync(requirementsFile.trim())) {
     try {
       const raw = fs.readFileSync(requirementsFile.trim(), "utf8");
-      if (
-        /^\s*(?:allow_browser_profile_import|allow_external_browser_import)\s*=\s*false\b/m.test(raw)
-        || /^\s*disable_browser_profile_import\s*=\s*true\b/m.test(raw)
-      ) {
+      if (parseInAppBrowserRequirementsToml(raw) === false) {
         return false;
       }
     } catch {
@@ -367,6 +525,8 @@ function createBrowserProfileImporter({
 module.exports = {
   createBrowserProfileImporter,
   isExternalBrowserImportAllowed,
+  parseInAppBrowserRequirementsToml,
+  readInAppBrowserImportFlagFromObject,
   chromeUserDataRoot,
   chromiumUserDataRoots,
   readChromiumBookmarks,

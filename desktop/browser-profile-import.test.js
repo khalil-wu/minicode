@@ -251,3 +251,115 @@ test("BROWSER-02 & W9FDR-08: preload exposes browserImport.importData alongside 
   const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
   assert.match(mainSource, /createBrowserProfileImporter\(\{[\s\S]*bookmarks:\s*browserBookmarks[\s\S]*isImportAllowed:/);
 });
+
+test("DESK-002: official in_app_browser requirements key allow_external_browser_settings_import blocks discovery and import", async t => {
+  const { isExternalBrowserImportAllowed } = require("./browser-profile-import");
+  const { directory, rootPath, request } = fixture(t);
+  const reqFile = path.join(directory, "requirements.toml");
+
+  // Official TOML section deny
+  fs.writeFileSync(reqFile, "[in_app_browser]\nallow_external_browser_settings_import = false\n", "utf8");
+  assert.equal(isExternalBrowserImportAllowed({ env: { MINICODE_REQUIREMENTS_FILE: reqFile } }), false);
+
+  // Official TOML dotted key deny
+  fs.writeFileSync(reqFile, "in_app_browser.allow_external_browser_settings_import = false # managed deny\n", "utf8");
+  assert.equal(isExternalBrowserImportAllowed({ env: { MINICODE_REQUIREMENTS_FILE: reqFile } }), false);
+
+  // Official TOML inline table deny
+  fs.writeFileSync(reqFile, "in_app_browser = { allow_external_browser_settings_import = false }\n", "utf8");
+  assert.equal(isExternalBrowserImportAllowed({ env: { MINICODE_REQUIREMENTS_FILE: reqFile } }), false);
+
+  // Official TOML explicit allow
+  fs.writeFileSync(reqFile, "[in_app_browser]\nallow_external_browser_settings_import = true\n", "utf8");
+  assert.equal(isExternalBrowserImportAllowed({ env: { MINICODE_REQUIREMENTS_FILE: reqFile } }), true);
+
+  // Official camelCase requirements object / managed-settings.json deny
+  assert.equal(isExternalBrowserImportAllowed({ env: {}, requirements: { inAppBrowser: { allowExternalBrowserSettingsImport: false } } }), false);
+  assert.equal(isExternalBrowserImportAllowed({ env: {}, preferences: { inAppBrowser: { allowExternalBrowserSettingsImport: false } } }), false);
+  const managedDir = path.join(directory, "managed-official");
+  fs.mkdirSync(managedDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(managedDir, "managed-settings.json"),
+    JSON.stringify({ requirements: { inAppBrowser: { allowExternalBrowserSettingsImport: false } } }),
+  );
+  assert.equal(isExternalBrowserImportAllowed({ env: {}, managedSettingsDir: managedDir }), false);
+
+  // End-to-end importer guard with official TOML deny
+  fs.writeFileSync(reqFile, "[in_app_browser]\nallow_external_browser_settings_import = false\n", "utf8");
+  const gatedService = createBrowserProfileImporter({
+    history,
+    rootPath,
+    temporaryRoot: directory,
+    isImportAllowed: () => isExternalBrowserImportAllowed({ env: { MINICODE_REQUIREMENTS_FILE: reqFile } }),
+  });
+  assert.equal(gatedService.isImportAllowed(), false);
+  assert.deepEqual(gatedService.listImportableBrowserProfiles(), []);
+  await assert.rejects(() => gatedService.importBrowserProfile(request), /disabled by policy/);
+});
+
+test("DESK-018: bookmark update and JSON import persist to disk, survive reload, and broadcast over IPC", t => {
+  const bookmarks = require("./browser-bookmarks");
+  const { directory, service } = fixture(t);
+  const bookmarksPath = path.join(directory, "desk018-bookmarks.json");
+  bookmarks.init(bookmarksPath);
+  const initial = bookmarks.add({ url: "https://audit.example/", title: "Old title", folder: "old-folder" });
+
+  const handlers = new Map();
+  const broadcasts = [];
+  const mainFrame = {};
+  const contents = {
+    mainFrame,
+    send(channel, payload) {
+      broadcasts.push({ channel, payload });
+    },
+  };
+  const win = { webContents: contents, isDestroyed: () => false };
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox, process, console, __dirname, Buffer, URL, setTimeout, clearTimeout,
+    require(name) { return name === "electron" ? { ipcMain: { on() {}, handle(channel, handler) { handlers.set(channel, handler); } } } : require(name); },
+  });
+  moduleBox.exports.init({
+    browserProfileImport: service,
+    browserHistory: history,
+    browserBookmarks: bookmarks,
+    getWindowForSender: sender => sender === contents ? win : null,
+    getWindowRecord: () => ({ windowInstanceId: "desk018-win" }),
+    getMainWindows: () => [win],
+  });
+  moduleBox.exports.registerIpcHandlers();
+  const event = { sender: contents, senderFrame: mainFrame };
+
+  // Edit bookmark title & folder through IPC
+  const updated = handlers.get("minicode:browser:updateBookmark")(event, initial.id, {
+    title: "Updated title",
+    folder: "renamed-folder",
+  });
+  assert.equal(updated.id, initial.id);
+  assert.equal(updated.title, "Updated title");
+  assert.equal(updated.folder, "renamed-folder");
+  assert.ok(broadcasts.some(b => b.channel === "minicode:browser:bookmarksChanged"));
+
+  // JSON import through IPC
+  const imported = handlers.get("minicode:browser:importBookmarks")(event, [
+    { title: "Imported", url: "https://imported.example/", folder: "ImportedFolder" },
+    { title: "Invalid", url: "javascript:alert(1)" },
+  ]);
+  assert.equal(imported.imported, 1);
+  assert.equal(imported.skippedInvalid, 1);
+  assert.equal(imported.total, 2);
+
+  // Cold reload from disk preserves both edited bookmark and imported JSON bookmark
+  bookmarks.init(bookmarksPath);
+  const reloaded = handlers.get("minicode:browser:bookmarks")(event);
+  assert.equal(reloaded.length, 2);
+  const editedAfterReload = reloaded.find(item => item.id === initial.id);
+  assert.equal(editedAfterReload.title, "Updated title");
+  assert.equal(editedAfterReload.folder, "renamed-folder");
+  assert.ok(reloaded.some(item => item.url === "https://imported.example/" && item.folder === "ImportedFolder"));
+
+  // Preload exposes updateBookmark & importBookmarks
+  const preloadSource = fs.readFileSync(path.join(__dirname, "preload.js"), "utf8");
+  assert.match(preloadSource, /updateBookmark:.*minicode:browser:updateBookmark/);
+  assert.match(preloadSource, /importBookmarks:.*minicode:browser:importBookmarks/);
+});

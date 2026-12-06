@@ -142,6 +142,59 @@ function add(entry) {
   return { ...created };
 }
 
+function update(idOrPayload, maybePatch = null) {
+  let id = "";
+  let patch = null;
+  if (typeof idOrPayload === "string") {
+    id = idOrPayload.trim();
+    patch = maybePatch && typeof maybePatch === "object" ? maybePatch : {};
+  } else if (idOrPayload && typeof idOrPayload === "object") {
+    id = typeof idOrPayload.id === "string" ? idOrPayload.id.trim() : "";
+    patch = idOrPayload;
+  }
+  if (!id || !patch) return null;
+  const index = bookmarks.findIndex((item) => item.id === id);
+  if (index === -1) return null;
+  const current = bookmarks[index];
+  let nextUrl = current.url;
+  if (patch.url !== undefined) {
+    const normalized = normalizeHttpUrl(patch.url);
+    if (!normalized) {
+      throw new TypeError("Bookmark requires a valid http(s) URL");
+    }
+    nextUrl = normalized;
+  }
+  const nextFolder = patch.folder !== undefined ? normalizeFolder(patch.folder) : current.folder;
+  const nextTitle = patch.title !== undefined
+    ? (typeof patch.title === "string" && patch.title.trim() ? patch.title.trim() : nextUrl)
+    : current.title;
+  const nextSource = patch.source !== undefined ? normalizeSource(patch.source, current.source) : current.source;
+  const updated = {
+    ...current,
+    url: nextUrl,
+    title: nextTitle,
+    folder: nextFolder,
+    source: nextSource,
+  };
+  const nextKey = bookmarkKey(updated.url, updated.folder);
+  const nextList = [];
+  for (let i = 0; i < bookmarks.length; i += 1) {
+    if (i === index) {
+      nextList.push(updated);
+      continue;
+    }
+    const existing = bookmarks[i];
+    if (bookmarkKey(existing.url, existing.folder) === nextKey) {
+      continue;
+    }
+    nextList.push(existing);
+  }
+  bookmarks = nextList;
+  dirty = true;
+  persistSync();
+  return { ...updated };
+}
+
 function remove(ids) {
   if (!Array.isArray(ids) || ids.length === 0) return false;
   const idSet = new Set(ids.map((id) => String(id || "")));
@@ -160,11 +213,15 @@ function clear() {
   return true;
 }
 
-function importBookmarks(items, { source = "imported" } = {}) {
-  if (!Array.isArray(items) || items.length === 0) {
-    return { imported: 0, skippedExisting: 0, skippedInvalid: 0, total: bookmarks.length };
+function importBookmarks(itemsOrPayload, options = {}) {
+  const payload = Array.isArray(itemsOrPayload)
+    ? { items: itemsOrPayload, ...options }
+    : (itemsOrPayload && typeof itemsOrPayload === "object" ? { ...options, ...itemsOrPayload } : { items: [] });
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  if (items.length === 0) {
+    return { imported: 0, skippedExisting: 0, skippedInvalid: 0, total: bookmarks.length, bookmarks: list() };
   }
-  const normalizedSource = normalizeSource(source, "imported");
+  const normalizedSource = normalizeSource(payload.source, "imported");
   const existingKeys = new Set(bookmarks.map((item) => bookmarkKey(item.url, item.folder)));
   const added = [];
   let skippedExisting = 0;
@@ -183,13 +240,16 @@ function importBookmarks(items, { source = "imported" } = {}) {
       continue;
     }
     existingKeys.add(key);
+    const createdAt = Number.isFinite(Number(item?.addedAt))
+      ? Number(item.addedAt)
+      : (Number.isFinite(Number(item?.createdAt)) ? Number(item.createdAt) : now);
     added.push({
-      id: crypto.randomUUID(),
+      id: typeof item?.id === "string" && item.id.trim() ? item.id.trim() : crypto.randomUUID(),
       url,
       title: typeof item?.title === "string" && item.title.trim() ? item.title.trim() : url,
       folder,
-      source: normalizedSource,
-      addedAt: Number.isFinite(Number(item?.addedAt)) ? Number(item.addedAt) : now,
+      source: normalizeSource(item?.source, normalizedSource),
+      addedAt: createdAt,
     });
   }
   if (added.length > 0) {
@@ -202,6 +262,7 @@ function importBookmarks(items, { source = "imported" } = {}) {
     skippedExisting,
     skippedInvalid,
     total: bookmarks.length,
+    bookmarks: list(),
   };
 }
 
@@ -209,6 +270,7 @@ module.exports = {
   init,
   list,
   add,
+  update,
   remove,
   clear,
   importBookmarks,

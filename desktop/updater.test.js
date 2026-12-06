@@ -680,3 +680,71 @@ test("W10APP-11: IdleUpdateInstaller honors preference, powerMonitor events, idl
   assert.equal(pm.listenerCount("lock-screen"), 0);
   assert.equal(pm.listenerCount("unlock-screen"), 0);
 });
+
+test("DESK-010: createRollbackBackup completes Windows EFS streaming fallback without ReferenceError in logger callback", async () => {
+  const vm = require("node:vm");
+  const crypto = require("node:crypto");
+  const counters = { mkdir: 0, readdir: 0, pipeline: 0, nativeCopy: 0, logs: [] };
+  const efsError = () => Object.assign(new Error("EFS failure"), { errno: 6000, code: "ERROR_ENCRYPTION_FAILED" });
+  const writtenFiles = new Set();
+  const fakeFs = {
+    existsSync: (p) => writtenFiles.has(String(p)),
+    createReadStream: (file) => ({ file }),
+    createWriteStream: (file) => {
+      writtenFiles.add(String(file));
+      return { file };
+    },
+    promises: {
+      mkdir: async () => { counters.mkdir += 1; },
+      rm: async () => {},
+      rename: async () => {},
+      cp: async () => { counters.nativeCopy += 1; throw efsError(); },
+      readdir: async () => {
+        counters.readdir += 1;
+        return [{ name: "MiniCode.exe", isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true }];
+      },
+    },
+  };
+  const streams = { pipeline: async () => { counters.pipeline += 1; } };
+  const processFixture = { platform: "win32", pid: 42, env: {} };
+  const globals = { Error, process: processFixture, AbortController, setTimeout, clearTimeout, URL, Response, Buffer };
+  const loadInVm = (file, deps) => {
+    const src = fs.readFileSync(path.join(__dirname, file), "utf8");
+    const mod = { exports: {} };
+    vm.runInNewContext(`(function(require,module,exports){${src}\n})`, globals)(
+      (name) => deps[name],
+      mod,
+      mod.exports,
+    );
+    return mod.exports;
+  };
+  const platformMod = loadInVm("platform-resilience.js", {
+    "node:child_process": {},
+    "node:fs": fakeFs,
+    "node:path": path.win32,
+    "node:stream": {},
+    "node:stream/promises": streams,
+    "node:url": require("node:url"),
+  });
+  const updaterMod = loadInVm("updater.js", {
+    "node:fs": fakeFs,
+    "node:path": path.win32,
+    "node:crypto": crypto,
+    "node:child_process": {},
+    "./utils": { atomicWriteTextSync() {} },
+    "./platform-resilience": platformMod,
+  });
+  updaterMod.init({
+    app: { getPath: (name) => (name === "exe" ? "C:\\Apps\\MiniCode\\MiniCode.exe" : "C:\\FixtureUserData"), getVersion: () => "0.2.4", isPackaged: false },
+    logger: (msg) => counters.logs.push(String(msg)),
+  });
+  const result = await updaterMod.createRollbackBackup({
+    getPath: (name) => (name === "exe" ? "C:\\Apps\\MiniCode\\MiniCode.exe" : "C:\\FixtureUserData"),
+  });
+  assert.equal(result.executableRelativePath, "MiniCode.exe");
+  assert.equal(counters.nativeCopy, 1);
+  assert.equal(counters.readdir, 1);
+  assert.equal(counters.pipeline, 1);
+  assert.ok(counters.logs.some((line) => line.includes("EFS copy fallback started")));
+  assert.ok(counters.logs.some((line) => line.includes("EFS copy fallback succeeded")));
+});

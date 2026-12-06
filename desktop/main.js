@@ -2109,6 +2109,10 @@ windowManager.init({
   desktopIconPath: DESKTOP_ICON_PATH,
   frontendDevUrl: FRONTEND_DEV_URL,
   getAppRoot,
+  isAppQuitting: () => appQuitRequested || rollbackPreparationInProgress,
+  onPrimaryWindowClosing: () => {
+    hideTabDragPreview();
+  },
   onMainWindowCreated: (mainWindow, record) => {
     sandboxServices.attachOwner(mainWindow.webContents);
     attachMainWindowContextMenu(mainWindow, {
@@ -2184,6 +2188,7 @@ windowManager.init({
   onMainWindowCloseCancelled: () => {
     appQuitRequested = false;
     quitCleanupStarted = false;
+    windowManager.resetAppQuitting?.();
     dictationSetup.cancelClose();
     miniQuickChat.cancelClose();
     backendSidecar.resetStopRequested();
@@ -2198,6 +2203,7 @@ const nativeBrowserProxy = createNativeBrowserProxy({
 
 embeddedBrowserManager.init({
   appendDesktopLog,
+  pageSnapshotsFile: path.join(app.getPath("userData"), "browser-page-snapshots.json"),
   getLocale: () => desktopPreferences.getPreferences().localeOverride ?? app.getLocale(),
   getShortcutPreferences: desktopPreferences.getPreferences,
   getWindowByInstanceId: windowManager.getWindowByInstanceId,
@@ -2208,7 +2214,7 @@ embeddedBrowserManager.init({
   browserHistory,
   browserPersonalData,
   onDeepLink: (url, win) => dispatchDeepLink(url, win),
-  onOpenLinkInNewWindow: (_ownerEntry, linkURL) => {
+  onOpenLinkInNewWindow: (ownerEntry, linkURL) => {
     const popup = new BrowserWindow({
       width: 1120,
       height: 760,
@@ -2222,6 +2228,7 @@ embeddedBrowserManager.init({
         partition: "persist:minicode-browser",
       },
     });
+    embeddedBrowserManager.registerStandaloneBrowserWindow(popup, ownerEntry, linkURL);
     popup.webContents.setWindowOpenHandler(({ url }) => (
       embeddedBrowserManager.isAllowedNavigationUrl(url) ? { action: "allow" } : { action: "deny" }
     ));
@@ -2296,7 +2303,10 @@ ipcHandlers.init({
   browserProfileImport: createBrowserProfileImporter({
     history: browserHistory,
     bookmarks: browserBookmarks,
-    isImportAllowed: () => isExternalBrowserImportAllowed({ preferences: desktopPreferences.getPreferences() }),
+    isImportAllowed: () => isExternalBrowserImportAllowed({
+      env: process.env,
+      preferences: desktopPreferences.getPreferences(),
+    }),
     getChromeHistoryDecision: () => embeddedBrowserManager.getChromeHistoryDecision(),
   }),
   createNewWindow: windowManager.createNewWindow,
@@ -2648,6 +2658,7 @@ async function drainDesktopResources() {
 
 async function prepareAutomaticRollback() {
   rollbackPreparationInProgress = true;
+  windowManager.markAppQuitting?.();
   backendSidecar.requestBackendStop();
   try {
     if (typeof dictationSetup !== "undefined" && dictationSetup?.dispose) dictationSetup.dispose();
@@ -2660,6 +2671,7 @@ async function prepareAutomaticRollback() {
     return await updater.prepareRollbackData({ pythonCommand, backendRoot: getAppRoot(), stateRoot: app.getPath("userData") });
   } catch (error) {
     rollbackPreparationInProgress = false;
+    windowManager.resetAppQuitting?.();
     if (typeof dictationSetup !== "undefined" && dictationSetup?.cancelClose) dictationSetup.cancelClose();
     miniQuickChat.cancelClose?.();
     backendSidecar.resetStopRequested?.();
@@ -2671,9 +2683,11 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (rollbackPreparationInProgress) return;
   appQuitRequested = true;
+  windowManager.markAppQuitting?.();
   dictationSetup.dispose();
   try { browserHistory.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser history flush failed: ${error.message}`); }
   try { browserBookmarks.flushSync(); } catch (error) { appendDesktopLog(`[desktop] browser bookmarks flush failed: ${error.message}`); }
+  try { embeddedBrowserManager.persistWindowSnapshots?.(); } catch (error) { appendDesktopLog(`[desktop] browser page snapshots flush failed: ${error.message}`); }
   try { utils.flushDesktopLogSync(); } catch { /* ignore shutdown flush errors */ }
   backendSidecar.requestBackendStop();
   const windows = [...windowManager.getMainWindows(), ...windowManager.getAuxiliaryWindows()];
@@ -2691,6 +2705,7 @@ app.on("before-quit", (event) => {
   }).catch(async (error) => {
     quitCleanupStarted = false;
     appQuitRequested = false;
+    windowManager.resetAppQuitting?.();
     appendDesktopLog(`[desktop] shutdown failed: ${error.message}`);
     try {
       await createStartupFailureWindow(serializeError(error, "MiniCode could not finish shutting down its owned resources."));
@@ -2709,6 +2724,13 @@ app.on("window-all-closed", () => {
 
 app.on("activate", async () => {
   void dictationHotkeys.recheck().catch(error => appendDesktopLog(`[dictation] ${error.message}`));
+  if (appQuitRequested) return;
+  const restored = windowManager.showLastActivePrimaryWindow?.();
+  if (restored) {
+    const rec = windowManager.getWindowRecord?.(restored);
+    if (rec?.windowInstanceId) embeddedBrowserManager.syncWindowPresentation?.(rec.windowInstanceId);
+    return;
+  }
   if (windowManager.getMainWindows().length === 0) {
     await attemptAppStartup("activate");
   }
@@ -2728,8 +2750,14 @@ function syncDockMenu() {
     {
       label: label("新聊天", "New Chat"),
       click: async () => {
-        const target = windowManager.getFocusedMainWindow() || await windowManager.createNewWindow().catch(() => null);
-        if (target) sendWorkbenchMenuEvent("minicode:menu:new-chat", target);
+        const target = windowManager.getFocusedMainWindow()
+          || windowManager.showLastActivePrimaryWindow?.()
+          || await windowManager.createNewWindow().catch(() => null);
+        if (target) {
+          const rec = windowManager.getWindowRecord?.(target);
+          if (rec?.windowInstanceId) embeddedBrowserManager.syncWindowPresentation?.(rec.windowInstanceId);
+          sendWorkbenchMenuEvent("minicode:menu:new-chat", target);
+        }
       },
     },
     {

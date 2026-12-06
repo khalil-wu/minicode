@@ -1608,11 +1608,60 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:browser:removeHistory", withMainSender("minicode:browser:removeHistory", (_event, ids) => (
     typeof ctx.browserHistory.removeAsync === "function" ? ctx.browserHistory.removeAsync(ids) : ctx.browserHistory.remove(ids)
   )));
+  const broadcastBookmarksChanged = () => {
+    const items = ctx.browserBookmarks?.list?.() ?? [];
+    for (const window of ctx.getMainWindows?.() || []) {
+      if (window && !window.isDestroyed?.()) {
+        try {
+          window.webContents?.send?.("minicode:browser:bookmarksChanged", items);
+        } catch {}
+      }
+    }
+  };
   ipcMain.handle("minicode:browser:bookmarks", withMainSender("minicode:browser:bookmarks", (_event, query) => ctx.browserBookmarks?.list?.(query) ?? []));
-  ipcMain.handle("minicode:browser:addBookmark", withMainSender("minicode:browser:addBookmark", (_event, item) => ctx.browserBookmarks?.add?.(item) ?? null));
-  ipcMain.handle("minicode:browser:removeBookmarks", withMainSender("minicode:browser:removeBookmarks", (_event, ids) => ctx.browserBookmarks?.remove?.(ids) ?? false));
-  ipcMain.handle("minicode:browserProfileImport:list", withMainSender("minicode:browserProfileImport:list", () => ctx.browserProfileImport.listImportableBrowserProfiles()));
-  ipcMain.handle("minicode:browserProfileImport:import", withMainSender("minicode:browserProfileImport:import", (_event, request) => ctx.browserProfileImport.importBrowserProfile(request)));
+  ipcMain.handle("minicode:browser:addBookmark", withMainSender("minicode:browser:addBookmark", (_event, item) => {
+    const added = ctx.browserBookmarks?.add?.(item) ?? null;
+    if (added) broadcastBookmarksChanged();
+    return added;
+  }));
+  ipcMain.handle("minicode:browser:updateBookmark", withMainSender("minicode:browser:updateBookmark", (_event, idOrPatch, patch) => {
+    const updated = ctx.browserBookmarks?.update?.(idOrPatch, patch) ?? null;
+    if (updated) broadcastBookmarksChanged();
+    return updated;
+  }));
+  ipcMain.handle("minicode:browser:removeBookmarks", withMainSender("minicode:browser:removeBookmarks", (_event, ids) => {
+    const removed = ctx.browserBookmarks?.remove?.(ids) ?? false;
+    if (removed) broadcastBookmarksChanged();
+    return removed;
+  }));
+  ipcMain.handle("minicode:browser:importBookmarks", withMainSender("minicode:browser:importBookmarks", (_event, itemsOrPayload, options) => {
+    const result = ctx.browserBookmarks?.importBookmarks?.(itemsOrPayload, options) ?? {
+      imported: 0,
+      skippedExisting: 0,
+      skippedInvalid: 0,
+      total: 0,
+      bookmarks: [],
+    };
+    if (result && result.imported > 0) broadcastBookmarksChanged();
+    return result;
+  }));
+  ipcMain.handle("minicode:browser:clearBookmarks", withMainSender("minicode:browser:clearBookmarks", () => {
+    const cleared = ctx.browserBookmarks?.clear?.() ?? false;
+    if (cleared) broadcastBookmarksChanged();
+    return cleared;
+  }));
+  ipcMain.handle("minicode:browserProfileImport:list", withMainSender("minicode:browserProfileImport:list", () => {
+    if (ctx.browserProfileImport?.isImportAllowed?.() === false) return [];
+    return ctx.browserProfileImport.listImportableBrowserProfiles();
+  }));
+  ipcMain.handle("minicode:browserProfileImport:import", withMainSender("minicode:browserProfileImport:import", async (_event, request) => {
+    if (ctx.browserProfileImport?.isImportAllowed?.() === false) {
+      throw new Error("External browser settings import is disabled by policy");
+    }
+    const result = await ctx.browserProfileImport.importBrowserProfile(request);
+    if (result?.bookmarks?.imported > 0) broadcastBookmarksChanged();
+    return result;
+  }));
   ipcMain.handle("minicode:browserProfileImport:isAllowed", withMainSender("minicode:browserProfileImport:isAllowed", () => ctx.browserProfileImport?.isImportAllowed?.() ?? true));
   for (const method of ["listPasswords", "getPassword", "savePassword", "removePassword", "undoRemovePassword", "listContacts", "saveContact", "removeContact", "setAutofillSettings"]) {
     const channel = `minicode:browserPersonalData:${method}`;
@@ -2205,6 +2254,22 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:embeddedBrowser:closeConversation", withMainSender("minicode:embeddedBrowser:closeConversation", (_event, conversationId) => {
     return embeddedBrowser?.closeConversation(conversationId, getWindowInstanceId(_event)) ?? 0;
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:getPageRestoreResults", withMainSender("minicode:embeddedBrowser:getPageRestoreResults", (event, payload) => {
+    const req = Array.isArray(payload) ? { requests: payload } : (payload && typeof payload === "object" ? payload : {});
+    return embeddedBrowser?.getPageRestoreResults?.(browserPayload(event, req)) ?? [];
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:acknowledgeTeardown", withMainSender("minicode:embeddedBrowser:acknowledgeTeardown", (event, payload) => {
+    return embeddedBrowser?.acknowledgeTeardown?.(browserPayload(event, payload)) ?? { finalized: false };
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:suspendTab", withMainSender("minicode:embeddedBrowser:suspendTab", (event, payload) => {
+    return embeddedBrowser?.suspendTab?.(browserPayload(event, payload)) ?? null;
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:restoreTab", withMainSender("minicode:embeddedBrowser:restoreTab", (event, payload) => {
+    return embeddedBrowser?.restoreTab?.(browserPayload(event, payload)) ?? { restored: false };
+  }));
+  ipcMain.handle("minicode:embeddedBrowser:getLifecycleState", withMainSender("minicode:embeddedBrowser:getLifecycleState", (event, payload) => {
+    return embeddedBrowser?.getTabLifecycleState?.(browserPayload(event, payload)) ?? null;
   }));
   ipcMain.handle("minicode:embeddedBrowser:cursorArrived", withMainSender("minicode:embeddedBrowser:cursorArrived", (event, payload) => {
     return embeddedBrowser?.acknowledgeBrowserUseCursorArrived?.(browserPayload(event, payload)) ?? { ok: false };

@@ -140,6 +140,7 @@
       "browser-command-capture.js",
       "browser-cdp-policy.js",
       "browser-webmcp.js",
+      "browser-tab-lifecycle.js",
       "realtime-voice-manager.js",
       "ipc-handlers.js",
       "pty-manager.js",

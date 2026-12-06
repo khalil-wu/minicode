@@ -787,7 +787,15 @@ const runtimeConfig = {
       removeHistory: (ids) => ipcRenderer.invoke("minicode:browser:removeHistory", ids),
       bookmarks: (query) => ipcRenderer.invoke("minicode:browser:bookmarks", query),
       addBookmark: (item) => ipcRenderer.invoke("minicode:browser:addBookmark", item),
+      updateBookmark: (idOrPatch, patch) => ipcRenderer.invoke("minicode:browser:updateBookmark", idOrPatch, patch),
       removeBookmarks: (ids) => ipcRenderer.invoke("minicode:browser:removeBookmarks", ids),
+      importBookmarks: (items, options) => ipcRenderer.invoke("minicode:browser:importBookmarks", items, options),
+      clearBookmarks: () => ipcRenderer.invoke("minicode:browser:clearBookmarks"),
+      onBookmarksChanged: (callback) => {
+        const listener = (_event, items) => callback(items);
+        ipcRenderer.on("minicode:browser:bookmarksChanged", listener);
+        return () => ipcRenderer.removeListener("minicode:browser:bookmarksChanged", listener);
+      },
       discover: (endpoint) => ipcRenderer.invoke("minicode:browser:discover", endpoint),
       captureScreenshot: (endpoint, targetId) => ipcRenderer.invoke("minicode:browser:captureScreenshot", endpoint, targetId),
       navigate: (endpoint, targetId, url) => ipcRenderer.invoke("minicode:browser:navigate", endpoint, targetId, url),
@@ -856,6 +864,16 @@ const runtimeConfig = {
       clearSiteData: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:clearSiteData", payload),
       close: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:close", payload),
       closeConversation: (conversationId) => ipcRenderer.invoke("minicode:embeddedBrowser:closeConversation", conversationId),
+      getPageRestoreResults: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:getPageRestoreResults", payload),
+      acknowledgeTeardown: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:acknowledgeTeardown", payload),
+      suspendTab: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:suspendTab", payload),
+      restoreTab: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:restoreTab", payload),
+      getLifecycleState: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:getLifecycleState", payload),
+      onTeardownRequest: (callback) => {
+        const handler = (_event, payload) => callback(payload);
+        ipcRenderer.on("minicode:embeddedBrowser:teardownRequest", handler);
+        return () => ipcRenderer.removeListener("minicode:embeddedBrowser:teardownRequest", handler);
+      },
       cursorArrived: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:cursorArrived", payload),
       setCursorState: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:setCursorState", payload),
       setViewport: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:setViewport", payload),

@@ -306,11 +306,20 @@ class RemoteDesktop {
     this.manualDisconnects.delete(id);
     this.clearSshAuthPaused(id);
     this.clearConnectionFailure(id);
-    this.clearReconnect(id);
+    if (!isReconnect) {
+      this.clearReconnect(id);
+    } else {
+      const existingReconnect = this.reconnectStates.get(id);
+      if (existingReconnect?.timer) {
+        clearTimeout(existingReconnect.timer);
+        existingReconnect.timer = null;
+      }
+    }
     try {
       const connecting = this.hosts.connect(id);
       this.broadcast();
       const host = await connecting;
+      this.clearReconnect(id);
       if (host.authState === "login_required") {
         this.authRequiredStates.set(id, {
           status: "login_required",
