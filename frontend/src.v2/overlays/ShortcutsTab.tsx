@@ -150,10 +150,6 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
   const normalizedQuery = query.trim().toLowerCase();
   const showPreference = (text: string) => isDesktop() && preferences !== null && !byKeystrokes
     && (!normalizedQuery || text.toLowerCase().includes(normalizedQuery));
-  const showSendPreference = !byKeystrokes && groupFilter === "all" && (!normalizedQuery || `${copy.sendPreset} ${copy.sendPresetDescription}`.toLowerCase().includes(normalizedQuery));
-  const showDictationModePreference = !byKeystrokes && groupFilter === "all" && (!normalizedQuery || `${copy.dictationMode} ${copy.dictationModeDescription}`.toLowerCase().includes(normalizedQuery));
-  const showNumberPreference = groupFilter === "all" && showPreference(`${copy.number} ${copy.numberDescription} ${copy.tabs} ${copy.chats} ${copy.recentChats}`);
-  const showExternalPreference = groupFilter === "all" && showPreference(`${copy.external} ${copy.externalDescription} ${externalLabels[preferences?.externalBrowserLinkShortcut ?? "primary"]}`);
   const showReset = customized.length > 0
     || numberPresetOverride === "recentChats"
     || workbenchPreferences.sendShortcutPreset !== "enter"
@@ -165,8 +161,14 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
     .filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (desktopEnv || !isDesktopOnlyShortcut(shortcut.id)))
     .map(shortcut => ({ ...shortcut, label: translateShortcutLabel(shortcut, tr, locale), description: translateShortcutDescription(shortcut, tr, locale) })), [appMode, desktopEnv, tr, locale]);
   const matchesLabel = (label: string, search: string) => label === search || label.startsWith(`${search} `);
+  const availableGroups = new Set(availableShortcuts.map(shortcut => (("group" in shortcut ? shortcut.group : undefined) ?? "app")));
+  const effectiveGroupFilter = groupFilter === "all" || availableGroups.has(groupFilter) ? groupFilter : "all";
+  const showSendPreference = !byKeystrokes && effectiveGroupFilter === "all" && (!normalizedQuery || `${copy.sendPreset} ${copy.sendPresetDescription}`.toLowerCase().includes(normalizedQuery));
+  const showDictationModePreference = !byKeystrokes && effectiveGroupFilter === "all" && (!normalizedQuery || `${copy.dictationMode} ${copy.dictationModeDescription}`.toLowerCase().includes(normalizedQuery));
+  const showNumberPreference = effectiveGroupFilter === "all" && showPreference(`${copy.number} ${copy.numberDescription} ${copy.tabs} ${copy.chats} ${copy.recentChats}`);
+  const showExternalPreference = effectiveGroupFilter === "all" && showPreference(`${copy.external} ${copy.externalDescription} ${externalLabels[preferences?.externalBrowserLinkShortcut ?? "primary"]}`);
   const shortcuts = availableShortcuts
-    .filter(shortcut => groupFilter === "all" || (("group" in shortcut ? shortcut.group : undefined) ?? "app") === groupFilter)
+    .filter(shortcut => effectiveGroupFilter === "all" || (("group" in shortcut ? shortcut.group : undefined) ?? "app") === effectiveGroupFilter)
     .filter(shortcut => !normalizedQuery || (byKeystrokes
       ? bindings[shortcut.id].some(binding => matchesLabel(formatShortcutForDisplay(binding), query.trim()))
       : `${shortcut.id} ${"nativeId" in shortcut ? shortcut.nativeId : ""} ${shortcut.label} ${shortcut.description} ${shortcut.action} ${formatShortcutForDisplay(bindings[shortcut.id])}`.toLowerCase().includes(normalizedQuery)));
@@ -470,14 +472,14 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
             onClick={() => { cancelCapture(); setQuery(""); setByKeystrokes(!byKeystrokes); searchRef.current!.focus(); }}><SettingsHotkeySourceIcon icon="record" size={16} /></button>
         </label>
         <div role="group" aria-label={locale === "en-US" ? "Shortcut sections" : "快捷键分类"} className="settings-shortcut-category-pills">
-          {groupTabs.map(tab => (
+          {groupTabs.filter(tab => tab.id === "all" || availableGroups.has(tab.id)).map(tab => (
             <button
               key={tab.id}
               type="button"
-              aria-pressed={groupFilter === tab.id}
+              aria-pressed={effectiveGroupFilter === tab.id}
               data-testid={`shortcuts-group-tab-${tab.id}`}
               className="settings-shortcut-category-pill"
-              data-active={groupFilter === tab.id}
+              data-active={effectiveGroupFilter === tab.id}
               onClick={() => setGroupFilter(tab.id)}
             >
               {tab.label}

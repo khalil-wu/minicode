@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ShortcutsTab } from "./ShortcutsTab";
 import { useAppStore } from "../stores";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
+import * as shortcutCatalog from "../lib/keyboard-shortcuts";
 import { LS } from "../stores/shared-helpers";
 
 vi.mock("../desktop/runtime", async (load) => ({
@@ -39,6 +40,29 @@ const createToolbarHost = () => {
   document.body.append(host);
   return host;
 };
+
+it("hides unavailable shortcut sections while retaining available sections for an empty search result", () => {
+  // HEAD still has configure commands: simulate their environment availability
+  // without importing the working tree's newer shortcut taxonomy.
+  const desktopOnly = shortcutCatalog.isDesktopOnlyShortcut;
+  vi.spyOn(shortcutCatalog, "isDesktopOnlyShortcut").mockImplementation(action =>
+    shortcutCatalog.SETTINGS_SHORTCUT_DEFINITIONS.some(shortcut => shortcut.id === action && "group" in shortcut && shortcut.group === "configure") || desktopOnly(action));
+  const { container } = render(<ShortcutsTab active />);
+  const categories = screen.getByRole("group", { name: "快捷键分类" });
+  expect(within(categories).queryByTestId("shortcuts-group-tab-configure")).toBeNull();
+  const navigation = within(categories).getByTestId("shortcuts-group-tab-navigation");
+  expect(within(categories).getByTestId("shortcuts-group-tab-app")).toBeTruthy();
+
+  fireEvent.click(navigation);
+  const search = screen.getByRole("textbox", { name: "搜索快捷键" });
+  fireEvent.change(search, { target: { value: "no-such-shortcut-9fc824" } });
+  expect(navigation.getAttribute("aria-pressed")).toBe("true");
+  expect(within(categories).getByTestId("shortcuts-group-tab-app")).toBeTruthy();
+  expect(screen.getByText("没有匹配的快捷键。")).toBeTruthy();
+
+  fireEvent.change(search, { target: { value: "" } });
+  expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeTruthy();
+});
 
 it("keeps the reset confirmation dialog open with inline error on storage failure, supports Escape/cancel, and closes on direct retry success", async () => {
   const seededStorage = localStorage.getItem(LS.shortcutBindings);
