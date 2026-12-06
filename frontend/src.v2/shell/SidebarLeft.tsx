@@ -119,7 +119,7 @@ export const SidebarLeft = ({
     >
       <div className="mc-sidebar-left-inner" style={{ width: embedded ? "100%" : navigationWidth }}>
       <div className="mc-sidebar-heading">
-      <span className="mc-sidebar-brand">{skillsMarketplaceOpen ? tr("自定义") : <button ref={modeTrigger} type="button" className="mc-sidebar-mode-toggle" aria-label={tr("切换工作模式")} aria-haspopup="menu" aria-expanded={Boolean(modeMenu)} onClick={event => {
+      <span className="mc-sidebar-brand">{skillsMarketplaceOpen ? tr("sidebar.customize") : <button ref={modeTrigger} type="button" className="mc-sidebar-mode-toggle" aria-label={tr("切换工作模式")} aria-haspopup="menu" aria-expanded={Boolean(modeMenu)} onClick={event => {
         const bounds = event.currentTarget.getBoundingClientRect();
         setModeMenu(modeMenu ? null : { x: bounds.left, y: bounds.bottom + 5 });
       }}>MiniCode<ChevronDown size={13} /></button>}</span>

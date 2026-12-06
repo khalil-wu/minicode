@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from backend.api.i18n import normalize_locale, resolve_websocket_locale
 from backend.agent.context import ContextBuilder
 from backend.agent.loop_session import mcp_registry_version
 from backend.agent.run_context import RunContext
@@ -311,6 +312,7 @@ class WebSocketSession(
         window_binding_token: str = "",
     ) -> None:
         self.session_id = session_id
+        self.ui_locale: str = resolve_websocket_locale(websocket)
         # Explicit settings-file opens belong to this window's workspace editor,
         # including its empty-chat state. Agent permission contexts do not use these.
         self.editor_config_files: dict[tuple[str, str], str] = {}
@@ -516,9 +518,19 @@ class WebSocketSession(
         self.command_dispatcher.thread_samples.disconnect(self.connection_generation)
         self.event_outbox.mark_disconnected()
 
+    def set_ui_locale(self, raw_locale: Any) -> str:
+        resolved = normalize_locale(raw_locale)
+        if resolved is not None:
+            self.ui_locale = resolved
+        return getattr(self, "ui_locale", "zh-CN")
+
     def attach_websocket(self, websocket: WebSocket, *, window_instance_id: str = "", window_owner_id: str = "", window_binding_token: str = "") -> tuple[WebSocket, int]:
         self.command_dispatcher.thread_samples.disconnect(self.connection_generation)
         previous, generation = self.event_outbox.attach_websocket(websocket)
+        self.ui_locale = resolve_websocket_locale(
+            websocket,
+            default=normalize_locale(getattr(self, "ui_locale", None), default="zh-CN") or "zh-CN",
+        )
         self.window_instance_id = window_instance_id
         self.window_owner_id = window_owner_id
         self._window_binding_token = window_binding_token

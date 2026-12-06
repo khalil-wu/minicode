@@ -39,7 +39,7 @@ export function AgentProcessSummary({
   const displayLabel = running
     ? durationLabel
       ? t("已处理 {duration}", { duration: durationLabel })
-      : t("处理中")
+      : t("agent.working")
     : status === "stopped"
       ? durationLabel
         ? t("你在 {duration} 后停止了", { duration: durationLabel })

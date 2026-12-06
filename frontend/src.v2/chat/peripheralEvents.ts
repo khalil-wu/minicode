@@ -15,6 +15,7 @@ import type {
 import { isReplayedEvent } from "../protocol/events";
 import type { McpServerStatus, TerminalSessionInfo } from "../stores/types";
 import { pushToast } from "../overlays/ToastContainer";
+import { translateApp } from "../i18n";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { normalizeWorkspaceRoot, workspaceRootsEqual } from "../lib/workspace-path";
 import { addInspectorPayload } from "./inspectorEntries";
@@ -397,7 +398,7 @@ export const handlePeripheralEvent = (e: ServerEvent): boolean => {
         for (const srv of ev.servers) {
           const was = prev.find((p) => p.name === srv.name);
           if (was?.status !== "error" && srv.status === "error") {
-        pushToast(`MCP：${srv.name} 出错`, "error");
+        pushToast(translateApp("MCP：{name} 出错", { name: srv.name }), "error");
           }
         }
       }
@@ -466,7 +467,7 @@ export const handlePeripheralEvent = (e: ServerEvent): boolean => {
       if (!ev.command_id || !conversationId) return true;
       s.addBackgroundTask({
         id: ev.command_id,
-        command: ev.command ?? ev.description ?? "后台命令",
+        command: ev.command ?? ev.description ?? translateApp("后台命令"),
         description: ev.description,
         status: "running",
         timestamp: ev.started_at ? ev.started_at * 1000 : Date.now(),
@@ -482,7 +483,7 @@ export const handlePeripheralEvent = (e: ServerEvent): boolean => {
       const existing = s.backgroundTasks.find((task) => (
         task.id === ev.command_id && task.conversationId === conversationId
       ));
-      const command = ev.command ?? ev.description ?? existing?.command ?? "后台命令";
+      const command = ev.command ?? ev.description ?? existing?.command ?? translateApp("后台命令");
       s.addBackgroundTask({
         ...existing,
         id: ev.command_id,
@@ -498,7 +499,10 @@ export const handlePeripheralEvent = (e: ServerEvent): boolean => {
       if (!isReplayedEvent(e) && terminalEventTargetsActiveConversation(e)) {
         const promptTail = ev.tail.trim().replace(/\s+/g, " ");
         pushToast(
-          `后台命令等待输入：${shortBackgroundCommand(command)}${promptTail ? ` · ${promptTail.slice(0, 120)}` : ""}`,
+          translateApp("后台命令等待输入：{command}{tail}", {
+            command: shortBackgroundCommand(command),
+            tail: promptTail ? ` · ${promptTail.slice(0, 120)}` : "",
+          }),
           "warning",
           7000,
         );
@@ -506,7 +510,7 @@ export const handlePeripheralEvent = (e: ServerEvent): boolean => {
       if (!isReplayedEvent(e)) {
         void import("../desktop/runtime").then(({ desktop }) => desktop()?.notify({
           kind: "question",
-          title: "后台命令等待输入",
+          title: translateApp("后台命令等待输入"),
           body: shortBackgroundCommand(command),
           target: { kind: "conversation" as const, conversationId },
         }));
@@ -520,7 +524,7 @@ export const handlePeripheralEvent = (e: ServerEvent): boolean => {
       const existing = s.backgroundTasks.find((task) => (
         task.id === ev.command_id && task.conversationId === conversationId
       ));
-      const cmd = ev.command ?? ev.description ?? existing?.command ?? "后台命令";
+      const cmd = ev.command ?? ev.description ?? existing?.command ?? translateApp("后台命令");
       const shortCmd = shortBackgroundCommand(cmd);
       // An unproven exit is not a clean termination: the backend kept the PID
       // for a later reaper, so reporting "已取消" would tell the user the
@@ -537,12 +541,12 @@ export const handlePeripheralEvent = (e: ServerEvent): boolean => {
       if (!replayed && terminalEventTargetsActiveConversation(e)) {
         pushToast(
           cleanupPending
-            ? `${shortCmd} 已请求停止，但未能确认进程退出`
+            ? translateApp("{command} 已请求停止，但未能确认进程退出", { command: shortCmd })
             : status === "cancelled"
-              ? `${shortCmd} 已取消`
+              ? translateApp("{command} 已取消", { command: shortCmd })
               : ev.status === "interrupted"
-                ? `${shortCmd} 因上次 MiniCode 进程退出而中断`
-                : `${shortCmd} 已结束（exit ${ev.exit_code ?? 0}）`,
+                ? translateApp("{command} 因上次 MiniCode 进程退出而中断", { command: shortCmd })
+                : translateApp("{command} 已结束（exit {code}）", { command: shortCmd, code: ev.exit_code ?? 0 }),
           status === "completed" ? "success" : status === "cancelled" ? "info" : "error",
         );
       }
@@ -566,12 +570,12 @@ export const handlePeripheralEvent = (e: ServerEvent): boolean => {
         void import("../desktop/runtime").then(({ desktop }) => desktop()?.notify({
           kind: "completion",
           title: cleanupPending
-            ? "后台命令未能确认退出"
+            ? translateApp("后台命令未能确认退出")
             : status === "completed"
-              ? "后台命令已完成"
+              ? translateApp("后台命令已完成")
               : status === "cancelled"
-                ? "后台命令已取消"
-                : "后台命令失败",
+                ? translateApp("后台命令已取消")
+                : translateApp("后台命令失败"),
           body: shortCmd,
           ...(conversationId ? { target: { kind: "conversation" as const, conversationId } } : {}),
         }));

@@ -31,6 +31,7 @@ import { composerReferenceKey, composerReferenceLabel, conversationIdFromReferen
 import { ComposerReferenceIcon } from "./ComposerReferenceIcon";
 import { openContextReference } from "../chat/contextReferenceActions";
 import { useAppStore } from "../stores";
+import { useI18n } from "../i18n";
 import "prosemirror-view/style/prosemirror.css";
 import "./RichComposerEditor.css";
 
@@ -277,6 +278,7 @@ function convertMode(
 
 export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props, ref) => {
   const host = useRef<HTMLDivElement>(null);
+  const { t } = useI18n();
   const viewRef = useRef<EditorView>();
   const latest = useRef(props); latest.current = props;
   const renderedProps = useRef(props);
@@ -821,7 +823,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
   const submitToolbarLink = () => {
     const view = viewRef.current;
     if (!view || !toolbarLinkDraft) return;
-    const validated = normalizeAndValidateLinkHref(toolbarLinkDraft.href);
+    const validated = normalizeAndValidateLinkHref(toolbarLinkDraft.href, t);
     if (!validated.ok) {
       setToolbarLinkDraft(current => current ? { ...current, error: validated.error } : null);
       return;
@@ -842,7 +844,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
   const saveLinkPopover = () => {
     const view = viewRef.current;
     if (!view || !linkPopover) return;
-    const validated = normalizeAndValidateLinkHref(linkPopover.href);
+    const validated = normalizeAndValidateLinkHref(linkPopover.href, t);
     if (!validated.ok) {
       setLinkPopover(current => current ? { ...current, error: validated.error } : null);
       return;
@@ -892,8 +894,8 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
     const buttonLabel = explicitOption
       ? explicitOption.label
       : entry.text.trim() && detectedOption && detectedId !== "plaintext"
-        ? `自动检测：${detectedOption.label}`
-        : "纯文本";
+        ? t("自动检测：{language}", { language: detectedOption.label })
+        : t("纯文本");
     return createPortal(
       <div className="composer-code-lang-picker" data-open={isOpen ? "true" : undefined}>
         <button
@@ -902,7 +904,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
           disabled={props.disabled}
           aria-haspopup="listbox"
           aria-expanded={isOpen}
-          aria-label={`代码块语言：${buttonLabel}`}
+          aria-label={t("代码块语言：{label}", { label: buttonLabel })}
           onMouseDown={event => event.preventDefault()}
           onClick={() => {
             setOpenCodeLangId(current => current === entry.id ? null : entry.id);
@@ -914,14 +916,14 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
           <ChevronDown size={12} aria-hidden="true" />
         </button>
         {isOpen && (
-          <div className="composer-code-lang-popover" role="dialog" aria-label="选择代码块语言">
+          <div className="composer-code-lang-popover" role="dialog" aria-label={t("选择代码块语言")}>
             <div className="composer-code-lang-search">
               <Search size={13} aria-hidden="true" />
               <input
                 type="search"
                 role="searchbox"
-                aria-label="搜索编程语言"
-                placeholder="搜索语言…"
+                aria-label={t("搜索编程语言")}
+                placeholder={t("搜索语言…")}
                 value={codeLangQuery}
                 autoFocus
                 onChange={event => setCodeLangQuery(event.target.value)}
@@ -938,7 +940,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
                 }}
               />
             </div>
-            <div className="composer-code-lang-list" role="listbox" aria-label="编程语言列表">
+            <div className="composer-code-lang-list" role="listbox" aria-label={t("编程语言列表")}>
               {!codeLangQuery.trim() && (
                 <button
                   type="button"
@@ -948,7 +950,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
                   data-selected={!explicitOption ? "true" : undefined}
                   onClick={() => setCodeBlockLanguage(entry.getPos, "")}
                 >
-                  <span>自动检测{detectedOption ? `（${detectedOption.label}）` : ""}</span>
+                  <span>{detectedOption ? t("自动检测（{language}）", { language: detectedOption.label }) : t("自动检测")}</span>
                   {!explicitOption && <Check size={12} aria-hidden="true" />}
                 </button>
               )}
@@ -970,7 +972,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
                 );
               })}
               {filteredLanguages.length === 0 && (
-                <div className="composer-code-lang-empty">未找到匹配语言</div>
+                <div className="composer-code-lang-empty">{t("未找到匹配语言")}</div>
               )}
             </div>
           </div>
@@ -983,20 +985,20 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
     <div
       className="composer-format-toolbar"
       role="toolbar"
-      aria-label="富文本格式工具栏"
+      aria-label={t("富文本格式工具栏")}
       style={{ top: `${selectionToolbar.top}px`, left: `${selectionToolbar.left}px` }}
     >
       <div className="composer-format-toolbar-row">
         <button
           type="button"
           className="composer-format-btn"
-          aria-label="正文"
+          aria-label={t("正文")}
           aria-pressed={selectionToolbar.format.blockType === "paragraph"}
           data-active={selectionToolbar.format.blockType === "paragraph" ? "true" : undefined}
           onMouseDown={event => event.preventDefault()}
           onClick={() => applyFormatCommand(toggleBlockHeading(0))}
         >
-          正文
+          {t("正文")}
         </button>
         {([1, 2, 3] as const).map(level => {
           const active = selectionToolbar.format.blockType === `h${level}`;
@@ -1005,7 +1007,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
               key={level}
               type="button"
               className="composer-format-btn"
-              aria-label={`标题 ${level}`}
+              aria-label={t("标题 {level}", { level })}
               aria-pressed={active}
               data-active={active ? "true" : undefined}
               onMouseDown={event => event.preventDefault()}
@@ -1019,7 +1021,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
         <button
           type="button"
           className="composer-format-btn"
-          aria-label="加粗"
+          aria-label={t("加粗")}
           aria-pressed={selectionToolbar.format.strong}
           data-active={selectionToolbar.format.strong ? "true" : undefined}
           onMouseDown={event => event.preventDefault()}
@@ -1030,7 +1032,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
         <button
           type="button"
           className="composer-format-btn"
-          aria-label="斜体"
+          aria-label={t("斜体")}
           aria-pressed={selectionToolbar.format.em}
           data-active={selectionToolbar.format.em ? "true" : undefined}
           onMouseDown={event => event.preventDefault()}
@@ -1042,7 +1044,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
         <button
           type="button"
           className="composer-format-btn"
-          aria-label="无序列表"
+          aria-label={t("无序列表")}
           aria-pressed={selectionToolbar.format.bulletList}
           data-active={selectionToolbar.format.bulletList ? "true" : undefined}
           onMouseDown={event => event.preventDefault()}
@@ -1053,7 +1055,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
         <button
           type="button"
           className="composer-format-btn"
-          aria-label="有序列表"
+          aria-label={t("有序列表")}
           aria-pressed={selectionToolbar.format.orderedList}
           data-active={selectionToolbar.format.orderedList ? "true" : undefined}
           onMouseDown={event => event.preventDefault()}
@@ -1065,7 +1067,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
         <button
           type="button"
           className="composer-format-btn"
-          aria-label="插入链接"
+          aria-label={t("插入链接")}
           aria-pressed={Boolean(selectionToolbar.format.linkHref || toolbarLinkDraft)}
           data-active={Boolean(selectionToolbar.format.linkHref || toolbarLinkDraft) ? "true" : undefined}
           onMouseDown={event => event.preventDefault()}
@@ -1095,14 +1097,14 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
         >
           <input
             type="text"
-            aria-label="链接地址"
-            placeholder="https://example.com 或 mailto:user@example.com"
+            aria-label={t("链接地址")}
+            placeholder={t("https://example.com 或 mailto:user@example.com")}
             value={toolbarLinkDraft.href}
             autoFocus
             onChange={event => setToolbarLinkDraft(current => current ? { ...current, href: event.target.value, error: "" } : null)}
           />
-          <button type="submit" className="composer-format-link-apply">应用</button>
-          <button type="button" className="composer-format-link-cancel" aria-label="取消插入链接" onClick={() => setToolbarLinkDraft(null)}>
+          <button type="submit" className="composer-format-link-apply">{t("应用")}</button>
+          <button type="button" className="composer-format-link-cancel" aria-label={t("取消插入链接")} onClick={() => setToolbarLinkDraft(null)}>
             <X size={12} aria-hidden="true" />
           </button>
           {toolbarLinkDraft.error && <p role="alert" className="composer-format-link-error">{toolbarLinkDraft.error}</p>}
@@ -1114,17 +1116,17 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
     <div
       className="composer-link-popover"
       role="dialog"
-      aria-label="编辑链接"
+      aria-label={t("编辑链接")}
       style={{ top: `${linkPopover.top}px`, left: `${linkPopover.left}px` }}
     >
       <div className="composer-link-popover-header">
-        <span className="composer-link-popover-title">链接详情</span>
+        <span className="composer-link-popover-title">{t("链接详情")}</span>
         <div className="composer-link-popover-actions">
           {SAFE_LINK_PROTOCOL_RE.test(linkPopover.href) && (
             <button
               type="button"
               className="composer-link-popover-icon-btn"
-              aria-label="打开链接"
+              aria-label={t("打开链接")}
               title={linkPopover.href}
               onClick={() => { void openPreferredWebLink(linkPopover.href); }}
             >
@@ -1134,7 +1136,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
           <button
             type="button"
             className="composer-link-popover-icon-btn"
-            aria-label="移除链接"
+            aria-label={t("移除链接")}
             onClick={removeLinkFromPopover}
           >
             <Unlink size={13} aria-hidden="true" />
@@ -1142,7 +1144,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
           <button
             type="button"
             className="composer-link-popover-icon-btn"
-            aria-label="关闭链接编辑"
+            aria-label={t("关闭链接编辑")}
             onClick={() => setLinkPopover(null)}
           >
             <X size={13} aria-hidden="true" />
@@ -1157,27 +1159,27 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
         }}
       >
         <label className="composer-link-popover-field">
-          <span>显示文本</span>
+          <span>{t("显示文本")}</span>
           <input
             type="text"
-            aria-label="链接文本"
+            aria-label={t("链接文本")}
             value={linkPopover.text}
             onChange={event => setLinkPopover(current => current ? { ...current, text: event.target.value } : null)}
           />
         </label>
         <label className="composer-link-popover-field">
-          <span>链接地址</span>
+          <span>{t("链接地址")}</span>
           <input
             type="text"
-            aria-label="编辑链接地址"
+            aria-label={t("编辑链接地址")}
             value={linkPopover.href}
             onChange={event => setLinkPopover(current => current ? { ...current, href: event.target.value, error: "" } : null)}
           />
         </label>
         {linkPopover.error && <p role="alert" className="composer-format-link-error">{linkPopover.error}</p>}
         <div className="composer-link-popover-footer">
-          <button type="button" className="composer-link-popover-btn" onClick={() => setLinkPopover(null)}>取消</button>
-          <button type="submit" className="composer-link-popover-btn" data-primary="true">保存链接</button>
+          <button type="button" className="composer-link-popover-btn" onClick={() => setLinkPopover(null)}>{t("取消")}</button>
+          <button type="submit" className="composer-link-popover-btn" data-primary="true">{t("保存链接")}</button>
         </div>
       </form>
     </div>,

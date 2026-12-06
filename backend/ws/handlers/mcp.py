@@ -12,6 +12,7 @@ from typing import Any, TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from backend.agent.message import AgentEvent
+from backend.api.i18n import session_locale, t_api
 from backend.async_cleanup import cancel_and_retire, to_thread_cancel_safe
 from backend.atomic_io import await_task_despite_cancellation
 from backend.cancellation_signal import CancellationSignal
@@ -1429,7 +1430,7 @@ def _provider_runtime(session: "WebSocketSession") -> Any:
     resolver = getattr(session, "_model_runtime_for_conversation", None)
     runtime = resolver(getattr(session, "active_conversation_id", None)) if callable(resolver) else None
     if runtime is None:
-        raise ValueError("当前会话没有可用的 provider runtime")
+        raise ValueError(t_api("ws.provider_runtime_unavailable", locale=session_locale(session)))
     return runtime
 
 

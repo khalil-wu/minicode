@@ -2,15 +2,16 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.services.thread_metadata_service import publish_project_metadata, publish_thread_metadata
 from backend.workspace.recent_projects import RecentProjectStore
 from . import _state
+from .i18n import bind_request_locale, t_api
 
-router = APIRouter(prefix="/api/thread-metadata")
+router = APIRouter(prefix="/api/thread-metadata", dependencies=[Depends(bind_request_locale)])
 
 
 def _session(session_id):
@@ -50,7 +51,7 @@ async def _mutate(repository, background_tasks, operation):
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     except OSError as error:
-        raise HTTPException(500, f"无法保存会话资源：{error}") from error
+        raise HTTPException(500, t_api("thread_metadata.save_failed", error=error)) from error
     background_tasks.add_task(publish_thread_metadata, repository)
     return result
 

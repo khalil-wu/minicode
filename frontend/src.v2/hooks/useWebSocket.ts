@@ -23,6 +23,7 @@ import {
 } from "../protocol/ws-outbox";
 export { commandWithClientCommandId } from "../protocol/ws-outbox";
 import { dismissToast, pushToast } from "../overlays/ToastContainer";
+import { getAppLocale, subscribeAppLocale, translateApp } from "../i18n";
 import { createToolOutputStreamBuffer, handleChatStreamEvent, resetStreamResumePages } from "../chat/chatStreamEvents";
 import { normalizeAgentErrorMessage } from "../chat/errorMessages";
 import { updateMessagesForConversation } from "../stores/shared-helpers";
@@ -366,7 +367,7 @@ export const skipUndeliverableInboundEvent = (rawEvent: unknown, seq: number): b
   if (type && !reportedUnknownServerEventTypes.has(type)) {
     reportedUnknownServerEventTypes.add(type);
     console.error("[ws] Server sent an event this client cannot represent:", type);
-    pushToast(`收到无法处理的服务端事件 “${type}”，已忽略。前后端协议版本可能不一致。`, "error", 8000);
+    pushToast(translateApp("收到无法处理的服务端事件 “{type}”，已忽略。前后端协议版本可能不一致。", { type }), "error", 8000);
   }
   // Wire sequence also numbers live-only frames. Only a staged durable frame
   // carries this link; advancing on an unknown transient creates a replay hole.
@@ -605,7 +606,7 @@ export const acknowledgeClientCommand = (event: ServerEvent): boolean => {
     if (command?.type === "conversation.switch"
       && command.conversation_id === useAppStore.getState().pendingConversationSwitchId) {
       useAppStore.setState({ pendingConversationSwitchId: null });
-      pushToast(`打开会话失败：${reason}`, "error", 6000);
+      pushToast(translateApp("打开会话失败：{reason}", { reason }), "error", 6000);
     }
     if (command?.type === "user_message" && command.assistant_message_id) {
       const state = useAppStore.getState();
@@ -675,7 +676,7 @@ export const useWebSocketConnection = () => {
     };
 
     const withdrawUnconfirmedPromptResponses = () => {
-      rejectPendingConnectionResults("连接已断开，本次请求尚未确认，请重新连接后重试。");
+      rejectPendingConnectionResults(translateApp("连接已断开，本次请求尚未确认，请重新连接后重试。"));
       const belongsToConnection = (command: ClientCommand) => command.type === "control_response"
         || command.type === "control_cancel_request" || isLiveThreadCommandType(command.type);
       // A result waiter may already have timed out. Its old transport entry
@@ -826,6 +827,7 @@ export const useWebSocketConnection = () => {
     };
 
     let connectedEndpointKey = "";
+    let lastSyncedLocale = getAppLocale();
     const currentEndpointKey = () => [wsBase(), runtimeToken(), (wsProtocols() ?? []).join(",")].join("\0");
 
     const connect = () => {
@@ -835,6 +837,7 @@ export const useWebSocketConnection = () => {
       const url = wsUrl("/ws", {
         session_id: browserSessionId,
         protocol: "control_v1",
+        locale: getAppLocale(),
         ...(window.__MINICODE_RUNTIME__?.windowInstanceId ? {
           window_instance_id: window.__MINICODE_RUNTIME__.windowInstanceId,
           window_owner_id: window.__MINICODE_RUNTIME__.windowOwnerId,
@@ -889,7 +892,7 @@ export const useWebSocketConnection = () => {
         if (activeConversationId) rendererObserver.observe(activeConversationId);
         else rendererObserver.refresh();
         if (announceReconnectAfterRecovery) {
-          pushToast("已重新连接", "success", 2000);
+          pushToast(translateApp("已重新连接"), "success", 2000);
         }
       };
 
@@ -916,8 +919,11 @@ export const useWebSocketConnection = () => {
         toolOutputBuffer.destroy();
         textStreamBuffer.destroy();
         thinkingStreamBuffer.destroy();
+        const nextLocale = getAppLocale();
+        lastSyncedLocale = nextLocale;
         sendOrCoalesceCommand({
           type: shouldRestoreSession ? "session.restore" : "session.sync",
+          locale: nextLocale,
           ...(lastReceivedServerSeq > 0 ? { last_seq: lastReceivedServerSeq } : {}),
           ...(restoreConversationId ? { last_conversation_id: restoreConversationId } : {}),
           ...(restoreWorkspaceRoot ? { last_workspace_root: restoreWorkspaceRoot } : {}),
@@ -952,22 +958,22 @@ export const useWebSocketConnection = () => {
         if (PERMANENT_CLOSE_CODES.has(closeCode)) {
           const terminal = closeCode === 1008
             ? {
-                reason: "连接被服务拒绝，操作未完成",
-                message: "连接被服务拒绝，请检查登录、来源或 Provider 配置后重试。",
+                reason: translateApp("连接被服务拒绝，操作未完成"),
+                message: translateApp("连接被服务拒绝，请检查登录、来源或 Provider 配置后重试。"),
               }
             : closeCode === 4001
             ? {
-                reason: "连接认证已失效，操作未完成",
-                message: "连接认证已失效，请重新登录或刷新应用。",
+                reason: translateApp("连接认证已失效，操作未完成"),
+                message: translateApp("连接认证已失效，请重新登录或刷新应用。"),
               }
             : closeCode === 4003
               ? {
-                  reason: "连接授权被拒绝，操作未完成",
-                  message: "当前连接没有访问权限，请检查授权后重试。",
+                  reason: translateApp("连接授权被拒绝，操作未完成"),
+                  message: translateApp("当前连接没有访问权限，请检查授权后重试。"),
                 }
               : {
-                  reason: "连接协议错误，操作未完成",
-                  message: "连接协议错误，无法继续。请刷新应用后重试。",
+                  reason: translateApp("连接协议错误，操作未完成"),
+                  message: translateApp("连接协议错误，无法继续。请刷新应用后重试。"),
                 };
           stopReconnecting(terminal.reason, terminal.message);
           return;
@@ -975,8 +981,11 @@ export const useWebSocketConnection = () => {
         const now = Date.now();
         if (reconnectAttempt.current >= MAX_RECONNECT_ATTEMPTS) {
           stopReconnecting(
-            "无法重新连接，操作未完成",
-            `无法重新连接到 MiniCode（已重试 ${reconnectAttempt.current}/${MAX_RECONNECT_ATTEMPTS} 次）。请检查服务状态或网络后重新连接。`,
+            translateApp("无法重新连接，操作未完成"),
+            translateApp("无法重新连接到 MiniCode（已重试 {attempt}/{max} 次）。请检查服务状态或网络后重新连接。", {
+              attempt: reconnectAttempt.current,
+              max: MAX_RECONNECT_ATTEMPTS,
+            }),
           );
           return;
         }
@@ -984,8 +993,8 @@ export const useWebSocketConnection = () => {
         const remainingBudget = RECONNECT_BUDGET_MS - (now - reconnectStartedAt);
         if (remainingBudget <= 0) {
           stopReconnecting(
-            "无法重新连接，操作未完成",
-            "无法重新连接到 MiniCode。请检查服务状态或网络后重新连接。",
+            translateApp("无法重新连接，操作未完成"),
+            translateApp("无法重新连接到 MiniCode。请检查服务状态或网络后重新连接。"),
           );
           return;
         }
@@ -1187,7 +1196,7 @@ export const useWebSocketConnection = () => {
           bufferedRecoveryEvents = [];
           discardBufferedCommandType("session.restore");
           discardBufferedCommandType("session.sync");
-          const message = `会话恢复失败：${normalizeAgentErrorMessage(parsed.message)}`;
+          const message = translateApp("会话恢复失败：{message}", { message: normalizeAgentErrorMessage(parsed.message) });
           useAppStore.getState().setConnectionState("failed", {
             attempt: reconnectAttempt.current,
             maxAttempts: null,
@@ -1334,8 +1343,8 @@ export const useWebSocketConnection = () => {
     };
     registerWebSocketSender(singleton.send, () =>
       awaitingSessionRestore && ref.current?.readyState === WebSocket.OPEN
-        ? "会话正在恢复，请恢复完成后重试"
-        : "连接已断开",
+        ? translateApp("会话正在恢复，请恢复完成后重试")
+        : translateApp("连接已断开"),
     );
 
     const unsubscribeRuntimeUpdates = subscribeRuntimeUpdates((snapshot) => {
@@ -1346,14 +1355,27 @@ export const useWebSocketConnection = () => {
         singleton?.reconnect();
       }
     });
+    const unsubscribeLocaleUpdates = subscribeAppLocale(() => {
+      const nextLocale = getAppLocale();
+      if (!alive || nextLocale === lastSyncedLocale) return;
+      const ws = ref.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || awaitingSessionRestore) return;
+      lastSyncedLocale = nextLocale;
+      sendOrCoalesceCommand({
+        type: "session.sync",
+        locale: nextLocale,
+        ...(lastReceivedServerSeq > 0 ? { last_seq: lastReceivedServerSeq } : {}),
+      });
+    });
 
     return () => {
+      unsubscribeLocaleUpdates();
       unsubscribeRuntimeUpdates();
       realtimeController.onTransportClosed();
       alive = false;
       if (timer !== null) window.clearTimeout(timer);
       heartbeatCleanup();
-      clearUndeliverableCommands("连接已关闭，操作未完成");
+      clearUndeliverableCommands(translateApp("连接已关闭，操作未完成"));
       const ownedSocket = ref.current;
       ref.current = null;
       ownedSocket?.close();

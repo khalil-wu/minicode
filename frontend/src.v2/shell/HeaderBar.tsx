@@ -300,7 +300,7 @@ export const HeaderBar = ({
               aria-pressed={true}
               onClick={() => setAppMode("code")}
             >
-              {isEn ? "Code" : tr("代码")}
+              {tr("代码")}
             </button>
           </div>
         )}

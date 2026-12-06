@@ -41,6 +41,7 @@ import { shallow } from "zustand/shallow";
 import { getRecordOutputText, knownFilePathsForCell, recordInputTarget, recordOutcomeMeta, taskResultAgentIds } from "./cells/activityCellHelpers";
 import { readableToolLabel } from "./toolDisplayName";
 import { purifyToolErrorText } from "./errorMessages";
+import { translateApp } from "../i18n";
 import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
 import { canonicalArtifactKind, isExecutionResultArtifact, recordHasImageArtifact } from "../lib/artifact-projection";
 import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
@@ -71,7 +72,7 @@ const activityTitle = (item: TurnActivityItem): string => {
       : record?.displaySummary || record?.displayHint)
     || item.summary
     || item.content
-    || "活动";
+    || translateApp("chatSurface.activity");
   const rawTitle = readableToolLabel(sourceTitle);
   const operation = readableToolLabel(record?.displayHint || record?.name);
   if (
@@ -80,7 +81,7 @@ const activityTitle = (item: TurnActivityItem): string => {
     && (record.status === "running" || record.status === "pending")
   ) {
     const target = recordInputTarget(record);
-    if (target) return `${operation || "写入"} ${target}`;
+    if (target) return `${operation || translateApp("chatSurface.write")} ${target}`;
   }
   const strippedPrefix = sourceTitle.trim().match(/^(?:Completed|Failed|Blocked|Cancelled|Timed out):\s*(.+)$/i)?.[1]
     ?? rawTitle.trim().match(/^(?:失败|已阻止|已取消|超时)：\s*(.+)$/)?.[1];
@@ -275,7 +276,7 @@ const execCell = (record: ToolCallRecord, item?: TurnActivityItem): ExecCellStat
     outputArtifact: record.artifactId && !recordHasImageArtifact(record) ? {
       artifactId: record.artifactId,
       kind: canonicalArtifactKind(record.artifactKind, record.artifactMediaType, record),
-      summary: "完整命令输出",
+      summary: translateApp("完整命令输出"),
       mediaType: record.artifactMediaType || "text/plain",
       bytes: record.artifactBytes,
     } : undefined,
@@ -312,7 +313,7 @@ const targetPath = (record: ToolCallRecord): string => {
   const value = record.args?.file_path ?? record.args?.path ?? record.args?.target ?? record.args?.filename;
   return typeof value === "string" && value.trim()
     ? value
-    : record.inputSummary || record.displaySummary || "已更改文件";
+    : record.inputSummary || record.displaySummary || translateApp("已更改文件");
 };
 
 const diffCell = (items: TurnActivityItem[]): DiffCellState | null => {
@@ -462,7 +463,7 @@ const projectProcessItem = (
   const providerFailure = item.progress?.at(-1);
   if (providerFailure?.providerState === "failed" && providerFailure.errorMessage?.trim()
     && (providerFailure.visibility === "timeline" || providerFailure.visibility === "compact")) return { cells: [{ kind: "error", id: item.id,
-      title: "请求失败", message: providerFailure.errorMessage, source: "agent", recoverable: false,
+      title: translateApp("请求失败"), message: providerFailure.errorMessage, source: "agent", recoverable: false,
       rawError: providerFailure.detail,
       createdAt: providerFailure.timestamp }] };
   if (item.kind === "guardianReview" && item.review) return { cells: [{ kind: "guardian_review", id: item.id,
@@ -611,7 +612,7 @@ const processCells = (
     cells.push({
       kind: "activity", id: `${message.id}-image-${artifact.artifactId}`,
       activityKind: artifact.operation?.startsWith("browser") ? "browser" : artifact.operation === "tool_exec" || artifact.operation === "tool_wait" ? "commandExecution" : "mcpToolCall",
-      title: artifact.operation?.startsWith("browser") ? "浏览器截图" : artifact.operation === "tool_exec" || artifact.operation === "tool_wait" ? "代码执行输出" : artifact.summary,
+      title: artifact.operation?.startsWith("browser") ? translateApp("浏览器截图") : artifact.operation === "tool_exec" || artifact.operation === "tool_wait" ? translateApp("代码执行输出") : artifact.summary,
       status: "done", collapsed: true, artifacts: [artifact], startedAt: message.timestamp,
     });
   }
@@ -673,7 +674,7 @@ const collaborationCells = (item: TurnActivityItem): CollaborationCellState[] =>
     cells.push({
       kind: "collaboration", id: progress.id, action: "completed",
       status: progress.subagentStatus === "cancelled" ? "cancelled" : progress.status === "failed" ? "failed" : progress.status === "partial" ? "partial" : "success",
-      entries: [{ agentId: progress.subagentId, agentLabel: progress.subagentName || progress.label || "子智能体",
+      entries: [{ agentId: progress.subagentId, agentLabel: progress.subagentName || progress.label || translateApp("chatSurface.subagent"),
         agentDisplayName: progress.subagentName, agentIdentity: progress.subagentIdentity, agentStatus: progress.subagentStatus }],
       collapsed: true, createdAt: progress.timestamp,
     });
@@ -700,7 +701,7 @@ const collaborationCells = (item: TurnActivityItem): CollaborationCellState[] =>
         const namedTarget = recipients.length === 1 && requestedRecipient && !["*", "all", "/root", "team-lead", "parent"].includes(requestedRecipient)
           ? requestedRecipient : agentId;
         return { agentId, agentLabel: recipientConfirmed && namedTarget === agentId && agentId !== "parent"
-          ? "子智能体" : collaborationAgentLabel(namedTarget),
+          ? translateApp("chatSurface.subagent") : collaborationAgentLabel(namedTarget),
           agentIdentity: namedTarget.startsWith("/") ? namedTarget : undefined,
           agentRecipientConfirmed: recipientConfirmed, content };
       })));
@@ -709,11 +710,11 @@ const collaborationCells = (item: TurnActivityItem): CollaborationCellState[] =>
     if (name === "task_stop" || name === "interrupt_agent") {
       if (record.status !== "success") continue;
       const requestedTarget = stringArg(name === "interrupt_agent" ? record.args?.target : record.args?.subagent_id);
-      const target = record.recipientId || requestedTarget || "子智能体";
+      const target = record.recipientId || requestedTarget || translateApp("chatSurface.subagent");
       cells.push(collaborationCell(record, "closed", [{
         agentId: target,
         agentLabel: record.recipientId && (!requestedTarget || requestedTarget === target)
-          ? "子智能体" : collaborationAgentLabel(requestedTarget || target),
+          ? translateApp("chatSurface.subagent") : collaborationAgentLabel(requestedTarget || target),
         agentIdentity: requestedTarget.startsWith("/") ? requestedTarget : undefined,
         agentRecipientConfirmed: Boolean(record.recipientId),
         ...(record.args.reason ? { content: record.args.reason as string } : {}),
@@ -787,8 +788,8 @@ const stringArg = (value: unknown): string => typeof value === "string" ? value.
 
 const collaborationAgentLabel = (value: string): string => {
   const label = value.trim();
-  if (label === "parent") return "主智能体";
-  if (label === "*" || label === "all") return "所有智能体";
+  if (label === "parent") return translateApp("主智能体");
+  if (label === "*" || label === "all") return translateApp("所有智能体");
   if (/^(?:(?:subagent|agent|thread|call|session|run)[-_:][\w-]+|[a-f0-9]{8,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(label)) return "Agent";
   return label.split("@")[0].split("/").filter(Boolean).at(-1) || label;
 };
@@ -1186,7 +1187,7 @@ function buildTurn(
     if (existing?.kind === "error") {
       const detail = existing.rawError || existing.message;
       committedCells[index] = { ...existing, message: terminalFailure,
-        title: assistantMessage.terminalStatus === "partial" ? "响应未完整结束" : "请求失败",
+        title: assistantMessage.terminalStatus === "partial" ? translateApp("响应未完整结束") : translateApp("请求失败"),
         recoverable: assistantMessage.failureRecoverable ?? false,
         rawError: !terminalFailure.includes(detail.trim()) ? detail : undefined };
     }
@@ -1211,8 +1212,8 @@ function buildTurn(
     const error: ErrorCellState = {
       kind: "error",
       id: `error-${assistantMessage.id}`,
-      title: assistantMessage.terminalStatus === "partial" ? "响应未完整结束" : "请求失败",
-      message: assistantMessage.failureMessage || assistantMessage.content || "Agent 运行失败。",
+      title: assistantMessage.terminalStatus === "partial" ? translateApp("响应未完整结束") : translateApp("请求失败"),
+      message: assistantMessage.failureMessage || assistantMessage.content || translateApp("Agent 运行失败。"),
       source: "agent",
       recoverable: assistantMessage.failureRecoverable ?? false,
       createdAt: assistantMessage.completedAt ?? assistantMessage.timestamp,
@@ -1573,7 +1574,7 @@ const statusNotice = (message: ChatMessage): StatusNoticeCellState | ContextComp
   kind: "status_notice",
   id: `notice-${message.id}`,
   tone: message.failureMessage ? "danger" : "info",
-  title: message.systemNoticeTitle || (message.failureMessage ? "运行失败" : "系统通知"),
+  title: message.systemNoticeTitle || (message.failureMessage ? translateApp("运行失败") : translateApp("系统通知")),
   message: message.content || message.failureMessage || undefined,
   ...(noticeKind ? { noticeKind } : {}),
   processing: message.systemNoticeProcessing,

@@ -5,6 +5,7 @@ import { workspaceRootsEqual } from "../lib/workspace-path";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
+import { translateApp } from "../i18n";
 import { openSettings } from "../lib/settings-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { NATIVE_MENU_SHORTCUT_ACTIONS, allowsShortcutSequences, isCodeShortcut, isModifierOnlyShortcutEvent, matchesShortcut, matchesShiftedShortcutVariant, shortcutChords, type ShortcutActionId } from "../lib/keyboard-shortcuts";
@@ -41,7 +42,14 @@ const EXTENDED_SHORTCUT_ACTION_IDS = new Set<ShortcutActionId>([
 ]);
 
 const announceViewMode = (mode: string) => {
-  pushToast(`View mode: ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, "info", 1200);
+  const modeLabel = mode === "summary"
+    ? translateApp("viewMode.summary")
+    : mode === "normal"
+      ? translateApp("viewMode.normal")
+      : mode === "verbose"
+        ? translateApp("viewMode.verbose")
+        : `${mode.charAt(0).toUpperCase()}${mode.slice(1)}`;
+  pushToast(translateApp("视图模式：{mode}", { mode: modeLabel }), "info", 1200);
 };
 const MODAL_SHORTCUT_ACTIONS = new Set<ShortcutActionId>([
   "commandPalette", "spotlightSearch", "settings", "shortcutHelp", "globalSearch", "openGeneralSettings",

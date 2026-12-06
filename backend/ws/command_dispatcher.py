@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.agent.message import AgentEvent, UserCommand
+from backend.api.i18n import bind_locale, session_locale, t_api
 from backend.agent.execution_journal import execution_journal_owner, turn_user_prompt_id, turn_input_consumption_id, turn_input_rejection_id
 from backend.services.misc_command_service import is_conversation_effort_command
 from backend.ws.client_command_log import ClientCommandDedupStore, RECENT_CLIENT_COMMAND_IDS_MAX, _clean_command_id
@@ -1235,12 +1236,16 @@ class SessionCommandDispatcher:
         connection_generation: int | None = None,
     ) -> bool:
         _normalize_command_owner(command)
+        if isinstance(command.data, dict) and command.data.get("locale"):
+            setter = getattr(self._session, "set_ui_locale", None)
+            if callable(setter):
+                setter(command.data.get("locale"))
         generation = (
             self._session.connection_generation
             if connection_generation is None
             else connection_generation
         )
-        with self._session.event_outbox.bind_connection_generation(generation):
+        with self._session.event_outbox.bind_connection_generation(generation), bind_locale(session_locale(self._session)):
           try:
             recovering_workspace = False
             if _is_conversation_lifecycle_command(command.type):
@@ -1689,7 +1694,7 @@ class SessionCommandDispatcher:
             "conversation_id": conversation_id,
             "level": outcome["level"] if outcome is not None else "warning",
             "message": outcome["message"] if negative is not None else (
-                "本地命令完成结果尚未确认，输入已保留。" if completion == "unknown" else ""
+                t_api("ws.native_command.unconfirmed", locale=session_locale(self._session)) if completion == "unknown" else ""
             ),
             "data": {
                 "admitted": False, "native_completion": completion,
@@ -1717,6 +1722,7 @@ class SessionCommandDispatcher:
             )
         )
         with (bind_response_origin(self._session.session_id, self._client_command_id(command)),
+              bind_locale(session_locale(self._session)),
               bind_execution_command_scope(owner.session_id, CommandScope(conversation_id, str(workspace or ""), self._client_command_id(command))),
               owner.event_outbox.bind_connection_generation(None),
               owner.event_outbox.bind_client_command(self._client_command_id(command), command.type,

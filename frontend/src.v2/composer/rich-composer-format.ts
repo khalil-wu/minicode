@@ -3,6 +3,7 @@ import type { Mark, Node as ProseMirrorNode } from "prosemirror-model";
 import { setBlockType } from "prosemirror-commands";
 import { liftListItem, wrapInList } from "prosemirror-schema-list";
 import { richComposerSchema as schema } from "./rich-composer-document";
+import { translateApp, type Translate } from "../i18n";
 
 export const SAFE_LINK_PROTOCOL_RE = /^(?:https?:\/\/|mailto:)/i;
 const ANY_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
@@ -18,20 +19,20 @@ export type LinkValidationResult =
  * Strictly permits http://, https://, and mailto: protocols and rejects
  * dangerous schemes such as javascript:, data:, vbscript:, or file:.
  */
-export function normalizeAndValidateLinkHref(raw: string): LinkValidationResult {
+export function normalizeAndValidateLinkHref(raw: string, t: Translate = translateApp): LinkValidationResult {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return { ok: false, error: "请输入有效的链接地址。" };
+    return { ok: false, error: t("请输入有效的链接地址。") };
   }
   if (ANY_SCHEME_RE.test(trimmed)) {
     if (!SAFE_LINK_PROTOCOL_RE.test(trimmed)) {
-      return { ok: false, error: "仅允许 http://、https:// 或 mailto: 协议链接。" };
+      return { ok: false, error: t("仅允许 http://、https:// 或 mailto: 协议链接。") };
     }
     if (/^mailto:\s*$/i.test(trimmed)) {
-      return { ok: false, error: "请输入有效的邮件地址。" };
+      return { ok: false, error: t("请输入有效的邮件地址。") };
     }
     if (/^https?:\/\/\s*$/i.test(trimmed)) {
-      return { ok: false, error: "请输入完整的网址。" };
+      return { ok: false, error: t("请输入完整的网址。") };
     }
     return { ok: true, href: trimmed };
   }
@@ -41,7 +42,7 @@ export function normalizeAndValidateLinkHref(raw: string): LinkValidationResult 
   if (DOMAIN_LIKE_RE.test(trimmed)) {
     return { ok: true, href: `https://${trimmed}` };
   }
-  return { ok: false, error: "仅允许 http://、https:// 或 mailto: 协议链接。" };
+  return { ok: false, error: t("仅允许 http://、https:// 或 mailto: 协议链接。") };
 }
 
 export interface CodeBlockLanguageOption {

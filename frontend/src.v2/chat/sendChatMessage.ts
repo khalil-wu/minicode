@@ -306,7 +306,7 @@ const appendLocalUserTurn = ({
 const conversationSwitchBlockReason = (conversationId?: string): string | null => {
   const state = useAppStore.getState();
   return state.pendingConversationSwitchId && !conversationId
-    ? "正在切换会话，请等待加载完成后发送。"
+    ? translateApp("正在切换会话，请等待加载完成后发送。")
     : null;
 };
 
@@ -314,7 +314,7 @@ export const getChatSendBlockReason = (conversationId?: string): string | null =
   const switchReason = conversationSwitchBlockReason(conversationId);
   if (switchReason) return switchReason;
   const state = useAppStore.getState();
-  if (!state.composerDraftsReady) return "正在恢复输入草稿，请等待完成后发送。";
+  if (!state.composerDraftsReady) return translateApp("正在恢复输入草稿，请等待完成后发送。");
   const targetConversationId = conversationId ?? state.conversationId
     ?? (state.activeConversationDraftId ? undefined : state.runtimeSession?.active_conversation_id ?? undefined);
   if (
@@ -330,13 +330,13 @@ export const getChatSendBlockReason = (conversationId?: string): string | null =
       targetConversationId,
     )
   ) {
-    return "请先处理待确认的授权或问题。";
+    return translateApp("请先处理待确认的授权或问题。");
   }
   const hasRuntimePending = targetConversationId
     ? hasRuntimePendingUserActionForConversation(state.runtimeSession, targetConversationId)
     : hasRuntimePendingUserAction(state.runtimeSession);
   if (hasRuntimePending) {
-    return "请先处理待确认的授权或问题。";
+    return translateApp("请先处理待确认的授权或问题。");
   }
   const targetStreaming = conversationId
     ? conversationId === state.conversationId
@@ -344,7 +344,7 @@ export const getChatSendBlockReason = (conversationId?: string): string | null =
       : state.sideChats[conversationId]?.isStreaming ?? state.conversationStreaming[conversationId] ?? false
     : state.isStreaming;
   if (targetStreaming) {
-    return "当前对话仍在运行，请等待完成或先停止；你也可以在新对话中继续。";
+    return translateApp("当前对话仍在运行，请等待完成或先停止；你也可以在新对话中继续。");
   }
   const lostWorktreeReason = getLostWorktreeBlockReason(targetConversationId);
   if (lostWorktreeReason) {
@@ -372,7 +372,7 @@ export const sendChatMessage = (options: SendChatMessageOptions): boolean | Prom
       ? captureSteerTurnId(before, options.conversationId) : undefined,
   };
   if (capturedOptions.expectedTurnId === null) {
-    pushToast("当前任务尚未提供回合标识，无法引导；请稍后重试。", "warning");
+    pushToast(translateApp("当前任务尚未提供回合标识，无法引导；请稍后重试。"), "warning");
     return false;
   }
   if (!options.conversationId && !before.conversationId) {
@@ -504,7 +504,7 @@ const dispatchChatMessage = ({
   const contentForDisplay = (displayContent ?? backendContent ?? "").trim();
 
   if (!state.composerDraftsReady) {
-    pushToast("正在恢复输入草稿，请等待完成后发送。", "warning");
+    pushToast(translateApp("正在恢复输入草稿，请等待完成后发送。"), "warning");
     return false;
   }
   const isRetry = Boolean(retryFromMessageId?.trim());
@@ -532,7 +532,7 @@ const dispatchChatMessage = ({
 
   const ws = transport ?? getWebSocket();
   if (!ws) {
-    const reason = "尚未连接 MiniCode，请稍后再试。";
+    const reason = translateApp("尚未连接 MiniCode，请稍后再试。");
     pushToast(reason, "warning");
     return false;
   }
@@ -685,12 +685,12 @@ const dispatchChatMessage = ({
         if (event.data?.native_completion === "unknown"
           || (!cancelled && commandResultSucceeded(event) && event.data?.admitted !== false)) {
           if (modelAccepted) return true;
-          pushToast(received ? "消息已保存，准入结果尚未确认；等待会话恢复原记录。"
-            : locallySubmitted && !skipLocalAppend ? "消息接收尚未确认，原消息已保留在会话中。请先核对会话再重试。"
-              : "消息接收尚未确认，输入已保留。请先核对会话再重试。", "warning", 6000);
+          pushToast(received ? translateApp("消息已保存，准入结果尚未确认；等待会话恢复原记录。")
+            : locallySubmitted && !skipLocalAppend ? translateApp("消息接收尚未确认，原消息已保留在会话中。请先核对会话再重试。")
+              : translateApp("消息接收尚未确认，输入已保留。请先核对会话再重试。"), "warning", 6000);
           return false;
         }
-        const reason = event.message || (cancelled ? "用户已取消本次发送，输入已保留。" : "消息未被后端接收，输入已保留。");
+        const reason = event.message || (cancelled ? translateApp("用户已取消本次发送，输入已保留。") : translateApp("消息未被后端接收，输入已保留。"));
         rejectInput(reason);
         const current = useAppStore.getState();
         const owner = !targetConversationId && current.messages.some(message => message.id === assistantMessageId)
@@ -714,9 +714,9 @@ const dispatchChatMessage = ({
           pendingInputs.delete(command.client_command_id);
           updateUserDeliveryStatus(targetConversationId || undefined, userMessageId, "failed");
         }
-        const unconfirmed = locallySubmitted && !skipLocalAppend ? "消息接收尚未确认，原消息已保留在会话中。重连后请先核对会话再重试。"
-          : "消息接收尚未确认，输入已保留。重连后请先核对会话再重试。";
-        pushToast(received ? "消息已保存，处理结果尚未确认；重连后恢复原记录。"
+        const unconfirmed = locallySubmitted && !skipLocalAppend ? translateApp("消息接收尚未确认，原消息已保留在会话中。重连后请先核对会话再重试。")
+          : translateApp("消息接收尚未确认，输入已保留。重连后请先核对会话再重试。");
+        pushToast(received ? translateApp("消息已保存，处理结果尚未确认；重连后恢复原记录。")
           : `${unconfirmed}${error instanceof Error ? ` ${error.message}` : ""}`, "warning", 6000);
         return false;
       });
@@ -733,8 +733,8 @@ const dispatchChatMessage = ({
     if (!queued && !isRetry) {
       useAppStore.getState().finishStreaming(conversationId, undefined, "failed");
     }
-    const message = normalizeAgentErrorMessage(err instanceof Error ? err.message : "消息发送失败。");
-    addSystemNotice(`错误：${message}`, targetConversationId);
+    const message = normalizeAgentErrorMessage(err instanceof Error ? err.message : translateApp("消息发送失败。"));
+    addSystemNotice(translateApp("错误：{message}", { message }), targetConversationId);
     pushToast(message, "error");
     return false;
   }
@@ -854,10 +854,10 @@ export const handleUserMessageAdmission = (event: CommandResultEvent & { client_
       }
       if (event.data?.native_completion === "completed") input.onAdmission?.(event);
       else input.onRejected?.(event.message || (event.data?.cancelled === true
-        ? "用户已取消本次发送，输入已保留。" : "消息未被后端接收，输入已保留。"));
+        ? translateApp("用户已取消本次发送，输入已保留。") : translateApp("消息未被后端接收，输入已保留。")));
     }
     if (input.retryFromMessageId && event.data?.cancelled !== true && (event.level === "error" || event.level === "failed")) {
-      pushToast(event.message || "重新生成未被后端接受，原记录已保留。", "error");
+      pushToast(event.message || translateApp("重新生成未被后端接受，原记录已保留。"), "error");
     }
     return;
   }

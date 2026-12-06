@@ -179,7 +179,7 @@ function BranchMenu({ anchor, branches, selectedBranch, loading, error, keyboard
           autoComplete="off" spellCheck={false} onChange={event => setQuery(event.target.value)} onKeyDown={searchKeyDown} />
       </div>
       <div className="mc-changes-branch-list">
-        <div className="mc-changes-branch-section-label">{t("分支")}</div>
+        <div className="mc-changes-branch-section-label">{t("changes.branches")}</div>
         <div className="mc-changes-branch-items" data-error={showError}>
         {showLoading ? <div className="mc-changes-branch-message" role="status"><LoaderCircle size={12} aria-hidden="true" className="mc-changes-branch-spinner" />
           {t("正在加载分支…")}</div>

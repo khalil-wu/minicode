@@ -199,6 +199,7 @@ import {
   sendConversationDeleteCommand,
 } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
+import { translateApp } from "../i18n";
 import {
   getAnswerTextFromBlocks,
   getContentBlocks,
@@ -987,7 +988,7 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         && Boolean(state.workingDirectory)
       );
     if (shouldBindWorkspace && !requestedWorkspace) {
-      pushToast("Select a workspace before creating a workspace-bound conversation.", "error", 4000);
+      pushToast(translateApp("创建工作区对话前请先选择一个工作区。"), "error", 4000);
       return false;
     }
     let workspaceRoot = shouldBindWorkspace

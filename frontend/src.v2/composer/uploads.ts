@@ -1,5 +1,6 @@
 import { getWebSocket } from "../hooks/useWebSocket";
 import { pushToast } from "../overlays/ToastContainer";
+import { translateApp } from "../i18n";
 import { deleteUploadedAttachment, uploadAttachment, type UploadResponse } from "../protocol/api";
 import { useAppStore } from "../stores";
 import { conversationWorkspacePath } from "../stores/shared-helpers";
@@ -109,10 +110,10 @@ const uploadWarning = (
 
 const shortUploadError = (value: string): string => {
   const normalized = value.replace(/\s+/g, " ").trim();
-  if (!normalized) return "上传失败";
-  if (/413|too\s*large|file\s*size|payload|超出.*限制|文件过大/i.test(normalized)) return "文件过大，超出上传大小限制";
-  if (/session|socket|connect/i.test(normalized)) return "连接已断开";
-  if (/timed?\s*out|超时/i.test(normalized)) return "上传超时，请重试";
+  if (!normalized) return translateApp("上传失败");
+  if (/413|too\s*large|file\s*size|payload|超出.*限制|文件过大/i.test(normalized)) return translateApp("文件过大，超出上传大小限制");
+  if (/session|socket|connect/i.test(normalized)) return translateApp("连接已断开");
+  if (/timed?\s*out|超时/i.test(normalized)) return translateApp("上传超时，请重试");
   if (normalized.length > 90) return `${normalized.slice(0, 87)}…`;
   return normalized;
 };
@@ -247,10 +248,10 @@ const performUpload = async (
     }
     const actualOwner = String(result.conversation_id || "").trim();
     if (!actualOwner) {
-      throw new Error("附件上传没有返回所属会话，请重试。");
+      throw new Error(translateApp("附件上传没有返回所属会话，请重试。"));
     }
     if (ownerConversationId && actualOwner !== ownerConversationId) {
-      throw new Error("附件所属会话已变化，请重新上传。");
+      throw new Error(translateApp("附件所属会话已变化，请重新上传。"));
     }
     activeUploads.delete(attachment.id);
     return result;
@@ -260,7 +261,7 @@ const performUpload = async (
     if (controller.signal.aborted || cancelledUploads.has(attachment.id)) return null;
     const message = error && typeof error === "object" && "message" in error
       ? String((error as { message?: unknown }).message)
-      : "上传失败";
+      : translateApp("上传失败");
     patchAttachment(attachment.id, {
       status: "error",
       progress: undefined,
@@ -298,7 +299,7 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
   const sessionId = getWebSocket()?.sessionId?.trim() || "";
   let initialState = useAppStore.getState();
   if (!initialState.composerDraftsReady) {
-    pushToast("正在恢复输入草稿，请等待完成后添加附件。", "warning");
+    pushToast(translateApp("正在恢复输入草稿，请等待完成后添加附件。"), "warning");
     return () => {};
   }
   if (sideConversationId && !initialState.sideChats[sideConversationId]) {
@@ -347,6 +348,7 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
     return () => {};
   }
 
+  const oversized: ComposerAttachment[] = [];
   const created: ComposerAttachment[] = inputs.map((input) => {
     const file = "file" in input ? input.file : undefined;
     const folder = "folder" in input ? input.folder : undefined;
@@ -356,11 +358,11 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
     const fileTooLarge = Boolean(file && file.size > sizeLimit);
     const pastedText = file ? getPastedTextMetadata(file) : undefined;
     const sizeError = fileTooLarge
-      ? (isAudio ? "音频文件过大，超过 37.5 MB 上限" : "文件过大，超过 50 MB 上传上限")
+      ? (isAudio ? translateApp("音频文件过大，超过 37.5 MB 上限") : translateApp("文件过大，超过 50 MB 上传上限"))
       : undefined;
-    return {
+    const attachment: ComposerAttachment = {
       id: attachmentId(),
-      name: "file" in input ? input.file.name || (isImage ? "粘贴的图片.png" : "附件") : "folder" in input ? input.folder.name : input.name,
+      name: "file" in input ? input.file.name || (isImage ? translateApp("粘贴的图片.png") : translateApp("附件")) : "folder" in input ? input.folder.name : input.name,
       type: folder ? "inode/directory" : file?.type || "application/octet-stream",
       size: file?.size ?? 0,
       status: folder ? "ready" : fileTooLarge ? "error" : sessionId ? "uploading" : "error",
@@ -375,15 +377,16 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
       localFile: fileTooLarge ? undefined : file,
       contextRef: folder,
       ...("remotePath" in input ? { remoteSourcePath: input.remotePath } : {}),
-      ...(sizeError ? { error: sizeError } : !folder && !sessionId ? { error: "连接已断开，请在重连后上传。" } : {}),
+      ...(sizeError ? { error: sizeError } : !folder && !sessionId ? { error: translateApp("连接已断开，请在重连后上传。") } : {}),
     };
+    if (fileTooLarge) oversized.push(attachment);
+    return attachment;
   });
-  const oversized = created.filter((item) => item.status === "error" && item.error?.includes("超过"));
   if (oversized.length > 0) {
     pushToast(
       oversized.length === 1
-        ? `“${oversized[0].name}”${oversized[0].error}`
-        : `${oversized.length} 个文件超过上传大小限制，已跳过上传。`,
+        ? translateApp("“{name}”{error}", { name: oversized[0].name, error: oversized[0].error ?? "" })
+        : translateApp("{count} 个文件超过上传大小限制，已跳过上传。", { count: oversized.length }),
       "warning",
       4500,
     );
@@ -437,7 +440,10 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
     }
     if (attachment.inputSource === "pasted_text" && attachment.sourceCharCount) {
       pushToast(
-        `长文本（${attachment.sourceCharCount.toLocaleString()} 个字符）已作为 ${attachment.name} 附加，将作为消息内容处理。`,
+        translateApp("长文本（{count} 个字符）已作为 {name} 附加，将作为消息内容处理。", {
+          count: attachment.sourceCharCount.toLocaleString(),
+          name: attachment.name,
+        }),
         "info",
         4200,
       );
@@ -452,7 +458,7 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
         ? await useAppStore.getState().materializeConversationDraft(initialDraftId) : null);
       if (!ownerConversationId) {
         for (const attachment of uploads) patchAttachment(attachment.id, { status: "error", progress: undefined,
-          uploadPhase: undefined, error: "会话尚未创建，附件已保留，可重试。" }, "", attachment);
+          uploadPhase: undefined, error: translateApp("会话尚未创建，附件已保留，可重试。") }, "", attachment);
         return;
       }
       const workspace = conversationWorkspacePath(useAppStore.getState().conversations.find(item => item.id === ownerConversationId)) || initialWorkspaceRoot;
@@ -536,7 +542,7 @@ export const uploadIsolatedFiles = (
     const hasSession = Boolean(sessionId && ownerConversationId);
     return {
       id: attachmentId(),
-      name: file.name || (isImage ? "粘贴的图片.png" : "附件"),
+      name: file.name || (isImage ? translateApp("粘贴的图片.png") : translateApp("附件")),
       type: file.type || "application/octet-stream",
       size: file.size ?? 0,
       status: hasSession ? "uploading" : "error",
@@ -550,7 +556,7 @@ export const uploadIsolatedFiles = (
       inputSource: pastedText?.inputSource ?? "upload",
       sourceCharCount: pastedText?.charCount,
       localFile: file,
-      ...(!hasSession ? { error: sessionId ? "会话尚未创建，无法上传附件。" : "连接已断开，请在重连后上传。" } : {}),
+      ...(!hasSession ? { error: sessionId ? translateApp("会话尚未创建，无法上传附件。") : translateApp("连接已断开，请在重连后上传。") } : {}),
     };
   });
 
@@ -598,7 +604,7 @@ export const uploadIsolatedFiles = (
         activeUploads.delete(attachment.id);
         const actualOwner = String(result.conversation_id || "").trim();
         if (!actualOwner || actualOwner !== ownerConversationId) {
-          throw new Error("附件所属会话已变化，请重新上传。");
+          throw new Error(translateApp("附件所属会话已变化，请重新上传。"));
         }
         options.onPatch(attachment.id, {
           status: "ready",
@@ -622,7 +628,7 @@ export const uploadIsolatedFiles = (
         if (controller.signal.aborted || cancelledUploads.has(attachment.id)) return;
         const message = error && typeof error === "object" && "message" in error
           ? String((error as { message?: unknown }).message)
-          : "上传失败";
+          : translateApp("上传失败");
         options.onPatch(attachment.id, {
           status: "error",
           progress: undefined,
@@ -659,7 +665,7 @@ export const addPickedComposerAttachments = (picked: DesktopPickedAttachment[]) 
       inputs.push({ file: new File([new Uint8Array(item.bytes)], item.name, { type: mediaTypeForPath(item.path), lastModified: item.lastModified }) });
     }
   }
-  if (rejectedFolder) pushToast("文件夹只能添加到本地会话。", "error");
+  if (rejectedFolder) pushToast(translateApp("文件夹只能添加到本地会话。"), "error");
   if (inputs.length) return uploadComposerInputs(inputs);
 };
 
@@ -687,7 +693,7 @@ export const retryComposerAttachment = (id: string): boolean => {
       status: "error",
       progress: undefined,
       uploadPhase: undefined,
-      error: "连接已断开，请在重连后上传。",
+      error: translateApp("连接已断开，请在重连后上传。"),
     }, attachment.conversationId, attachment);
     return false;
   }
@@ -778,7 +784,7 @@ export function applyComposerAppshotEvent(event: AppshotCaptureEvent) {
   } else if (event.phase === "screenshot") {
     patchAttachment(event.id, { dataUrl: event.context.imageDataUrl, name: event.context.appName!, capturePhase: "capturing" }, owner, attachment);
   } else if (event.phase === "failed") failComposerAppshot(event.id, event.error);
-  else if (event.phase === "abandoned") failComposerAppshot(event.id, "应用快照已取消。");
+  else if (event.phase === "abandoned") failComposerAppshot(event.id, translateApp("应用快照已取消。"));
 }
 
 export function failComposerAppshot(id: string, reason: string) {

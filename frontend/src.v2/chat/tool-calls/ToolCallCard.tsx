@@ -17,6 +17,7 @@ import {
   ToolGlyph,
 } from "../toolUtils";
 import { useAppStore } from "../../stores";
+import { useI18n } from "../../i18n";
 import type { ViewMode } from "../../stores/types";
 import { pushToast } from "../../overlays/ToastContainer";
 import { openWebInBrowser } from "../openWebInBrowser";
@@ -137,6 +138,7 @@ export const ToolCallCard = memo(({
   /** Explicit transcript owner; side/history views must not borrow the active chat. */
   conversationId?: string;
 }) => {
+  const { t, locale } = useI18n();
   const hasFailure = ["failed", "blocked", "timeout"].includes(recordPresentationStatus(record));
   const cleanupNotice = toolCleanupNotice(record.cleanupReceipt);
   const [open, setOpen] = useState(() => shouldAutoOpen(viewMode) || hasFailure);
@@ -184,9 +186,9 @@ export const ToolCallCard = memo(({
     ? workspaceRelativeDiffPath(singleFilePath, workspaceDirectory) || singleFilePath
     : "";
   const singleFileVerb = singleFileStatus === "added" || singleFileStatus === "created"
-    ? isActive ? "正在创建" : "已创建"
+    ? t(isActive ? "正在创建" : "已创建")
     : singleFileStatus === "deleted" || singleFileStatus === "removed"
-      ? isActive ? "正在删除" : "已删除"
+      ? t(isActive ? "正在删除" : "已删除")
       : undefined;
   const singleFileLink = isSingleFileChange && singleFilePath
     ? {
@@ -207,10 +209,12 @@ export const ToolCallCard = memo(({
   const toolLabel = imageView
     ? isActive
       ? viewedImageCount > 1
-        ? `正在查看 ${viewedImageCount} 张图像`
-        : "正在查看图像"
-      : `已查看 ${viewedImageCount} 张图像`
-    : singleFileVerb || readableRecordLabel(record);
+        ? t("正在查看 {count} 张图像", { count: viewedImageCount })
+        : t("正在查看图像")
+      : viewedImageCount === 1
+        ? t("toolCard.viewedOneImage")
+        : t("已查看 {count} 张图像", { count: viewedImageCount })
+    : singleFileVerb || readableRecordLabel(record, t);
   const imageArtifact = recordHasImageArtifact(record)
     ? {
         kind: canonicalArtifactKind(record.artifactKind, record.artifactMediaType, record),
@@ -227,8 +231,8 @@ export const ToolCallCard = memo(({
     // The same user-facing result is displayed and copied. Canonical raw
     // output and orchestration envelopes remain in the record and Inspector.
     void navigator.clipboard.writeText(resultText)
-      .then(() => pushToast("已复制工具结果", "success", 1200))
-      .catch(() => pushToast("复制失败", "error", 1800));
+      .then(() => pushToast(t("已复制工具结果"), "success", 1200))
+      .catch(() => pushToast(t("复制失败"), "error", 1800));
   };
 
   const openArtifact = () => {
@@ -238,11 +242,11 @@ export const ToolCallCard = memo(({
     openArtifactPreview({
       artifactId: record.artifactId,
       name: isWebFetchRecord(record)
-        ? "页面正文"
+        ? t("页面正文")
         : imageView
-          ? (viewedPaths[0] ? fileBaseName(viewedPaths[0]) : "已检查的图像")
+          ? (viewedPaths[0] ? fileBaseName(viewedPaths[0]) : t("已检查的图像"))
           : isBrowserRecord(record) && imageArtifact
-            ? "浏览器截图"
+            ? t("浏览器截图")
             : artifactFallbackLabel(record.artifactKind, record.artifactMediaType),
       kind: record.artifactKind || record.resultKind,
       mediaType: record.artifactMediaType,
@@ -258,7 +262,7 @@ export const ToolCallCard = memo(({
     if (inlineImageUrl) {
       openLocalFilePreview({
         id: record.id,
-        name: viewedPaths[0] ? fileBaseName(viewedPaths[0]) : "已检查的图像",
+        name: viewedPaths[0] ? fileBaseName(viewedPaths[0]) : t("已检查的图像"),
         mediaType: record.artifactMediaType || "image/png",
         kind: "image",
         url: inlineImageUrl,
@@ -288,7 +292,7 @@ export const ToolCallCard = memo(({
           </span>
           {displayInput && <span style={{ ...summaryValueStyle, fontFamily: "var(--font-ui)" }}>{displayInput}</span>}
           {duration && <span>{duration}</span>}
-          {resultText && <SmallAction label="复制工具结果" onClick={copyResult}><Copy size={14} /></SmallAction>}
+          {resultText && <SmallAction label={t("复制工具结果")} onClick={copyResult}><Copy size={14} /></SmallAction>}
         </div>
         {hasFailure && <div className="text-[var(--text-secondary)] whitespace-pre-wrap break-words">{resultText}</div>}
       </div>
@@ -328,7 +332,7 @@ export const ToolCallCard = memo(({
         <button
           type="button"
           aria-expanded={open}
-          aria-label={`${open ? "收起" : "展开"}${toolLabel}详情`}
+          aria-label={t("{action}{tool}详情", { action: t(open ? "收起" : "展开"), tool: toolLabel })}
           onClick={() => {
             userToggled.current = true;
             setOpen((value) => !value);
@@ -417,27 +421,27 @@ export const ToolCallCard = memo(({
           </>
         )}
         {record.artifactId && (
-          <SmallAction label={isWebFetchRecord(record) ? "查看页面正文" : "打开产物预览"} onClick={openArtifact}>
+          <SmallAction label={isWebFetchRecord(record) ? t("查看页面正文") : t("打开产物预览")} onClick={openArtifact}>
             <FileText size={14} />
-            {isWebFetchRecord(record) ? "页面正文" : "产物"}
+            {isWebFetchRecord(record) ? t("页面正文") : t("toolCard.artifact")}
           </SmallAction>
         )}
         {previewUrl && (
-          <SmallAction label={`在预览面板中打开 ${previewUrl}`} onClick={openPreviewUrl}>
+          <SmallAction label={t("在预览面板中打开 {url}", { url: previewUrl })} onClick={openPreviewUrl}>
             <Globe size={14} />
-            预览
+            {t("预览")}
           </SmallAction>
         )}
         {resultText && (
-          <SmallAction label="复制工具结果" onClick={copyResult}>
+          <SmallAction label={t("复制工具结果")} onClick={copyResult}>
             <Copy size={14} />
-            复制
+            {t("复制")}
           </SmallAction>
         )}
         <button
           type="button"
-          title={open ? "收起工具详情" : "展开工具详情"}
-          aria-label={open ? "收起工具详情" : "展开工具详情"}
+          title={open ? t("收起工具详情") : t("展开工具详情")}
+          aria-label={open ? t("收起工具详情") : t("展开工具详情")}
           onClick={() => {
             userToggled.current = true;
             setOpen((value) => !value);
@@ -503,7 +507,7 @@ export const ToolCallCard = memo(({
                   <WebSearchResultsView text={resultText} />
                 ) : (
                   <>
-                    {!record.diff && <div className="text-[var(--text-muted)] mb-1 font-medium">结果</div>}
+                    {!record.diff && <div className="text-[var(--text-muted)] mb-1 font-medium">{t("结果")}</div>}
                     {resultText.length > 500 && !outputExpanded ? (
                       <>
                         <ToolResultText record={record} text={`${resultText.slice(0, 500)}...`} error={hasFailure} />
@@ -512,7 +516,7 @@ export const ToolCallCard = memo(({
                           onClick={() => setOutputExpanded(true)}
                           className="mt-2 text-[var(--accent-primary)] text-xs font-medium cursor-pointer bg-transparent border-0 p-0"
                         >
-                          显示更多
+                          {t("显示更多")}
                         </button>
                       </>
                     ) : (
@@ -524,7 +528,7 @@ export const ToolCallCard = memo(({
             )}
             {record.sourceUrl && isHttpUrl(record.sourceUrl) && record.sourceUrl !== inputTarget && !resultText.includes(record.sourceUrl) && (
               <div style={sourceUrlStyle}>
-                来源：{record.sourceUrl}
+                {t("来源：{url}", { url: record.sourceUrl })}
               </div>
             )}
           </div>
@@ -547,6 +551,7 @@ function ToolCallArtifactImage({
   isImageView?: boolean;
   onOpen: () => void;
 }) {
+  const { t } = useI18n();
   const isConnected = useAppStore((state) => state.isConnected);
   const sessionId = isConnected ? String(getWebSocket()?.sessionId || "").trim() : "";
   const artifactId = String(record.artifactId || "").trim();
@@ -586,14 +591,14 @@ function ToolCallArtifactImage({
       >
         <ImageIcon size={16} aria-hidden="true" />
         <span>{!ownerConversationId
-          ? "截图未关联会话"
+          ? t("截图未关联会话")
           : !isConnected || !sessionId
-            ? "连接恢复后载入截图"
-            : "截图加载失败"}</span>
+            ? t("连接恢复后载入截图")
+            : t("截图加载失败")}</span>
         {imageUrl && loadState === "error" && (
           <button type="button" onClick={retry} style={toolArtifactRetryStyle}>
             <RotateCw size={13} aria-hidden="true" />
-            重试
+            {t("重试")}
           </button>
         )}
       </div>
@@ -612,13 +617,13 @@ function ToolCallArtifactImage({
           event.stopPropagation();
           onOpen();
         }}
-        aria-label="打开图片预览"
+        aria-label={t("打开图片预览")}
         style={toolArtifactImageButtonStyle}
       >
         <img
           key={`${imageUrl}:${reloadNonce}`}
           src={imageUrl}
-          alt={isImageView ? "已检查的图像" : "工具生成图片"}
+          alt={isImageView ? t("已检查的图像") : t("工具生成图片")}
           style={toolArtifactImageStyle}
           data-load-state={loadState}
           onLoad={() => setLoadState("loaded")}

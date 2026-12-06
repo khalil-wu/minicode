@@ -3,7 +3,7 @@ import { purifyToolErrorText } from "../errorMessages";
 import { readableToolLabel } from "../toolDisplayName";
 import { safeJsonParse } from "../../lib/safe-parse";
 import { isCommandToolRecord, isImageViewToolRecord, isToolCallExecuting } from "../../lib/tool-call-reducer";
-import type { Locale, Translate } from "../../i18n";
+import { translateApp, type Locale, type Translate } from "../../i18n";
 import { mcpToolSurface } from "../../protocol/mcp-tool-source";
 import { mcpCallLabel } from "./mcp-call-presentation";
 
@@ -278,7 +278,7 @@ export function readableTimelineTitle(cell: ActivityCellState, t: Translate = ke
   return readableToolLabel(cell.title, running);
 }
 
-export function readableRecordLabel(record: ActivityToolRecord, t: Translate = key => key): string {
+export function readableRecordLabel(record: ActivityToolRecord, t: Translate = translateApp): string {
   if (record.mcpSource && !record.streamingAnnouncement) return mcpCallLabel(record);
   if (record.name === "task" || record.name === "spawn_agent") return t("启动子智能体");
   if (record.name === "send_message") return t("发送消息");
@@ -289,23 +289,23 @@ export function readableRecordLabel(record: ActivityToolRecord, t: Translate = k
     const targets = imageViewTargets(record);
     const count = Math.max(targets.length, record.artifactId ? 1 : 0, 1);
     if (isToolCallExecuting(record)) {
-      return count > 1 ? `正在查看 ${count} 张图像` : "正在查看图像";
+      return count > 1 ? t("正在查看 {count} 张图像", { count }) : t("正在查看图像");
     }
     if (["failed", "blocked", "timeout", "cancelled"].includes(recordPresentationStatus(record))) {
-      return "查看图像";
+      return t("查看图像");
     }
-    return `已查看 ${count} 张图像`;
+    return count === 1 ? t("toolCard.viewedOneImage") : t("已查看 {count} 张图像", { count });
   }
   const singleChange = singleFileChangeMeta([record]);
   if (singleChange && (singleChange.changeKind === "added" || singleChange.changeKind === "deleted")) {
     const running = isToolCallExecuting(record);
     const completed = recordPresentationStatus(record) === "success";
     if (singleChange.changeKind === "added") {
-      if (running) return "正在创建";
-      if (completed) return "已创建";
+      if (running) return t("正在创建");
+      if (completed) return t("已创建");
     } else {
-      if (running) return "正在删除";
-      if (completed) return "已删除";
+      if (running) return t("正在删除");
+      if (completed) return t("已删除");
     }
   }
   if (isBrowserRecord(record)) {
@@ -754,7 +754,7 @@ function getRecordOutputTextUncached(record: ActivityToolRecord, includeNestedTo
       if (resultStart < 0) return presentedHeader;
       const statsStart = section.lastIndexOf("\nStats:");
       const result = section.slice(resultStart + "\nResult:\n".length, statsStart > resultStart ? statsStart : undefined)
-        .replace(/\nFull result artifact: [^\n]+\.?$/, "\n完整结果已保存。");
+        .replace(/\nFull result artifact: [^\n]+\.?$/, `\n${translateApp("完整结果已保存。")}`);
       return `${presentedHeader}\nResult:\n${result}`;
     }).join("\n\n");
   }
@@ -821,35 +821,37 @@ const resultLines = (value: string): string[] => value
   .filter((line) => line && !/^\[(?:content_hash|range_hash|results? (?:truncated|incomplete))/i.test(line));
 
 /** Build compact result metadata from the canonical typed tool result. */
-export function recordOutcomeMeta(record: ActivityToolRecord): string {
+export function recordOutcomeMeta(record: ActivityToolRecord, t: Translate = translateApp): string {
   if (record.status !== "success") return "";
   const output = getRecordOutputText(record);
   if (!output) return "";
 
   if (record.name === "list_files") {
     const count = output.match(/\((\d+) entries\)/i)?.[1];
-    return count ? `${count} 项` : "";
+    return count ? t("{count} 项", { count }) : "";
   }
   if (record.name === "read_file") {
     const declared = output.match(/\((\d+) lines\b/i)?.[1];
-    if (declared) return `${declared} 行`;
+    if (declared) return t("{count} 行", { count: declared });
     const body = output.split(/\r?\n\r?\n\[(?:content_hash|range_hash):/i)[0];
     const count = body ? body.split(/\r?\n/).length : 0;
-    return count > 0 ? `${count} 行` : "";
+    return count > 0 ? t("{count} 行", { count }) : "";
   }
   if (record.name === "glob_files") {
     const count = output.match(/Found (\d+) matching files/i)?.[1];
-    if (count) return `${count} 个文件`;
-    if (/No files matched/i.test(output)) return "0 个文件";
+    if (count) return t("{count} 个文件", { count });
+    if (/No files matched/i.test(output)) return t("{count} 个文件", { count: 0 });
   }
   if (record.name === "grep_files") {
     const declared = output.match(/(?:找到|Found)\s*(\d+)\s*(?:条结果|matches?)/i)?.[1];
-    if (declared) return `${declared} 条结果`;
-    if (/^\(no matches\)$/i.test(output.trim())) return "0 条结果";
+    if (declared) return t("{count} 条结果", { count: declared });
+    if (/^\(no matches\)$/i.test(output.trim())) return t("{count} 条结果", { count: 0 });
     const count = resultLines(output).length;
     if (count > 0) {
       const mode = String(record.args?.output_mode || "files_with_matches");
-      return `${count} ${mode === "files_with_matches" ? "个文件" : "条结果"}`;
+      return mode === "files_with_matches"
+        ? t("{count} 个文件", { count })
+        : t("{count} 条结果", { count });
     }
   }
   return "";

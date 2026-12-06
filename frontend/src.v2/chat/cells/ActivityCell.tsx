@@ -244,7 +244,7 @@ const GenericActivityCell = memo(function GenericActivityCell({
   const canonicalQuestions = records.length > 0 && records.every(record => record.name === "request_user_input");
   const questionCount = canonicalQuestions ? records.reduce((count, record) => count + (Array.isArray(record.args.questions) ? record.args.questions.length : 0), 0) : 0;
   const name = canonicalQuestions ? isRunning || presentationStatus === "pending" ? t("正在提问")
-    : records.some(record => ["failed", "blocked", "timeout"].includes(record.status)) ? t("提问")
+    : records.some(record => ["failed", "blocked", "timeout"].includes(record.status)) ? t("activity.questions")
     : t("已询问 {v0} 个问题", { v0: questionCount }) : readableTimelineTitle(cell, t, locale);
   const concreteToolTarget = records.length === 1
     ? recordInputTarget(records[0])

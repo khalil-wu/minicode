@@ -1,4 +1,4 @@
-import { useI18n } from "../i18n";
+import { useI18n, withLocaleHeader } from "../i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desktop, runtime, type DesktopSandboxSetupResult } from "../desktop/runtime";
 import { LoaderCircle, RefreshCw, ShieldCheck, ShieldQuestion } from "../lib/icons";
@@ -55,7 +55,7 @@ function WindowsSandboxSettings({ active, setup, remote }: {
     setLoadError("");
     try {
       const response = await fetchWithTimeout(new URL("/api/sandbox/status", apiBase()), {
-        headers: authHeaders(), cache: "no-store", signal: controller.signal,
+        headers: withLocaleHeader(authHeaders(), locale), cache: "no-store", signal: controller.signal,
       });
       if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
       const next = await response.json() as SandboxStatus;
@@ -68,7 +68,7 @@ function WindowsSandboxSettings({ active, setup, remote }: {
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, []);
+  }, [locale]);
 
   useEffect(() => {
     mounted.current = true;

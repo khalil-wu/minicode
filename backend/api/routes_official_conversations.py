@@ -4,16 +4,17 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api import _state
+from backend.api.i18n import bind_request_locale, t_api
 from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.official_agents.session_store import OfficialSessionStore
 from backend.official_agents.reasoning import validate_reasoning_effort
 from backend.services.official_agents_service import OfficialAgentError, get_official_agents_service
 
-router = APIRouter(prefix="/api/official-agents")
+router = APIRouter(prefix="/api/official-agents", dependencies=[Depends(bind_request_locale)])
 
 
 class NewOfficialConversation(BaseModel):
@@ -128,7 +129,7 @@ async def set_official_conversation_model(conversation_id: str, request: Officia
             if snapshot["binding"] is None:
                 raise HTTPException(409, "Conversation does not use an official agent")
             if snapshot.get("unavailable_reason"):
-                raise HTTPException(409, "当前聊天的官方智能体账号不可用，请在模型与账号中检查连接。")
+                raise HTTPException(409, t_api("official_agents.account_unavailable"))
             if request.model and request.model not in {m["id"] for m in snapshot["models"]}:
                 raise HTTPException(422, "Model is not available from this official agent; refresh its model list")
             effort = request.reasoning_effort

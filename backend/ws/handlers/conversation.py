@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from backend.agent.message import AgentEvent
+from backend.api.i18n import session_locale, t_api
 from backend.conversations.repository import AttachedThreadsExistError, ConversationLifecycleBusyError
 from backend.memory.pollution import fork_memory_state
 from backend.async_cleanup import (
@@ -773,7 +774,7 @@ async def handle_conversation_create(
         or workspace_root.startswith("file:") or execution_cwd.startswith("file:")):
         from backend.ws.command_results import emit_command_error
 
-        await emit_command_error(session, command, "官方智能体需要在本机工作目录中新建对话。", data={
+        await emit_command_error(session, command, t_api("ws.official_agent_requires_local_workspace", locale=session_locale(session)), data={
             "conversation_id": request.conversation_id or "", "created": False, "activated": False,
         })
         return True
@@ -1723,7 +1724,7 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
     if not scheduler_stopped or not all(runs_stopped) or not app_server_stopped:
         await session.emit_command_result(
             "conversation.archive",
-            "本会话的任务仍在退出，归档尚未完成，请稍后重试。",
+            t_api("ws.archive.tasks_exiting", locale=session_locale(session)),
             level="error",
             data={
                 "conversation_id": conversation_id,
@@ -1741,7 +1742,7 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
     if mutation_claim is None:
         await session.emit_command_result(
             "conversation.archive",
-            "本会话仍有执行任务，归档尚未完成，请稍后重试。",
+            t_api("ws.archive.tasks_active", locale=session_locale(session)),
             level="error",
             data={
                 "conversation_id": conversation_id,
@@ -1780,7 +1781,7 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
         if not resources_stopped or remaining_resources:
             await session.emit_command_result(
                 "conversation.archive",
-                "本会话的终端或关联进程仍在退出，归档尚未完成，请稍后重试。",
+                t_api("ws.archive.resources_exiting", locale=session_locale(session)),
                 level="error",
                 data={"conversation_id": conversation_id, "reason": "runtime_resource_active",
                       "resources": remaining_resources, "retryable": True},
@@ -1793,7 +1794,7 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
                 response = await _request_conversation_resource_cleanup(owner, target, operation="archive")
                 if response.get("action") != "approve":
                     await session.emit_command_result(
-                        "conversation.archive", response.get("guidance") or "本地终端仍在退出，归档尚未完成。",
+                        "conversation.archive", response.get("guidance") or t_api("ws.archive.client_terminal_exiting", locale=session_locale(session)),
                         level="error", data={"conversation_id": conversation_id,
                                              "reason": response.get("reason") or "client_resource_active", "retryable": True},
                     )
@@ -1801,7 +1802,7 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
         if not await _close_conversation_mcp_apps(session, conversation_id):
             await session.emit_command_result(
                 "conversation.archive",
-                "本会话的应用视图或请求仍在退出，归档尚未完成，请稍后重试。",
+                t_api("ws.archive.mcp_app_exiting", locale=session_locale(session)),
                 level="error",
                 data={
                     "conversation_id": conversation_id,
@@ -1861,9 +1862,9 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
         await session.emit_command_result(
             "conversation.archive",
             (
-                "会话已归档，部分窗口需要重新同步。"
+                t_api("ws.archive.completed_resync_needed", locale=session_locale(session))
                 if projection_errors
-                else "会话已归档。"
+                else t_api("ws.archive.completed", locale=session_locale(session))
             ),
             level="warning" if projection_errors else "success",
             data={
@@ -2006,7 +2007,7 @@ async def _run_conversation_delete_background(
         if session.is_connected:
             await session.emit_command_result(
                 "conversation.delete",
-                "会话删除失败，原会话已保留，可稍后重试。",
+                t_api("ws.delete.failed_retained", locale=session_locale(session)),
                 level="error",
                 data={
                     "conversation_id": conversation_id,
@@ -5199,7 +5200,7 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                 started = True
                 compaction_item["started_at"] = int(time.time() * 1_000)
                 await session.send_event(AgentEvent(type="conversation.compaction.updated", data={
-                    "conversation_id": conversation_id, "state": "compacting", "summary": "正在压缩上下文。",
+                    "conversation_id": conversation_id, "state": "compacting", "summary": t_api("ws.compaction.running", locale=session_locale(session)),
                     "compaction_item_id": compaction_item["id"],
                 }))
                 await publish_item(compaction_item, "item.started")
@@ -5236,17 +5237,17 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                     if started:
                         await publish_interrupted_item()
                     await session.send_event(AgentEvent(type="conversation.compaction.updated", data={
-                        "conversation_id": conversation_id, "state": "failed", "summary": "上下文压缩已取消。",
+                        "conversation_id": conversation_id, "state": "failed", "summary": t_api("ws.compaction.cancelled", locale=session_locale(session)),
                         "compaction_item_id": compaction_item["id"],
                     }))
-                    await emit_command_error(session, "context.compact", "上下文压缩已取消。",
+                    await emit_command_error(session, "context.compact", t_api("ws.compaction.cancelled", locale=session_locale(session)),
                         data={"conversation_id": conversation_id, "error_code": "context.compact_cancelled"})
                 raise
             except Exception as exc:
                 if started:
                     await publish_interrupted_item()
                     await session.send_event(AgentEvent(type="conversation.compaction.updated", data={
-                        "conversation_id": conversation_id, "state": "failed", "summary": f"上下文压缩失败：{exc}",
+                        "conversation_id": conversation_id, "state": "failed", "summary": t_api("ws.compaction.failed", locale=session_locale(session), error=exc),
                         "compaction_item_id": compaction_item["id"],
                     }))
                 return await publish_compaction_error(exc)
@@ -5753,7 +5754,7 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
                 branch = await to_thread_cancel_safe(
                     session.conversation_repo.create_conversation,
                     conversation_id=branch_id,
-                    title=f"{getattr(source_conversation, 'title', 'Conversation')} · 分支",
+                    title=t_api("ws.fork.branch_title", locale=session_locale(session), title=getattr(source_conversation, "title", "Conversation")),
                     memory_mode=branch_memory_mode,
                     memory_polluted=branch_memory_polluted,
                     memory_pollution_sources=branch_pollution_sources,

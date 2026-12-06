@@ -470,7 +470,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
 
   const projectModelRows = <>
     <DetailRow label={tr("项目")}><div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-      <SelectMenu className="automation-select" value={projectValue} selectedLabel={root === "" ? tr("无项目") : undefined} ariaLabel={tr("定时任务项目")} align="end"
+      <SelectMenu className="automation-select" value={projectValue} selectedLabel={root === "" ? tr("automations.projectNone") : undefined} ariaLabel={tr("定时任务项目")} align="end"
         onValueChange={value => {
           const nextRoot = value === "__none__" ? "" : value === "__owner__" ? null : projectExecutionRoot(projects.find(project => project.path === value)!);
           setExecutionRoot(nextRoot);

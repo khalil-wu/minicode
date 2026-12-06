@@ -1,4 +1,6 @@
 /* @vitest-environment jsdom */
+import fs from "node:fs";
+import path from "node:path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopPreferences } from "../desktop/runtime";
@@ -20,7 +22,9 @@ vi.mock("../desktop/runtime", () => {
 });
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
-import { DesktopLanguageProvider, LanguageProvider, resolveLocale, translate, useI18n } from "./index";
+import { DesktopLanguageProvider, findCatalogKeyCollisions, I18N_CATALOG_MODULES, LanguageProvider, resolveLocale, translate, useI18n, withLocaleHeader, type Locale, type TranslationKey } from "./index";
+import { normalizeAgentErrorMessage } from "../chat/errorMessages";
+import { readableRecordLabel, recordOutcomeMeta } from "../chat/cells/activityCellHelpers";
 import { showPrompt } from "../overlays/DialogService";
 import en from "./en.json";
 import zh from "./zh-CN.json";
@@ -107,11 +111,122 @@ describe("UI language boundary", () => {
     expect(translate("en-US", "回复详细程度")).toBe("Output detail");
   });
 
-  it("has matching explicit keys in both language catalogs", () => {
+  it("has matching explicit keys and placeholders across all 52 catalog files with zero cross-module collisions", () => {
     expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort());
     expect(Object.keys(desktopZh).sort()).toEqual(Object.keys(desktopEn).sort());
     expect(Object.keys(processZh).sort()).toEqual(Object.keys(processEn).sort());
     expect(Object.keys(rootZh).sort()).toEqual(Object.keys(rootEn).sort());
     expect(Object.keys(appearanceZh).sort()).toEqual(Object.keys(appearanceEn).sort());
+
+    const diskJsonFiles = fs.readdirSync(path.resolve(__dirname))
+      .filter((file) => file.endsWith(".json"))
+      .sort();
+    const registeredFiles = I18N_CATALOG_MODULES
+      .flatMap((mod) => [mod.enFile, mod.zhFile])
+      .sort();
+    expect(registeredFiles).toEqual(diskJsonFiles);
+
+    for (const mod of I18N_CATALOG_MODULES) {
+      const enKeys = Object.keys(mod.en).sort();
+      const zhKeys = Object.keys(mod.zh).sort();
+      expect(zhKeys, `${mod.name}: zh/en keys must match`).toEqual(enKeys);
+      for (const key of enKeys) {
+        const enPlaceholders = (mod.en[key].match(/\{(\w+)\}/g) ?? []).sort();
+        const zhPlaceholders = (mod.zh[key].match(/\{(\w+)\}/g) ?? []).sort();
+        expect(zhPlaceholders, `${mod.name}: placeholders mismatch for "${key}"`).toEqual(enPlaceholders);
+      }
+    }
+
+    expect(findCatalogKeyCollisions()).toEqual([]);
+  });
+
+  it("AUDIT261204-I18N-01: preserves disambiguated translations and protects translate() against missing params or keys", () => {
+    expect(translate("en-US", "代码")).toBe("Code");
+    expect(translate("en-US", "路径")).toBe("Path");
+    expect(translate("en-US", "提问")).toBe("Ask");
+    expect(translate("en-US", "activity.questions")).toBe("Questions");
+    expect(translate("zh-CN", "activity.questions")).toBe("提问");
+    expect(translate("en-US", "分支")).toBe("Branch");
+    expect(translate("en-US", "changes.branches")).toBe("Branches");
+    expect(translate("zh-CN", "changes.branches")).toBe("分支");
+    expect(translate("en-US", "无项目")).toBe("No project");
+    expect(translate("en-US", "automations.projectNone")).toBe("None");
+    expect(translate("zh-CN", "automations.projectNone")).toBe("无项目");
+    expect(translate("en-US", "下载")).toBe("Downloads");
+    expect(translate("en-US", "browser.permission.download")).toBe("Download");
+    expect(translate("zh-CN", "browser.permission.download")).toBe("下载");
+    expect(translate("en-US", "错误")).toBe("Error");
+    expect(translate("en-US", "browser.console.errors")).toBe("Errors");
+    expect(translate("zh-CN", "browser.console.errors")).toBe("错误");
+    expect(translate("en-US", "警告")).toBe("Warning");
+    expect(translate("en-US", "browser.console.warnings")).toBe("Warnings");
+    expect(translate("zh-CN", "browser.console.warnings")).toBe("警告");
+    expect(translate("en-US", "处理中")).toBe("Processing");
+    expect(translate("en-US", "agent.working")).toBe("Working");
+    expect(translate("zh-CN", "agent.working")).toBe("处理中");
+    expect(translate("en-US", "已中断")).toBe("Interrupted");
+    expect(translate("en-US", "已完成")).toBe("Completed");
+    expect(translate("en-US", "部分完成")).toBe("Partially completed");
+    expect(translate("en-US", "插件能力")).toBe("Capabilities");
+    expect(translate("zh-CN", "插件能力")).toBe("能力");
+    expect(translate("en-US", "自定义")).toBe("Custom");
+    expect(translate("en-US", "sidebar.customize")).toBe("Customize");
+    expect(translate("zh-CN", "sidebar.customize")).toBe("自定义");
+
+    // Empty / missing / nullish placeholders never emit "undefined" or raw "{name}"
+    expect(translate("en-US", "打开 {name}")).toBe("Open ");
+    expect(translate("en-US", "打开 {name}", undefined)).toBe("Open ");
+    expect(translate("en-US", "打开 {name}", null)).toBe("Open ");
+    expect(translate("en-US", "打开 {name}", {})).toBe("Open ");
+    expect(translate("en-US", "打开 {name}", { name: undefined as unknown as string })).toBe("Open ");
+    expect(translate("en-US", "打开 {name}", { name: null as unknown as string })).toBe("Open ");
+    expect(translate("zh-CN", "打开 {name}", { name: 0 })).toBe("打开 0");
+
+    // Unknown runtime keys or unknown locales fall back safely without throwing
+    expect(translate("en-US", "__nonexistent_runtime_key__" as TranslationKey)).toBe("__nonexistent_runtime_key__");
+    expect(translate("en-US", undefined as unknown as TranslationKey)).toBe("");
+    expect(translate("fr-FR" as Locale, "设置")).toBe("Settings");
+  });
+
+  it("localizes error messages, activity helpers, and locale HTTP headers for zh-CN and en-US", () => {
+    expect(normalizeAgentErrorMessage("Invalid API key", { locale: "zh-CN" })).toBe(
+      "模型鉴权失败，请检查 API Key 和模型设置。",
+    );
+    expect(normalizeAgentErrorMessage("Invalid API key", { locale: "en-US" })).toBe(
+      translate("en-US", "模型鉴权失败，请检查 API Key 和模型设置。"),
+    );
+    expect(normalizeAgentErrorMessage("Invalid API key", { locale: "en-US" })).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(normalizeAgentErrorMessage("rate limit 429", { locale: "en-US" })).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(normalizeAgentErrorMessage("network timeout", { locale: "en-US" })).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const spawnRecord = {
+      id: "tc-1",
+      name: "spawn_agent",
+      args: { role: "research" },
+      status: "running" as const,
+      result: "",
+    };
+    const readRecord = {
+      id: "tc-2",
+      name: "read_file",
+      args: { path: "src/app.ts" },
+      status: "success" as const,
+      outputPreview: "line 1\nline 2\nline 3",
+    };
+    const zhT = ((k: TranslationKey, v?: Record<string, string | number>) => translate("zh-CN", k, v));
+    const enT = ((k: TranslationKey, v?: Record<string, string | number>) => translate("en-US", k, v));
+    expect(readableRecordLabel(spawnRecord, zhT)).toBe("启动子智能体");
+    expect(readableRecordLabel(spawnRecord, enT)).toBe(translate("en-US", "启动子智能体"));
+    expect(readableRecordLabel(spawnRecord, enT)).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(recordOutcomeMeta(readRecord, zhT)).toBe("3 行");
+    expect(recordOutcomeMeta(readRecord, enT)).toBe("3 lines");
+
+    expect(withLocaleHeader({ Authorization: "Bearer tok" }, "en-US")).toEqual({
+      Authorization: "Bearer tok",
+      "X-MiniCode-Locale": "en-US",
+    });
+    const hdrs = withLocaleHeader(new Headers({ Authorization: "Bearer tok" }), "en-US") as Headers;
+    expect(hdrs.get("X-MiniCode-Locale")).toBe("en-US");
+    expect(hdrs.get("Authorization")).toBe("Bearer tok");
   });
 });

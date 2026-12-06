@@ -31,6 +31,7 @@ import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult
 import { fromBackendPermissionMode } from "../protocol/permissions";
 import { mergeCapabilities, withDerivedCapabilitySummary } from "../protocol/capabilities";
 import { pushToast } from "../overlays/ToastContainer";
+import { translateApp } from "../i18n";
 import { addInspectorPayload } from "./inspectorEntries";
 import { normalizeSkillList, normalizeSlashCommands } from "../lib/catalog-normalizers";
 import { normalizeContextLedger } from "./contextLedger";
@@ -131,12 +132,12 @@ const recoverSubagentTranscript = (subagentId: string, conversationId: string | 
   transcriptRecoveries.add(key);
   void sendClientCommandAwaitResult({ type: "subagent.transcript", subagent_id: subagentId, conversation_id: conversationId }, "subagent.transcript", { silent: true })
     .then(event => {
-      if (!commandResultSucceeded(event)) throw new Error(event.message || "子任务记录读取失败");
+      if (!commandResultSucceeded(event)) throw new Error(event.message || translateApp("子任务记录读取失败"));
       const current = visibleSubagentsForConversation(conversationId).find(subagent => subagent.id === subagentId);
       if (!current || isStaleSubagentIncarnation(current, event.data ?? {})) return;
       const patch = transcriptSnapshotPatch({ transcript_snapshot: event.data }, current);
       if ("transcriptSeq" in patch) useAppStore.getState().updateSubagent(subagentId, patch, conversationId);
-    }).catch(error => pushToast(`无法恢复子任务记录：${error instanceof Error ? error.message : String(error)}`, "error"))
+    }).catch(error => pushToast(translateApp("无法恢复子任务记录：{error}", { error: error instanceof Error ? error.message : String(error) }), "error"))
     .finally(() => transcriptRecoveries.delete(key));
 };
 
@@ -195,7 +196,7 @@ const subagentProgressSummary = (ev: {
   const detail = userVisibleSubagentProgress(ev.activity_summary, ev.user_visible)
     || userVisibleSubagentProgress(ev.detail, ev.user_visible);
   if (detail) return detail;
-  return "正在执行子任务";
+  return translateApp("正在执行子任务");
 };
 
 const subagentResultPayload = (event: unknown): Record<string, unknown> | null => {
@@ -395,21 +396,21 @@ const eventTimestampMs = (event: ServerEvent): number => {
 
 const rateLimitMessage = (event: RateLimitEvent): string => {
   const reason = event.error_type === "quota_exceeded"
-    ? "模型额度已用尽"
+    ? translateApp("模型额度已用尽")
     : event.error_type === "concurrency_limit"
-      ? "模型并发额度已满"
+      ? translateApp("模型并发额度已满")
       : event.error_type === "busy"
-        ? "模型服务暂时繁忙"
-        : "模型请求受到速率限制";
+        ? translateApp("模型服务暂时繁忙")
+        : translateApp("模型请求受到速率限制");
   const details: string[] = [];
   const provider = String(event.provider || "").trim();
-  if (provider) details.push(`提供商：${provider}`);
+  if (provider) details.push(translateApp("提供商：{provider}", { provider }));
   if (typeof event.retry_after_seconds === "number" && event.retry_after_seconds > 0) {
-    details.push(`${Math.ceil(event.retry_after_seconds)} 秒后重试`);
+    details.push(translateApp("{seconds} 秒后重试", { seconds: Math.ceil(event.retry_after_seconds) }));
   } else if (typeof event.retry_at === "number" && event.retry_at > Date.now()) {
-    details.push(`${Math.max(1, Math.ceil((event.retry_at - Date.now()) / 1000))} 秒后重试`);
+    details.push(translateApp("{seconds} 秒后重试", { seconds: Math.max(1, Math.ceil((event.retry_at - Date.now()) / 1000)) }));
   }
-  if (event.recoverable === false) details.push("无法自动恢复");
+  if (event.recoverable === false) details.push(translateApp("无法自动恢复"));
   const message = String(event.message || "").trim();
   if (message && message !== reason) details.push(message);
   return [reason, ...details].join(" · ");
@@ -729,7 +730,7 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
           event: "agent.progress",
           dropped: true,
           reason: providerFenceReason,
-          detail: "提供商重连事件未写入已结束或不匹配的会话回合",
+          detail: translateApp("提供商重连事件未写入已结束或不匹配的会话回合"),
           conversation_id: conversationId,
           message_id: messageId,
           id: providerEvent.id,
@@ -764,7 +765,7 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
       event: e.type,
       dropped: true,
       reason: "turn_already_terminal",
-      detail: "事件在本轮 done 之后到达，已越过投递栅栏",
+      detail: translateApp("事件在本轮 done 之后到达，已越过投递栅栏"),
       conversation_id: conversationId,
       message_id: messageId,
       status: (e as unknown as { status?: unknown }).status,
@@ -1000,7 +1001,7 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
         compaction_item_id?: string;
         context_window_state?: Record<string, unknown>;
       };
-      const summary = compacted.summary ?? "上下文已压缩。";
+      const summary = compacted.summary ?? translateApp("上下文已压缩。");
       const ledger = normalizeContextLedger(compacted.ledger);
       const beforeTokens = maybeNumber(compacted.before_tokens);
       const afterTokens = maybeNumber(compacted.after_tokens);
@@ -1035,12 +1036,21 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
       // Canonical item lifecycle already owns the visible compaction divider.
       if (compacted.compaction_item_id) return true;
       const tokenSummary = beforeTokens != null && afterTokens != null
-        ? `从 ${beforeTokens.toLocaleString()} 降至 ${afterTokens.toLocaleString()} tokens${savedTokens ? `，节省 ${savedTokens.toLocaleString()}` : ""}`
+        ? savedTokens
+          ? translateApp("从 {before} 降至 {after} tokens，节省 {saved}", {
+              before: beforeTokens.toLocaleString(),
+              after: afterTokens.toLocaleString(),
+              saved: savedTokens.toLocaleString(),
+            })
+          : translateApp("从 {before} 降至 {after} tokens", {
+              before: beforeTokens.toLocaleString(),
+              after: afterTokens.toLocaleString(),
+            })
         : "";
       s.upsertSystemMessage(
         "system-compact-status",
-        tokenSummary ? `${tokenSummary}，摘要已保存。` : "",
-        { conversationId, title: "上下文已压缩", processing: false, replacePrefix: "正在压缩上下文" },
+        tokenSummary ? translateApp("{summary}，摘要已保存。", { summary: tokenSummary }) : "",
+        { conversationId, title: translateApp("上下文已压缩"), processing: false, replacePrefix: translateApp("正在压缩上下文") },
       );
       return true;
     }
@@ -1075,15 +1085,15 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
     case "context_side_query_result": {
       if (!conversationId) return true;
       const ev = e as ContextSideQueryResultEvent;
-      const result = ev.result.trim() || "未返回文本结果。";
+      const result = ev.result.trim() || translateApp("未返回文本结果。");
       const focus = ev.focus.trim();
       const eventIdentity = String(e.event_id || (Number.isSafeInteger(e.seq) ? `seq-${e.seq}` : `${ev.query}:${ev.focus}`));
       s.upsertSystemMessage(
         `context-side-query:${eventIdentity}`,
         [
-          focus ? `上下文旁路查询（聚焦：${focus}）` : "上下文旁路查询",
-          `问题：${ev.query}`,
-          `结果：${result}`,
+          focus ? translateApp("上下文旁路查询（聚焦：{focus}）", { focus }) : translateApp("上下文旁路查询"),
+          translateApp("问题：{query}", { query: ev.query }),
+          translateApp("结果：{result}", { result }),
         ].join("\n\n"),
         { conversationId },
       );
@@ -1617,8 +1627,8 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
         requestId,
         conversationId,
         question: teammateName
-          ? `子智能体 ${teammateName} 提交了计划，需要你批准后才能开始实现。`
-          : "子智能体提交了计划，需要你批准后才能开始实现。",
+          ? translateApp("子智能体 {name} 提交了计划，需要你批准后才能开始实现。", { name: teammateName })
+          : translateApp("子智能体提交了计划，需要你批准后才能开始实现。"),
         planReview: {
           subagentId,
           teammateName,

@@ -139,6 +139,8 @@ async def handle_runtime_capabilities_inspect(session: "WebSocketSession", data:
 
 
 async def handle_session_restore(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    if data.get("locale") and callable(getattr(session, "set_ui_locale", None)):
+        session.set_ui_locale(data.get("locale"))
     from backend.services.conversation_payload_service import restore_tool_artifact_sources
     from backend.services.session_restore_service import (
         build_restore_conversation_switched_payload,
@@ -370,6 +372,8 @@ async def handle_session_restore(session: "WebSocketSession", data: dict[str, An
 
 
 async def handle_session_sync(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    if data.get("locale") and callable(getattr(session, "set_ui_locale", None)):
+        session.set_ui_locale(data.get("locale"))
     from backend.services.conversation_payload_service import restore_tool_artifact_sources
     from backend.services.session_restore_service import build_session_synced_payload, seq_from_restore_payload
     from backend.ws.session_restore import SessionRestoreManager

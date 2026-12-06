@@ -1,4 +1,4 @@
-import { useI18n, type Translate } from "../i18n";
+import { useI18n, withLocaleHeader, type Translate } from "../i18n";
 import { useRef, useState } from "react";
 import { Download, Upload } from "../lib/icons";
 import { useAppStore } from "../stores";
@@ -68,7 +68,7 @@ function parsePreferences(tr: Translate, value: unknown): Partial<WorkbenchPrefe
     ["autoSaveDelay", 100, 60000],
   ] as const) {
     if (result[key] != null && (!Number.isFinite(result[key]) || Number(result[key]) < min || Number(result[key]) > max)) {
-      throw new Error(key + " 超出可用范围。");
+      throw new Error(tr("{key} 超出可用范围。", { key }));
     }
   }
   return result as Partial<WorkbenchPreferences>;
@@ -131,11 +131,11 @@ export function MigrationSettings() {
         if (!session) throw new Error(tr("连接后端后才能导入会话。"));
         const url = new URL("/api/conversations/import", apiBase()); url.searchParams.set("session_id", session); url.searchParams.set("workspace_root", workspace);
         const form = new FormData(); form.append("file", pending!.file);
-        const response = await fetchWithTimeout(url, { method: "POST", headers: authHeaders(), body: form });
+        const response = await fetchWithTimeout(url, { method: "POST", headers: withLocaleHeader(authHeaders()), body: form });
         if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
         const imported = await response.json() as { count: number; unavailable_artifacts: { conversation_id: string; artifact_id: string; reason: string }[] };
         sendClientCommand({ type: "conversation.list" }, { silent: true });
-        setResult("已导入 " + imported.count + " 个新会话，可在会话列表继续。"
+        setResult(tr("已导入 {count} 个新会话，可在会话列表继续。", { count: imported.count })
           + (imported.unavailable_artifacts.length ? tr("有 {v0} 个附件或文件引用无法读取原文件，请重新上传。", { v0: imported.unavailable_artifacts.length }) : ""));
       }
       setPending(null);

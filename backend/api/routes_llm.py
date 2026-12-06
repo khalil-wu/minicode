@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from backend.agent.instruction_discovery import clear_guideline_cache
@@ -34,6 +34,7 @@ from backend.services.bedrock_service import BedrockSetupRequest
 from backend.application_network import ApplicationNetworkDenied
 
 from . import _state
+from .i18n import bind_request_locale, t_api
 from .routes_health import get_mcp_status
 from backend.services.llm_provider_helpers import (
     _fetch_anthropic_models,
@@ -49,7 +50,7 @@ from .models import (
     PersonalizationUpdateRequest,
 )
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(bind_request_locale)])
 USER_INSTRUCTIONS_FILE = canonical_user_instructions_path(get_minicode_config_home_dir())
 
 
@@ -91,7 +92,7 @@ async def update_memory_settings_api(request: MemorySettingsUpdate, response: Re
     except (ValueError, SettingsError, ConfigChangeHookBlocked) as error:
         raise HTTPException(409, str(error)) from error
     except OSError as error:
-        raise HTTPException(500, f"无法保存记忆设置：{error}") from error
+        raise HTTPException(500, t_api("settings.memory_save_failed", error=error)) from error
     if _state.bootstrap is not None:
         _state.bootstrap.config = config
     _state.invalidate_status_cache()
@@ -387,7 +388,7 @@ async def update_llm_settings_api(request: LLMSettingsUpdateRequest) -> dict[str
     except LLMSettingsServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"无法保存模型设置：{exc}") from exc
+        raise HTTPException(status_code=500, detail=t_api("settings.llm_save_failed", error=exc)) from exc
     if _state.bootstrap is not None:
         _state.bootstrap.config = result.config
     return result.payload
@@ -429,7 +430,7 @@ async def update_feature_flags_settings_api(request: FeatureFlagsUpdateRequest, 
     except FeatureFlagSettingsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"无法保存功能开关：{exc}") from exc
+        raise HTTPException(status_code=500, detail=t_api("settings.feature_flags_save_failed", error=exc)) from exc
     config = result.pop("_config", None)
     if config is not None and _state.bootstrap is not None:
         _state.bootstrap.config = config
@@ -454,7 +455,7 @@ def _personalization_payload() -> dict[str, Any]:
             exists = source.is_file()
             has_override = has_active_user_instructions_override(USER_INSTRUCTIONS_FILE.parent)
         except (OSError, UnicodeDecodeError) as exc:
-            raise HTTPException(status_code=500, detail=f"无法读取自定义指令：{exc}") from exc
+            raise HTTPException(status_code=500, detail=t_api("settings.personalization_read_failed", error=exc)) from exc
     return {
         "instructions": instructions,
         "path": str(USER_INSTRUCTIONS_FILE),
@@ -492,7 +493,7 @@ def update_personalization_settings_api(
             else:
                 USER_INSTRUCTIONS_FILE.unlink(missing_ok=True)
     except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"无法保存自定义指令：{exc}") from exc
+        raise HTTPException(status_code=500, detail=t_api("settings.personalization_save_failed", error=exc)) from exc
     clear_guideline_cache()
     return _personalization_payload()
 

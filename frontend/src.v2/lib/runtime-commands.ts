@@ -491,15 +491,18 @@ export const executeRuntimeSlashCommand = async (
       : normalizeServiceTier(arg);
     const applied = await applyServiceTierSetting(nextTier, state.conversationId);
     if (typeof window !== "undefined") {
-      const { pushToast } = await import("../overlays/ToastContainer");
+      const [{ pushToast }, { translateApp }] = await Promise.all([
+        import("../overlays/ToastContainer"),
+        import("../i18n"),
+      ]);
       if (!applied.ok) {
-        pushToast(applied.message || "切换速度档位失败。", "error");
+        pushToast(applied.message || translateApp("切换速度档位失败。"), "error");
       } else if (applied.serviceTier === "fast") {
-        pushToast("已开启快速模式 (Fast)", "success", 2500);
+        pushToast(translateApp("已开启快速模式 (Fast)"), "success", 2500);
       } else if (applied.serviceTier === "flex") {
-        pushToast("已切换至 Flex 速度档位", "info", 2500);
+        pushToast(translateApp("已切换至 Flex 速度档位"), "info", 2500);
       } else {
-        pushToast("已恢复默认速度档位", "info", 2500);
+        pushToast(translateApp("已恢复默认速度档位"), "info", 2500);
       }
     }
     return result(true, "input");
@@ -525,9 +528,12 @@ export const executeRuntimeSlashCommand = async (
         const { readWorkspaceFile } = await import("../protocol/workspace");
         const existing = await readWorkspaceFile("AGENTS.md", workspaceRoot);
         if (existing && typeof existing.content === "string") {
-          const { pushToast } = await import("../overlays/ToastContainer");
+          const [{ pushToast }, { translateApp }] = await Promise.all([
+            import("../overlays/ToastContainer"),
+            import("../i18n"),
+          ]);
           pushToast(
-            "工作区根目录已存在 AGENTS.md，已跳过 /init 以避免覆盖现有指令文件。",
+            translateApp("工作区根目录已存在 AGENTS.md，已跳过 /init 以避免覆盖现有指令文件。"),
             "info",
             4500,
           );

@@ -24,6 +24,7 @@ import {
   type ToolCallRecord,
 } from "../lib/tool-call-reducer";
 import { pushToast } from "../overlays/ToastContainer";
+import { translateApp } from "../i18n";
 import type { ChatMessage, ChatSlice, PendingToolCallResume } from "../stores/types";
 import { normalizeAgentErrorMessage } from "./errorMessages";
 import { addInspectorPayload } from "./inspectorEntries";
@@ -1420,13 +1421,13 @@ const applyChatStreamEvent = (
       if (markStaleTurnEventIfMissing(conversationId, messageId)) return true;
       flushLiveBuffers(handlers);
       const decision = ev.decision || "ask";
-      const toolName = ev.tool_name || "工具";
-      const ruleLabel = ev.matched_rule?.rule || ev.source || "策略";
+      const toolName = ev.tool_name || translateApp("toolCard.tool");
+      const ruleLabel = ev.matched_rule?.rule || ev.source || translateApp("策略");
       const summary = ev.message || (decision === "allow"
-        ? "已自动允许"
+        ? translateApp("已自动允许")
         : decision === "ask"
-          ? `${ruleLabel}要求审批`
-          : `已被${ruleLabel}阻止`);
+          ? translateApp("{rule}要求审批", { rule: ruleLabel })
+          : translateApp("已被{rule}阻止", { rule: ruleLabel }));
       if (ev.tool_call_id) {
         const resolution = resolveToolCall(ev.tool_call_id, conversationId, undefined, messageId);
         const existing = resolution.record;
@@ -1599,7 +1600,7 @@ const applyChatStreamEvent = (
         });
         if (cleanupPending > 0 && !replayed && !metadataOnly) {
           pushToast(
-            `回合已结束，但结束时仍有 ${cleanupPending} 个资源尚未回收。排队任务会在资源释放后继续；详情可在检查器查看。`,
+            translateApp("回合已结束，但结束时仍有 {count} 个资源尚未回收。排队任务会在资源释放后继续；详情可在检查器查看。", { count: cleanupPending }),
             "warning",
             6000,
           );
@@ -1743,7 +1744,7 @@ const applyChatStreamEvent = (
         ...(replayed && !messageId && !turnId ? { projected: false } : {}),
       });
       if (!replayed && !messageId && !turnId && e.client_command_type?.startsWith("conversation.")
-        && e.client_command_id && rejectClientCommandResult(e.client_command_id, (e as { message?: string }).message || "会话操作失败。")) return true;
+        && e.client_command_id && rejectClientCommandResult(e.client_command_id, (e as { message?: string }).message || translateApp("会话操作失败。"))) return true;
       if (conversationId && isComposerConversationDeleted(conversationId)) return true;
       const switchErrorCode = (e as { error_code?: string }).error_code;
       if (
@@ -1752,7 +1753,7 @@ const applyChatStreamEvent = (
         && ["conversation.not_found", "workspace_missing", "workspace_untrusted"].includes(switchErrorCode || "")
       ) {
         useAppStore.setState({ pendingConversationSwitchId: null });
-        pushToast(normalizeAgentErrorMessage((e as { message?: string }).message || "无法打开会话。"), "error", 6000);
+        pushToast(normalizeAgentErrorMessage((e as { message?: string }).message || translateApp("无法打开会话。")), "error", 6000);
         return true;
       }
       if (!conversationId) {
@@ -1771,9 +1772,9 @@ const applyChatStreamEvent = (
       }
       const commandError = e as unknown as { error_code?: string; error_type?: string; message?: string };
       if (commandError.error_code === "context.compact_failed") {
-        const failure = normalizeAgentErrorMessage(commandError.message || "压缩失败");
+        const failure = normalizeAgentErrorMessage(commandError.message || translateApp("压缩失败"));
         s.upsertSystemMessage("system-compact-status", failure, {
-          conversationId, title: "压缩失败", processing: false, failureMessage: failure,
+          conversationId, title: translateApp("压缩失败"), processing: false, failureMessage: failure,
         });
         return true;
       }
@@ -1781,7 +1782,7 @@ const applyChatStreamEvent = (
         commandError.error_code === "context.nothing_to_compact"
         || (commandError.error_type === "conversation_busy" && !messageId && !turnId)
       ) {
-        if (!replayed) pushToast(normalizeAgentErrorMessage(commandError.message || "压缩失败"), "error", 6000);
+        if (!replayed) pushToast(normalizeAgentErrorMessage(commandError.message || translateApp("压缩失败")), "error", 6000);
         return true;
       }
       if (
@@ -1815,7 +1816,7 @@ const applyChatStreamEvent = (
         additional_details?: string | null;
         additionalDetails?: string | null;
       };
-      const rawMessage = err.message ?? "发生了错误。";
+      const rawMessage = err.message ?? translateApp("发生了错误。");
       const structuredTurnError = normalizeStructuredTurnError(err.turn_error ?? err.turnError)
         ?? (rawMessage
           ? normalizeStructuredTurnError({
@@ -1952,7 +1953,7 @@ const applyChatStreamEvent = (
       if (conversationId) {
         useAppStore.getState().finishStreaming(conversationId, undefined, "failed", eventMessageId(e));
       }
-      pushToast("处理流式响应时出错，请重试。", "error", 4000);
+      pushToast(translateApp("处理流式响应时出错，请重试。"), "error", 4000);
     }
     return false;
   }

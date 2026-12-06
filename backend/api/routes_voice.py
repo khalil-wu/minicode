@@ -9,26 +9,27 @@ from collections.abc import Sequence
 from typing import Any, Literal
 
 import httpx
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend.api.i18n import bind_request_locale, get_current_locale, t_api
 from backend.config import get_llm_settings_payload, load_config_layer_stack
 from backend.services.llm_adapter_factory import build_provider_adapter
 from backend.services.dictation_history import dictation_history
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(bind_request_locale)])
 _transcribing_recordings: set[str] = set()
 # These are observations from this backend run, not a promise that a remote
 # service remains online. The UI shows the observation time explicitly.
 _checks: dict[tuple[str, str, str], dict] = {}
 
 
-def voice_service_status(provider: str = "", model: str = "", *, settings_data: dict | None = None) -> dict:
+def voice_service_status(provider: str = "", model: str = "", *, settings_data: dict | None = None, locale: str | None = None) -> dict:
     settings = get_llm_settings_payload(settings_data)
     selected = provider or settings["provider"]
     if selected not in {"openai", "anthropic", "custom"}:
-        raise HTTPException(status_code=422, detail="请选择已配置的语音服务商。")
+        raise HTTPException(status_code=422, detail=t_api("voice.provider_required", locale=locale))
     section = settings[selected]
     wire = "anthropic" if selected == "anthropic" else section["wire_api"]
     compatible = wire in {"chat", "responses"}
@@ -36,20 +37,21 @@ def voice_service_status(provider: str = "", model: str = "", *, settings_data: 
     has_auth = section["has_api_key"] or any(key.lower() == "authorization" for key in section.get("headers", {}))
     configured = bool(endpoint) and (has_auth or (selected == "custom" and not section.get("auth_header")))
     if not compatible:
-        reason = "此服务使用 Messages 接口，当前不能用于听写。"
+        reason_code = "voice.incompatible_messages_api"
     elif not configured:
-        reason = "请先在模型设置中配置此服务的地址和认证。"
+        reason_code = "voice.provider_not_configured"
     elif not model.strip():
-        reason = "请选择服务商，并填写其支持的转录模型。"
+        reason_code = "voice.model_required"
     else:
-        reason = "配置已就绪，尚未确认远端转录接口是否可用。"
+        reason_code = "voice.ready_unverified"
     check = _checks.get((selected, endpoint, model.strip()))
     if check and compatible and configured:
-        reason = "最近一次听写成功。" if check["ok"] else "最近一次听写未成功。"
+        reason_code = "voice.last_check_ok" if check["ok"] else "voice.last_check_failed"
+    reason = t_api(reason_code, locale=locale)
     return {
-        "provider": selected, "label": section.get("display_name") or {"openai": "OpenAI", "anthropic": "Anthropic", "custom": "自定义服务"}[selected],
+        "provider": selected, "label": section.get("display_name") or {"openai": "OpenAI", "anthropic": "Anthropic", "custom": t_api("voice.custom_provider_label", locale=locale)}[selected],
         "endpoint": endpoint, "compatible": compatible, "configured": configured,
-        "can_attempt": compatible and configured and bool(model.strip()), "reason": reason,
+        "can_attempt": compatible and configured and bool(model.strip()), "reason": reason, "reason_code": reason_code,
         "last_check": check,
     }
 
@@ -80,7 +82,7 @@ async def save_voice_recording(
 ):
     data = await audio.read()
     if not data:
-        raise HTTPException(status_code=422, detail="录音没有音频内容。")
+        raise HTTPException(status_code=422, detail=t_api("voice.empty_recording"))
     return dictation_history.create(data, mime_type=audio.content_type or "audio/webm", language=language,
         duration_ms=duration_ms, status=status, conversation_id=conversation_id, workspace_root=workspace_root)
 
@@ -127,7 +129,7 @@ def _recording_audio(recording_id: str) -> tuple[dict, bytes]:
     try:
         return dictation_history.read_audio(recording_id)
     except (KeyError, FileNotFoundError):
-        raise HTTPException(status_code=404, detail="录音已被删除或不在最近 20 条记录中。") from None
+        raise HTTPException(status_code=404, detail=t_api("voice.recording_not_found_recent")) from None
 
 
 @router.get("/api/voice/recordings/{recording_id}/audio")
@@ -145,7 +147,7 @@ def delete_voice_recording(recording_id: str):
     try:
         dictation_history.delete(recording_id)
     except KeyError:
-        raise HTTPException(status_code=404, detail="录音已被删除。") from None
+        raise HTTPException(status_code=404, detail=t_api("voice.recording_deleted")) from None
     return {"deleted": recording_id}
 
 
@@ -252,18 +254,19 @@ class RecordingTranscriptionRequest(BaseModel):
 
 @router.post("/api/voice/recordings/{recording_id}/transcribe")
 async def transcribe_voice_recording(recording_id: str, request: RecordingTranscriptionRequest):
+    request_locale = get_current_locale()
     record, audio = _recording_audio(recording_id)
     settings_data = load_config_layer_stack().effective_config()
     service = _require_service(request.provider, request.model, settings_data)
     if service["endpoint"] != request.expected_endpoint:
-        raise HTTPException(status_code=409, detail="听写服务地址已变化，请确认配置后重试。")
+        raise HTTPException(status_code=409, detail=t_api("voice.endpoint_changed", locale=request_locale))
     if recording_id in _transcribing_recordings:
-        raise HTTPException(status_code=409, detail="这段录音正在转录。")
+        raise HTTPException(status_code=409, detail=t_api("voice.recording_transcribing", locale=request_locale))
     extension = _audio_extension_for_mime(record["mime_type"], audio)
 
     async def transcribe():
         if recording_id in _transcribing_recordings:
-            yield json.dumps({"error": "这段录音正在转录。"}, ensure_ascii=False)
+            yield json.dumps({"error": t_api("voice.recording_transcribing", locale=request_locale)}, ensure_ascii=False)
             return
         adapter = build_provider_adapter(service["provider"], model_override=request.model, settings_snapshot=settings_data)
         _transcribing_recordings.add(recording_id)

@@ -11,7 +11,7 @@ from backend.artifact.media import AUDIO_MEDIA_EXTENSIONS
 
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from backend.agent.query_engine import QueryEngine
@@ -30,6 +30,7 @@ from backend.services.chat_api_service import (
 )
 
 from . import _state
+from .i18n import bind_request_locale, t_api
 from .models import (
     ChatRequest,
     ChatResponse,
@@ -58,7 +59,7 @@ from backend.conversations.import_export import import_conversation_tree
 
 _UPLOAD_READ_CHUNK = 1024 * 1024
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(bind_request_locale)])
 logger = logging.getLogger(__name__)
 
 
@@ -130,13 +131,13 @@ async def import_conversations(
     session = _state.ws_manager.get_session(session_id)
     if session is None: raise HTTPException(status_code=404, detail="Session is not connected.")
     if workspace_root and not is_workspace_trusted(Path(workspace_root)):
-        raise HTTPException(status_code=403, detail="目标项目尚未受信任。")
+        raise HTTPException(status_code=403, detail=t_api("chat.workspace_untrusted"))
     content = await file.read(25 * 1024 * 1024 + 1)
-    if len(content) > 25 * 1024 * 1024: raise HTTPException(status_code=413, detail="会话导入文件不能超过 25 MiB。")
+    if len(content) > 25 * 1024 * 1024: raise HTTPException(status_code=413, detail=t_api("chat.import_too_large"))
     try:
         payload = json.loads(content)
     except (json.JSONDecodeError, UnicodeError) as exc:
-        raise HTTPException(status_code=422, detail=f"会话文件不是有效 JSON：{exc}") from exc
+        raise HTTPException(status_code=422, detail=t_api("chat.import_invalid_json", error=exc)) from exc
     try:
         return await run_in_threadpool(
             import_conversation_tree, session.conversation_repo, payload, workspace_root,
@@ -144,7 +145,7 @@ async def import_conversations(
         )
     except (OSError, json.JSONDecodeError, UnicodeError, ExceptionGroup) as exc:
         logger.exception("Conversation import could not preserve its stored resources")
-        raise HTTPException(status_code=500, detail="会话导入未完成：附件或工件存储读写失败，请查看诊断记录后重试。") from exc
+        raise HTTPException(status_code=500, detail=t_api("chat.import_storage_failed")) from exc
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -164,7 +165,7 @@ async def conversation_resources(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except (OSError, UnicodeError) as exc:
         logger.exception("Failed to read the attachment inventory")
-        raise HTTPException(status_code=500, detail=f"附件列表存储读取失败（{type(exc).__name__}）。") from exc
+        raise HTTPException(status_code=500, detail=t_api("chat.resources_storage_failed", error_type=type(exc).__name__)) from exc
 
 
 @router.get("/api/conversations/{conversation_id}/background-commands/{command_id}")
@@ -531,7 +532,7 @@ async def preview_attachment(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except (OSError, ValueError, UnicodeError) as exc:
         logger.exception("Failed to read the requested stored attachment")
-        raise HTTPException(status_code=500, detail=f"附件存储读取失败（{type(exc).__name__}）。原文件尚未删除。") from exc
+        raise HTTPException(status_code=500, detail=t_api("chat.attachment_storage_failed", error_type=type(exc).__name__)) from exc
 
 
 def _is_ascii_digits(value: str) -> bool:
@@ -642,7 +643,7 @@ async def raw_attachment(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except (OSError, ValueError, UnicodeError) as exc:
         logger.exception("Failed to read the original stored attachment")
-        raise HTTPException(status_code=500, detail=f"附件存储读取失败（{type(exc).__name__}）。原文件尚未删除。") from exc
+        raise HTTPException(status_code=500, detail=t_api("chat.attachment_storage_failed", error_type=type(exc).__name__)) from exc
 
     return _native_body_response(
         request,

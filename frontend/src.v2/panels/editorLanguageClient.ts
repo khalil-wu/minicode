@@ -5,6 +5,7 @@ import { useAppStore } from "../stores";
 import { apiBase, authHeaders, fetchWithTimeout, errorMessageFromResponseText } from "../protocol/api";
 import { workspacePathsEqual, workspacePathWithin } from "../lib/workspace-path";
 import { pushToast } from "../overlays/ToastContainer";
+import { translateApp } from "../i18n";
 import { appendOutputLog } from "../lib/output-channels";
 import { EditorLanguageDisabledError, attachEditorLanguageDisabled, getEditorLanguageDisabled } from "./editorLanguageDisabled";
 import {
@@ -1419,7 +1420,7 @@ export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.ID
                 return attemptRename(false);
               }
               disposeSessionLoaded();
-              pushToast("Target files changed on disk during rename; please retry.", "info");
+              pushToast(translateApp("重命名期间磁盘上的目标文件已变化，请重试。"), "info");
               return { edits: [] };
             }
             const edits = materializeWorkspaceTextEdits(entries, workspace.snapshots);

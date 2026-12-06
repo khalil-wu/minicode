@@ -13,7 +13,7 @@ function visibleBrowserUseResources(settings: BrowserUseSettings): BrowserUseRes
     ? ["origin", "download", "upload", "fullCdp", "webMcp"]
     : ["origin", "download", "upload", "webMcp"];
 }
-const RESOURCE_LABELS = { origin: "浏览", download: "下载", upload: "上传", fullCdp: "调试 / CDP", webMcp: "网站工具" } as const;
+const RESOURCE_LABELS = { origin: "浏览", download: "browser.permission.download", upload: "上传", fullCdp: "调试 / CDP", webMcp: "网站工具" } as const;
 const EMPTY_VALUES: Record<BrowserUseResource, BrowserUseSitePermissionValue> = { origin: "default", download: "default", upload: "default", webMcp: "default", fullCdp: "default" };
 type SavePermissions = (mutation: BrowserUseSettingsMutation) => Promise<void>;
 

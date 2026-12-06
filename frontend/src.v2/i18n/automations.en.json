@@ -13,7 +13,6 @@
   "十二月": "December",
   "小时": "Hours",
   "分钟": "Minutes",
-  "无项目": "None",
   "开始时间": "Start time",
   "整点后的分钟": "Minutes past the hour",
   "日期": "Day",
@@ -88,5 +87,6 @@
   "定时任务操作未完成。": "The scheduled task action could not be completed.",
   "无法创建定时任务聊天。": "Could not create the scheduled task chat.",
   "任务时区“{timezone}”无效，已按本地时间显示运行历史。": "Task timezone “{timezone}” is invalid; showing run history in local time.",
-  "没有匹配的定时任务": "No matching scheduled tasks"
+  "没有匹配的定时任务": "No matching scheduled tasks",
+  "automations.projectNone": "None"
 }

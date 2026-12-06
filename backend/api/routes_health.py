@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.agent.instruction_discovery import load_project_guideline_bundle
@@ -35,11 +35,12 @@ from backend.services.health_service import (
 )
 
 from . import _state
+from .i18n import bind_request_locale, t_api
 from backend.services.tool_registry_factory import build_tool_registry as _build_tool_registry
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(bind_request_locale)])
 
 
 def _desktop_bridge_fingerprint() -> str:
@@ -254,12 +255,12 @@ def _build_sandbox_status_payload() -> dict[str, Any]:
     network_setup_required = network_provisioning is not None and not network_provisioning["ready"]
     setup_required |= network_setup_required
     description = (
-        "Windows 代理网络需要显式初始化。" if network_setup_required
-        else "受限命令执行环境已就绪。" if available
-        else "Windows 执行环境已初始化，当前策略仍受限制。" if native_available
-        else "需要初始化 Windows 命令执行环境。" if setup_supported
-        else "Windows 隔离组件尚未安装。" if sys.platform == "win32"
-        else "当前系统没有可用的受限命令执行环境。"
+        t_api("sandbox.windows_proxy_setup_required") if network_setup_required
+        else t_api("sandbox.ready") if available
+        else t_api("sandbox.windows_initialized_restricted") if native_available
+        else t_api("sandbox.windows_setup_required") if setup_supported
+        else t_api("sandbox.windows_component_missing") if sys.platform == "win32"
+        else t_api("sandbox.unavailable")
     )
     return {
         "platform": sys.platform,

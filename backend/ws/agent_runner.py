@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from backend.agent.attachment_policy import AttachmentUnavailableError
+from backend.api.i18n import session_locale, t_api
 from backend.async_cleanup import retain_cleanup_task, to_thread_cancel_safe
 from backend.services.conversation_projection_service import (
     replay_pending_conversation_projections as _replay_pending_conversation_projections,
@@ -1007,7 +1008,7 @@ def _subagent_summary(data: dict[str, Any]) -> str:
     return ""
 
 
-def _subagent_completion_progress(data: dict[str, Any]) -> AgentEvent:
+def _subagent_completion_progress(data: dict[str, Any], *, locale: str | None = None) -> AgentEvent:
     """Project a real child terminal event at its place in the parent stream."""
     record = data.get("record") or data.get("snapshot") or {}
     result = data.get("result") or {}
@@ -1023,16 +1024,16 @@ def _subagent_completion_progress(data: dict[str, Any]) -> AgentEvent:
     )
     raw_status = str(data.get("status") or result.get("status") or "completed")
     if raw_status in {"cancelled", "interrupted"}:
-        status, subagent_status, suffix = "partial", "cancelled", "已停止"
+        status, subagent_status, message_code = "partial", "cancelled", "ws.subagent.status_cancelled"
     elif raw_status == "partial" or data.get("timed_out") or result.get("timed_out"):
-        status, subagent_status, suffix = "partial", "partial", "部分完成"
+        status, subagent_status, message_code = "partial", "partial", "ws.subagent.status_partial"
     elif raw_status in {"error", "failed"} or data.get("error") or result.get("error"):
-        status, subagent_status, suffix = "failed", "error", "失败"
+        status, subagent_status, message_code = "failed", "error", "ws.subagent.status_failed"
     else:
-        status, subagent_status, suffix = "completed", "done", "已完成"
+        status, subagent_status, message_code = "completed", "done", "ws.subagent.status_completed"
     mailbox_epoch = int(record.get("mailbox_epoch") or data.get("mailbox_epoch") or 0)
     progress = AgentEvent.progress(
-        f"{name}{suffix}",
+        t_api(message_code, locale=locale, name=name),
         id=f"subagent-completed:{subagent_id}:{mailbox_epoch}",
         stage="status",
         phase="subagent",
@@ -6522,7 +6523,7 @@ class SessionAgentRunnerMixin:
         async def _publish_subagent_completion(data: dict[str, Any]) -> None:
             if data["subagent_id"] == "parallel-batch":
                 return
-            progress = _subagent_completion_progress(data)
+            progress = _subagent_completion_progress(data, locale=session_locale(self))
             progress_id = progress.data["id"]
             if progress_id in published_subagent_completions:
                 return

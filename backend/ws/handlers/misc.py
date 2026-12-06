@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from backend.environments.errors import ExecutorError
 
 from backend.agent.message import AgentEvent
+from backend.api.i18n import session_locale, t_api
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.ws.command_results import emit_command_error
 from backend.ws.command_scope import CommandScope, resolve_command_scope
@@ -890,7 +891,7 @@ async def handle_user_message_queue_steer(session: "WebSocketSession", data: dic
     rejection = session.run_manager.steer_target_rejection(conversation_id, expected_turn_id)
     if rejection is not None:
         reject_msg = (
-            "当前官方智能体会话不支持中途引导，消息已保留在排队队列中。"
+            t_api("ws.steer.official_agent_unsupported", locale=session_locale(session))
             if rejection.get("reason") == "active_turn_not_steerable" and rejection.get("turn_kind") == "official_agent"
             else "The requested turn is not available for steering; the queued message was retained."
         )
@@ -1058,7 +1059,7 @@ async def handle_user_message_queue_steer(session: "WebSocketSession", data: dic
                           "error_code": "queue_message_changed", "admitted": False, "queued": still_queued})
                 return True
             reject_msg = (
-                "当前官方智能体会话不支持中途引导，消息已保留在排队队列中。"
+                t_api("ws.steer.official_agent_unsupported", locale=session_locale(session))
                 if rejection.get("reason") == "active_turn_not_steerable" and rejection.get("turn_kind") == "official_agent"
                 else "The requested turn is not available for steering; the queued message was retained."
             )
@@ -1453,7 +1454,7 @@ async def handle_llm_config_set(session: "WebSocketSession", data: dict[str, Any
                 from backend.official_agents.session_store import OfficialSessionStore
 
                 if OfficialSessionStore(session.conversation_repo).get(conversation_id) is not None:
-                    raise ValueError("当前聊天使用官方智能体，不能应用 API 供应商；请新建 API 对话。")
+                    raise ValueError(t_api("ws.llm.official_agent_forbids_api_provider", locale=session_locale(session)))
             workspace = session.session_lifecycle.workspace_root_for_conversation(conversation)
             if bool(requested_workspace) != bool(workspace) or (workspace and Path(requested_workspace).resolve() != Path(workspace).resolve()):
                 raise ValueError("The conversation workspace changed while the provider was being saved")

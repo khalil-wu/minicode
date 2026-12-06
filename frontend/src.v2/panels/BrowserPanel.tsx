@@ -1,6 +1,6 @@
 import { BrowserTab as BrowserTabFace, type BrowserTabSummary } from "./BrowserTab";
 export type { BrowserTabSummary } from "./BrowserTab";
-import { useI18n } from "../i18n";
+import { translateApp, useI18n } from "../i18n";
 import {
   ArrowLeft,
   ArrowRight,
@@ -188,7 +188,7 @@ function formatBrowserAnnotationCaptureError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error ?? "");
   const stripped = raw.replace(IPC_ERROR_PREFIX_RE, "").trim();
   if (!stripped || /Error invoking remote method|minicode:embeddedBrowser/i.test(stripped)) {
-    return "批注截图失败，请重试。";
+    return translateApp("批注截图失败，请重试。");
   }
   return stripped;
 }
@@ -350,7 +350,7 @@ const diagnosticSource = (item: BrowserDiagnosticItem) => {
 
 const blankTab = (id = createTabId()): BrowserTab => ({
   id,
-  title: "新标签页",
+  title: translateApp("新标签页"),
   url: "",
   draftUrl: "",
   loading: false,
@@ -417,7 +417,7 @@ const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): Brows
       loading: false,
       unresponsive: false,
       crashed: event.crashed ?? { reason: "crashed", url: event.url || tab.url },
-      error: event.error || "页面进程意外崩溃。",
+      error: event.error || translateApp("页面进程意外崩溃。"),
     };
   }
   if (event.type === "recovered") {
@@ -445,7 +445,7 @@ const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): Brows
     canGoBack: event.canGoBack,
     canGoForward: event.canGoForward,
     faviconUrl: event.faviconUrl ?? tab.faviconUrl,
-    error: event.type === "error" ? event.error || event.loadError?.message || "页面加载失败。" : undefined,
+    error: event.type === "error" ? event.error || event.loadError?.message || translateApp("页面加载失败。") : undefined,
     loadError: event.type === "error" ? (event.loadError ?? tab.loadError ?? null) : (event.loadError ?? null),
     unresponsive: event.unresponsive ?? false,
     crashed: event.crashed ?? null,
@@ -1036,7 +1036,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     }).catch((error) => {
       if (cancelled || ownerGenerationRef.current !== generation || ownerRef.current !== conversationId) return;
       setTabs((current) => current.map((tab) => tab.id === activeIdRef.current
-        ? { ...tab, error: error instanceof Error ? error.message : "无法恢复浏览器标签页。" }
+        ? { ...tab, error: error instanceof Error ? error.message : translateApp("无法恢复浏览器标签页。") }
         : tab));
     }).finally(() => {
       if (!cancelled && ownerGenerationRef.current === generation) setHydratedConversationId(conversationId);
@@ -1260,7 +1260,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       if (!isCurrent()) return false;
       setTabs((current) => current.map((tab) => (
         tab.id === tabId
-          ? { ...tab, loading: false, error: error instanceof Error ? error.message : "页面加载失败。" }
+          ? { ...tab, loading: false, error: error instanceof Error ? error.message : translateApp("页面加载失败。") }
           : tab
       )));
       return false;
@@ -1348,7 +1348,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     }).catch((error) => {
       if (!isCurrent()) return;
       setTabs((current) => current.map((tab) => tab.id === activeId
-        ? { ...tab, error: error instanceof Error ? error.message : "无法激活浏览器标签页。" }
+        ? { ...tab, error: error instanceof Error ? error.message : translateApp("无法激活浏览器标签页。") }
         : tab));
     });
     if (visibleIdsRef.current.has(activeId)) window.requestAnimationFrame(syncBounds);
@@ -1562,7 +1562,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const target = parseHttpUrl(normalized) ?? parseLocalFileUrl(normalized);
     if (!target) {
       setTabs((current) => current.map((tab) => (
-        tab.id === tabId ? { ...tab, error: "支持 HTTP(S) 地址和本地文件地址，地址不能包含登录凭据。" } : tab
+        tab.id === tabId ? { ...tab, error: translateApp("支持 HTTP(S) 地址和本地文件地址，地址不能包含登录凭据。") } : tab
       )));
       return;
     }
@@ -1659,14 +1659,14 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       await reconcileNativeTab(tabId);
       if (!isCurrent()) return;
       setTabs((current) => current.map((tab) => tab.id === tabId
-        ? { ...tab, loading: false, error: `浏览器未接受${action === "reload" ? "刷新" : action === "stop" ? "停止" : action === "back" ? "后退" : "前进"}操作。` }
+        ? { ...tab, loading: false, error: translateApp("浏览器未接受{action}操作。", { action: translateApp(action === "reload" ? "刷新" : action === "stop" ? "停止" : action === "back" ? "后退" : "前进") }) }
         : tab));
     } catch (error) {
       if (!isCurrent()) return;
       await reconcileNativeTab(tabId).catch(() => false);
       if (!isCurrent()) return;
       setTabs((current) => current.map((tab) => tab.id === tabId
-        ? { ...tab, loading: false, error: error instanceof Error ? error.message : "浏览器操作失败。" }
+        ? { ...tab, loading: false, error: error instanceof Error ? error.message : translateApp("浏览器操作失败。") }
         : tab));
     } finally {
       if (isCurrent()) inFlightNavigationsRef.current.delete(tabId);
@@ -1852,7 +1852,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         }
         setTabs((current) => current.map((tab) => (
           tab.id === tabId
-            ? { ...tab, error: error instanceof Error ? error.message : "关闭标签页失败。" }
+            ? { ...tab, error: error instanceof Error ? error.message : translateApp("关闭标签页失败。") }
             : tab
         )));
         return false;
@@ -2078,7 +2078,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const reference = {
       kind: "browser_annotation" as const,
       path: `browser-annotation:${id}`,
-      name: "页面批注",
+      name: t("页面批注"),
       url: annotation.url,
       note: annotation.note,
       selector: annotation.selector,
@@ -2162,9 +2162,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       attachments: captured.attachments, attachmentRefs: captured.attachmentRefs,
       awaitAdmission: true,
       onAdmission: (event) => {
-        if (event.data?.steered === true) admissionStatus = "已引导当前任务";
-        else if (event.data?.queued === true) admissionStatus = "反馈已排队";
-        else admissionStatus = "反馈已发送";
+        if (event.data?.steered === true) admissionStatus = t("已引导当前任务");
+        else if (event.data?.queued === true) admissionStatus = t("反馈已排队");
+        else admissionStatus = t("反馈已发送");
       },
     });
     setFeedbackSubmittingPage((current) => current === submittedPage ? null : current);
@@ -2193,10 +2193,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       if (pageGenerationRef.current !== generation || activeIdRef.current !== tabId) return;
       const result = await embeddedBrowserInspect(owner, tabId, kind);
       if (pageGenerationRef.current !== generation || activeIdRef.current !== tabId) return;
-      if (!result?.ok) throw new Error(result?.error || "页面目标选取失败。");
+      if (!result?.ok) throw new Error(result?.error || t("页面目标选取失败。"));
       const value = result?.value as PickedElement | null | undefined;
       if (value === null) return;
-      if (!value?.rect || !value.viewport) throw new Error("页面没有返回可用的选取结果。");
+      if (!value?.rect || !value.viewport) throw new Error(t("页面没有返回可用的选取结果。"));
       const targetPageKey = JSON.stringify([owner, tabId, activeTab.url]);
       setAnnotationDrafts((drafts) => {
         const current = drafts[targetPageKey] ?? EMPTY_ANNOTATION_DRAFT;
@@ -2214,7 +2214,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     } catch (error) {
       if (pageGenerationRef.current !== generation || activeIdRef.current !== tabId) return;
       setTabs((current) => current.map((tab) => tab.id === tabId
-        ? { ...tab, error: error instanceof Error ? error.message : "页面目标选取失败。" }
+        ? { ...tab, error: error instanceof Error ? error.message : t("页面目标选取失败。") }
         : tab));
     } finally {
       if (pageGenerationRef.current === generation && activeIdRef.current === tabId) {
@@ -2239,11 +2239,11 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     try {
       const result = await embeddedBrowserInspect(owner, tabId, inspectorKind);
       if (inspectorRequestRef.current !== request) return;
-      if (!result?.ok) throw new Error(result?.error || "页面诊断读取失败。");
+      if (!result?.ok) throw new Error(result?.error || translateApp("页面诊断读取失败。"));
       setDiagnostics(result.value as BrowserDiagnosticItem[]);
     } catch (error) {
       if (inspectorRequestRef.current !== request) return;
-      setInspectorError(error instanceof Error ? error.message : "页面诊断读取失败。");
+      setInspectorError(error instanceof Error ? error.message : translateApp("页面诊断读取失败。"));
     } finally {
       if (inspectorRequestRef.current === request) {
         setInspectorLoading(false);
@@ -2267,13 +2267,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const owner = ownerRef.current;
     const tabId = activeTab.id;
     const result = await embeddedBrowserInspect(owner, tabId, kind);
-    if (!result?.ok) throw new Error(result?.error || "页面目标选取失败。");
+    if (!result?.ok) throw new Error(result?.error || translateApp("页面目标选取失败。"));
     const value = result.value as PickedElement | null | undefined;
     if (!value) return null;
     return {
       id: `anchor_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       selector: value.selector || "body",
-      text: value.text || value.selector || (kind === "region" ? "选中的区域" : "选中元素"),
+      text: value.text || value.selector || (kind === "region" ? translateApp("选中的区域") : translateApp("选中元素")),
       rect: value.rect,
       source: value.source,
     };
@@ -2288,7 +2288,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const contextRefs = anchors.map((anchor, index) => ({
       kind: "browser_annotation" as const,
       path: `browser-comment:${comment.id}:${index}`,
-      name: anchor.text || anchor.selector || "页面评论",
+      name: anchor.text || anchor.selector || translateApp("页面评论"),
       url: comment.url || activeTab.url,
       selector: anchor.selector,
       targetId: activeTab.id,
@@ -2341,8 +2341,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     return (
       <div className="mc-browser-panel"><div className="mc-browser-unavailable">
         <Globe2 size={24} strokeWidth={1.8} />
-        <strong>内置浏览器仅在桌面版可用</strong>
-        <span>请在 MiniCode 桌面应用中打开网页。</span>
+        <strong>{t("内置浏览器仅在桌面版可用")}</strong>
+        <span>{t("请在 MiniCode 桌面应用中打开网页。")}</span>
       </div></div>
     );
   }
@@ -2355,7 +2355,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           <div className="mc-browser-empty" role="status" tabIndex={0}>
             <Globe2 size={24} strokeWidth={1.8} aria-hidden="true" />
             <strong>{t("请先选择会话，再使用浏览器")}</strong>
-            <span>从侧边栏选择一个会话，或创建新会话后打开浏览器。</span>
+            <span>{t("从侧边栏选择一个会话，或创建新会话后打开浏览器。")}</span>
           </div>
           <div className="mc-browser-empty-services">
             <PreviewServerManager onOpenChange={() => window.requestAnimationFrame(syncBounds)} />
@@ -2372,7 +2372,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         <div className="mc-browser-surface">
           <div className="mc-browser-empty" role="status">
             <LoaderCircle className="mc-browser-spin" size={24} />
-            <strong>正在恢复浏览器标签页…</strong>
+            <strong>{t("正在恢复浏览器标签页…")}</strong>
           </div>
         </div>
       </div>
@@ -2384,7 +2384,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       if (!(event.ctrlKey || event.metaKey) || !activeTab.url) return;
         if (matchesShortcut(event.nativeEvent, useAppStore.getState().shortcutBindings.find)) { event.preventDefault(); event.stopPropagation(); window.dispatchEvent(new CustomEvent("browser:find", { detail: activeTab.id })); }
     }}>
-      {!externalTabs && <div className="mc-browser-tabs" role="tablist" aria-label="浏览器标签页" onKeyDown={navigateTabList}>
+      {!externalTabs && <div className="mc-browser-tabs" role="tablist" aria-label={t("浏览器标签页")} onKeyDown={navigateTabList}>
         <div className="mc-browser-tabs-scroll">
           {tabs.map(tab => {
             const canDetach = Boolean(tab.url && /^https?:\/\//i.test(tab.url) && desktop()?.windowControls?.detachTarget);
@@ -2835,7 +2835,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       {inspectorOpen && activeTab.url && (
         <section className="mc-browser-inspector" aria-label={t("页面诊断")}>
           <div className="mc-browser-inspector-heading">
-            <div role="tablist" aria-label="诊断类别" onKeyDown={navigateTabList}>
+            <div role="tablist" aria-label={t("诊断类别")} onKeyDown={navigateTabList}>
               <button
                 type="button"
                 role="tab"
@@ -2859,35 +2859,35 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           <div className="mc-browser-diagnostic-filters">
             <input aria-label={t("搜索页面诊断")} placeholder={t("搜索消息或 URL")} value={diagnosticQuery} onChange={(event) => setDiagnosticQuery(event.target.value)} />
             <SelectMenu ariaLabel={t("筛选页面诊断")} align="end" value={diagnosticFilter} onValueChange={setDiagnosticFilter}>
-              <option value="all">{t("全部")}</option><option value="errors">{t("错误")}</option>
-              {inspectorKind === "console" ? <option value="warnings">{t("警告")}</option> : <option value="fetch">Fetch / XHR</option>}
+              <option value="all">{t("全部")}</option><option value="errors">{t("browser.console.errors")}</option>
+              {inspectorKind === "console" ? <option value="warnings">{t("browser.console.warnings")}</option> : <option value="fetch">Fetch / XHR</option>}
             </SelectMenu><small>{visibleDiagnostics.length} / {diagnostics.length}</small>
           </div>
           <div className="mc-browser-inspector-list">
             {inspectorError ? (
               <span role="alert" className="mc-browser-inspector-empty">{inspectorError}</span>
             ) : inspectorLoading ? (
-              <span className="mc-browser-inspector-empty">正在读取页面诊断…</span>
+              <span className="mc-browser-inspector-empty">{t("正在读取页面诊断…")}</span>
             ) : visibleDiagnostics.length === 0 ? (
-              <span className="mc-browser-inspector-empty">尚未记录{inspectorKind === "console" ? t("控制台") : t("网络")}事件</span>
+              <span className="mc-browser-inspector-empty">{t("尚未记录{kind}事件", { kind: inspectorKind === "console" ? t("控制台") : t("网络") })}</span>
             ) : visibleDiagnostics.slice().reverse().map((item, index) => (
               <div className="mc-browser-inspector-row" key={`${item.timestamp ?? "event"}-${index}`}>
                 <time>{diagnosticTimestamp(item.timestamp)}</time>
                 {inspectorKind === "console" ? (
-                  <span title={item.message}>{item.message || "控制台消息"}</span>
+                  <span title={item.message}>{item.message || t("控制台消息")}</span>
                 ) : (
                   <>
                     <b>{item.statusCode || "ERR"}</b>
                     <span>{item.method || "GET"}</span>
-                    <span title={item.url}>{item.url || item.error || "网络请求"}</span>
+                    <span title={item.url}>{item.url || item.error || t("网络请求")}</span>
                     {item.durationMs != null && <small>{Math.round(item.durationMs)} ms</small>}
                   </>
                 )}
-                <details className="mc-browser-diagnostic-detail"><summary>详情</summary>
+                <details className="mc-browser-diagnostic-detail"><summary>{t("browser.diagnostic.detail")}</summary>
                   <pre>{JSON.stringify(item, null, 2)}</pre>
                   {diagnosticSource(item) && <button type="button" onClick={() => { const source = diagnosticSource(item)!; useAppStore.getState().openEditorFile(source.path, undefined, { line: source.line, exact: true }); }}>{t("打开源码")}</button>}
                   <button type="button" onClick={() => {
-                    addSelectedMention({ kind: "browser_annotation", path: "browser-diagnostic:" + crypto.randomUUID(), name: "页面诊断",
+                    addSelectedMention({ kind: "browser_annotation", path: "browser-diagnostic:" + crypto.randomUUID(), name: t("页面诊断"),
                       url: activeTab.url, targetId: activeTab.id, note: JSON.stringify(item, null, 2) });
                     window.dispatchEvent(new Event("composer:focus"));
                   }}>{t("加入对话")}</button>
@@ -2914,20 +2914,20 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
               onClick={() => void pickPageTarget("region")}
             >
               {pickerMode === "region" ? <LoaderCircle className="mc-browser-spin" size={14} /> : <Scan size={14} />}
-              {pickerMode === "region" ? "在页面中拖拽区域…" : t("框选区域")}
+              {pickerMode === "region" ? t("在页面中拖拽区域…") : t("框选区域")}
             </button>
           </div>
-          {pickedElements.map((element, index) => <div key={index} className="mc-browser-selected-target" title={element.selector || "页面区域"}>
-            <Crosshair size={14} /><strong>{element.text || element.selector || "选中的区域"}</strong>
-            <small>已选择 {Math.round(element.rect.width)} × {Math.round(element.rect.height)} px</small>
-            {element.source && <button type="button" onClick={() => useAppStore.getState().openEditorFile(element.source!.path, undefined, { line: element.source!.line, column: element.source!.column, exact: true })}>源代码</button>}
-            <button type="button" aria-label={"移除元素 " + (index + 1)} onClick={() => updateAnnotationDraft({ elements: pickedElements.filter((_, itemIndex) => itemIndex !== index), pickedElement: null, selector: "" })}><X size={13} /></button>
+          {pickedElements.map((element, index) => <div key={index} className="mc-browser-selected-target" title={element.selector || t("页面区域")}>
+            <Crosshair size={14} /><strong>{element.text || element.selector || t("选中的区域")}</strong>
+            <small>{t("已选择 {width} × {height} px", { width: Math.round(element.rect.width), height: Math.round(element.rect.height) })}</small>
+            {element.source && <button type="button" onClick={() => useAppStore.getState().openEditorFile(element.source!.path, undefined, { line: element.source!.line, column: element.source!.column, exact: true })}>{t("源代码")}</button>}
+            <button type="button" aria-label={t("移除元素 {index}", { index: index + 1 })} onClick={() => updateAnnotationDraft({ elements: pickedElements.filter((_, itemIndex) => itemIndex !== index), pickedElement: null, selector: "" })}><X size={13} /></button>
           </div>)}
           <textarea
             ref={annotationNoteRef}
             value={annotationNote}
             onChange={(event) => updateAnnotationDraft({ note: event.target.value })}
-            placeholder="描述需要修复或验证的内容"
+            placeholder={t("描述需要修复或验证的内容")}
             aria-label={t("批注内容")}
             rows={3}
             autoFocus={pickerMode == null}
@@ -2943,7 +2943,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             <button type="button" onClick={() => updateAnnotationDraft({ open: false })}>{t("收起")}</button>
             <button type="button" disabled={!serverConversationId || !isConnected || !annotationNote.trim() || feedbackSubmittingPage === pageKey} onClick={() => void saveAnnotation()}>{t("加入对话")}</button>
             {isStreaming && <SelectMenu ariaLabel={t("页面反馈发送方式")} value={feedbackBusyBehavior} onValueChange={(value) => setFeedbackBusyBehavior(value as "queue" | "steer")}><option value="queue">{t("排队发送")}</option><option value="steer">{t("立即引导")}</option></SelectMenu>}
-            <button type="button" className="mc-browser-feedback-send" aria-label={feedbackSubmittingPage === pageKey ? "正在提交页面反馈" : "发送页面反馈"} title={isStreaming ? feedbackBusyBehavior === "queue" ? "排队发送反馈" : "引导当前任务" : "发送页面反馈"}
+            <button type="button" className="mc-browser-feedback-send" aria-label={feedbackSubmittingPage === pageKey ? t("正在提交页面反馈") : t("发送页面反馈")} title={isStreaming ? feedbackBusyBehavior === "queue" ? t("排队发送反馈") : t("引导当前任务") : t("发送页面反馈")}
               disabled={!serverConversationId || !isConnected || !annotationNote.trim() || feedbackSubmittingPage === pageKey} onClick={() => void sendAnnotation()}>
               {feedbackSubmittingPage === pageKey ? <LoaderCircle className="mc-browser-spin" size={15} /> : <ArrowUp size={15} />}
             </button>
