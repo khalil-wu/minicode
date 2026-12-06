@@ -607,8 +607,66 @@ def test_memory_mode_race_cannot_mutate_after_run_check(monkeypatch) -> None:
     repository.update_memory_mode.assert_not_called()
     result = session.emit_command_result.await_args
     assert result.args[0] == "conversation.memory_mode.set"
+    assert result.kwargs["data"]["applied"] is False
     assert result.kwargs["data"]["reason"] == "run_active"
     assert result.kwargs["data"]["retryable"] is True
+
+
+def test_memory_mode_set_reports_applied_flag_on_rejection_and_success(monkeypatch) -> None:
+    target = SimpleNamespace(
+        id="conv_mem_applied",
+        memory_mode="disabled",
+        memory_polluted=False,
+        memory_pollution_sources=[],
+        revision=4,
+    )
+    updated = SimpleNamespace(
+        id="conv_mem_applied",
+        memory_mode="enabled",
+        memory_polluted=False,
+        memory_pollution_sources=[],
+        revision=5,
+    )
+    repository = SimpleNamespace(
+        get_conversation=lambda cid: target if cid == target.id else None,
+        update_memory_mode=Mock(return_value=updated),
+    )
+    session = _command_result_session(
+        conversation_id=target.id,
+        repository=repository,
+    )
+    session.broadcast_conversation_summary = AsyncMock()
+
+    # 1. Active run rejection marks applied=False
+    monkeypatch.setattr(
+        conversation_handlers,
+        "_conversation_has_active_run",
+        lambda _session, _conversation_id: True,
+    )
+    asyncio.run(conversation_handlers.handle_conversation_memory_mode_set(
+        session,
+        {"conversation_id": target.id, "memory_mode": "enabled"},
+    ))
+    active_result = session.emit_command_result.await_args
+    assert active_result.kwargs["data"]["applied"] is False
+    assert active_result.kwargs["data"]["reason"] == "run_active"
+    repository.update_memory_mode.assert_not_called()
+
+    # 2. Successful update marks applied=True
+    session.emit_command_result.reset_mock()
+    monkeypatch.setattr(
+        conversation_handlers,
+        "_conversation_has_active_run",
+        lambda _session, _conversation_id: False,
+    )
+    asyncio.run(conversation_handlers.handle_conversation_memory_mode_set(
+        session,
+        {"conversation_id": target.id, "memory_mode": "enabled"},
+    ))
+    ok_result = session.emit_command_result.await_args
+    assert ok_result.kwargs["data"]["applied"] is True
+    assert ok_result.kwargs["data"]["memory_mode"] == "enabled"
+    assert ok_result.kwargs["data"]["revision"] == 5
 
 
 def test_clear_cannot_cross_a_detached_query_claim(monkeypatch) -> None:

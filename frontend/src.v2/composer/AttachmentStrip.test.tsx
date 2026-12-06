@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
@@ -290,6 +290,126 @@ describe("AttachmentStrip", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(insertedTexts).toEqual([longPastedText]);
       expect(useAppStore.getState().attachments.some((a) => a.id === "pasted-expand-1")).toBe(false);
+    } finally {
+      window.removeEventListener("composer:insert-text", onInsert);
+    }
+  });
+
+  it("AUDIT261205-FE-025: discards async restored pasted-text expansion after conversation switch, removal, duplicate click, or consumer rejection", async () => {
+    // Helper creating a restored File (not in WeakMap) whose text() resolves on demand
+    const makeDeferredPastedFile = (name: string) => {
+      let resolveText!: (value: string) => void;
+      const promise = new Promise<string>((resolve) => { resolveText = resolve; });
+      const file = new File(["placeholder"], name, { type: "text/plain" });
+      Object.defineProperty(file, "text", { configurable: true, value: () => promise });
+      return { file, resolveText };
+    };
+
+    const insertedEvents: Array<{ text?: string; ownerKey?: string; attachmentId?: string }> = [];
+    let rejectNext = false;
+    const onInsert = (event: Event) => {
+      const detail = (event as CustomEvent<{ text?: string; ownerKey?: string; attachmentId?: string; rejected?: boolean }>).detail;
+      if (rejectNext) {
+        detail.rejected = true;
+        return;
+      }
+      insertedEvents.push({ text: detail?.text, ownerKey: detail?.ownerKey, attachmentId: detail?.attachmentId });
+    };
+    window.addEventListener("composer:insert-text", onInsert);
+    try {
+      // Scenario 1: Switch conversation A -> B while async text() is in flight
+      const deferredSwitch = makeDeferredPastedFile("pasted-restored-a.txt");
+      useAppStore.setState({
+        conversationId: "conv-a",
+        attachments: [{
+          id: "att-switch",
+          name: deferredSwitch.file.name,
+          type: "text/plain",
+          size: 4096,
+          status: "ready",
+          inputSource: "pasted_text",
+          sourceCharCount: 25_000,
+          localFile: deferredSwitch.file,
+        }],
+      });
+      const view = render(<AttachmentStrip />);
+      fireEvent.click(screen.getByRole("button", { name: `在输入框中展开编辑 ${deferredSwitch.file.name}` }));
+      // Duplicate click while pending must be ignored
+      fireEvent.click(screen.getByRole("button", { name: `在输入框中展开编辑 ${deferredSwitch.file.name}` }));
+
+      act(() => useAppStore.setState({ conversationId: "conv-b", attachments: [] }));
+      deferredSwitch.resolveText("STALE_CONV_A_TEXT");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(insertedEvents).toEqual([]);
+
+      // Scenario 2: Remove attachment before async text() resolves
+      const deferredRemove = makeDeferredPastedFile("pasted-remove.txt");
+      act(() => useAppStore.setState({
+        conversationId: "conv-b",
+        attachments: [{
+          id: "att-remove",
+          name: deferredRemove.file.name,
+          type: "text/plain",
+          size: 4096,
+          status: "ready",
+          inputSource: "pasted_text",
+          sourceCharCount: 25_000,
+          localFile: deferredRemove.file,
+        }],
+      }));
+      fireEvent.click(screen.getByRole("button", { name: `在输入框中展开编辑 ${deferredRemove.file.name}` }));
+      fireEvent.click(screen.getByRole("button", { name: `移除 ${deferredRemove.file.name}` }));
+      deferredRemove.resolveText("REMOVED_ATTACHMENT_TEXT");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(insertedEvents).toEqual([]);
+
+      // Scenario 3: Consumer marks detail.rejected = true -> chip must NOT be removed
+      const deferredReject = makeDeferredPastedFile("pasted-reject.txt");
+      act(() => useAppStore.setState({
+        conversationId: "conv-b",
+        attachments: [{
+          id: "att-reject",
+          name: deferredReject.file.name,
+          type: "text/plain",
+          size: 4096,
+          status: "ready",
+          inputSource: "pasted_text",
+          sourceCharCount: 25_000,
+          localFile: deferredReject.file,
+        }],
+      }));
+      rejectNext = true;
+      fireEvent.click(screen.getByRole("button", { name: `在输入框中展开编辑 ${deferredReject.file.name}` }));
+      deferredReject.resolveText("REJECTED_OWNER_TEXT");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(useAppStore.getState().attachments.some((a) => a.id === "att-reject")).toBe(true);
+
+      // Scenario 4: Same owner positive control succeeds and removes chip once
+      rejectNext = false;
+      const deferredOk = makeDeferredPastedFile("pasted-ok.txt");
+      act(() => useAppStore.setState({
+        conversationId: "conv-b",
+        attachments: [{
+          id: "att-ok",
+          name: deferredOk.file.name,
+          type: "text/plain",
+          size: 4096,
+          status: "ready",
+          inputSource: "pasted_text",
+          sourceCharCount: 25_000,
+          localFile: deferredOk.file,
+        }],
+      }));
+      fireEvent.click(screen.getByRole("button", { name: `在输入框中展开编辑 ${deferredOk.file.name}` }));
+      deferredOk.resolveText("VALID_CONV_B_TEXT");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(insertedEvents).toEqual([{
+        text: "VALID_CONV_B_TEXT",
+        ownerKey: "conversation:conv-b",
+        attachmentId: "att-ok",
+      }]);
+      expect(useAppStore.getState().attachments.some((a) => a.id === "att-ok")).toBe(false);
+      view.unmount();
     } finally {
       window.removeEventListener("composer:insert-text", onInsert);
     }

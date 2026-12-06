@@ -3970,7 +3970,7 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
             session,
             "conversation.memory_mode.set",
             f"Conversation '{request.conversation_id}' not found",
-            data={"conversation_id": request.conversation_id},
+            data={"conversation_id": request.conversation_id, "applied": False},
         )
         return True
 
@@ -3982,6 +3982,7 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
             data={
                 "conversation_id": request.conversation_id,
                 "reason": "invalid_memory_mode",
+                "applied": False,
             },
         )
         return True
@@ -3991,7 +3992,11 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
             "conversation.memory_mode.set",
             "Stop the active agent run before changing long-term memory eligibility.",
             level="warning",
-            data={"conversation_id": request.conversation_id, "reason": "run_active"},
+            data={
+                "conversation_id": request.conversation_id,
+                "reason": "run_active",
+                "applied": False,
+            },
         )
         return True
     mutation_claim = _try_claim_conversation_mutation(
@@ -4008,6 +4013,7 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
                 "conversation_id": request.conversation_id,
                 "reason": "run_active",
                 "retryable": True,
+                "applied": False,
             },
         )
         return True
@@ -4018,6 +4024,13 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
         )
         if updated is None:
             await emit_conversation_not_found(session, request.conversation_id)
+            from backend.ws.command_results import emit_command_error
+            await emit_command_error(
+                session,
+                "conversation.memory_mode.set",
+                f"Conversation '{request.conversation_id}' not found",
+                data={"conversation_id": request.conversation_id, "applied": False},
+            )
             return True
         projection_errors = await _broadcast_conversation_lists(session)
         await session.emit_command_result(
@@ -4030,6 +4043,7 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
             level="warning" if projection_errors else "info",
             data={
                 "conversation_id": request.conversation_id,
+                "applied": True,
                 "memory_mode": updated.memory_mode,
                 "memory_polluted": bool(updated.memory_polluted),
                 "memory_pollution_sources": list(updated.memory_pollution_sources),

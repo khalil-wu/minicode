@@ -171,6 +171,70 @@ export function removeThreadReference(
   return true;
 }
 
+export function removeSubmittedThreadReferences(
+  ownerKey: string,
+  submitted: readonly ThreadReference[],
+): number {
+  if (!ownerKey || !submitted.length) return 0;
+  const existing = refsByOwner.get(ownerKey);
+  if (!existing?.length) return 0;
+  const submittedSet = new Set(submitted);
+  const remaining = existing.filter((item) => !submittedSet.has(item));
+  const removed = existing.length - remaining.length;
+  if (removed === 0) return 0;
+  if (remaining.length === 0) refsByOwner.delete(ownerKey);
+  else refsByOwner.set(ownerKey, remaining);
+  notify();
+  return removed;
+}
+
+export function restoreThreadReferences(
+  ownerKey: string,
+  refs: readonly ThreadReference[],
+  excludeConversationId?: string | null,
+): number {
+  const cleanOwner = ownerKey.trim();
+  if (!cleanOwner || !refs.length) return 0;
+  const existing = refsByOwner.get(cleanOwner) ?? [];
+  const next = [...existing];
+  let restored = 0;
+  for (const ref of refs) {
+    if (excludeConversationId && excludeConversationId.trim() === ref.threadId) continue;
+    if (next.some((item) => item.threadId === ref.threadId && item.hostId === ref.hostId)) continue;
+    next.push(ref);
+    restored += 1;
+  }
+  if (restored === 0) return 0;
+  refsByOwner.set(cleanOwner, next);
+  notify();
+  return restored;
+}
+
+export function transferThreadReferences(
+  fromOwnerKey: string,
+  toOwnerKey: string,
+  excludeConversationId?: string | null,
+): number {
+  const from = fromOwnerKey.trim();
+  const to = toOwnerKey.trim();
+  if (!from || !to || from === to) return 0;
+  const source = refsByOwner.get(from);
+  if (!source?.length) return 0;
+  const existing = refsByOwner.get(to) ?? [];
+  const next = [...existing];
+  let moved = 0;
+  for (const ref of source) {
+    if (excludeConversationId && excludeConversationId.trim() === ref.threadId) continue;
+    if (next.some((item) => item.threadId === ref.threadId && item.hostId === ref.hostId)) continue;
+    next.push(ref);
+    moved += 1;
+  }
+  refsByOwner.delete(from);
+  if (next.length > 0) refsByOwner.set(to, next);
+  notify();
+  return moved;
+}
+
 export function clearThreadReferences(ownerKey: string): void {
   if (!refsByOwner.has(ownerKey)) return;
   refsByOwner.delete(ownerKey);

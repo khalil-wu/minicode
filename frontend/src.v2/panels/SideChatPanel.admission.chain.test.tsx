@@ -390,3 +390,84 @@ it("FE-SIDECHAT-SUBMITTED-FORMAT-FOLLOWS-PREFERENCE: pins rich and plain side-ch
   });
   expect(plainBubbleText()).toContain(plainTextPayload);
 });
+
+it("AUDIT261205-FE-024: late side-chat slash menu receipt preserves newer draft and rich document while untouched draft still clears", async () => {
+  const initialRich = rich("/com");
+  useAppStore.setState({
+    slashCommands: [{ name: "compact", command: "compact", label: "/compact", description: "压缩上下文", type: "local" }],
+    sideChats: {
+      [owner]: {
+        id: owner,
+        workspaceRoot: root,
+        parentConversationId: "main",
+        messages: [],
+        isStreaming: false,
+        draft: "",
+      },
+    },
+    activeSideChatId: owner,
+  });
+  const view = render(<SideChatPanel />);
+  const input = screen.getByRole("textbox", { name: "侧边对话消息" }) as HTMLTextAreaElement;
+  await waitFor(() => expect((screen.getByRole("button", { name: "添加附件" }) as HTMLButtonElement).disabled).toBe(false));
+
+  const selectCompactFromMenu = async () => {
+    const option = await waitFor(() => {
+      const node = document.querySelector(".composer-menu-name");
+      expect(node?.textContent).toBe("/compact");
+      return node as HTMLElement;
+    });
+    fireEvent.click(option);
+  };
+
+  // Case 1: menu slash submit, user edits draft before late receipt -> must NOT clear newer draft
+  fireEvent.change(input, { target: { value: "/com", selectionStart: 4, selectionEnd: 4 } });
+  await selectCompactFromMenu();
+  await waitFor(() => expect(wire.commands).toHaveLength(1));
+  expect(wire.commands[0].content).toBe("/compact");
+
+  const newerRich = rich("new follow-up typed after menu click");
+  act(() => useAppStore.getState().setSideChatDraft(owner, newerRich.markdown, newerRich));
+  await act(async () => {
+    handleCommandResultEvent(result(wire.commands[0], { admitted: false, native_completion: "completed" }));
+  });
+  expect(useAppStore.getState().sideChats[owner]).toMatchObject({
+    draft: newerRich.markdown,
+    richDraft: newerRich,
+  });
+
+  // Case 2: user edits away and back to identical text -> generation mismatch protects new draft
+  fireEvent.change(input, { target: { value: "/com", selectionStart: 4, selectionEnd: 4 } });
+  await selectCompactFromMenu();
+  await waitFor(() => expect(wire.commands).toHaveLength(2));
+  act(() => {
+    useAppStore.getState().setSideChatDraft(owner, "/com extra");
+    useAppStore.getState().setSideChatDraft(owner, "/com");
+  });
+  await act(async () => {
+    handleCommandResultEvent(result(wire.commands[1], { admitted: false, native_completion: "completed" }));
+  });
+  expect(useAppStore.getState().sideChats[owner].draft).toBe("/com");
+
+  // Case 3: untouched draft (even after pure selection move) clears normally on completed receipt
+  act(() => useAppStore.getState().setSideChatDraft(owner, ""));
+  fireEvent.change(input, { target: { value: "/com", selectionStart: 4, selectionEnd: 4 } });
+  act(() => useAppStore.getState().setSideChatDraft(owner, "/com", initialRich));
+  await selectCompactFromMenu();
+  await waitFor(() => expect(wire.commands).toHaveLength(3));
+  await act(async () => {
+    handleCommandResultEvent(result(wire.commands[2], { admitted: false, native_completion: "completed" }));
+  });
+  expect(useAppStore.getState().sideChats[owner].draft).toBe("");
+  expect(useAppStore.getState().sideChats[owner].richDraft).toBeUndefined();
+
+  // Case 4: refused native slash receipt preserves original draft
+  fireEvent.change(input, { target: { value: "/com", selectionStart: 4, selectionEnd: 4 } });
+  await selectCompactFromMenu();
+  await waitFor(() => expect(wire.commands).toHaveLength(4));
+  await act(async () => {
+    handleCommandResultEvent(result(wire.commands[3], { admitted: false, native_completion: "refused" }, "error"));
+  });
+  expect(useAppStore.getState().sideChats[owner].draft).toBe("/com");
+  view.unmount();
+});

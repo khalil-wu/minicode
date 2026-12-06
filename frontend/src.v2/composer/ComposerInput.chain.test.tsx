@@ -39,7 +39,7 @@ describe("actual composer input consumers", () => {
     appendPromptHistory({ conversationId: "caret-owner", workspaceRoot: "C:/original" }, "history entry");
     render(<Composer />);
     const input = screen.getByRole("textbox", { name: "消息输入" }) as HTMLTextAreaElement;
-    typeAtCaret(input, "A private unfinished draft", 0);
+    // Empty draft enters history on ArrowUp; switching owner resets history cursor so ArrowDown never leaks old owner's draft.
     fireEvent.keyDown(input, { key: "ArrowUp" });
     expect(useAppStore.getState().draft).toBe("history entry");
     act(() => useAppStore.setState({ conversationId: "other-owner", draft: "", richDraft: undefined }));
@@ -145,7 +145,7 @@ describe("actual composer input consumers", () => {
     expect(Object.values(useAppStore.getState().sideChats)[0].draft).toBe("side note [input.ts](src/input.ts) ");
   });
 
-  it("ignores modified and IME ArrowUp/ArrowDown keys while keeping unmodified recall intact", () => {
+  it("ignores modified and IME ArrowUp/ArrowDown keys while keeping unmodified empty-draft recall intact", () => {
     appendPromptHistory({ conversationId: "caret-owner", workspaceRoot: "C:/original" }, "older prompt");
     render(<Composer />);
     const input = screen.getByRole("textbox", { name: "消息输入" }) as HTMLTextAreaElement;
@@ -162,12 +162,66 @@ describe("actual composer input consumers", () => {
     expect(useAppStore.getState().draft).toBe("R34_SELECTION_KEEP");
     fireEvent.compositionEnd(input);
 
-    // Selecting across content triggers unmodified recall only when caret is moved to end -> recall then restore.
+    // FE-030: non-empty authored draft must NEVER be replaced on unmodified ArrowUp.
+    expect(fireEvent.keyDown(input, { key: "ArrowUp" })).toBe(true);
+    expect(useAppStore.getState().draft).toBe("R34_SELECTION_KEEP");
+
+    // Clearing draft allows unmodified ArrowUp to enter history and ArrowDown to restore empty draft.
+    typeAtCaret(input, "", 0);
+    for (const mod of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true }]) {
+      expect(fireEvent.keyDown(input, { key: "ArrowUp", ...mod })).toBe(true);
+      expect(useAppStore.getState().draft).toBe("");
+    }
     const recalled = fireEvent.keyDown(input, { key: "ArrowUp" });
     expect(recalled).toBe(false);
     expect(useAppStore.getState().draft).toBe("older prompt");
     fireEvent.keyDown(input, { key: "ArrowDown" });
-    expect(useAppStore.getState().draft).toBe("R34_SELECTION_KEEP");
+    expect(useAppStore.getState().draft).toBe("");
+  });
+
+  it("AUDIT261205-FE-030: gates ArrowUp history recall on empty draft + end caret and stops recalling after editing a recalled entry", () => {
+    appendPromptHistory({ conversationId: "caret-owner", workspaceRoot: "C:/original" }, "oldest prompt");
+    appendPromptHistory({ conversationId: "caret-owner", workspaceRoot: "C:/original" }, "recent prompt");
+    render(<Composer />);
+    const input = screen.getByRole("textbox", { name: "消息输入" }) as HTMLTextAreaElement;
+
+    // Non-empty single-line draft at start, middle, end, or range selection never recalls
+    typeAtCaret(input, "my draft", 0);
+    expect(fireEvent.keyDown(input, { key: "ArrowUp" })).toBe(true);
+    expect(useAppStore.getState().draft).toBe("my draft");
+    typeAtCaret(input, "my draft", 4);
+    expect(fireEvent.keyDown(input, { key: "ArrowUp" })).toBe(true);
+    expect(useAppStore.getState().draft).toBe("my draft");
+    typeAtCaret(input, "my draft", 8);
+    expect(fireEvent.keyDown(input, { key: "ArrowUp" })).toBe(true);
+    expect(useAppStore.getState().draft).toBe("my draft");
+    input.setSelectionRange(0, 2);
+    expect(fireEvent.keyDown(input, { key: "ArrowUp" })).toBe(true);
+    expect(useAppStore.getState().draft).toBe("my draft");
+
+    // Non-empty multiline draft on line 1 never recalls
+    typeAtCaret(input, "line 1\nline 2", 6);
+    expect(fireEvent.keyDown(input, { key: "ArrowUp" })).toBe(true);
+    expect(useAppStore.getState().draft).toBe("line 1\nline 2");
+
+    // Whitespace-only / empty draft at end recalls history sequentially and restores on ArrowDown
+    typeAtCaret(input, "", 0);
+    expect(fireEvent.keyDown(input, { key: "ArrowUp" })).toBe(false);
+    expect(useAppStore.getState().draft).toBe("recent prompt");
+    expect(input.selectionStart).toBe("recent prompt".length);
+    expect(fireEvent.keyDown(input, { key: "ArrowUp" })).toBe(false);
+    expect(useAppStore.getState().draft).toBe("oldest prompt");
+    expect(fireEvent.keyDown(input, { key: "ArrowDown" })).toBe(false);
+    expect(useAppStore.getState().draft).toBe("recent prompt");
+    expect(fireEvent.keyDown(input, { key: "ArrowDown" })).toBe(false);
+    expect(useAppStore.getState().draft).toBe("");
+
+    // Once a recalled entry is edited, ArrowUp exits history mode instead of overwriting the edit
+    expect(fireEvent.keyDown(input, { key: "ArrowUp" })).toBe(false);
+    expect(useAppStore.getState().draft).toBe("recent prompt");
+    typeAtCaret(input, "recent prompt edited", "recent prompt edited".length);
+    expect(fireEvent.keyDown(input, { key: "ArrowUp" })).toBe(true);
+    expect(useAppStore.getState().draft).toBe("recent prompt edited");
   });
 
   it("restores focus and caret to the composer after Escape closes prompt history, unless owner changed or blocked", async () => {

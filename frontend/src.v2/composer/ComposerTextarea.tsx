@@ -263,26 +263,26 @@ export const ComposerTextarea = ({
         return;
       }
     }
-    // ArrowUp/ArrowDown prompt-history recall. Only when the caret is on the
-    // first/last line without modifier keys or active IME composition.
+    // ArrowUp/ArrowDown prompt-history recall. Only when the collapsed caret is
+    // at the document end without modifier keys or active IME composition.
     if (
       (e.key === "ArrowUp" || e.key === "ArrowDown")
       && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey
       && onRecallHistory
     ) {
       const el = ref.current!;
-      const caret = el.selectionStart;
-      const collapsed = caret === el.selectionEnd;
-      const firstNewline = value.indexOf("\n");
-      const onFirstLine = firstNewline === -1 || caret <= firstNewline;
-      const onLastLine = caret >= value.lastIndexOf("\n") + 1;
-      const eligible = e.key === "ArrowUp" ? onFirstLine : onLastLine;
-      if (collapsed && eligible) {
+      const richEl = el as Partial<RichComposerInputHandle>;
+      const isAtEnd = typeof richEl.isCursorAtEnd === "function"
+        ? richEl.isCursorAtEnd()
+        : (el.selectionStart === el.selectionEnd && el.selectionStart === value.length);
+      if (isAtEnd) {
         const recalled = onRecallHistory(e.key === "ArrowUp" ? "up" : "down");
         if (recalled !== null) {
           e.preventDefault();
-              const text = typeof recalled === "string" ? recalled : recalled.value;
-              onChange(text, { start: text.length, end: text.length }, typeof recalled === "string" ? undefined : recalled.document);
+          const text = typeof recalled === "string" ? recalled : recalled.value;
+          const doc = typeof recalled === "string" ? undefined : recalled.document;
+          const nextSelection = { start: text.length, end: text.length };
+          onChange(text, nextSelection, doc ? { ...doc, selection: nextSelection } : undefined);
           return;
         }
       }

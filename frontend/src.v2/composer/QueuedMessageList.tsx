@@ -13,7 +13,8 @@ import { captureSteerTurnId } from "../lib/steer-command";
 import { pushToast } from "../overlays/ToastContainer";
 import { beginQueuedMessageEdit, deleteQueuedMessage } from "./queued-message-edit";
 import { userMessageAttachmentsForTransport } from "../chat/userMessageInput";
-import type { ComposerAttachment } from "../stores/types";
+import type { ComposerAttachment, MessageContextRef } from "../stores/types";
+import { cloneDiffComment } from "../lib/diff-comments";
 import { artifactResourceUrl } from "../lib/artifact-resource";
 import { chatFileIcon } from "../lib/chat-file-icons";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -444,8 +445,16 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
                       onClick={() => {
                         setMenuFor(null);
                         void (async () => {
-                          const prompt = (message.content || label).trim();
+                          const prompt = (message.content || "").trim();
                           const state = useAppStore.getState();
+                          const transferredContextRefs: MessageContextRef[] = (message.contextRefs ?? []).map((ref) => (
+                            ref.kind === "diff_comment"
+                              ? { ...ref, comment: cloneDiffComment(ref.comment) }
+                              : ref.kind === "file" && ref.range
+                                ? { ...ref, range: { ...ref.range } }
+                                : { ...ref }
+                          ));
+                          const transferredQuote = message.quotedMessage ? { ...message.quotedMessage } : undefined;
                           const deleted = await deleteQueuedMessage(conversationId, message, { preserveAttachments: true });
                           if (!deleted) return;
                           const transportPayloads = userMessageAttachmentsForTransport(message);
@@ -468,8 +477,11 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
                             conversationId,
                             workspaceRoot: state.workingDirectory,
                             permissionMode: state.permissionMode,
-                            initialPrompt: prompt,
+                            ...(prompt ? { initialPrompt: prompt } : {}),
                             ...(transferredAttachments.length > 0 ? { initialAttachments: transferredAttachments } : {}),
+                            ...(transferredContextRefs.length > 0 ? { initialContextRefs: transferredContextRefs } : {}),
+                            ...(transferredQuote ? { initialQuotedMessage: transferredQuote } : {}),
+                            autoSubmit: Boolean(prompt || transferredAttachments.length > 0 || transferredContextRefs.length > 0 || transferredQuote),
                           });
                         })();
                       }}

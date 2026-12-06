@@ -4,7 +4,7 @@ import { EditorState, Plugin, PluginKey, TextSelection, type Command } from "pro
 import { EditorView } from "prosemirror-view";
 import { Fragment, Slice } from "prosemirror-model";
 import { baseKeymap, chainCommands, createParagraphNear, exitCode, liftEmptyBlock, newlineInCode, splitBlock, toggleMark } from "prosemirror-commands";
-import { history, redo, undo } from "prosemirror-history";
+import { closeHistory, history, redo, undo } from "prosemirror-history";
 import { keydownHandler } from "prosemirror-keymap";
 import { InputRule, inputRules, textblockTypeInputRule, undoInputRule, wrappingInputRule } from "prosemirror-inputrules";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
@@ -44,6 +44,8 @@ export interface ComposerInputHandle {
 export interface RichComposerInputHandle extends ComposerInputHandle {
   appendPromptText(text: string): void;
   insertTextAtCursor(text: string): boolean;
+  insertRestoredPastedTextAtSelection(text: string): boolean;
+  isCursorAtEnd(): boolean;
   toggleContextSuggestions(forceOpen?: boolean): void;
   closeContextSuggestions(): void;
   clearContextSuggestion(): void;
@@ -528,6 +530,47 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
       const inserted = `${needsLeadingSpace ? " " : ""}${text}${needsTrailingSpace ? " " : ""}`;
       view.dispatch(view.state.tr.insertText(inserted, from, to).scrollIntoView());
       view.focus();
+      return true;
+    },
+    insertRestoredPastedTextAtSelection(text) {
+      const view = viewRef.current;
+      if (!view || !text) return false;
+      const normalized = text.replace(/\r\n?/g, "\n");
+      if (!normalized) return false;
+      const inCodeBlock = view.state.selection.$from.parent.type.spec.code;
+      let transaction = view.state.tr;
+      if (!normalized.includes("\n") || inCodeBlock) {
+        transaction = transaction.insertText(normalized);
+      } else if (plainTextMode.current) {
+        const parsed = literalComposerDocument(normalized, latest.current.referenceMentions);
+        transaction = transaction.replaceSelection(new Slice(parsed.content, 1, 1));
+      } else {
+        const parsed = parseComposerMarkdown(normalized, latest.current.referenceMentions);
+        const openStart = parsed.firstChild?.type === schema.nodes.paragraph ? 1 : 0;
+        const openEnd = parsed.lastChild?.type === schema.nodes.paragraph ? 1 : 0;
+        transaction = transaction.replaceSelection(new Slice(parsed.content, openStart, openEnd));
+      }
+      view.dispatch(closeHistory(transaction.scrollIntoView().setMeta("uiEvent", "paste")));
+      view.focus();
+      return true;
+    },
+    isCursorAtEnd() {
+      const view = viewRef.current;
+      if (!view || !view.state.selection.empty) return false;
+      const endPos = TextSelection.atEnd(view.state.doc).from;
+      if (view.state.selection.from !== endPos) return false;
+      const domSelection = view.dom.ownerDocument.getSelection();
+      if (domSelection && domSelection.rangeCount > 0) {
+        if (!domSelection.isCollapsed) return false;
+        const anchorNode = domSelection.anchorNode;
+        if (anchorNode && view.dom.contains(anchorNode)) {
+          try {
+            return view.posAtDOM(anchorNode, domSelection.anchorOffset, -1) === endPos;
+          } catch {
+            // Fall back to ProseMirror selection when DOM measurement is unavailable.
+          }
+        }
+      }
       return true;
     },
     get selectionStart() { return readSelection().start; },

@@ -941,3 +941,167 @@ it("W7FE2-01: routes Cmd/Ctrl+Z to focused composer undo even when current text 
     editorEl.remove();
   }
 });
+
+it("AUDIT261205-FE-029: moving a queued message to side chat preserves selected code ranges, diff comments, quoted message, and attachments through side-chat submission", async () => {
+  const { SideChatPanel } = await import("../panels/SideChatPanel");
+  const { handleCommandResultEvent } = await import("../chat/commandResultEvents");
+  const wsModule = await import("../hooks/useWebSocket");
+  vi.spyOn(wsModule, "getWebSocket").mockReturnValue({
+    sessionId: "queue-side-session",
+    send: (command: ClientCommand) => {
+      wire.commands.push(command);
+      return true;
+    },
+    subscribe: () => () => {},
+  } as never);
+
+  const selectionRef = {
+    kind: "file" as const,
+    name: "auth.ts",
+    path: `${root}/src/auth.ts`,
+    workspaceRoot: root,
+    text: "export function verifyToken(token: string) {\n  return token.length > 0;\n}",
+    range: { startLineNumber: 12, startColumn: 1, endLineNumber: 14, endColumn: 2 },
+  };
+  const diffCommentRef = {
+    kind: "diff_comment" as const,
+    name: "auth.ts:13",
+    path: `${root}/src/auth.ts`,
+    comment: {
+      id: "dc-fe029-1",
+      position: { path: `${root}/src/auth.ts`, side: "right" as const, line: 13 },
+      content: [{ text: "请改为恒定时间比较以避免时序攻击" }],
+      createdAt: 1000,
+    },
+  };
+  const richQueued: ChatMessage = {
+    id: "queued-rich-ctx",
+    role: "user",
+    content: "检查这段鉴权逻辑",
+    backendContent: "检查这段鉴权逻辑",
+    timestamp: 10,
+    artifacts: [],
+    queueState: "queued",
+    queueMessageId: "queued-rich-assistant",
+    queuePosition: 1,
+    quotedMessage: { id: "quote-fe029", role: "assistant", content: "先确认 token 校验入口" },
+    attachmentRefs: [{
+      id: "att-fe029",
+      name: "trace.log",
+      kind: "document",
+      mediaType: "text/plain",
+      artifactId: "artifact-fe029",
+      sizeBytes: 42,
+    }],
+    contextRefs: [selectionRef, diffCommentRef],
+  };
+  const diffOnlyQueued: ChatMessage = {
+    id: "queued-diff-only",
+    role: "user",
+    content: "",
+    timestamp: 11,
+    artifacts: [],
+    queueState: "queued",
+    queueMessageId: "queued-diff-only-assistant",
+    queuePosition: 2,
+    contextRefs: [diffCommentRef],
+  };
+
+  queue = [richQueued, diffOnlyQueued];
+  useAppStore.setState({
+    messages: [
+      { id: "actual-active-assistant", role: "assistant", content: "working", artifacts: [], timestamp: 0, isStreaming: true, turnId: "t0" },
+      richQueued,
+      diffOnlyQueued,
+    ],
+    sideChats: {},
+    activeSideChatId: null,
+  });
+
+  // Extend wire sender to also acknowledge conversation.create for SideChatPanel
+  registerWebSocketSender((command) => {
+    wire.commands.push(command);
+    if (command.type === "conversation.create") {
+      queueMicrotask(() => handleCommandResultEvent({
+        type: "command.result",
+        command: "conversation.create",
+        client_command_id: command.client_command_id,
+        level: "success",
+        message: "",
+        data: { conversation_id: command.conversation_id, side_chat_transcript: [] },
+      }));
+      return true;
+    }
+    if (command.type === "user_message.queue.cancel") {
+      queue = queue.filter((message) => message.queueMessageId !== command.message_id);
+      applyUserMessageQueueUpdate({
+        type: "user_message.queue.updated",
+        status: "cancelled",
+        conversation_id: owner,
+        message_id: command.message_id,
+        user_message_id: command.user_message_id,
+      });
+      acknowledge(command, { cancelled: true });
+      return true;
+    }
+    return true;
+  });
+
+  const view = render(<><QueuedMessageList /><SideChatPanel /></>);
+  const beforeSideIds = new Set(Object.keys(useAppStore.getState().sideChats));
+
+  // Move queued item #1 (text + code selection + diff comment + quote + attachment) to side chat
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "在侧边聊天中打开" }));
+
+  let createdSideId = "";
+  await waitFor(() => {
+    createdSideId = Object.keys(useAppStore.getState().sideChats).find((id) => !beforeSideIds.has(id)) ?? "";
+    expect(createdSideId).toBeTruthy();
+  });
+
+  // Verify the side chat receives complete contextRefs & attachments AND submits them on wire
+  await waitFor(() => {
+    const sent = wire.commands.find(
+      (cmd): cmd is Extract<ClientCommand, { type: "user_message" }> =>
+        cmd.type === "user_message" && cmd.conversation_id === createdSideId,
+    );
+    expect(sent).toBeTruthy();
+    expect(sent!.display_content).toBe("检查这段鉴权逻辑");
+    expect(sent!.attachments).toEqual([expect.objectContaining({ artifact_id: "artifact-fe029" })]);
+    expect(sent!.context_refs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "file", path: `${root}/src/auth.ts`, range: selectionRef.range, text: selectionRef.text }),
+      expect.objectContaining({ kind: "diff_comment", path: `${root}/src/auth.ts` }),
+    ]));
+    expect(sent!.content).toContain("verifyToken");
+    expect(sent!.content).toContain("请改为恒定时间比较以避免时序攻击");
+    expect(sent!.content).toContain("先确认 token 校验入口");
+    expect(sent!.quoted_message).toMatchObject({ id: "quote-fe029" });
+  });
+  expect(queue.map((m) => m.id)).toEqual(["queued-diff-only"]);
+
+  // Move queued item #2 (empty body + diff comment only) -> must NOT inject UI placeholder label as prompt body
+  const beforeSideIds2 = new Set(Object.keys(useAppStore.getState().sideChats));
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "在侧边聊天中打开" }));
+
+  let diffOnlySideId = "";
+  await waitFor(() => {
+    diffOnlySideId = Object.keys(useAppStore.getState().sideChats).find((id) => !beforeSideIds2.has(id)) ?? "";
+    expect(diffOnlySideId).toBeTruthy();
+  });
+  await waitFor(() => {
+    const sent = wire.commands.find(
+      (cmd): cmd is Extract<ClientCommand, { type: "user_message" }> =>
+        cmd.type === "user_message" && cmd.conversation_id === diffOnlySideId,
+    );
+    expect(sent).toBeTruthy();
+    expect(sent!.display_content).toBe("");
+    expect(sent!.content).toContain("请改为恒定时间比较以避免时序攻击");
+    expect(sent!.context_refs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "diff_comment", path: `${root}/src/auth.ts` }),
+    ]));
+  });
+
+  view.unmount();
+});

@@ -1705,4 +1705,109 @@ describe("Composer goal bar", () => {
       delete window.__MINICODE_RUNTIME__;
     }
   });
+
+  it("AUDIT261205-FE-027: snapshots thread references at send start and removes only the submitted batch on receipt without dropping newly added refs", async () => {
+    const {
+      addThreadReference,
+      clearThreadReferences,
+      getThreadReferences,
+      removeThreadReference,
+    } = await import("../lib/thread-references");
+
+    clearThreadReferences("conv-refs");
+    clearThreadReferences("draft:default");
+    mocks.buildContextNativeAttachments.mockClear();
+    mocks.sendChatMessage.mockClear();
+
+    let resolveNative!: (value: { attachments: []; attachmentRefs: []; notes: string }) => void;
+    mocks.buildContextNativeAttachments.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveNative = resolve; }),
+    );
+    let resolveSend!: (ok: boolean) => void;
+    let capturedOptions: SendChatMessageOptions | undefined;
+    mocks.sendChatMessage.mockImplementationOnce((options) => {
+      capturedOptions = options;
+      return new Promise<boolean>((resolve) => { resolveSend = resolve; });
+    });
+
+    useAppStore.setState({
+      conversationId: "conv-refs",
+      workingDirectory: "/repo/refs",
+      isConnected: true,
+      isStreaming: false,
+      currentModel: "gpt-5",
+      draft: "Check thread A",
+      richDraft: undefined,
+      attachments: [],
+      selectedSkills: [],
+      messages: [],
+      selectedMentions: [{ kind: "file", name: "App.tsx", path: "/repo/refs/src/App.tsx" }],
+      pendingApproval: null,
+      approvalQueue: [],
+      pendingAskUser: null,
+      askUserQueue: [],
+      pendingDiffReview: null,
+      diffReviewQueue: [],
+      runtimeCapabilities: null,
+      conversations: [
+        { id: "conv-refs", title: "Current", workspaceRoot: "/repo/refs" },
+        { id: "thread-a", title: "Thread A", workspaceRoot: "/repo/refs" },
+        { id: "thread-b", title: "Thread B", workspaceRoot: "/repo/refs" },
+        { id: "thread-c", title: "Thread C", workspaceRoot: "/repo/refs" },
+      ],
+    });
+    addThreadReference("conv-refs", { threadId: "thread-a", hostId: "local", title: "Thread A", source: "picker" }, "conv-refs");
+
+    const view = render(<Composer />);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // During async native attachment preparation, user adds Thread B
+    await waitFor(() => expect(mocks.buildContextNativeAttachments).toHaveBeenCalledTimes(1));
+    addThreadReference("conv-refs", { threadId: "thread-b", hostId: "local", title: "Thread B", source: "paste" }, "conv-refs");
+    resolveNative({ attachments: [], attachmentRefs: [], notes: "" });
+
+    await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledTimes(1));
+    // Snapshot taken at send start must contain ONLY Thread A, never Thread B added during async preparation
+    expect(capturedOptions?.backendContent).toContain("thread-a");
+    expect(capturedOptions?.backendContent).not.toContain("thread-b");
+
+    // During admission wait, user removes Thread A, re-adds Thread A, and adds Thread C
+    removeThreadReference("conv-refs", "thread-a", "local");
+    addThreadReference("conv-refs", { threadId: "thread-a", hostId: "local", title: "Thread A re-added", source: "picker" }, "conv-refs");
+    addThreadReference("conv-refs", { threadId: "thread-c", hostId: "local", title: "Thread C", source: "picker" }, "conv-refs");
+
+    await act(async () => {
+      capturedOptions?.onModelAccepted?.();
+      resolveSend(true);
+    });
+
+    // Receipt must keep Thread B, Thread C, and the freshly re-added Thread A (different instance from submitted batch)
+    const remainingIds = getThreadReferences("conv-refs").map((ref) => `${ref.threadId}:${ref.title}`);
+    expect(remainingIds).toEqual([
+      "thread-b:Thread B",
+      "thread-a:Thread A re-added",
+      "thread-c:Thread C",
+    ]);
+
+    // Positive control: untouched submitted ref is cleared on acceptance, and restored if send fails
+    clearThreadReferences("conv-refs");
+    addThreadReference("conv-refs", { threadId: "thread-a", hostId: "local", title: "Thread A", source: "picker" }, "conv-refs");
+    mocks.sendChatMessage.mockImplementationOnce(async () => false);
+    act(() => useAppStore.setState({ draft: "Will fail" }));
+    fireEvent.keyDown(screen.getByLabelText("composer"), { key: "Enter" });
+    await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledTimes(2));
+    expect(getThreadReferences("conv-refs").map((ref) => ref.threadId)).toEqual(["thread-a"]);
+
+    mocks.sendChatMessage.mockImplementationOnce(async (options) => {
+      options.onModelAccepted?.();
+      return true;
+    });
+    act(() => useAppStore.setState({ draft: "Will succeed" }));
+    fireEvent.keyDown(screen.getByLabelText("composer"), { key: "Enter" });
+    await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledTimes(3));
+    expect(getThreadReferences("conv-refs")).toEqual([]);
+
+    view.unmount();
+    clearThreadReferences("conv-refs");
+  });
 });

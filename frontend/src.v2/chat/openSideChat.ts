@@ -2,7 +2,8 @@ import { create } from "zustand";
 import { useAppStore } from "../stores";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { copyThreadReferences, setSideChatParentBoundary } from "../lib/thread-references";
-import type { AppStore, ComposerAttachment, EffortLevel, PermissionMode, SideChatThread } from "../stores/types";
+import type { AppStore, ComposerAttachment, ComposerQuote, EffortLevel, MessageContextRef, PermissionMode, SideChatThread } from "../stores/types";
+import { cloneDiffComment } from "../lib/diff-comments";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
 import { cancelComposerUpload } from "../composer/uploads";
@@ -22,8 +23,9 @@ const createPromises = new Map<string, Promise<void>>();
 const createdOnServerIds = new Set<string>();
 const closingIds = new Set<string>();
 const pendingComposerFocusIds = new Set<string>();
-const pendingAutoSubmitPrompts = new Map<string, string>();
+const pendingAutoSubmits = new Map<string, { prompt: string }>();
 const sideChatEfforts = new Map<string, EffortLevel>();
+const sideChatPendingQuotes = new Map<string, ComposerQuote>();
 let pendingGenericComposerFocus = false;
 
 interface SideChatMetaState {
@@ -120,18 +122,51 @@ export function buildParentDiffContextSnippet(state: Pick<AppStore, "messages" |
 export function registerSideChatAutoSubmitPrompt(id: string, prompt: string): void {
   const trimmed = prompt.trim();
   if (!id || !trimmed) return;
-  pendingAutoSubmitPrompts.set(id, trimmed);
+  pendingAutoSubmits.set(id, { prompt: trimmed });
+}
+
+export function registerSideChatAutoSubmit(id: string, prompt = ""): void {
+  if (!id) return;
+  pendingAutoSubmits.set(id, { prompt: prompt.trim() });
+}
+
+export function hasPendingSideChatAutoSubmit(id: string): boolean {
+  return Boolean(id && pendingAutoSubmits.has(id));
+}
+
+export function consumeSideChatAutoSubmit(id: string): { prompt: string } | null {
+  const pending = pendingAutoSubmits.get(id);
+  if (pending === undefined) return null;
+  pendingAutoSubmits.delete(id);
+  return pending;
 }
 
 export function consumeSideChatAutoSubmitPrompt(id: string): string | null {
-  const prompt = pendingAutoSubmitPrompts.get(id);
-  if (prompt === undefined) return null;
-  pendingAutoSubmitPrompts.delete(id);
-  return prompt;
+  const pending = consumeSideChatAutoSubmit(id);
+  return pending && pending.prompt ? pending.prompt : null;
 }
 
 export function clearSideChatAutoSubmitPrompt(id: string): void {
-  pendingAutoSubmitPrompts.delete(id);
+  pendingAutoSubmits.delete(id);
+}
+
+export function getSideChatQuotedMessage(id: string): ComposerQuote | undefined {
+  return sideChatPendingQuotes.get(id);
+}
+
+export function setSideChatQuotedMessage(id: string, quote: ComposerQuote | null | undefined): void {
+  if (!id) return;
+  if (!quote) {
+    sideChatPendingQuotes.delete(id);
+    return;
+  }
+  sideChatPendingQuotes.set(id, { ...quote });
+}
+
+export function clearSideChatQuotedMessage(id: string, expected?: ComposerQuote): void {
+  if (!id) return;
+  if (expected && sideChatPendingQuotes.get(id) !== expected) return;
+  sideChatPendingQuotes.delete(id);
 }
 
 export function getSideChatEffort(id: string): EffortLevel | undefined {
@@ -396,6 +431,7 @@ export async function discardSideChatThread(id: string): Promise<boolean> {
     }
     clearSideChatLocalPrompts(id);
     clearSideChatAutoSubmitPrompt(id);
+    clearSideChatQuotedMessage(id);
     clearSideChatEffort(id);
     markSideChatRead(id);
     clearSideChatExpired(id);
@@ -419,6 +455,16 @@ export async function discardSideChatThread(id: string): Promise<boolean> {
   }
 }
 
+function cloneSideChatContextRef(ref: MessageContextRef): MessageContextRef {
+  if (ref.kind === "diff_comment") {
+    return { ...ref, comment: cloneDiffComment(ref.comment) };
+  }
+  if (ref.kind === "file" && ref.range) {
+    return { ...ref, range: { ...ref.range } };
+  }
+  return { ...ref };
+}
+
 /** A header action creates a new ephemeral child; existing non-empty side chats stay reachable as sibling tabs while blank shells are reclaimed. */
 export function openNewSideChat(owner: {
   conversationId: string;
@@ -426,12 +472,15 @@ export function openNewSideChat(owner: {
   permissionMode: PermissionMode;
   initialPrompt?: string;
   initialAttachments?: ComposerAttachment[];
+  initialContextRefs?: MessageContextRef[];
+  initialQuotedMessage?: ComposerQuote | null;
+  autoSubmit?: boolean;
 }) {
   const state = useAppStore.getState();
   const emptyShellIds = listOwnedSideChatThreads(state, owner.workspaceRoot, owner.conversationId || undefined)
     .filter((thread) =>
       !closingIds.has(thread.id)
-      && !pendingAutoSubmitPrompts.has(thread.id)
+      && !pendingAutoSubmits.has(thread.id)
       && !sideChatHasRetainableState(thread, hasPendingPromptsForSideChat(state, thread.id)),
     )
     .map((thread) => thread.id);
@@ -447,7 +496,12 @@ export function openNewSideChat(owner: {
     setSideChatParentBoundary(id, owner.conversationId, currentSettingsHost().id || "local");
   }
   const initialPrompt = owner.initialPrompt?.trim() || "";
-  if (owner.initialAttachments && owner.initialAttachments.length > 0) {
+  const initialContextRefs = owner.initialContextRefs?.length
+    ? owner.initialContextRefs.map(cloneSideChatContextRef)
+    : undefined;
+  const hasAttachments = Boolean(owner.initialAttachments && owner.initialAttachments.length > 0);
+  const hasContextRefs = Boolean(initialContextRefs && initialContextRefs.length > 0);
+  if (hasAttachments || hasContextRefs) {
     useAppStore.setState((current) => {
       const side = current.sideChats[id];
       if (!side) return current;
@@ -456,15 +510,23 @@ export function openNewSideChat(owner: {
           ...current.sideChats,
           [id]: {
             ...side,
-            attachments: owner.initialAttachments!,
+            ...(hasAttachments ? { attachments: owner.initialAttachments! } : {}),
+            ...(hasContextRefs ? { contextRefs: initialContextRefs! } : {}),
           },
         },
       };
     });
   }
+  if (owner.initialQuotedMessage) {
+    setSideChatQuotedMessage(id, owner.initialQuotedMessage);
+  }
   if (initialPrompt) {
     state.setSideChatDraft(id, initialPrompt);
-    registerSideChatAutoSubmitPrompt(id, initialPrompt);
+    if (owner.autoSubmit !== false) {
+      registerSideChatAutoSubmit(id, initialPrompt);
+    }
+  } else if (owner.autoSubmit && (hasAttachments || hasContextRefs || Boolean(owner.initialQuotedMessage))) {
+    registerSideChatAutoSubmit(id, "");
   }
   useAppStore.setState({ activeSideChatId: id });
   state.setRightStackTab("sidechat");

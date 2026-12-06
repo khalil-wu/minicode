@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { AlertTriangle, Check, ChevronDown, Settings, Webhook, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { normalizeWorkspaceRoot, workspaceRootsEqual } from "../lib/workspace-path";
 import { useAppStore } from "../stores";
 import "./ComposerHooksReviewBanner.css";
 
@@ -31,7 +33,17 @@ interface HooksSnapshot {
   errors?: Array<{ path: string; message: string }>;
 }
 
+interface HooksUpdatedEventDetail {
+  workspaceRoot?: string;
+  ownerKey?: string;
+}
+
 const HOOKS_UPDATED_EVENT = "minicode:hooks-settings-updated";
+
+const hooksReviewOwnerKeyFor = (hostId: string, workspaceRoot: string): string => {
+  const trimmed = workspaceRoot.trim();
+  return trimmed ? JSON.stringify([hostId || "local", normalizeWorkspaceRoot(trimmed)]) : "";
+};
 
 const hookNeedsReview = (hook: ComposerReviewHook): boolean =>
   !hook.is_managed && (hook.trust_status === "untrusted" || hook.trust_status === "modified");
@@ -50,24 +62,57 @@ const describeHookTarget = (hook: ComposerReviewHook): string => {
   return hook.command || hook.url || hook.prompt || hook.handler_type;
 };
 
-const pendingSignature = (workspaceRoot: string, hooks: ComposerReviewHook[]): string =>
-  `${workspaceRoot}::${hooks.map((hook) => `${hook.key}@${hook.current_hash}`).sort().join("|")}`;
+const pendingSignature = (ownerKey: string, hooks: ComposerReviewHook[]): string =>
+  `${ownerKey}::${hooks.map((hook) => `${hook.key}@${hook.current_hash}`).sort().join("|")}`;
 
 export function ComposerHooksReviewBanner({ wide = false }: { wide?: boolean }) {
   const { locale } = useI18n();
   const workingDirectory = useAppStore((state) => state.workingDirectory);
   const isConnected = useAppStore((state) => state.isConnected);
-  const [snapshot, setSnapshot] = useState<HooksSnapshot | null>(null);
-  const [popoverOpen, setPopoverOpen] = useState(false);
-  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [overrideWarning, setOverrideWarning] = useState("");
+  const root = workingDirectory.trim();
+  const hostId = currentSettingsHost().id || "local";
+  const ownerKey = hooksReviewOwnerKeyFor(hostId, root);
+  const [snapshotState, setSnapshotState] = useState<{ ownerKey: string; data: HooksSnapshot } | null>(null);
+  const [popoverState, setPopoverState] = useState<{ ownerKey: string; open: boolean }>({ ownerKey: "", open: false });
+  const [selectedState, setSelectedState] = useState<{ ownerKey: string; keys: string[] }>({ ownerKey: "", keys: [] });
+  const [busyOwnerKey, setBusyOwnerKey] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ ownerKey: string; message: string }>({ ownerKey: "", message: "" });
+  const [overrideWarningState, setOverrideWarningState] = useState<{ ownerKey: string; message: string }>({ ownerKey: "", message: "" });
   const [dismissedSignature, setDismissedSignature] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const activeOwnerRef = useRef(ownerKey);
+  const activeRootRef = useRef(root);
+  const mountedRef = useRef(true);
+  const fetchSeqRef = useRef(0);
+  const approveSeqRef = useRef(0);
+  activeOwnerRef.current = ownerKey;
+  activeRootRef.current = root;
   const dialogId = useId();
   const isEn = locale === "en-US";
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const snapshot = snapshotState && snapshotState.ownerKey === ownerKey ? snapshotState.data : null;
+  const popoverOpen = Boolean(ownerKey && popoverState.ownerKey === ownerKey && popoverState.open);
+  const selectedKeys = selectedState.ownerKey === ownerKey ? selectedState.keys : [];
+  const busy = Boolean(ownerKey && busyOwnerKey === ownerKey);
+  const error = errorState.ownerKey === ownerKey ? errorState.message : "";
+  const overrideWarning = overrideWarningState.ownerKey === ownerKey ? overrideWarningState.message : "";
+
+  const setPopoverOpenForOwner = useCallback((open: boolean | ((previous: boolean) => boolean)) => {
+    const targetOwner = activeOwnerRef.current;
+    setPopoverState((current) => {
+      const currentOpen = Boolean(targetOwner && current.ownerKey === targetOwner && current.open);
+      const nextOpen = typeof open === "function" ? open(currentOpen) : open;
+      return { ownerKey: targetOwner, open: Boolean(targetOwner && nextOpen) };
+    });
+  }, []);
 
   const fetchHooks = useCallback(async (workspaceRoot: string, signal: AbortSignal) => {
     const url = new URL("/api/settings/hooks", apiBase());
@@ -84,36 +129,61 @@ export function ComposerHooksReviewBanner({ wide = false }: { wide?: boolean }) 
   }, []);
 
   useEffect(() => {
-    const root = workingDirectory.trim();
-    if (!root || !isConnected) {
-      setSnapshot(null);
-      setPopoverOpen(false);
-      setError("");
-      setOverrideWarning("");
+    const requestOwnerKey = ownerKey;
+    const requestRoot = root;
+    const requestSeq = ++fetchSeqRef.current;
+    if (!requestRoot || !requestOwnerKey || !isConnected) {
+      setSnapshotState(null);
+      setPopoverState({ ownerKey: requestOwnerKey, open: false });
+      setSelectedState({ ownerKey: requestOwnerKey, keys: [] });
+      setErrorState({ ownerKey: requestOwnerKey, message: "" });
+      setOverrideWarningState({ ownerKey: requestOwnerKey, message: "" });
       return;
     }
+    setSnapshotState((current) => (current?.ownerKey === requestOwnerKey ? current : null));
+    setPopoverState((current) => (current.ownerKey === requestOwnerKey ? current : { ownerKey: requestOwnerKey, open: false }));
+    setSelectedState((current) => (current.ownerKey === requestOwnerKey ? current : { ownerKey: requestOwnerKey, keys: [] }));
+    setErrorState((current) => (current.ownerKey === requestOwnerKey ? current : { ownerKey: requestOwnerKey, message: "" }));
+    setOverrideWarningState((current) => (current.ownerKey === requestOwnerKey ? current : { ownerKey: requestOwnerKey, message: "" }));
     const controller = new AbortController();
-    void fetchHooks(root, controller.signal)
+    void fetchHooks(requestRoot, controller.signal)
       .then((data) => {
-        if (controller.signal.aborted) return;
-        setSnapshot(data);
-        setError("");
+        if (
+          controller.signal.aborted
+          || !mountedRef.current
+          || activeOwnerRef.current !== requestOwnerKey
+          || fetchSeqRef.current !== requestSeq
+        ) {
+          return;
+        }
+        setSnapshotState(data ? { ownerKey: requestOwnerKey, data } : null);
+        setErrorState({ ownerKey: requestOwnerKey, message: "" });
         const layerWarnings = (data?.warnings ?? []).filter((warning) =>
           /override|layer|managed|policy|覆盖|配置层/i.test(warning),
         );
-        setOverrideWarning(layerWarnings[0] ?? "");
+        setOverrideWarningState({ ownerKey: requestOwnerKey, message: layerWarnings[0] ?? "" });
       })
       .catch(() => {
         // Silently ignore when hooks endpoint is unavailable (e.g. offline/mocked environments)
-        if (!controller.signal.aborted) {
-          setSnapshot(null);
+        if (
+          !controller.signal.aborted
+          && mountedRef.current
+          && activeOwnerRef.current === requestOwnerKey
+          && fetchSeqRef.current === requestSeq
+        ) {
+          setSnapshotState((current) => (current?.ownerKey === requestOwnerKey ? null : current));
         }
       });
     return () => controller.abort();
-  }, [workingDirectory, isConnected, revision, fetchHooks]);
+  }, [ownerKey, root, isConnected, revision, fetchHooks]);
 
   useEffect(() => {
-    const onExternalUpdate = () => setRevision((value) => value + 1);
+    const onExternalUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<HooksUpdatedEventDetail | undefined>).detail;
+      if (detail?.ownerKey && detail.ownerKey !== activeOwnerRef.current) return;
+      if (!detail?.ownerKey && detail?.workspaceRoot && !workspaceRootsEqual(detail.workspaceRoot, activeRootRef.current)) return;
+      setRevision((value) => value + 1);
+    };
     window.addEventListener(HOOKS_UPDATED_EVENT, onExternalUpdate);
     return () => window.removeEventListener(HOOKS_UPDATED_EVENT, onExternalUpdate);
   }, []);
@@ -126,29 +196,33 @@ export function ComposerHooksReviewBanner({ wide = false }: { wide?: boolean }) 
   }, [snapshot]);
 
   const signature = useMemo(
-    () => pendingSignature(workingDirectory.trim(), pendingHooks),
-    [workingDirectory, pendingHooks],
+    () => pendingSignature(ownerKey, pendingHooks),
+    [ownerKey, pendingHooks],
   );
 
   useEffect(() => {
-    setSelectedKeys((previous) => {
+    setSelectedState((previous) => {
       const valid = new Set(pendingHooks.map((hook) => hook.key));
-      const kept = previous.filter((key) => valid.has(key));
-      return kept.length > 0 ? kept : pendingHooks.map((hook) => hook.key);
+      const priorKeys = previous.ownerKey === ownerKey ? previous.keys : [];
+      const kept = priorKeys.filter((key) => valid.has(key));
+      return {
+        ownerKey,
+        keys: kept.length > 0 ? kept : pendingHooks.map((hook) => hook.key),
+      };
     });
-  }, [pendingHooks]);
+  }, [ownerKey, pendingHooks]);
 
   useEffect(() => {
     if (!popoverOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
-        setPopoverOpen(false);
+        setPopoverOpenForOwner(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setPopoverOpen(false);
+        setPopoverOpenForOwner(false);
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -157,59 +231,78 @@ export function ComposerHooksReviewBanner({ wide = false }: { wide?: boolean }) 
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [popoverOpen]);
+  }, [popoverOpen, setPopoverOpenForOwner]);
 
-  if (pendingHooks.length === 0 || dismissedSignature === signature) {
+  if (!ownerKey || pendingHooks.length === 0 || dismissedSignature === signature) {
     return null;
   }
 
   const approveHooks = async (targets: ComposerReviewHook[]) => {
-    if (busy || targets.length === 0) return;
-    const root = workingDirectory.trim();
-    setBusy(true);
-    setError("");
+    if (busy || targets.length === 0 || !ownerKey || !root) return;
+    if (!snapshotState || snapshotState.ownerKey !== ownerKey) return;
+    const requestOwnerKey = ownerKey;
+    const requestRoot = root;
+    const requestSeq = ++approveSeqRef.current;
+    const updates = targets.map((hook) => ({
+      key: hook.key,
+      enabled: true,
+      trusted_hash: hook.current_hash,
+    }));
+    setBusyOwnerKey(requestOwnerKey);
+    setErrorState({ ownerKey: requestOwnerKey, message: "" });
     try {
       const response = await fetchWithTimeout(new URL("/api/settings/hooks", apiBase()), {
         method: "PUT",
         headers: authHeaders({ "content-type": "application/json" }),
         body: JSON.stringify({
-          workspace_root: root,
-          updates: targets.map((hook) => ({
-            key: hook.key,
-            enabled: true,
-            trusted_hash: hook.current_hash,
-          })),
+          workspace_root: requestRoot,
+          updates,
         }),
       });
       if (!response.ok) {
         const message = errorMessageFromResponseText(await response.text(), response.statusText);
-        if (/override|layer|覆盖/i.test(message)) {
-          setOverrideWarning(message);
+        if (mountedRef.current && activeOwnerRef.current === requestOwnerKey && approveSeqRef.current === requestSeq) {
+          if (/override|layer|覆盖/i.test(message)) {
+            setOverrideWarningState({ ownerKey: requestOwnerKey, message });
+          }
         }
         throw new Error(message);
       }
       const next = (await response.json()) as HooksSnapshot;
-      setSnapshot(next);
-      window.dispatchEvent(new CustomEvent(HOOKS_UPDATED_EVENT));
+      window.dispatchEvent(new CustomEvent<HooksUpdatedEventDetail>(HOOKS_UPDATED_EVENT, {
+        detail: { workspaceRoot: requestRoot, ownerKey: requestOwnerKey },
+      }));
+      if (!mountedRef.current || activeOwnerRef.current !== requestOwnerKey || approveSeqRef.current !== requestSeq) {
+        return;
+      }
+      setSnapshotState({ ownerKey: requestOwnerKey, data: next });
       const remaining = (next.hooks ?? []).filter(hookNeedsReview);
       if (remaining.length === 0) {
-        setPopoverOpen(false);
+        setPopoverState({ ownerKey: requestOwnerKey, open: false });
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      if (mountedRef.current && activeOwnerRef.current === requestOwnerKey && approveSeqRef.current === requestSeq) {
+        setErrorState({ ownerKey: requestOwnerKey, message: reason instanceof Error ? reason.message : String(reason) });
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusyOwnerKey((current) => (current === requestOwnerKey ? null : current));
+      }
     }
   };
 
   const toggleSelectHook = (key: string) => {
-    setSelectedKeys((current) =>
-      current.includes(key) ? current.filter((item) => item !== key) : [...current, key],
-    );
+    setSelectedState((current) => {
+      const existing = current.ownerKey === ownerKey ? current.keys : [];
+      return {
+        ownerKey,
+        keys: existing.includes(key) ? existing.filter((item) => item !== key) : [...existing, key],
+      };
+    });
   };
 
   const openHooksSettings = () => {
-    setPopoverOpen(false);
+    setPopoverOpenForOwner(false);
     useAppStore.getState().setSettingsTab("hooks");
     useAppStore.setState({ settingsOpen: true });
   };
@@ -240,7 +333,7 @@ export function ComposerHooksReviewBanner({ wide = false }: { wide?: boolean }) 
             data-primary="true"
             aria-expanded={popoverOpen}
             aria-controls={dialogId}
-            onClick={() => setPopoverOpen((value) => !value)}
+            onClick={() => setPopoverOpenForOwner((value) => !value)}
           >
             <span>{isEn ? "Review" : "审查"}</span>
             <ChevronDown size={12} aria-hidden="true" />
@@ -250,7 +343,7 @@ export function ComposerHooksReviewBanner({ wide = false }: { wide?: boolean }) 
             className="composer-hooks-review-dismiss"
             aria-label={isEn ? "Dismiss hooks review" : "暂不处理钩子审查"}
             onClick={() => {
-              setPopoverOpen(false);
+              setPopoverOpenForOwner(false);
               setDismissedSignature(signature);
             }}
           >
@@ -280,7 +373,7 @@ export function ComposerHooksReviewBanner({ wide = false }: { wide?: boolean }) 
               type="button"
               className="composer-hooks-review-dismiss"
               aria-label={isEn ? "Close hooks review" : "关闭钩子审查"}
-              onClick={() => setPopoverOpen(false)}
+              onClick={() => setPopoverOpenForOwner(false)}
             >
               <X size={14} aria-hidden="true" />
             </button>
@@ -362,7 +455,7 @@ export function ComposerHooksReviewBanner({ wide = false }: { wide?: boolean }) 
                 className="composer-hooks-review-btn"
                 disabled={busy}
                 onClick={() => {
-                  setPopoverOpen(false);
+                  setPopoverOpenForOwner(false);
                   setDismissedSignature(signature);
                 }}
               >

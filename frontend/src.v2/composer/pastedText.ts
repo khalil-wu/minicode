@@ -27,7 +27,41 @@ interface PastedTextMetadata {
 }
 
 const pastedTextMetadata = new WeakMap<File, PastedTextMetadata>();
+const pendingPastedRestores = new Map<string, { controller: AbortController; ownerKey: string }>();
 let pastedTextCounter = 0;
+
+export const beginPastedTextRestore = (attachmentId: string, ownerKey: string): AbortController | null => {
+  if (!attachmentId || pendingPastedRestores.has(attachmentId)) return null;
+  const controller = new AbortController();
+  pendingPastedRestores.set(attachmentId, { controller, ownerKey });
+  return controller;
+};
+
+export const finishPastedTextRestore = (attachmentId: string, controller: AbortController): void => {
+  const active = pendingPastedRestores.get(attachmentId);
+  if (active?.controller === controller) {
+    pendingPastedRestores.delete(attachmentId);
+  }
+};
+
+export const cancelPastedTextRestore = (attachmentId: string): void => {
+  const active = pendingPastedRestores.get(attachmentId);
+  if (!active) return;
+  pendingPastedRestores.delete(attachmentId);
+  active.controller.abort();
+};
+
+export const cancelPastedTextRestoresForOwner = (ownerKey: string): void => {
+  for (const [id, entry] of pendingPastedRestores) {
+    if (entry.ownerKey === ownerKey) {
+      pendingPastedRestores.delete(id);
+      entry.controller.abort();
+    }
+  }
+};
+
+export const isPastedTextRestoreCancelled = (attachmentId: string, controller: AbortController): boolean =>
+  controller.signal.aborted || pendingPastedRestores.get(attachmentId)?.controller !== controller;
 
 export const shouldAttachPastedText = (
   currentValue: string,
@@ -58,22 +92,50 @@ export const isPastedTextAttachment = (attachment: { inputSource?: string; name?
   attachment.inputSource === PASTED_TEXT_INPUT_SOURCE
   || Boolean(attachment.name && /^pasted-\d+\.txt$/i.test(attachment.name) && (!attachment.type || attachment.type.startsWith("text/")));
 
-export const readPastedTextContent = async (attachment: { localFile?: File; dataUrl?: string }): Promise<string | null> => {
+export const readPastedTextContent = async (
+  attachment: { localFile?: File; dataUrl?: string },
+  options?: { signal?: AbortSignal },
+): Promise<string | null> => {
+  if (options?.signal?.aborted) return null;
   if (attachment.localFile) {
     const cached = pastedTextMetadata.get(attachment.localFile)?.text;
-    if (typeof cached === "string") return cached;
+    if (typeof cached === "string") return options?.signal?.aborted ? null : cached;
     if (typeof attachment.localFile.text === "function") {
       try {
-        return await attachment.localFile.text();
+        const text = await attachment.localFile.text();
+        return options?.signal?.aborted ? null : text;
       } catch {
+        if (options?.signal?.aborted) return null;
         // fall through to FileReader fallback
       }
     }
     if (typeof FileReader !== "undefined") {
       return await new Promise<string | null>((resolve) => {
+        if (options?.signal?.aborted) {
+          resolve(null);
+          return;
+        }
         const reader = new FileReader();
-        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
-        reader.onerror = () => resolve(null);
+        const onAbort = () => {
+          try { reader.abort(); } catch { /* ignore */ }
+          resolve(null);
+        };
+        const cleanup = () => {
+          options?.signal?.removeEventListener("abort", onAbort);
+        };
+        options?.signal?.addEventListener("abort", onAbort, { once: true });
+        reader.onload = () => {
+          cleanup();
+          resolve(options?.signal?.aborted ? null : (typeof reader.result === "string" ? reader.result : null));
+        };
+        reader.onerror = () => {
+          cleanup();
+          resolve(null);
+        };
+        reader.onabort = () => {
+          cleanup();
+          resolve(null);
+        };
         reader.readAsText(attachment.localFile!);
       });
     }

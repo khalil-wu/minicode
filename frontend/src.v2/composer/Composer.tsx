@@ -55,11 +55,14 @@ import { SelectionQuoteStrip } from "../chat/SelectedTextOverlay";
 import { ThreadReferencePicker, ThreadReferenceStrip } from "./ThreadReferencePicker";
 import {
   addThreadReference,
-  clearThreadReferences,
   formatThreadReferencesPromptBlock,
   getThreadReferences,
   parseThreadDeepLinks,
+  removeSubmittedThreadReferences,
+  restoreThreadReferences,
+  transferThreadReferences,
   validateThreadReferencesAvailability,
+  type ThreadReference,
 } from "../lib/thread-references";
 import { currentSettingsHost } from "../protocol/settings-host";
 import {
@@ -91,10 +94,10 @@ import {
 } from "../lib/runtime-commands";
 import { buildInterruptCommand, hasInterruptFence } from "../lib/interrupt-command";
 import { dictationController } from "./dictation-controller";
-import { workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
+import { normalizeWorkspaceRoot, workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { hasBlockingComposerPrompt, hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
-import { composerDraftOf, composerWorkspaceKey, isComposerConversationDeleted } from "../stores/composer-drafts";
+import { activeComposerOwnerKey, composerDraftOf, composerWorkspaceKey, isComposerConversationDeleted } from "../stores/composer-drafts";
 import type { CommandResultEvent } from "../protocol/events";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import type { CodeReviewOwner } from "./CodeReviewMenu";
@@ -539,12 +542,13 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const links = parseThreadDeepLinks(pastedText);
     if (!links.length) return false;
     const state = useAppStore.getState();
+    const liveOwnerKey = state.conversationId || state.activeConversationDraftId || threadRefOwnerKey;
     const defaultHost = currentSettingsHost().id || "local";
     let addedCount = 0;
     for (const link of links) {
       const conv = state.conversations.find((item) => item.id === link.threadId);
       const added = addThreadReference(
-        threadRefOwnerKey,
+        liveOwnerKey,
         {
           threadId: link.threadId,
           hostId: link.hostId || defaultHost,
@@ -870,20 +874,33 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     (direction: "up" | "down"): string | { value: string; document?: RichComposerDocument } | null => {
       const entries = readPromptHistoryEntries(historyScope);
       if (entries.length === 0) return null;
+      const currentState = useAppStore.getState();
+      const currentDraft = currentState.draft;
       const cursor = historyCursorRef.current;
-      if (direction === "up") {
-        // Entering history from the live draft: save it so ArrowDown can return.
-        if (cursor === -1) {
-          historySavedDraftRef.current = useAppStore.getState().draft;
-          historySavedDocumentRef.current = useAppStore.getState().richDraft;
+      if (cursor === -1) {
+        // Match Codex Desktop: entering history requires an empty (whitespace-only)
+        // live draft on ArrowUp; never replace a non-empty authored draft.
+        if (direction !== "up" || hasRichComposerContent(currentState.richDraft, currentDraft)) {
+          return null;
         }
+        historySavedDraftRef.current = currentDraft;
+        historySavedDocumentRef.current = currentState.richDraft;
+        historyCursorRef.current = 0;
+        const entry = entries[0];
+        return entry.document ? { value: entry.text, document: entry.document } : entry.text;
+      }
+      const activeEntry = entries[cursor];
+      if (!activeEntry || activeEntry.text !== currentDraft) {
+        historyCursorRef.current = -1;
+        return null;
+      }
+      if (direction === "up") {
         const next = Math.min(cursor + 1, entries.length - 1);
         historyCursorRef.current = next;
         const entry = entries[next];
         return entry.document ? { value: entry.text, document: entry.document } : entry.text;
       }
       // direction === "down"
-      if (cursor <= -1) return null; // already at live draft; let arrow move caret
       const next = cursor - 1;
       historyCursorRef.current = next;
       if (next === -1) {
@@ -920,6 +937,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       userMessageId?: string;
       userMessageFormat?: LocalUserMessageFormat;
       awaitAdmission?: boolean;
+      threadRefOwnerKey?: string;
+      threadReferences?: readonly ThreadReference[];
       onPreparing?: () => void;
       onPrepared?: (backendContent: string) => void;
       onAdmission?: (event: CommandResultEvent) => void;
@@ -931,11 +950,43 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     },
   ) => {
     let capturedState = useAppStore.getState();
+    const initialThreadRefOwnerKey = options?.threadRefOwnerKey
+      ?? (capturedState.conversationId || capturedState.activeConversationDraftId || threadRefOwnerKey);
     if (!options?.conversationId && !capturedState.conversationId && !capturedState.activeConversationDraftId) {
       capturedState.startConversationDraft({ bindWorkspace: Boolean(capturedState.workingDirectory), appMode: capturedState.appMode });
       capturedState = useAppStore.getState();
     }
     let owner = options?.conversationId || capturedState.conversationId || "";
+    const resolvedThreadRefOwnerKey = options?.threadRefOwnerKey
+      ?? (owner || capturedState.activeConversationDraftId || initialThreadRefOwnerKey);
+    if (!options?.threadReferences && initialThreadRefOwnerKey !== resolvedThreadRefOwnerKey) {
+      transferThreadReferences(initialThreadRefOwnerKey, resolvedThreadRefOwnerKey, owner || null);
+    }
+    // Snapshot thread references synchronously at submission start before
+    // releasing the draft or starting async context/materialization work.
+    const capturedThreadRefs: ThreadReference[] = options?.threadReferences
+      ? [...options.threadReferences]
+      : [...getThreadReferences(resolvedThreadRefOwnerKey)];
+    const activeConvMeta = capturedState.conversations.find((item) => item.id === (options?.conversationId || capturedState.conversationId));
+    const threadAvailability = validateThreadReferencesAvailability(
+      capturedThreadRefs,
+      capturedState.runtimeCapabilities,
+      {
+        isEphemeral: Boolean(
+          (activeConvMeta as { ephemeral?: boolean } | undefined)?.ephemeral
+          || (!owner && getDraftExtendedOptions(capturedState.activeConversationDraftId)?.ephemeral),
+        ),
+        isEn: locale === "en-US",
+      },
+    );
+    if (!threadAvailability.allowed) {
+      pushToast(
+        threadAvailability.reason
+          || (locale === "en-US" ? "Cross-thread references are unavailable right now." : "当前无法发送跨对话引用"),
+        "warning",
+      );
+      return false;
+    }
     const comments = cloneDiffComments(readDiffCommentState(getDiffCommentScope(
       owner || capturedState.activeConversationDraftId, capturedState.workingDirectory)).comments);
     let materializing: Promise<string | null> | undefined;
@@ -958,25 +1009,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const outgoing = await buildOutgoingContext(owner, tr, capturedState, comments, options?.onRejected, content);
     if (owner && isComposerConversationDeleted(owner)) return false;
     if (!outgoing) return false;
-    const threadRefs = getThreadReferences(threadRefOwnerKey);
-    const activeConvMeta = capturedState.conversations.find((item) => item.id === (options?.conversationId || capturedState.conversationId));
-    const threadAvailability = validateThreadReferencesAvailability(
-      threadRefs,
-      capturedState.runtimeCapabilities,
-      {
-        isEphemeral: Boolean((activeConvMeta as { ephemeral?: boolean } | undefined)?.ephemeral),
-        isEn: locale === "en-US",
-      },
-    );
-    if (!threadAvailability.allowed) {
-      pushToast(
-        threadAvailability.reason
-          || (locale === "en-US" ? "Cross-thread references are unavailable right now." : "当前无法发送跨对话引用"),
-        "warning",
-      );
-      return false;
-    }
-    const threadRefsBlock = formatThreadReferencesPromptBlock(threadRefs);
+    const threadRefsBlock = formatThreadReferencesPromptBlock(capturedThreadRefs);
     const mergedAttachments = [...readyAttachments, ...outgoing.attachments];
     const mergedAttachmentRefs = [...(options?.attachmentRefs ?? []), ...outgoing.attachmentRefs];
     const effectiveContent = [outgoing.prefix, threadRefsBlock, content].filter(Boolean).join("\n\n").trim();
@@ -1010,8 +1043,11 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       onRejected: options?.onRejected,
       onConversationCreated: options?.onConversationCreated,
     });
-    if (sent && threadRefs.length > 0) {
-      clearThreadReferences(threadRefOwnerKey);
+    if (sent && capturedThreadRefs.length > 0) {
+      removeSubmittedThreadReferences(resolvedThreadRefOwnerKey, capturedThreadRefs);
+      if (outgoing.conversationId && outgoing.conversationId !== resolvedThreadRefOwnerKey) {
+        removeSubmittedThreadReferences(outgoing.conversationId, capturedThreadRefs);
+      }
     }
     return sent;
   };
@@ -1452,6 +1488,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       stateBeforeSubmission.activeConversationDraftId,
     );
     const preSubmissionSelectionQuotes = [...getSelectionQuotes(preSubmissionSelectionOwner)];
+    const preSubmissionThreadRefOwner = stateBeforeSubmission.conversationId
+      || stateBeforeSubmission.activeConversationDraftId
+      || "draft:default";
     if (!stateBeforeSubmission.conversationId && !stateBeforeSubmission.activeConversationDraftId) {
       stateBeforeSubmission.startConversationDraft({ bindWorkspace: Boolean(stateBeforeSubmission.workingDirectory), appMode: stateBeforeSubmission.appMode });
     }
@@ -1460,6 +1499,11 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     if (preSubmissionSelectionOwner !== selectionOwnerAtSend && preSubmissionSelectionQuotes.length > 0) {
       transferSelectionQuotes(preSubmissionSelectionOwner, selectionOwnerAtSend);
     }
+    const threadRefOwnerAtSend = submissionState.conversationId || submissionState.activeConversationDraftId || "draft:default";
+    if (preSubmissionThreadRefOwner !== threadRefOwnerAtSend) {
+      transferThreadReferences(preSubmissionThreadRefOwner, threadRefOwnerAtSend, submissionState.conversationId);
+    }
+    const submittedThreadRefs = [...getThreadReferences(threadRefOwnerAtSend)];
     const composerStateAtSend = composerFingerprint(submissionState);
     const capturedComposer = composerDraftOf(submissionState);
     const submittedFormat: LocalUserMessageFormat = (capturedComposer.richDraft
@@ -1646,6 +1690,12 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           clearSelectionQuotes(preSubmissionSelectionOwner);
         }
       }
+      if (submittedThreadRefs.length > 0) {
+        removeSubmittedThreadReferences(threadRefOwnerAtSend, submittedThreadRefs);
+        if (preSubmissionThreadRefOwner !== threadRefOwnerAtSend) {
+          removeSubmittedThreadReferences(preSubmissionThreadRefOwner, submittedThreadRefs);
+        }
+      }
       draftClaim = claimSubmittedDraft({ conversationId: conversationAtSend, draftId: capturedDraft.draftId,
         workspaceRoot: workspaceAtSend, userMessageId: submittedUserMessageId,
         selectedCommand: () => selectedSlashCommandRef.current });
@@ -1672,6 +1722,12 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           capturedDraft.draftId,
         );
         restoreSelectionQuotes(restoreSelectionOwner, submittedSelectionQuotes);
+      }
+      if (submittedThreadRefs.length > 0) {
+        const restoreThreadOwner = owner && !(capturedDraft.draftId && !state.conversationDrafts[capturedDraft.draftId]?.adopted)
+          ? owner
+          : (capturedDraft.draftId || "draft:default");
+        restoreThreadReferences(restoreThreadOwner, submittedThreadRefs, owner || null);
       }
       draftRestored = true;
       return true;
@@ -1744,6 +1800,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       awaitAdmission: true,
       userMessageId: submittedUserMessageId,
       userMessageFormat: submittedFormat,
+      threadRefOwnerKey: threadRefOwnerAtSend,
+      threadReferences: submittedThreadRefs,
       onPreparing: capturedComposer.queuedEdit ? undefined : consumeDraft,
       onPrepared: capturedComposer.queuedEdit ? undefined : backendContent => {
         submittedUserMessage.backendContent = backendContent;
@@ -2051,11 +2109,30 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
 
   useEffect(() => {
     const onInsertText = (event: Event) => {
-      const detail = (event as CustomEvent<{ text?: string }>).detail;
+      const detail = (event as CustomEvent<{
+        text?: string;
+        ownerKey?: string;
+        attachmentId?: string;
+        source?: string;
+        rejected?: boolean;
+      }>).detail;
       const inserted = typeof detail?.text === "string" ? detail.text : "";
       if (!inserted) return;
-      event.preventDefault();
       const state = useAppStore.getState();
+      if (detail?.ownerKey && activeComposerOwnerKey(state) !== detail.ownerKey) {
+        detail.rejected = true;
+        return;
+      }
+      if (detail?.attachmentId && !state.attachments.some((item) => item.id === detail.attachmentId)) {
+        detail.rejected = true;
+        return;
+      }
+      event.preventDefault();
+      const handle = inputHandleRef.current as RichComposerInputHandle | null;
+      if (handle?.insertRestoredPastedTextAtSelection?.(inserted)) {
+        inputSelectionRef.current = { start: handle.selectionStart, end: handle.selectionEnd };
+        return;
+      }
       const current = state.draft;
       const selection = inputSelectionRef.current;
       const start = Math.max(0, Math.min(selection.start, current.length));
@@ -2064,6 +2141,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       const nextCursor = start + inserted.length;
       state.setDraft(nextValue);
       inputSelectionRef.current = { start: nextCursor, end: nextCursor };
+      setSelectionRequest({ start: nextCursor, end: nextCursor });
       queueMicrotask(() => inputHandleRef.current?.focus({ preventScroll: true }));
     };
     window.addEventListener("composer:insert-text", onInsertText);
@@ -2680,8 +2758,10 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     if (kind === "thread") {
       const dragged = parseDraggedThreadPayload(e.dataTransfer);
       if (!dragged) return;
+      const liveState = useAppStore.getState();
+      const liveOwnerKey = liveState.conversationId || liveState.activeConversationDraftId || threadRefOwnerKey;
       const added = addThreadReference(
-        threadRefOwnerKey,
+        liveOwnerKey,
         {
           threadId: dragged.threadId,
           hostId: dragged.hostId || "local",
@@ -2689,7 +2769,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           workspaceRoot: dragged.workspaceRoot,
           source: "drop",
         },
-        conversationId,
+        liveState.conversationId,
       );
       if (added) {
         pushToast(
@@ -2728,10 +2808,15 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     uploadComposerFiles(files);
   };
 
+  const hooksReviewOwnerKey = JSON.stringify([
+    currentSettingsHost().id || "local",
+    workingDirectory.trim() ? normalizeWorkspaceRoot(workingDirectory.trim()) : "",
+  ]);
+
   return (
     <>
       {!minimal && <TurnPlanProgress wide={wideMode} />}
-      {!minimal && <ComposerHooksReviewBanner wide={wideMode} />}
+      {!minimal && <ComposerHooksReviewBanner key={hooksReviewOwnerKey} wide={wideMode} />}
       {!minimal && !isStreaming && emptyConversation && <ComposerTipsBanner wide={wideMode} />}
       {!minimal && Boolean(
         subagents.length > 0
@@ -2789,7 +2874,11 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       {!minimal && activeSlashCard && (
         <div style={{ width: wideMode ? "var(--chat-wide-axis-width)" : "var(--chat-composer-axis-width)", margin: "0 auto" }}>
           <Suspense fallback={null}>
-            <ComposerSlashInlineCard kind={activeSlashCard} onClose={() => setActiveSlashCard(null)} />
+            <ComposerSlashInlineCard
+              key={`${activeSlashCard}:${conversationId || activeDraftId || "draft"}`}
+              kind={activeSlashCard}
+              onClose={() => setActiveSlashCard(null)}
+            />
           </Suspense>
         </div>
       )}

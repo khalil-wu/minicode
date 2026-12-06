@@ -13,11 +13,13 @@ import type { CommandResultEvent } from "../protocol/events";
 import { attachmentRefFromPayload, sendChatMessage } from "../chat/sendChatMessage";
 import type { LocalUserMessageFormat } from "../chat/localUserMessageFormats";
 import { captureSteerTurnId } from "../lib/steer-command";
-import type { CodeSelectionContext, EffortLevel, FollowUpBehavior, MessageContextRef, PermissionMode } from "../stores/types";
+import type { CodeSelectionContext, ComposerQuote, EffortLevel, FollowUpBehavior, MessageContextRef, PermissionMode, SideChatThread } from "../stores/types";
+import { formatDiffCommentsPrompt } from "../lib/diff-comments";
 import { contextReferenceLabel, openContextReference } from "../chat/contextReferenceActions";
 import { AttachmentStrip } from "../composer/AttachmentStrip";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
-import { hasRichComposerContent, inlineComposerReferences } from "../composer/rich-composer-document";
+import type { ComposerInputHandle, RichComposerInputHandle } from "../composer/RichComposerEditor";
+import { hasRichComposerContent, inlineComposerReferences, type RichComposerDocument } from "../composer/rich-composer-document";
 import { appendComposerTokenAnchor, composerTokenAtSelection, type ComposerSelection } from "../composer/inputSelection";
 import { composerSkillReference, type ComposerReferenceInsertion, type InlineComposerReference } from "../composer/composer-references";
 import { MenuOverlay } from "../composer/MenuOverlay";
@@ -60,10 +62,13 @@ import {
   clearSideChatCreatedOnServer,
   clearSideChatCreatePromise,
   clearSideChatExpired,
-  consumeSideChatAutoSubmitPrompt,
+  clearSideChatQuotedMessage,
+  consumeSideChatAutoSubmit,
   consumeSideChatComposerFocus,
   discardSideChatThread,
   getSideChatEffort,
+  getSideChatQuotedMessage,
+  hasPendingSideChatAutoSubmit,
   isAnySideChatClosing,
   isSideChatClosing,
   isSideChatCreatedOnServer,
@@ -99,12 +104,14 @@ export const SideChatPanel = ({ active = true }: { active?: boolean }) => {
     });
   }), []);
   useLayoutEffect(() => {
-    if (!draftsReady || !active || isAnySideChatClosing()) return;
+    if (!draftsReady || !active) return;
     const state = useAppStore.getState();
-    const selected = activeSideChatId ? state.sideChats[activeSideChatId] : undefined;
+    const selected = activeSideChatId && !isSideChatClosing(activeSideChatId) ? state.sideChats[activeSideChatId] : undefined;
     const owned = selected && workspaceRootsEqual(selected.workspaceRoot, workspaceRoot)
       && (selected.parentConversationId === parentConversationId || selected.parentConversationId == null) ? selected : undefined;
-    const saved = owned ?? Object.values(state.sideChats).find(thread => workspaceRootsEqual(thread.workspaceRoot, workspaceRoot)
+    if (!owned && isAnySideChatClosing()) return;
+    const saved = owned ?? Object.values(state.sideChats).find(thread => !isSideChatClosing(thread.id)
+      && workspaceRootsEqual(thread.workspaceRoot, workspaceRoot)
       && (thread.parentConversationId === parentConversationId || thread.parentConversationId == null)
       && sideChatHasRetainableState(thread));
     const id = saved?.id ?? newSideChatId();
@@ -127,6 +134,25 @@ export const SideChatPanel = ({ active = true }: { active?: boolean }) => {
 
 const DEFAULT_SIDE_CHAT_EFFORT_LEVELS: readonly EffortLevel[] = ["off", "low", "medium", "high", "xhigh"];
 
+function sameRichDraftContent(a?: RichComposerDocument, b?: RichComposerDocument): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.markdown === b.markdown
+    && a.document === b.document
+    && a.sourceRichDocument === b.sourceRichDocument
+    && Boolean(a.plainTextMode) === Boolean(b.plainTextMode);
+}
+
+const isSideChatChipContextRef = (reference: MessageContextRef): boolean =>
+  reference.kind === "browser_annotation"
+  || reference.kind === "diff_comment"
+  || (reference.kind === "file" && Boolean(reference.text || reference.range));
+
+const formatSideChatQuotedMessage = (quote: ComposerQuote): string => {
+  const speaker = quote.role === "user" ? "User" : quote.role === "assistant" ? "Assistant" : "System";
+  return [`Quoted ${speaker} message:`, quote.content.trim()].filter(Boolean).join("\n");
+};
+
 const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideChatOwner }) => {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
@@ -148,8 +174,11 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   // Each mounted side-chat thread should observe only its own projection;
   // another agent's stream must not rerender every hidden side panel.
   const thread = useAppStore((s) => s.sideChats[id]);
-  const inlineReferences = useMemo(() => (thread?.contextRefs ?? []).filter((reference): reference is InlineComposerReference =>
-    reference.kind !== "browser_annotation" && reference.kind !== "diff_comment"), [thread?.contextRefs]);
+  const inlineReferences = useMemo(() => (
+    hasPendingSideChatAutoSubmit(id)
+      ? []
+      : (thread?.contextRefs ?? []).filter((reference): reference is InlineComposerReference => !isSideChatChipContextRef(reference))
+  ), [id, thread?.contextRefs]);
   const waitingForInput = useAppStore((s) => hasLocalPendingPromptForConversation([
     s.pendingApproval, ...s.approvalQueue, s.pendingAskUser, ...s.askUserQueue,
     s.pendingDiffReview, ...s.diffReviewQueue,
@@ -167,8 +196,26 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const [settingsBusy, setSettingsBusy] = useState<"model" | "effort" | "permission" | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
+  const inputHandleRef = useRef<ComposerInputHandle | null>(null);
   const inputSelectionRef = useRef<ComposerSelection>({ start: 0, end: 0 });
   const [selectionRequest, setSelectionRequest] = useState<ComposerSelection>();
+  const draftGenerationRef = useRef(0);
+  useEffect(() => useAppStore.subscribe((state, previous) => {
+    const current = state.sideChats[id];
+    const prev = previous.sideChats[id];
+    if (current?.draft !== prev?.draft || !sameRichDraftContent(current?.richDraft, prev?.richDraft)) {
+      draftGenerationRef.current += 1;
+    }
+  }), [id]);
+  const isCapturedDraftCurrent = (
+    current: SideChatThread | undefined,
+    captured: { draft: string; richDraft?: RichComposerDocument; generation: number },
+  ): boolean => Boolean(
+    current
+    && current.draft === captured.draft
+    && sameRichDraftContent(current.richDraft, captured.richDraft)
+    && draftGenerationRef.current === captured.generation,
+  );
   const turnDiff = useAppStore((s) => s.turnDiffs[id]);
   const turns = useMemo(() => thread
     ? applyAuthoritativeTurnDiff(projectMessagesToTurns(thread.messages, thread.isStreaming, workingDirectory), turnDiff)
@@ -334,6 +381,50 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     window.dispatchEvent(new Event(`composer:focus:${id}`));
   }, [active, id, thread?.selectedContext?.text]);
 
+  useEffect(() => {
+    const onInsertText = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        text?: string;
+        ownerKey?: string;
+        attachmentId?: string;
+        rejected?: boolean;
+      }>).detail;
+      const inserted = typeof detail?.text === "string" ? detail.text : "";
+      if (!inserted) return;
+      const current = useAppStore.getState().sideChats[id];
+      if (isSideChatClosing(id) || !current) {
+        if (detail) detail.rejected = true;
+        return;
+      }
+      if (detail?.ownerKey && detail.ownerKey !== `side:${id}`) {
+        detail.rejected = true;
+        return;
+      }
+      if (detail?.attachmentId && !(current.attachments ?? []).some((item) => item.id === detail.attachmentId)) {
+        detail.rejected = true;
+        return;
+      }
+      event.preventDefault();
+      const handle = inputHandleRef.current as RichComposerInputHandle | null;
+      if (handle?.insertRestoredPastedTextAtSelection?.(inserted)) {
+        inputSelectionRef.current = { start: handle.selectionStart, end: handle.selectionEnd };
+        return;
+      }
+      const selection = inputSelectionRef.current;
+      const start = Math.max(0, Math.min(selection.start, current.draft.length));
+      const end = Math.max(start, Math.min(selection.end, current.draft.length));
+      const nextValue = `${current.draft.slice(0, start)}${inserted}${current.draft.slice(end)}`;
+      const nextCursor = start + inserted.length;
+      setDraft(id, nextValue);
+      inputSelectionRef.current = { start: nextCursor, end: nextCursor };
+      setSelectionRequest({ start: nextCursor, end: nextCursor });
+      queueMicrotask(() => inputHandleRef.current?.focus({ preventScroll: true }));
+    };
+    const eventName = `composer:insert-text:${id}`;
+    window.addEventListener(eventName, onInsertText);
+    return () => window.removeEventListener(eventName, onInsertText);
+  }, [id, setDraft]);
+
   const selectionRef: MessageContextRef | undefined = hasPendingContext && thread?.selectedContext?.source ? {
     kind: "file", name: thread.selectedContext.source.split(/[/\\]/).pop()!, path: thread.selectedContext.source,
     range: thread.selectedContext.range, text: thread.selectedContext.text, workspaceRoot: thread.selectedContext.workspaceRoot,
@@ -344,21 +435,32 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const submitWithBehavior = async (busyBehavior: FollowUpBehavior) => {
     if (isSideChatClosing(id)) return;
     const expectedTurnId = busyBehavior === "steer" ? captureSteerTurnId(useAppStore.getState(), id) : undefined;
-    const content = hasRichComposerContent(thread?.richDraft, thread?.draft) ? thread!.draft.trim() : "";
-    if (!thread || submitting || waitingForInput || !isConnected || !serverReady) return;
-    const attachments = thread.attachments ?? [];
-    if (!content && !attachments.length && !thread.contextRefs?.length && !hasPendingContext) return;
+    const liveThread = useAppStore.getState().sideChats[id] ?? thread;
+    const content = hasRichComposerContent(liveThread?.richDraft, liveThread?.draft) ? liveThread!.draft.trim() : "";
+    if (!liveThread || submitting || waitingForInput || !isConnected || !serverReady) return;
+    const attachments = liveThread.attachments ?? [];
+    const pendingQuote = getSideChatQuotedMessage(id);
+    if (!content && !attachments.length && !liveThread.contextRefs?.length && !hasPendingContext && !pendingQuote) return;
     if (attachments.some((attachment) => attachment.status !== "ready")) {
       pushToast(tr("请等待附件上传完成，或重试 / 移除失败的附件。"), "warning");
       return;
     }
-    const selectedPrefix = hasPendingContext && !selectionRef && thread.selectedContext?.text
-      ? `Selected context${thread.selectedContext.source ? ` (${thread.selectedContext.source})` : ""}:\n\n${thread.selectedContext.text}\n\n`
+    const selectedPrefix = hasPendingContext && !selectionRef && liveThread.selectedContext?.text
+      ? `Selected context${liveThread.selectedContext.source ? ` (${liveThread.selectedContext.source})` : ""}:\n\n${liveThread.selectedContext.text}\n\n`
       : "";
-    const contextRefs = [...(thread.contextRefs ?? []), ...(selectionRef ? [selectionRef] : [])];
-    const capturedInput = { draft: thread.draft, richDraft: thread.richDraft, selectedContext: thread.selectedContext };
-    const submittedFormat: LocalUserMessageFormat = (thread.richDraft
-      ? Boolean(thread.richDraft.plainTextMode)
+    const quotePrefix = pendingQuote ? formatSideChatQuotedMessage(pendingQuote) : "";
+    const contextRefs = [...(liveThread.contextRefs ?? []), ...(selectionRef ? [selectionRef] : [])];
+    const diffComments = contextRefs
+      .filter((ref): ref is Extract<MessageContextRef, { kind: "diff_comment" }> => ref.kind === "diff_comment")
+      .map((ref) => ref.comment);
+    const capturedInput = {
+      draft: liveThread.draft,
+      richDraft: liveThread.richDraft,
+      selectedContext: liveThread.selectedContext,
+      generation: draftGenerationRef.current,
+    };
+    const submittedFormat: LocalUserMessageFormat = (liveThread.richDraft
+      ? Boolean(liveThread.richDraft.plainTextMode)
       : useAppStore.getState().composerPlainTextMode) ? "plain" : "markdown";
     const operation = {};
     submittingOperationRef.current = operation;
@@ -373,8 +475,8 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       if (event.data?.native_completion !== "completed") return;
       useAppStore.setState(state => {
         const current = state.sideChats[id];
-        return current?.draft === capturedInput.draft && current.richDraft === capturedInput.richDraft ? { sideChats: { ...state.sideChats,
-          [id]: { ...current, draft: "", richDraft: undefined },
+        return isCapturedDraftCurrent(current, capturedInput) ? { sideChats: { ...state.sideChats,
+          [id]: { ...current!, draft: "", richDraft: undefined },
         } } : state;
       });
       finishSubmission();
@@ -382,13 +484,14 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     const consumeModelInput = () => {
       for (const attachment of attachments) if (attachment.dataUrl?.startsWith("blob:")) URL.revokeObjectURL?.(attachment.dataUrl);
       submittedContextRef.current = capturedInput.selectedContext;
+      if (pendingQuote) clearSideChatQuotedMessage(id, pendingQuote);
       isFollowingRef.current = true;
       if (mountedRef.current) setShowScrollButton(false);
       useAppStore.setState((state) => {
         const current = state.sideChats[id];
         if (!current) return state;
         return { sideChats: { ...state.sideChats, [id]: { ...current,
-          ...(current.draft === capturedInput.draft && current.richDraft === capturedInput.richDraft ? { draft: "", richDraft: undefined } : {}),
+          ...(isCapturedDraftCurrent(current, capturedInput) ? { draft: "", richDraft: undefined } : {}),
           selectedContext: current.selectedContext === capturedInput.selectedContext ? undefined : current.selectedContext,
           contextRefs: current.contextRefs?.filter((ref) => !contextRefs.includes(ref)),
           attachments: current.attachments?.filter((attachment) => !attachments.includes(attachment)),
@@ -415,16 +518,19 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       );
       const prefix = await buildContextPayload(contextRefs);
       if (!mountedRef.current) return;
+      const rawBackendContent = [selectedPrefix, quotePrefix, prefix, nativeContext.notes, content].filter(Boolean).join("\n\n");
+      const backendContent = formatDiffCommentsPrompt(rawBackendContent, diffComments);
       await sendChatMessage({
         ...(isEditingQueued ? { queuedEdit: activeQueuedEdit } : {}),
         displayContent: content,
-        backendContent: [selectedPrefix, prefix, nativeContext.notes, content].filter(Boolean).join("\n\n"),
+        backendContent,
         conversationId: id,
-        primaryFile: thread.selectedContext?.source,
+        primaryFile: liveThread.selectedContext?.source,
         attachments: [...attachments.map((attachment) => attachment.attachment!), ...nativeContext.attachments],
         attachmentRefs: [...attachments.map((attachment) => ({ ...attachmentRefFromPayload(attachment.attachment!)!, dataUrl: attachment.dataUrl })), ...nativeContext.attachmentRefs],
         contextRefs,
-        allowWhileStreaming: thread.isStreaming,
+        ...(pendingQuote ? { quotedMessage: pendingQuote } : {}),
+        allowWhileStreaming: liveThread.isStreaming,
         busyBehavior,
         expectedTurnId,
         userMessageFormat: submittedFormat,
@@ -443,18 +549,22 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
 
   useEffect(() => {
     if (!thread || !active || !isConnected || !serverReady || submitting || waitingForInput) return;
-    const autoPrompt = consumeSideChatAutoSubmitPrompt(id);
-    if (!autoPrompt) return;
+    const autoSubmit = consumeSideChatAutoSubmit(id);
+    if (!autoSubmit) return;
     const latestDraft = useAppStore.getState().sideChats[id]?.draft?.trim() ?? "";
-    if (latestDraft === autoPrompt) {
+    if (latestDraft === autoSubmit.prompt) {
       void submit();
     }
   }, [active, id, isConnected, serverReady, submitting, waitingForInput, thread]);
 
   const sendDisabled = useMemo(
     () => !thread || submitting || waitingForInput || !isConnected || !serverReady
-      || (!hasRichComposerContent(thread.richDraft, thread.draft) && !thread.attachments?.length && !thread.contextRefs?.length && !hasPendingContext),
-    [isConnected, serverReady, thread, waitingForInput, submitting, hasPendingContext],
+      || (!hasRichComposerContent(thread.richDraft, thread.draft)
+        && !thread.attachments?.length
+        && !thread.contextRefs?.length
+        && !hasPendingContext
+        && !getSideChatQuotedMessage(id)),
+    [isConnected, serverReady, thread, waitingForInput, submitting, hasPendingContext, id],
   );
 
   const updateContext = (refs: MessageContextRef[]) => useAppStore.setState((state) => ({ sideChats: {
@@ -471,35 +581,50 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       setSelectionRequest({ start: trimmed.length, end: trimmed.length });
       return;
     }
+    const liveThread = useAppStore.getState().sideChats[id] ?? thread;
+    const capturedInput = {
+      draft: liveThread?.draft ?? "",
+      richDraft: liveThread?.richDraft,
+      generation: draftGenerationRef.current,
+    };
+    const operation = {};
+    submittingOperationRef.current = operation;
+    const finishSubmission = () => {
+      if (submittingOperationRef.current !== operation) return;
+      submittingOperationRef.current = null;
+      if (mountedRef.current) setSubmitting(false);
+    };
+    let consumed = false;
+    const consumeCapturedSlashInput = () => {
+      if (consumed) return;
+      consumed = true;
+      useAppStore.setState((state) => {
+        const current = state.sideChats[id];
+        return isCapturedDraftCurrent(current, capturedInput)
+          ? { sideChats: { ...state.sideChats, [id]: { ...current!, draft: "", richDraft: undefined } } }
+          : state;
+      });
+      finishSubmission();
+    };
     setSubmitting(true);
     try {
       await sendChatMessage({
         displayContent: trimmed,
         backendContent: trimmed,
         conversationId: id,
-        allowWhileStreaming: Boolean(thread?.isStreaming),
+        allowWhileStreaming: Boolean(liveThread?.isStreaming),
         busyBehavior: useAppStore.getState().followUpBehavior,
         awaitAdmission: true,
-        onModelAccepted: () => {
-          useAppStore.setState((state) => {
-            const current = state.sideChats[id];
-            if (!current) return state;
-            return { sideChats: { ...state.sideChats, [id]: { ...current, draft: "", richDraft: undefined } } };
-          });
-        },
+        onModelAccepted: consumeCapturedSlashInput,
         onAdmission: (event) => {
           if (event.data?.native_completion !== "completed") return;
-          useAppStore.setState((state) => {
-            const current = state.sideChats[id];
-            if (!current) return state;
-            return { sideChats: { ...state.sideChats, [id]: { ...current, draft: "", richDraft: undefined } } };
-          });
+          consumeCapturedSlashInput();
         },
       });
     } catch (error) {
       pushToast(error instanceof Error ? error.message : tr("侧边消息发送失败，请重试。"), "error");
     } finally {
-      if (mountedRef.current) setSubmitting(false);
+      finishSubmission();
     }
   };
   const onMenuSelect = (value: string, reference?: InlineComposerReference) => {
@@ -913,18 +1038,19 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
             </div>
             <pre>{thread.selectedContext.text}</pre>
           </details>}
-          <div className="side-chat-context-chips">{thread.contextRefs?.filter(ref => ref.kind === "browser_annotation" || ref.kind === "diff_comment").map((ref) => <span key={ref.path}>
+          <div className="side-chat-context-chips">{thread.contextRefs?.filter(isSideChatChipContextRef).map((ref, idx) => <span key={`${ref.kind}:${ref.path}:${idx}`}>
             <button type="button" onClick={() => openContextReference(ref, id)} title={ref.path}>{contextReferenceLabel(ref)}</button>
             <button type="button" aria-label={tr("移除 {v0}", { v0: ref.name })} onClick={() => updateContext(thread.contextRefs!.filter((item) => item !== ref))}><X size={12} /></button>
           </span>)}</div>
           <AttachmentStrip conversationId={id} />
           <ComposerTextarea rich richDocument={thread.richDraft} documentKey={id} value={thread.draft} conversationId={id} ariaLabel={tr("侧边对话消息")}
+            inputHandleRef={inputHandleRef}
             references={inlineReferences} referenceInsertion={referenceInsertion?.owner === id ? referenceInsertion.request : undefined} workspaceRoot={workingDirectory}
             onChange={(value, selection = { start: value.length, end: value.length }, rich) => {
               setReferenceInsertion(undefined);
               if (rich) useAppStore.setState(state => ({ sideChats: { ...state.sideChats, [id]: { ...state.sideChats[id], draft: value,
                 richDraft: value ? rich : undefined, contextRefs: [...inlineComposerReferences(rich), ...(state.sideChats[id].contextRefs ?? [])
-                  .filter(reference => reference.kind === "browser_annotation" || reference.kind === "diff_comment")] } } }));
+                  .filter(isSideChatChipContextRef)] } } }));
               else setDraft(id, value);
               refreshComposerMenu(value, selection);
             }}

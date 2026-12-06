@@ -66,14 +66,20 @@ function readMemorySettings(): MemorySettings {
   return { useMemories: true, generateMemories: true };
 }
 
-function writeMemorySettings(next: MemorySettings): void {
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(MEMORY_SETTINGS_STORAGE_KEY, JSON.stringify(next));
-    }
-  } catch {
-    // ignore storage errors
-  }
+function memoryModeToGenerateBoolean(memoryMode: string | null | undefined): boolean | undefined {
+  if (memoryMode === "enabled") return true;
+  if (memoryMode === "disabled" || memoryMode === "polluted") return false;
+  return undefined;
+}
+
+function readDraftMemorySettings(draftId: string | null | undefined): MemorySettings {
+  const base = readMemorySettings();
+  const draftMeta = getDraftExtendedOptions(draftId);
+  if (!draftMeta) return base;
+  return {
+    useMemories: typeof draftMeta.useMemories === "boolean" ? draftMeta.useMemories : base.useMemories,
+    generateMemories: draftMeta.memoryMode ? draftMeta.memoryMode === "enabled" : base.generateMemories,
+  };
 }
 
 /* ── 1. Inline Composer Slash Cards (/memories, /status, /mcp) — W11UI-14 ── */
@@ -90,6 +96,9 @@ export function ComposerSlashInlineCard({
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const conversationId = useAppStore((s) => s.conversationId);
+  const activeConversation = useAppStore((s) =>
+    s.conversationId ? s.conversations.find((item) => item.id === s.conversationId) : undefined,
+  );
   const activeDraftId = useAppStore((s) => s.activeConversationDraftId);
   const messageCount = useAppStore((s) => s.messages.length);
   const currentModel = useAppStore((s) => s.currentModel);
@@ -97,47 +106,148 @@ export function ComposerSlashInlineCard({
   const contextUsage = useAppStore((s) => s.contextUsage);
   const mcpServers = useAppStore((s) => s.mcpServers);
   const serviceTier = useServiceTier(conversationId);
-  const [memorySettings, setMemorySettings] = useState<MemorySettings>(() => {
-    const base = readMemorySettings();
-    const draftMeta = getDraftExtendedOptions(activeDraftId);
-    if (!draftMeta) return base;
-    return {
-      useMemories: typeof draftMeta.useMemories === "boolean" ? draftMeta.useMemories : base.useMemories,
-      generateMemories: draftMeta.memoryMode ? draftMeta.memoryMode === "enabled" : base.generateMemories,
-    };
-  });
+  const [draftMemorySettings, setDraftMemorySettings] = useState<MemorySettings>(() => readDraftMemorySettings(activeDraftId));
+  const [pendingMemoryUpdate, setPendingMemoryUpdate] = useState<{ conversationId: string; generateMemories: boolean } | null>(null);
+  const [memorySaving, setMemorySaving] = useState(false);
+  const memoryRequestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const [copiedId, setCopiedId] = useState(false);
 
   useEscapeKey(onClose, true);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    memoryRequestSeqRef.current += 1;
+    setPendingMemoryUpdate(null);
+    setMemorySaving(false);
+    if (!conversationId) {
+      setDraftMemorySettings(readDraftMemorySettings(activeDraftId));
+    }
+  }, [conversationId, activeDraftId]);
+
   const sessionId = getWebSocket()?.sessionId ?? "";
-  const threadStarted = messageCount > 0;
+  const threadStarted = Boolean(conversationId) || messageCount > 0;
+  const authoritativeGenerateFromConversation = memoryModeToGenerateBoolean(activeConversation?.memoryMode);
+  const matchedConversationDraftMeta = useMemo(() => {
+    if (!conversationId) return undefined;
+    const drafts = useAppStore.getState().conversationDrafts;
+    for (const draft of Object.values(drafts)) {
+      if (draft.conversationId === conversationId) {
+        return getDraftExtendedOptions(draft.id);
+      }
+    }
+    return undefined;
+  }, [conversationId]);
+  const effectiveGenerateMemories = conversationId
+    ? (pendingMemoryUpdate?.conversationId === conversationId
+      ? pendingMemoryUpdate.generateMemories
+      : (authoritativeGenerateFromConversation
+        ?? (matchedConversationDraftMeta?.memoryMode ? matchedConversationDraftMeta.memoryMode === "enabled" : true)))
+    : draftMemorySettings.generateMemories;
+  const effectiveUseMemories = conversationId
+    ? (typeof matchedConversationDraftMeta?.useMemories === "boolean"
+      ? matchedConversationDraftMeta.useMemories
+      : true)
+    : draftMemorySettings.useMemories;
 
   const updateMemory = (patch: Partial<MemorySettings>) => {
-    setMemorySettings((prev) => {
-      const next = { ...prev, ...patch };
-      writeMemorySettings(next);
-      const memoryMode: "enabled" | "disabled" = next.generateMemories ? "enabled" : "disabled";
-      if (conversationId) {
-        if (patch.generateMemories !== undefined) {
-          sendClientCommand({
-            type: "conversation.memory_mode.set",
-            conversation_id: conversationId,
-            memory_mode: memoryMode,
-          });
+    if (conversationId) {
+      if (patch.generateMemories === undefined || memorySaving) return;
+      const targetConversationId = conversationId;
+      const nextGenerate = patch.generateMemories;
+      const nextMode: "enabled" | "disabled" = nextGenerate ? "enabled" : "disabled";
+      const requestSeq = ++memoryRequestSeqRef.current;
+      setPendingMemoryUpdate({ conversationId: targetConversationId, generateMemories: nextGenerate });
+      setMemorySaving(true);
+      void (async () => {
+        try {
+          const result = await sendClientCommandAwaitResult(
+            {
+              type: "conversation.memory_mode.set",
+              conversation_id: targetConversationId,
+              memory_mode: nextMode,
+            },
+            "conversation.memory_mode.set",
+            { silent: true },
+          );
+          const rejectedByReason = result.data?.applied === false
+            || result.data?.reason === "run_active"
+            || result.data?.reason === "invalid_memory_mode";
+          const returnedMode = typeof result.data?.memory_mode === "string" ? result.data.memory_mode : undefined;
+          const applied = commandResultSucceeded(result)
+            && !rejectedByReason
+            && (returnedMode === undefined || returnedMode === nextMode);
+          if (!applied) {
+            const fallbackMsg = isEn
+              ? "Failed to update session memory setting."
+              : "更新当前会话记忆设置失败。";
+            pushToast(result.message || fallbackMsg, result.level === "warning" ? "warning" : "error");
+            return;
+          }
+          const committedMode = returnedMode || nextMode;
+          const incomingRevision = typeof result.data?.revision === "number" && Number.isSafeInteger(result.data.revision)
+            ? result.data.revision
+            : undefined;
+          useAppStore.setState((state) => ({
+            conversations: state.conversations.map((conv) => {
+              if (conv.id !== targetConversationId) return conv;
+              if (incomingRevision !== undefined && conv.revision !== undefined && incomingRevision < conv.revision) {
+                return conv;
+              }
+              return {
+                ...conv,
+                memoryMode: committedMode,
+                ...(typeof result.data?.memory_polluted === "boolean"
+                  ? { memoryPolluted: result.data.memory_polluted }
+                  : {}),
+                ...(Array.isArray(result.data?.memory_pollution_sources)
+                  ? {
+                      memoryPollutionSources: result.data.memory_pollution_sources.filter(
+                        (item): item is string => typeof item === "string" && Boolean(item.trim()),
+                      ),
+                    }
+                  : {}),
+                ...(incomingRevision !== undefined ? { revision: incomingRevision } : {}),
+              };
+            }),
+          }));
+        } catch (error) {
+          const fallbackMsg = isEn
+            ? "Failed to update session memory setting."
+            : "更新当前会话记忆设置失败。";
+          const message = error instanceof Error && error.message.trim()
+            ? error.message
+            : fallbackMsg;
+          pushToast(message, "error");
+        } finally {
+          if (mountedRef.current && memoryRequestSeqRef.current === requestSeq) {
+            setPendingMemoryUpdate((current) =>
+              current?.conversationId === targetConversationId ? null : current,
+            );
+            setMemorySaving(false);
+          }
         }
-      } else {
-        const state = useAppStore.getState();
-        const draftId = state.activeConversationDraftId ?? state.startConversationDraft({
-          bindWorkspace: Boolean(state.workingDirectory),
-          appMode: state.appMode,
-        });
-        setDraftExtendedOptions(draftId, {
-          memoryMode,
-          useMemories: next.useMemories,
-        });
-      }
-      return next;
+      })();
+      return;
+    }
+
+    const next = { ...draftMemorySettings, ...patch };
+    setDraftMemorySettings(next);
+    const memoryMode: "enabled" | "disabled" = next.generateMemories ? "enabled" : "disabled";
+    const state = useAppStore.getState();
+    const draftId = state.activeConversationDraftId ?? state.startConversationDraft({
+      bindWorkspace: Boolean(state.workingDirectory),
+      appMode: state.appMode,
+    });
+    setDraftExtendedOptions(draftId, {
+      memoryMode,
+      useMemories: next.useMemories,
     });
   };
 
@@ -234,13 +344,22 @@ export function ComposerSlashInlineCard({
             </span>
             <input
               type="checkbox"
-              checked={memorySettings.useMemories}
+              checked={effectiveUseMemories}
               disabled={threadStarted}
               onChange={(e) => updateMemory({ useMemories: e.target.checked })}
               aria-label={isEn ? "Use memories" : "使用记忆"}
             />
           </label>
-          <label style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10, cursor: "pointer" }}>
+          <label
+            style={{
+              display: "flex",
+              alignItems: "flex-start",
+              justifyContent: "space-between",
+              gap: 10,
+              opacity: memorySaving ? 0.65 : 1,
+              cursor: memorySaving ? "wait" : "pointer",
+            }}
+          >
             <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               <span style={{ fontWeight: 500, color: "var(--text-primary)" }}>
                 {isEn ? "Generate memories" : "生成记忆"}
@@ -253,7 +372,9 @@ export function ComposerSlashInlineCard({
             </span>
             <input
               type="checkbox"
-              checked={memorySettings.generateMemories}
+              checked={effectiveGenerateMemories}
+              disabled={memorySaving}
+              aria-busy={memorySaving || undefined}
               onChange={(e) => updateMemory({ generateMemories: e.target.checked })}
               aria-label={isEn ? "Generate memories" : "生成记忆"}
             />

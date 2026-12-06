@@ -1,10 +1,21 @@
+import { useEffect } from "react";
 import { useI18n, type Translate } from "../i18n";
 import { Folder, LoaderCircle, Pencil, RotateCcw, TriangleAlert, X } from "../lib/icons";
 import { chatFileIcon } from "../lib/chat-file-icons";
 import { useAppStore } from "../stores";
+import { activeComposerOwnerKey } from "../stores/composer-drafts";
 import type { ComposerAttachment } from "../stores/types";
 import { cancelComposerUpload, retryComposerAttachment } from "./uploads";
-import { isPastedTextAttachment, readPastedTextContent } from "./pastedText";
+import {
+  beginPastedTextRestore,
+  cancelPastedTextRestore,
+  cancelPastedTextRestoresForOwner,
+  finishPastedTextRestore,
+  isPastedTextAttachment,
+  isPastedTextRestoreCancelled,
+  readPastedTextContent,
+} from "./pastedText";
+import { isSideChatClosing } from "../chat/openSideChat";
 import { openAttachmentPreview, openLocalFilePreview } from "../chat/openAttachmentPreview";
 import { attachmentRawResourceUrlWithToken } from "../protocol/api";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -15,8 +26,13 @@ import { FolderFileCountTip } from "./FolderFileCountTip";
 const NO_ATTACHMENTS: ComposerAttachment[] = [];
 export const AttachmentStrip = ({ conversationId }: { conversationId?: string } = {}) => {
   const attachments = useAppStore((s) => conversationId ? s.sideChats[conversationId]?.attachments ?? NO_ATTACHMENTS : s.attachments);
+  const ownerKey = useAppStore((s) => activeComposerOwnerKey(s, conversationId));
   const removeAttachment = useAppStore((s) => s.removeAttachment);
+  useEffect(() => () => {
+    cancelPastedTextRestoresForOwner(ownerKey);
+  }, [ownerKey]);
   const remove = (attachment: ComposerAttachment) => {
+    cancelPastedTextRestore(attachment.id);
     cancelComposerUpload(attachment.id);
     if (conversationId) {
       if (attachment.dataUrl?.startsWith("blob:")) URL.revokeObjectURL(attachment.dataUrl);
@@ -173,32 +189,87 @@ const FileChip = ({ attachment: a, conversationId, onRemove }: { attachment: Com
   const canPreview = Boolean(a.artifactId || a.localFile || a.dataUrl);
   const canRestorePastedText = isPastedTextAttachment(a) && Boolean(a.localFile);
   const restorePastedTextToField = async () => {
-    const content = await readPastedTextContent(a);
-    if (content === null) return;
-    if (conversationId) {
-      useAppStore.setState((state) => {
-        const current = state.sideChats[conversationId];
-        if (!current) return state;
-        const prefix = current.draft && !current.draft.endsWith("\n") && !current.draft.endsWith(" ") ? `${current.draft}\n` : current.draft;
-        return {
-          sideChats: {
-            ...state.sideChats,
-            [conversationId]: { ...current, draft: `${prefix}${content}` },
-          },
-        };
-      });
-    } else {
-      const handled = !window.dispatchEvent(new CustomEvent("composer:insert-text", {
-        cancelable: true,
-        detail: { text: content },
-      }));
-      if (!handled) {
-        const current = useAppStore.getState().draft;
-        const prefix = current && !current.endsWith("\n") && !current.endsWith(" ") ? `${current}\n` : current;
-        useAppStore.getState().setDraft(`${prefix}${content}`);
+    const startState = useAppStore.getState();
+    const capturedOwnerKey = activeComposerOwnerKey(startState, conversationId);
+    const controller = beginPastedTextRestore(a.id, capturedOwnerKey);
+    if (!controller) return;
+    try {
+      const content = await readPastedTextContent(a, { signal: controller.signal });
+      if (content === null || isPastedTextRestoreCancelled(a.id, controller)) return;
+      const latestState = useAppStore.getState();
+      if (activeComposerOwnerKey(latestState, conversationId) !== capturedOwnerKey) return;
+      if (conversationId && isSideChatClosing(conversationId)) return;
+      const liveAttachments = conversationId
+        ? latestState.sideChats[conversationId]?.attachments ?? NO_ATTACHMENTS
+        : latestState.attachments;
+      const stillOwned = liveAttachments.some((item) => item.id === a.id && item.localFile === a.localFile);
+      if (!stillOwned) return;
+
+      let inserted = false;
+      const detail: {
+        text: string;
+        ownerKey: string;
+        attachmentId: string;
+        source: "pasted_text_restore";
+        rejected?: boolean;
+      } = {
+        text: content,
+        ownerKey: capturedOwnerKey,
+        attachmentId: a.id,
+        source: "pasted_text_restore",
+      };
+      if (conversationId) {
+        const handled = !window.dispatchEvent(new CustomEvent(`composer:insert-text:${conversationId}`, {
+          cancelable: true,
+          detail,
+        }));
+        if (detail.rejected) return;
+        if (handled) {
+          inserted = true;
+        } else {
+          useAppStore.setState((state) => {
+            const current = state.sideChats[conversationId];
+            if (!current || !(current.attachments ?? []).some((item) => item.id === a.id && item.localFile === a.localFile)) {
+              return state;
+            }
+            const prefix = current.draft && !current.draft.endsWith("\n") && !current.draft.endsWith(" ") ? `${current.draft}\n` : current.draft;
+            inserted = true;
+            return {
+              sideChats: {
+                ...state.sideChats,
+                [conversationId]: { ...current, draft: `${prefix}${content}` },
+              },
+            };
+          });
+        }
+      } else {
+        const handled = !window.dispatchEvent(new CustomEvent("composer:insert-text", {
+          cancelable: true,
+          detail,
+        }));
+        if (detail.rejected) return;
+        if (handled) {
+          inserted = true;
+        } else {
+          const currentState = useAppStore.getState();
+          if (
+            activeComposerOwnerKey(currentState) !== capturedOwnerKey
+            || !currentState.attachments.some((item) => item.id === a.id && item.localFile === a.localFile)
+          ) {
+            return;
+          }
+          const current = currentState.draft;
+          const prefix = current && !current.endsWith("\n") && !current.endsWith(" ") ? `${current}\n` : current;
+          currentState.setDraft(`${prefix}${content}`);
+          inserted = true;
+        }
       }
+      if (inserted) {
+        onRemove();
+      }
+    } finally {
+      finishPastedTextRestore(a.id, controller);
     }
-    onRemove();
   };
 
   return (
