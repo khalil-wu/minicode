@@ -191,6 +191,7 @@ class ConversationSummary:
     permission_overrides: dict[str, ConversationPermissionRuleLevel] = field(default_factory=dict)
     app_server_policy: dict[str, Any] = field(default_factory=dict)
     summary: str = ""
+    first_user_text: str = ""
     compaction_state: ConversationCompactionState = "clean"
     message_count: int = 0
     archived: bool = False
@@ -270,6 +271,7 @@ class ConversationSummary:
             permission_overrides=normalize_permission_overrides(payload.get("permission_overrides", {})),
             app_server_policy=deepcopy(raw_app_policy) if isinstance(raw_app_policy, dict) else {},
             summary=str(payload.get("summary") or ""),
+            first_user_text=str(payload.get("first_user_text") or ""),
             compaction_state=payload.get("compaction_state", "clean"),
             message_count=int(payload.get("message_count") or 0),
             archived=bool(payload.get("archived") or False),
@@ -333,6 +335,7 @@ class ConversationRecord:
     permission_deny_rules: list[str] = field(default_factory=list)
     permission_overrides: dict[str, ConversationPermissionRuleLevel] = field(default_factory=dict)
     summary: str = ""
+    first_user_text: str = ""
     compaction_state: ConversationCompactionState = "clean"
     compaction_summary: str = ""
     committed_compaction_commands: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -400,6 +403,7 @@ class ConversationRecord:
                 else {}
             ),
             summary=self.summary,
+            first_user_text=self.first_user_text,
             compaction_state=self.compaction_state,
             message_count=self.message_count or len(self.transcript),
             archived=self.archived,
@@ -499,6 +503,7 @@ class ConversationRecord:
             permission_deny_rules=normalize_permission_deny_rules(payload.get("permission_deny_rules", [])),
             permission_overrides=normalize_permission_overrides(payload.get("permission_overrides", {})),
             summary=str(payload.get("summary") or ""),
+            first_user_text=str(payload.get("first_user_text") or ""),
             compaction_state=payload.get("compaction_state", "clean"),
             compaction_summary=str(payload.get("compaction_summary") or ""),
             committed_compaction_commands=_normalize_committed_compaction_commands(

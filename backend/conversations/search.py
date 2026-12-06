@@ -81,6 +81,35 @@ def message_match(message: dict[str, Any], pattern: re.Pattern[str]) -> dict[str
             "snippet": ("... " if start else "") + text[start:end].strip() + (" ..." if end < len(text) else "")}
 
 
+USER_MESSAGE_BEGIN = "## My request for Codex:"
+
+
+def strip_user_message_prefix(text: str) -> str:
+    """Remove model-context prefix before user request (protocol.rs::strip_user_message_prefix)."""
+    if not isinstance(text, str):
+        return ""
+    idx = text.find(USER_MESSAGE_BEGIN)
+    if idx >= 0:
+        return text[idx + len(USER_MESSAGE_BEGIN):].strip()
+    return text.strip()
+
+
+def extract_first_user_text(messages: Any) -> str:
+    """Return the first non-empty visible user prompt text (up to 512 chars)."""
+    if not messages:
+        return ""
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        raw = strip_user_message_prefix(conversation_message_text(message))
+        if not raw:
+            continue
+        cleaned = " ".join(public_text(raw, max_chars=len(raw)).split())
+        if cleaned:
+            return cleaned[:512]
+    return ""
+
+
 def extract_public_search_fields(messages: Any) -> tuple[str, str]:
     """Extract `(first_user_text, public_body)` using the exact public search projection."""
     first_user = ""
@@ -93,6 +122,10 @@ def extract_public_search_fields(messages: Any) -> tuple[str, str]:
         raw = conversation_message_text(message)
         if not raw:
             continue
+        if message.get("role") == "user":
+            raw = strip_user_message_prefix(raw)
+            if not raw:
+                continue
         cleaned = " ".join(public_text(raw, max_chars=len(raw)).split())
         if not cleaned:
             continue
@@ -146,10 +179,10 @@ def markdown_to_search_text(markdown: str) -> str:
 
 
 def extract_item_search_text(item: Mapping[str, Any]) -> str:
-    """Extract searchable visible text for a projected V2 thread item."""
+    """Extract searchable visible text for a projected V2 thread item (search.rs::searchable_text)."""
     item_type = str(item.get("type") or "")
-    parts: list[str] = []
     if item_type == "userMessage":
+        parts: list[str] = []
         for block in item.get("content") or ():
             if not isinstance(block, Mapping):
                 continue
@@ -157,29 +190,16 @@ def extract_item_search_text(item: Mapping[str, Any]) -> str:
             if block_type not in _USER_TEXT_BLOCK_TYPES:
                 continue
             text = block.get("text")
-            if isinstance(text, str) and text:
-                parts.append(text)
-        return "\n".join(parts)
+            if isinstance(text, str):
+                cleaned = strip_user_message_prefix(text)
+                if cleaned:
+                    parts.append(cleaned)
+        return "".join(parts)
     if item_type == "agentMessage":
         if str(item.get("phase") or "").strip().lower() == "commentary":
             return ""
         return markdown_to_search_text(str(item.get("text") or ""))
-    if item_type == "plan":
-        return markdown_to_search_text(str(item.get("text") or ""))
-    if item_type == "reasoning":
-        for key in ("summary", "content"):
-            for entry in item.get(key) or ():
-                if isinstance(entry, str) and entry:
-                    parts.append(entry)
-        return "\n".join(parts)
-    for key in ("command", "query", "text", "aggregatedOutput", "output"):
-        value = item.get(key)
-        if isinstance(value, str) and value:
-            parts.append(value)
-    error = item.get("error")
-    if isinstance(error, Mapping) and isinstance(error.get("message"), str) and error["message"]:
-        parts.append(error["message"])
-    return "\n".join(parts)
+    return ""
 
 
 def utf16_len(text: str) -> int:

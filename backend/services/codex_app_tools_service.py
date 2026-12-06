@@ -461,10 +461,25 @@ def codex_app_tool_catalog() -> list[dict[str, Any]]:
         _tool_spec("create_sidebar_section", "Create a named sidebar section.", {"name": {"type": "string", "minLength": 1}}, ["name"]),
         _tool_spec("rename_sidebar_section", "Rename a sidebar section.", {"sectionId": {"type": "string"}, "name": {"type": "string", "minLength": 1}}, ["sectionId", "name"]),
         _tool_spec("delete_sidebar_section", "Delete a sidebar section.", {"sectionId": {"type": "string"}}, ["sectionId"]),
-        _tool_spec("move_project_to_sidebar_section", "Assign a project to a sidebar section.", {"projectPath": {"type": "string"}, "sectionId": {"type": "string"}}, ["projectPath"]),
-        _tool_spec("move_thread_to_sidebar_section", "Assign a thread to a sidebar section.", {"threadId": tid, "sectionId": {"type": "string"}}, ["threadId"]),
-        _tool_spec("reorder_section", "Reorder items within a sidebar section.", {"sectionId": {"type": "string"}, "itemIds": {"type": "array", "items": {"type": "string"}}}, ["sectionId", "itemIds"]),
-        _tool_spec("reorder_sidebar_projects", "Reorder projects in the sidebar.", {"projectPaths": {"type": "array", "items": {"type": "string"}}}, ["projectPaths"]),
+        _tool_spec("move_project_to_sidebar_section", "Assign a project to a sidebar section.", {
+            "projectId": {"type": "string"},
+            "projectPath": {"type": "string"},
+            "sectionId": {"type": ["string", "null"]},
+        }),
+        _tool_spec("move_thread_to_sidebar_section", "Assign a thread to a sidebar section.", {
+            "threadId": tid,
+            "sectionId": {"type": ["string", "null"]},
+            "beforeThreadId": {"type": "string"},
+        }, ["threadId"]),
+        _tool_spec("reorder_section", "Reorder threads within a sidebar section (including 'pinned').", {
+            "sectionId": {"type": "string"},
+            "threadIds": {"type": "array", "items": {"type": "string"}},
+            "itemIds": {"type": "array", "items": {"type": "string"}},
+        }, ["sectionId"]),
+        _tool_spec("reorder_sidebar_projects", "Reorder projects in the sidebar.", {
+            "projectIds": {"type": "array", "items": {"type": "string"}},
+            "projectPaths": {"type": "array", "items": {"type": "string"}},
+        }),
         _tool_spec("reorder_sidebar_sections", "Reorder sidebar sections.", {"sectionIds": {"type": "array", "items": {"type": "string"}}}, ["sectionIds"]),
         # --- 1 Multi-mode automation tool ---
         _tool_spec("automation_update", "View, create, update, or delete cron/heartbeat scheduled automations.", {
@@ -494,9 +509,23 @@ def codex_app_tool_catalog() -> list[dict[str, Any]]:
         _tool_spec("get_worktree_creation_status", "Inspect worktree creation job status.", {"jobId": {"type": "string"}}, read_only=True),
         _tool_spec("archive_worktree", "Archive a managed Git worktree.", {"workspaceRoot": {"type": "string"}, "worktreePath": {"type": "string", "minLength": 1}}, ["worktreePath"]),
         _tool_spec("restore_worktree", "Restore an archived Git worktree snapshot.", {"workspaceRoot": {"type": "string"}, "archiveId": {"type": "string"}}, ["archiveId"]),
-        _tool_spec("create_attachment", "Attach a workspace file or artifact path to a thread.", {"threadId": tid, "path": {"type": "string", "minLength": 1}, "label": {"type": "string"}}, ["path"]),
-        _tool_spec("remove_attachment", "Remove an attachment from a thread.", {"threadId": tid, "attachmentId": {"type": "string", "minLength": 1}}, ["attachmentId"]),
-        _tool_spec("list_attachments", "List attachments associated with a thread.", {"threadId": tid}, read_only=True),
+        _tool_spec("create_attachment", "Attach a pull request URL or Git worktree path to a thread.", {
+            "threadId": tid,
+            "attachment_type": {"type": "string", "enum": ["pull_request", "worktree"]},
+            "url": {"type": "string"},
+            "path": {"type": "string"},
+            "root": {"type": "string"},
+            "headBranch": {"type": "string"},
+        }, ["attachment_type"]),
+        _tool_spec("remove_attachment", "Remove a pull request or worktree attachment from a thread.", {
+            "threadId": tid,
+            "attachment_type": {"type": "string", "enum": ["pull_request", "worktree"]},
+            "url": {"type": "string"},
+            "path": {"type": "string"},
+            "identityKey": {"type": "string"},
+            "attachmentId": {"type": "string"},
+        }),
+        _tool_spec("list_attachments", "List durable attachments associated with the current thread (including inherited parent attachments).", {}, read_only=True),
         # --- 12 Desktop panel / terminal / settings / LaTeX / plugin / utility tools ---
         _tool_spec("read_thread_terminal", "Read recent terminal output associated with a thread.", {"threadId": tid, "maxLines": {"type": "integer", "minimum": 1, "maximum": 500}}, read_only=True),
         _tool_spec("open_in_codex", "Open a file, browser URL, terminal, or review surface in MiniCode.", {"kind": {"type": "string", "enum": ["file", "browser", "terminal", "review"]}, "target": {"type": "string"}}),
@@ -529,51 +558,150 @@ def _state_root() -> Path:
     return Path(STATE_ROOT).expanduser()
 
 
-def _sidebar_state_path() -> Path:
-    return _state_root() / "sidebar_sections.json"
+def _sidebar_preferences_path() -> Path:
+    return _state_root() / "sidebar_preferences.json"
 
 
-def _load_sidebar_state() -> dict[str, Any]:
-    path = _sidebar_state_path()
+def _load_sidebar_preferences() -> dict[str, Any]:
+    path = _sidebar_preferences_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            return {
-                "preferences": dict(data.get("preferences") or {}),
-                "sections": list(data.get("sections") or []),
-                "projectOrder": list(data.get("projectOrder") or []),
-                "projects": list(data.get("projects") or []),
-            }
-    except Exception:
-        pass
-    return {"preferences": {}, "sections": [], "projectOrder": [], "projects": []}
-
-
-def _save_sidebar_state(state: dict[str, Any]) -> None:
-    path = _sidebar_state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
-
-
-def _attachments_state_path() -> Path:
-    return _state_root() / "thread_attachments.json"
-
-
-def _load_attachments_map() -> dict[str, list[dict[str, Any]]]:
-    path = _attachments_state_path()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return {str(k): list(v) for k, v in data.items() if isinstance(v, list)}
+            return dict(data)
     except Exception:
         pass
     return {}
 
 
-def _save_attachments_map(data: dict[str, list[dict[str, Any]]]) -> None:
-    path = _attachments_state_path()
+def _save_sidebar_preferences(preferences: dict[str, Any]) -> None:
+    path = _sidebar_preferences_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    atomic_write_text(path, json.dumps(preferences, ensure_ascii=False, indent=2) + "\n")
+
+
+async def _publish_sidebar_thread_metadata(repo: Any) -> None:
+    try:
+        from backend.services.thread_metadata_service import publish_thread_metadata
+        await publish_thread_metadata(repo)
+    except Exception:
+        pass
+
+
+async def _publish_sidebar_project_metadata() -> None:
+    try:
+        from backend.services.thread_metadata_service import publish_project_metadata
+        await publish_project_metadata()
+    except Exception:
+        pass
+
+
+def _resolve_project_path_for_sidebar(project_ref: str) -> str:
+    from backend.workspace.recent_projects import RecentProjectStore
+
+    cleaned = str(project_ref or "").strip()
+    if not cleaned:
+        raise AppToolError("projectId or projectPath is required.", code="ERR_INVALID_ARGS")
+    store = RecentProjectStore()
+    projects = store.list()
+    for proj in projects:
+        if proj.path == cleaned or proj.name == cleaned:
+            return proj.path
+    try:
+        resolved = str(Path(cleaned).expanduser().resolve())
+        for proj in projects:
+            try:
+                if str(Path(proj.path).expanduser().resolve()) == resolved:
+                    return proj.path
+            except OSError:
+                continue
+        return resolved
+    except OSError:
+        return cleaned
+
+
+def _validate_exact_permutation(raw_ids: Any, expected_ids: list[str], *, field_name: str) -> list[str]:
+    if not isinstance(raw_ids, list):
+        raise AppToolError(f"{field_name} must be a list of strings.", code="ERR_INVALID_ARGS")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw_ids:
+        if not isinstance(item, str) or not item.strip():
+            raise AppToolError(f"{field_name} must contain non-empty strings.", code="ERR_INVALID_ARGS")
+        val = item.strip()
+        if val in seen:
+            raise AppToolError(f"{field_name} contains duplicate id '{val}'.", code="ERR_INVALID_ARGS")
+        seen.add(val)
+        cleaned.append(val)
+    expected_set = set(expected_ids)
+    if seen != expected_set:
+        missing = sorted(expected_set - seen)
+        extra = sorted(seen - expected_set)
+        raise AppToolError(
+            f"{field_name} must be an exact permutation (missing={missing}, unexpected={extra}).",
+            code="ERR_INVALID_ARGS",
+        )
+    return cleaned
+
+
+def _resolve_attachment_identity(
+    args: Mapping[str, Any],
+    *,
+    require_existing_worktree: bool,
+    record: Any = None,
+) -> tuple[str, str, dict[str, Any]]:
+    from backend.conversations.thread_resources import (
+        pull_request_resource,
+        worktree_identity,
+    )
+
+    raw_type = args.get("attachment_type")
+    if raw_type is None:
+        raw_type = args.get("attachmentType")
+    att_type = str(raw_type or "").strip().lower()
+    if att_type not in {"pull_request", "worktree"}:
+        raise AppToolError(
+            "attachment_type must be 'pull_request' or 'worktree'.",
+            code="ERR_INVALID_ARGS",
+        )
+    if att_type == "pull_request":
+        raw_url = str(args.get("url") or "").strip()
+        if not raw_url:
+            raise AppToolError(
+                "pull_request attachment requires a valid url.",
+                code="ERR_INVALID_ARGS",
+            )
+        try:
+            identity_key, payload = pull_request_resource(
+                raw_url,
+                root=str(args.get("root") or "").strip() or None,
+                head_branch=str(args.get("headBranch") or "").strip() or None,
+            )
+        except ValueError as exc:
+            raise AppToolError(str(exc), code="ERR_INVALID_ARGS") from exc
+        return "pull_request", identity_key, payload
+
+    raw_path = str(args.get("path") or args.get("worktreePath") or "").strip()
+    if not raw_path:
+        raise AppToolError("worktree attachment requires path.", code="ERR_INVALID_ARGS")
+    resolved = Path(raw_path).expanduser().resolve()
+    if require_existing_worktree and not resolved.is_dir():
+        raise AppToolError(
+            f"Worktree path does not exist: {resolved}",
+            code="ERR_NOT_FOUND",
+        )
+    workspace_root = str(
+        args.get("workspaceRoot")
+        or getattr(record, "worktree_repo_root", "")
+        or getattr(record, "workspace_root", "")
+        or resolved
+    ).strip()
+    identity_key = worktree_identity(str(resolved))
+    payload = {
+        "root": str(resolved),
+        "workspaceRoot": workspace_root,
+        "backend": "git",
+    }
+    return "worktree", identity_key, payload
 
 
 def _summarize_thread(summary: Any, *, host_id: str = "local") -> dict[str, Any]:
@@ -2952,15 +3080,21 @@ async def execute_codex_app_tool(
         return {"hosts": _resolve_available_hosts(repo, bootstrap=resolved_bootstrap)}
 
     if name == "list_projects":
-        sidebar = _load_sidebar_state()
-        known = {str(p): {"path": str(p), "name": Path(str(p)).name} for p in sidebar.get("projects") or [] if str(p).strip()}
+        from backend.workspace.recent_projects import RecentProjectStore
+
+        store = RecentProjectStore()
+        known: dict[str, dict[str, Any]] = {}
+        for proj in store.list():
+            known[proj.path] = {"id": proj.path, "path": proj.path, "name": proj.name, "pinned": bool(proj.pinned)}
         for conv in repo.list_conversations():
             ws = str(getattr(conv, "workspace_root", "") or "").strip()
             if ws and ws not in known:
-                known[ws] = {"path": ws, "name": Path(ws).name}
+                known[ws] = {"id": ws, "path": ws, "name": Path(ws).name, "pinned": False}
         return {"projects": list(known.values()), "count": len(known)}
 
     if name == "create_project":
+        from backend.workspace.recent_projects import RecentProjectStore
+
         raw_path = str(args.get("path") or "").strip()
         if not raw_path:
             raise AppToolError("create_project requires path.", code="ERR_INVALID_ARGS")
@@ -2970,96 +3104,222 @@ async def execute_codex_app_tool(
                 target.mkdir(parents=True, exist_ok=True)
             else:
                 raise AppToolError(f"Project directory does not exist: {target}", code="ERR_PROJECT_NOT_FOUND")
-        sidebar = _load_sidebar_state()
-        if str(target) not in sidebar["projects"]:
-            sidebar["projects"].append(str(target))
-            _save_sidebar_state(sidebar)
-        return {"created": True, "path": str(target), "name": str(args.get("name") or target.name)}
+        proj_name = str(args.get("name") or target.name).strip() or target.name
+        store = RecentProjectStore()
+        store.add(str(target), proj_name)
+        await _publish_sidebar_project_metadata()
+        return {"created": True, "id": str(target), "path": str(target), "name": proj_name}
 
-    # ── 3. Sidebar sections & ordering (9 tools) ──
+    # ── 3. Sidebar sections & ordering (9 tools — backed by canonical ThreadSectionStore & RecentProjectStore) ──
     if name == "update_sidebar_preferences":
-        sidebar = _load_sidebar_state()
+        prefs = _load_sidebar_preferences()
         patch = args.get("preferences") if isinstance(args.get("preferences"), Mapping) else args
-        sidebar["preferences"].update(dict(patch))
-        _save_sidebar_state(sidebar)
-        return {"updated": True, "preferences": sidebar["preferences"]}
+        prefs.update(dict(patch))
+        _save_sidebar_preferences(prefs)
+        return {"updated": True, "preferences": prefs}
 
     if name == "create_sidebar_section":
         sec_name = str(args.get("name") or "").strip()
         if not sec_name:
             raise AppToolError("create_sidebar_section requires name.", code="ERR_INVALID_ARGS")
-        sidebar = _load_sidebar_state()
-        section = {"id": f"sec-{uuid4().hex[:8]}", "name": sec_name[:80], "projects": [], "threads": []}
-        sidebar["sections"].append(section)
-        _save_sidebar_state(sidebar)
+        try:
+            section = repo.thread_sections.create(
+                sec_name,
+                appearance=args.get("appearance"),
+                after_section_id=str(args.get("afterSectionId") or "").strip() or None,
+            )
+        except ValueError as exc:
+            raise AppToolError(str(exc), code="ERR_INVALID_ARGS") from exc
+        await _publish_sidebar_thread_metadata(repo)
         return {"created": True, "section": section}
 
     if name == "rename_sidebar_section":
         sec_id = str(args.get("sectionId") or "").strip()
         sec_name = str(args.get("name") or "").strip()
-        sidebar = _load_sidebar_state()
-        sec = next((s for s in sidebar["sections"] if s.get("id") == sec_id), None)
-        if sec is None:
-            raise AppToolError(f"Sidebar section '{sec_id}' not found.", code="ERR_SECTION_NOT_FOUND")
-        sec["name"] = sec_name[:80]
-        _save_sidebar_state(sidebar)
-        return {"renamed": True, "section": sec}
+        if not sec_id or not sec_name:
+            raise AppToolError("rename_sidebar_section requires sectionId and name.", code="ERR_INVALID_ARGS")
+        updates: dict[str, Any] = {}
+        if "appearance" in args:
+            updates["appearance"] = args.get("appearance")
+        try:
+            section = repo.thread_sections.update(sec_id, sec_name, **updates)
+        except ValueError as exc:
+            code = "ERR_SECTION_NOT_FOUND" if "not found" in str(exc).lower() else "ERR_INVALID_ARGS"
+            raise AppToolError(str(exc), code=code) from exc
+        await _publish_sidebar_thread_metadata(repo)
+        return {"renamed": True, "section": section}
 
     if name == "delete_sidebar_section":
         sec_id = str(args.get("sectionId") or "").strip()
-        sidebar = _load_sidebar_state()
-        before = len(sidebar["sections"])
-        sidebar["sections"] = [s for s in sidebar["sections"] if s.get("id") != sec_id]
-        _save_sidebar_state(sidebar)
-        return {"deleted": len(sidebar["sections"]) < before, "sectionId": sec_id}
+        if not sec_id:
+            raise AppToolError("delete_sidebar_section requires sectionId.", code="ERR_INVALID_ARGS")
+        try:
+            repo.thread_sections.delete(sec_id)
+        except ValueError as exc:
+            code = "ERR_SECTION_NOT_FOUND" if "not found" in str(exc).lower() else "ERR_INVALID_ARGS"
+            raise AppToolError(str(exc), code=code) from exc
+        await _publish_sidebar_thread_metadata(repo)
+        return {"deleted": True, "sectionId": sec_id}
 
     if name == "move_project_to_sidebar_section":
-        proj = str(args.get("projectPath") or "").strip()
-        sec_id = str(args.get("sectionId") or "").strip()
-        sidebar = _load_sidebar_state()
-        for sec in sidebar["sections"]:
-            sec["projects"] = [p for p in sec.get("projects", []) if p != proj]
-            if sec.get("id") == sec_id:
-                sec["projects"].append(proj)
-        _save_sidebar_state(sidebar)
-        return {"moved": True, "projectPath": proj, "sectionId": sec_id or None}
+        from backend.conversations.thread_sections import is_builtin_pinned_section_id
+        from backend.workspace.recent_projects import RecentProjectStore
+
+        raw_proj = str(args.get("projectId") or args.get("projectPath") or "").strip()
+        proj_path = _resolve_project_path_for_sidebar(raw_proj)
+        raw_sec = args.get("sectionId")
+        sec_token = "" if raw_sec is None else str(raw_sec).strip()
+        store = RecentProjectStore()
+        try:
+            if is_builtin_pinned_section_id(sec_token):
+                repo.thread_sections.move_project(proj_path, None)
+                if store.project_for_root(proj_path) is None:
+                    store.add(proj_path, Path(proj_path).name)
+                store.update(proj_path, {"pinned": True})
+                resolved_section: str | None = "pinned"
+            elif sec_token in ("", "threads", "chats"):
+                repo.thread_sections.move_project(proj_path, None)
+                if store.project_for_root(proj_path) is not None:
+                    store.update(proj_path, {"pinned": False})
+                resolved_section = None
+            else:
+                if store.project_for_root(proj_path) is None:
+                    store.add(proj_path, Path(proj_path).name)
+                repo.thread_sections.move_project(proj_path, sec_token)
+                resolved_section = sec_token
+        except ValueError as exc:
+            code = "ERR_SECTION_NOT_FOUND" if "not found" in str(exc).lower() else "ERR_INVALID_ARGS"
+            raise AppToolError(str(exc), code=code) from exc
+        await _publish_sidebar_thread_metadata(repo)
+        await _publish_sidebar_project_metadata()
+        return {"moved": True, "projectId": proj_path, "projectPath": proj_path, "sectionId": resolved_section}
 
     if name == "move_thread_to_sidebar_section":
+        from backend.conversations.thread_sections import BUILTIN_PINNED_SECTION_ID, is_builtin_pinned_section_id
+
         tid_val = str(args.get("threadId") or "").strip()
-        sec_id = str(args.get("sectionId") or "").strip()
-        sidebar = _load_sidebar_state()
-        for sec in sidebar["sections"]:
-            sec["threads"] = [t for t in sec.get("threads", []) if t != tid_val]
-            if sec.get("id") == sec_id:
-                sec["threads"].append(tid_val)
-        _save_sidebar_state(sidebar)
-        return {"moved": True, "threadId": tid_val, "sectionId": sec_id or None}
+        if not tid_val:
+            raise AppToolError("move_thread_to_sidebar_section requires threadId.", code="ERR_INVALID_ARGS")
+        raw_sec = args.get("sectionId")
+        sec_token = "" if raw_sec is None else str(raw_sec).strip()
+        before_tid = str(args.get("beforeThreadId") or "").strip()
+        before_key = f"thread:{before_tid}" if before_tid else None
+        if is_builtin_pinned_section_id(sec_token):
+            target_section: str | None = BUILTIN_PINNED_SECTION_ID
+            result_section: str | None = "pinned"
+        elif sec_token in ("", "chats", "threads"):
+            target_section = None
+            result_section = None
+        else:
+            target_section = sec_token
+            result_section = sec_token
+        try:
+            repo.thread_sections.move_thread(
+                tid_val,
+                target_section,
+                before_item_key=before_key,
+                append=(before_key is None),
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            if "conversation not found" in msg.lower():
+                raise AppToolError(msg, code="ERR_THREAD_NOT_FOUND") from exc
+            if "section not found" in msg.lower():
+                raise AppToolError(msg, code="ERR_SECTION_NOT_FOUND") from exc
+            raise AppToolError(msg, code="ERR_INVALID_ARGS") from exc
+        await _publish_sidebar_thread_metadata(repo)
+        return {"moved": True, "threadId": tid_val, "sectionId": result_section}
 
     if name == "reorder_section":
+        from backend.conversations.thread_sections import is_builtin_pinned_section_id
+
         sec_id = str(args.get("sectionId") or "").strip()
-        order = list(args.get("itemIds") or [])
-        sidebar = _load_sidebar_state()
-        sec = next((s for s in sidebar["sections"] if s.get("id") == sec_id), None)
+        if not sec_id:
+            raise AppToolError("reorder_section requires sectionId.", code="ERR_INVALID_ARGS")
+        raw_order = args.get("threadIds") if "threadIds" in args else args.get("itemIds")
+        if is_builtin_pinned_section_id(sec_id):
+            current_pinned = list(repo.get_pinned_order(repo.list_conversations())["pinned_conversation_ids"])
+            target_order = _validate_exact_permutation(raw_order, current_pinned, field_name="threadIds")
+            if target_order:
+                for idx in range(len(target_order) - 1, -1, -1):
+                    before_id = target_order[idx + 1] if idx + 1 < len(target_order) else None
+                    current_visible = list(repo.get_pinned_order(repo.list_conversations())["pinned_conversation_ids"])
+                    repo.reorder_pinned_conversations(target_order[idx], before_id, current_visible)
+            await _publish_sidebar_thread_metadata(repo)
+            return {"reordered": True, "sectionId": "pinned", "threadIds": target_order}
+
+        sections = repo.thread_sections.list()
+        sec = next((s for s in sections if s.get("id") == sec_id), None)
         if sec is None:
             raise AppToolError(f"Sidebar section '{sec_id}' not found.", code="ERR_SECTION_NOT_FOUND")
-        sec["threads"] = [t for t in order if t in sec.get("threads", [])] + [t for t in sec.get("threads", []) if t not in order]
-        _save_sidebar_state(sidebar)
-        return {"reordered": True, "section": sec}
+        current_thread_ids = [
+            key[len("thread:"):]
+            for key in (sec.get("item_keys") or [])
+            if isinstance(key, str) and key.startswith("thread:")
+        ]
+        target_order = _validate_exact_permutation(raw_order, current_thread_ids, field_name="threadIds")
+        visible_keys = [f"thread:{tid}" for tid in current_thread_ids]
+        for idx in range(len(target_order) - 1, -1, -1):
+            moved_key = f"thread:{target_order[idx]}"
+            before_key = f"thread:{target_order[idx + 1]}" if idx + 1 < len(target_order) else None
+            repo.thread_sections.reorder_items(sec_id, moved_key, before_key, visible_keys)
+            visible_keys = [
+                key
+                for key in (next(s for s in repo.thread_sections.list() if s.get("id") == sec_id).get("item_keys") or [])
+                if isinstance(key, str) and key.startswith("thread:")
+            ]
+        updated_sec = next((s for s in repo.thread_sections.list() if s.get("id") == sec_id), sec)
+        await _publish_sidebar_thread_metadata(repo)
+        return {"reordered": True, "section": updated_sec, "threadIds": target_order}
 
     if name == "reorder_sidebar_projects":
-        sidebar = _load_sidebar_state()
-        sidebar["projectOrder"] = [str(p) for p in (args.get("projectPaths") or [])]
-        _save_sidebar_state(sidebar)
-        return {"reordered": True, "projectOrder": sidebar["projectOrder"]}
+        from backend.workspace.recent_projects import RecentProjectStore
+
+        raw_projects = args.get("projectIds") if "projectIds" in args else args.get("projectPaths")
+        if not isinstance(raw_projects, list):
+            raise AppToolError("projectIds must be a list of strings.", code="ERR_INVALID_ARGS")
+        store = RecentProjectStore()
+        existing_paths = [p.path for p in store.list()]
+        resolved_order: list[str] = []
+        seen_proj: set[str] = set()
+        for raw_item in raw_projects:
+            if not isinstance(raw_item, str) or not raw_item.strip():
+                raise AppToolError("projectIds must contain non-empty strings.", code="ERR_INVALID_ARGS")
+            resolved_path = _resolve_project_path_for_sidebar(raw_item)
+            if resolved_path in seen_proj:
+                raise AppToolError(f"Duplicate project id '{raw_item}'.", code="ERR_INVALID_ARGS")
+            seen_proj.add(resolved_path)
+            resolved_order.append(resolved_path)
+        if existing_paths and seen_proj != set(existing_paths):
+            missing = sorted(set(existing_paths) - seen_proj)
+            extra = sorted(seen_proj - set(existing_paths))
+            raise AppToolError(
+                f"projectIds must be an exact permutation of sidebar projects (missing={missing}, unexpected={extra}).",
+                code="ERR_INVALID_ARGS",
+            )
+        visible_projects = list(existing_paths or resolved_order)
+        for idx in range(len(resolved_order) - 1, -1, -1):
+            moved_proj = resolved_order[idx]
+            before_proj = resolved_order[idx + 1] if idx + 1 < len(resolved_order) else None
+            repo.reorder_sidebar_projects(moved_proj, before_proj, visible_projects, visible_projects)
+            visible_projects = [p for p in visible_projects if p != moved_proj]
+            insert_at = visible_projects.index(before_proj) if before_proj in visible_projects else len(visible_projects)
+            visible_projects.insert(insert_at, moved_proj)
+        await _publish_sidebar_project_metadata()
+        return {"reordered": True, "projectIds": resolved_order, "projectOrder": resolved_order}
 
     if name == "reorder_sidebar_sections":
-        order = [str(x) for x in (args.get("sectionIds") or [])]
-        sidebar = _load_sidebar_state()
-        by_id = {s.get("id"): s for s in sidebar["sections"]}
-        reordered = [by_id[i] for i in order if i in by_id] + [s for s in sidebar["sections"] if s.get("id") not in order]
-        sidebar["sections"] = reordered
-        _save_sidebar_state(sidebar)
-        return {"reordered": True, "sectionIds": [s.get("id") for s in reordered]}
+        sections = repo.thread_sections.list()
+        current_ids = [str(s.get("id") or "") for s in sections if s.get("id")]
+        target_order = _validate_exact_permutation(args.get("sectionIds"), current_ids, field_name="sectionIds")
+        visible_ids = list(current_ids)
+        for idx in range(len(target_order) - 1, -1, -1):
+            moved_id = target_order[idx]
+            before_id = target_order[idx + 1] if idx + 1 < len(target_order) else None
+            repo.thread_sections.reorder(moved_id, before_id, visible_ids)
+            visible_ids = [str(s.get("id") or "") for s in repo.thread_sections.list() if s.get("id")]
+        await _publish_sidebar_thread_metadata(repo)
+        return {"reordered": True, "sectionIds": target_order}
 
     # ── 4. Multi-mode automation_update (1 tool) ──
     if name == "automation_update":
@@ -3161,31 +3421,135 @@ async def execute_codex_app_tool(
             return {"restored": True, "archiveId": archive_id, "result": restored}
         raise AppToolError("Worktree snapshot restore is unavailable for this repository.", code="ERR_UNSUPPORTED")
 
-    if name == "create_attachment":
-        target_id = str(args.get("threadId") or calling_thread_id or "global").strip()
-        att_path = str(args.get("path") or "").strip()
-        if not att_path:
-            raise AppToolError("create_attachment requires path.", code="ERR_INVALID_ARGS")
-        data = _load_attachments_map()
-        entry = {"id": f"att-{uuid4().hex[:8]}", "path": att_path, "label": str(args.get("label") or Path(att_path).name), "createdAt": time.time()}
-        data.setdefault(target_id, []).append(entry)
-        _save_attachments_map(data)
-        return {"created": True, "threadId": target_id, "attachment": entry}
+    if name in ("create_attachment", "create_artifact"):
+        target_id = str(args.get("threadId") or calling_thread_id or "").strip()
+        if not target_id:
+            raise AppToolError("create_attachment requires an active threadId.", code="ERR_INVALID_ARGS")
+        record = _safe_get_conversation(repo, target_id)
+        if record is None:
+            raise AppToolError(f"Thread '{target_id}' not found.", code="ERR_THREAD_NOT_FOUND")
+        att_type, identity_key, payload = _resolve_attachment_identity(
+            args,
+            require_existing_worktree=True,
+            record=record,
+        )
+        try:
+            outcome = repo.thread_resources.add(target_id, att_type, identity_key, payload)
+        except ValueError as exc:
+            raise AppToolError(str(exc), code="ERR_INVALID_ARGS") from exc
+        await _publish_sidebar_thread_metadata(repo)
+        return {
+            "created": outcome.get("outcome") == "created",
+            "outcome": outcome.get("outcome", "created"),
+            "threadId": target_id,
+            "attachment": outcome.get("attachment"),
+        }
 
-    if name == "remove_attachment":
-        target_id = str(args.get("threadId") or calling_thread_id or "global").strip()
-        att_id = str(args.get("attachmentId") or "").strip()
-        data = _load_attachments_map()
-        before = len(data.get(target_id, []))
-        data[target_id] = [item for item in data.get(target_id, []) if item.get("id") != att_id]
-        _save_attachments_map(data)
-        return {"removed": len(data[target_id]) < before, "attachmentId": att_id}
+    if name in ("remove_attachment", "remove_artifact"):
+        from backend.conversations.thread_resources import merged_thread_attachments
+
+        target_id = str(args.get("threadId") or calling_thread_id or "").strip()
+        if not target_id:
+            raise AppToolError("remove_attachment requires an active threadId.", code="ERR_INVALID_ARGS")
+        record = _safe_get_conversation(repo, target_id)
+        if record is None:
+            raise AppToolError(f"Thread '{target_id}' not found.", code="ERR_THREAD_NOT_FOUND")
+        att_type = ""
+        identity_key = ""
+        if args.get("attachment_type") is not None or args.get("attachmentType") is not None:
+            if args.get("identityKey"):
+                att_type = str(args.get("attachment_type") or args.get("attachmentType") or "").strip().lower()
+                if att_type not in {"pull_request", "worktree"}:
+                    raise AppToolError("attachment_type must be 'pull_request' or 'worktree'.", code="ERR_INVALID_ARGS")
+                identity_key = str(args.get("identityKey") or "").strip()
+            else:
+                att_type, identity_key, _ = _resolve_attachment_identity(
+                    args,
+                    require_existing_worktree=False,
+                    record=record,
+                )
+        elif args.get("attachmentId"):
+            att_id = str(args.get("attachmentId") or "").strip()
+            match = next(
+                (item for item in merged_thread_attachments(record, target_id) if str(item.get("id") or "") == att_id),
+                None,
+            )
+            if match is None:
+                return {"removed": False, "threadId": target_id, "attachmentId": att_id}
+            att_type = str(match.get("attachmentType") or "").strip()
+            identity_key = str(match.get("identityKey") or "").strip()
+        else:
+            raise AppToolError(
+                "remove_attachment requires attachment_type with url/path (or attachmentId).",
+                code="ERR_INVALID_ARGS",
+            )
+        removed = repo.thread_resources.remove(target_id, att_type, identity_key)
+        snapshot = getattr(record, "context_snapshot", None)
+        if isinstance(snapshot, dict) and isinstance(snapshot.get("app_server_attachments"), list):
+            before_app = len(snapshot["app_server_attachments"])
+            snapshot["app_server_attachments"] = [
+                item
+                for item in snapshot["app_server_attachments"]
+                if not (
+                    isinstance(item, Mapping)
+                    and str(item.get("attachmentType") or "") == att_type
+                    and str(item.get("identityKey") or "") == identity_key
+                )
+            ]
+            if len(snapshot["app_server_attachments"]) < before_app:
+                repo.save_conversation(record)
+                if removed is None:
+                    removed = {"attachment_type": att_type, "identity_key": identity_key}
+        if removed is not None:
+            await _publish_sidebar_thread_metadata(repo)
+        return {
+            "removed": removed is not None,
+            "threadId": target_id,
+            "attachmentType": att_type,
+            "identityKey": identity_key,
+        }
 
     if name == "list_attachments":
-        target_id = str(args.get("threadId") or calling_thread_id or "global").strip()
-        data = _load_attachments_map()
-        items = list(data.get(target_id, []))
-        return {"threadId": target_id, "attachments": items, "count": len(items)}
+        from backend.conversations.thread_resources import merged_thread_attachments
+
+        extra_keys = [k for k in args.keys() if k not in {"threadId"}]
+        if extra_keys:
+            raise AppToolError(
+                f"list_attachments does not accept unexpected argument(s): {', '.join(sorted(extra_keys))}.",
+                code="ERR_INVALID_ARGS",
+            )
+        target_id = str(args.get("threadId") or calling_thread_id or "").strip()
+        if not target_id:
+            raise AppToolError("list_attachments requires an active threadId.", code="ERR_INVALID_ARGS")
+        record = _safe_get_conversation(repo, target_id)
+        if record is None:
+            raise AppToolError(f"Thread '{target_id}' not found.", code="ERR_THREAD_NOT_FOUND")
+        attachments: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+        visited_threads: set[str] = set()
+        current_id: str | None = target_id
+        current_record: Any = record
+        while current_id and current_id not in visited_threads and current_record is not None:
+            visited_threads.add(current_id)
+            for item in merged_thread_attachments(current_record, current_id):
+                att_type = str(item.get("attachmentType") or "").strip()
+                id_key = str(item.get("identityKey") or "").strip()
+                if not att_type or not id_key or att_type == "fork_boundary":
+                    continue
+                dedupe = (att_type, id_key)
+                if dedupe in seen_keys:
+                    continue
+                seen_keys.add(dedupe)
+                entry = dict(item)
+                if current_id != target_id:
+                    entry["inheritedFromThreadId"] = current_id
+                attachments.append(entry)
+            parent_id = str(getattr(current_record, "parent_conversation_id", "") or "").strip()
+            if not parent_id or parent_id in visited_threads:
+                break
+            current_id = parent_id
+            current_record = _safe_get_conversation(repo, parent_id)
+        return {"threadId": target_id, "attachments": attachments, "count": len(attachments)}
 
     # ── 6. Desktop panel / terminal / settings / LaTeX / plugin / utility tools (12 tools) ──
     if name == "read_thread_terminal":

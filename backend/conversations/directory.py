@@ -21,10 +21,12 @@ ATTACHED_PARENT = "coalesce(json_extract(payload, '$.attached_to_thread_id'),'')
 NOT_EPHEMERAL = "coalesce(json_extract(payload, '$.ephemeral'), 0)=0"
 
 
-def _decode_summary(payload):
+def _decode_summary(payload, *, first_user_text: str = ""):
     from backend.conversations.read_state import initial_read_state
 
     item = json.loads(payload)
+    if first_user_text and not item.get("first_user_text"):
+        item["first_user_text"] = first_user_text
     item["read_state"] = item.get("read_state") or initial_read_state(item["id"], item.get("has_unread_turn", False))
     return item
 
@@ -262,7 +264,7 @@ class ConversationDirectory:
                             self._upsert_fts_row(
                                 connection,
                                 summary,
-                                first_user_text=str(existing["first_user_text"] or ""),
+                                first_user_text=str(getattr(summary, "first_user_text", "") or existing["first_user_text"] or ""),
                                 body=str(fts_row["body"] or ""),
                             )
             # A missing revision may be an interrupted publication. Leave the
@@ -527,10 +529,11 @@ class ConversationDirectory:
                     "("
                     "(coalesce(json_extract(payload, '$.title'),'') NOT IN ('','New thread','New chat') "
                     "AND instr(lower(coalesce(json_extract(payload, '$.title'),'')),lower(?))>0) "
-                    "OR instr(lower(coalesce(json_extract(payload, '$.summary'),'')),lower(?))>0"
+                    "OR instr(lower(coalesce(json_extract(payload, '$.summary'),'')),lower(?))>0 "
+                    "OR instr(lower(coalesce(first_user_text,'')),lower(?))>0"
                     ")"
                 )
-                params.extend((query["search_term"], query["search_term"]))
+                params.extend((query["search_term"], query["search_term"], query["search_term"]))
             if query.get("parent_thread_id"):
                 clauses.append("parent_id=?")
                 params.append(query["parent_thread_id"])
@@ -568,16 +571,18 @@ class ConversationDirectory:
                 params.extend((value, identifier))
             order = "ASC" if (direction == "asc") != backwards else "DESC"
             rows = connection.execute("SELECT * FROM (SELECT threads.*,coalesce(positions.position,9223372036854775807) AS section_position,positions.section_id, "
-                "coalesce(sidebar_positions.position,9223372036854775807) AS sidebar_position "
+                "coalesce(sidebar_positions.position,9223372036854775807) AS sidebar_position, "
+                "coalesce(nullif(json_extract(threads.payload, '$.first_user_text'),''), thread_search_meta.first_user_text, '') AS first_user_text "
                 "FROM threads LEFT JOIN positions ON positions.thread_id=threads.id "
-                "LEFT JOIN sidebar_positions ON sidebar_positions.thread_id=threads.id) WHERE " + " AND ".join(clauses).replace("positions.section_id", "section_id")
+                "LEFT JOIN sidebar_positions ON sidebar_positions.thread_id=threads.id "
+                "LEFT JOIN thread_search_meta ON thread_search_meta.thread_id=threads.id) WHERE " + " AND ".join(clauses).replace("positions.section_id", "section_id")
                 + f" ORDER BY {column} {order},id {order} LIMIT ?", [*params, limit + 1]).fetchall()
             has_more = len(rows) > limit
             rows = rows[:limit]
             if backwards:
                 rows.reverse()
             cursor_for = lambda row, back: self._cursor(state["instance_id"], sort_key, direction, row[column], row["id"], backwards=back)
-            return {"data": [_decode_summary(row["payload"]) for row in rows],
+            return {"data": [_decode_summary(row["payload"], first_user_text=str(row["first_user_text"] or "")) for row in rows],
                 "next_cursor": cursor_for(rows[-1], False) if rows and (has_more if not backwards else True) else None,
                 "backwards_cursor": cursor_for(rows[0], True) if rows else None,
                 "inventory_instance_id": state["instance_id"], "inventory_revision": state["revision"]}
@@ -601,10 +606,19 @@ class ConversationDirectory:
             state = connection.execute("SELECT instance_id,revision FROM directory_state WHERE singleton=1").fetchone()
             if state is None:
                 raise ValueError("Conversation directory is not initialized; perform a normal directory read first")
-            rows = connection.execute("SELECT payload FROM threads WHERE " + (NOT_EPHEMERAL if include_attached else ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL)
+            rows = connection.execute("SELECT threads.payload, coalesce(thread_search_meta.first_user_text,'') AS first_user_text "
+                "FROM threads LEFT JOIN thread_search_meta ON thread_search_meta.thread_id=threads.id WHERE "
+                + (NOT_EPHEMERAL if include_attached else ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL)
                 + (" AND conversation_type=?" if conversation_type is not None else "")
                 + " ORDER BY created_at DESC,id DESC", (conversation_type,) if conversation_type is not None else ()).fetchall()
-        return state["instance_id"], state["revision"], [ConversationSummary.from_dict(json.loads(row[0])) for row in rows]
+        summaries = []
+        for row in rows:
+            decoded = json.loads(row[0])
+            first_user_text = str(row[1] or "")
+            if first_user_text and not decoded.get("first_user_text"):
+                decoded["first_user_text"] = first_user_text
+            summaries.append(ConversationSummary.from_dict(decoded))
+        return state["instance_id"], state["revision"], summaries
 
     def inventory(self, *, known_ids=(), since_revision=0, active_id=None, project_keys=()):
         """A sidebar refresh publishes visible heads and changes to known rows."""
@@ -613,8 +627,12 @@ class ConversationDirectory:
             page = self.sidebar_page(limit=25)
             selected = {item["id"]: item for item in page["data"]}
             hidden = {row[0] for row in connection.execute("SELECT id FROM threads WHERE " + ATTACHED_PARENT + "!='' OR NOT (" + NOT_EPHEMERAL + ")")}
-            for row in connection.execute("SELECT payload FROM threads WHERE pinned=1 AND archived=0 AND conversation_type='main' AND " + ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL):
-                item = _decode_summary(row[0])
+            for row in connection.execute(
+                "SELECT threads.payload, coalesce(thread_search_meta.first_user_text,'') AS first_user_text "
+                "FROM threads LEFT JOIN thread_search_meta ON thread_search_meta.thread_id=threads.id "
+                "WHERE pinned=1 AND archived=0 AND conversation_type='main' AND " + ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL
+            ):
+                item = _decode_summary(row[0], first_user_text=str(row[1] or ""))
                 selected[item["id"]] = item
             sections = self.repository.thread_sections.list()
             for section in sections:
@@ -626,10 +644,13 @@ class ConversationDirectory:
             connection.execute("DELETE FROM temp.known")
             known = set(known_ids)
             connection.executemany("INSERT INTO known VALUES (?,?)", ((identifier, identifier not in known) for identifier in wanted))
-            for row in connection.execute("SELECT payload FROM threads JOIN known USING(id) WHERE " + ATTACHED_PARENT
-                    + "='' AND " + NOT_EPHEMERAL + " AND (change_revision> ? OR id=? OR pinned=1 OR known.refresh=1)",
-                    (since_revision, active_id)):
-                item = _decode_summary(row[0])
+            for row in connection.execute(
+                "SELECT threads.payload, coalesce(thread_search_meta.first_user_text,'') AS first_user_text "
+                "FROM threads JOIN known USING(id) LEFT JOIN thread_search_meta ON thread_search_meta.thread_id=threads.id WHERE "
+                + ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL + " AND (change_revision> ? OR threads.id=? OR pinned=1 OR known.refresh=1)",
+                (since_revision, active_id),
+            ):
+                item = _decode_summary(row[0], first_user_text=str(row[1] or ""))
                 selected[item["id"]] = item
             project_pages = {}
             for key in project_keys:

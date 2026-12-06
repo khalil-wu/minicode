@@ -538,6 +538,9 @@ def _extract_thread_preview(summary_or_record: Any, *, fallback_record: Any | No
     summary = str(getattr(summary_or_record, "summary", "") or "").strip()
     if summary:
         return summary
+    first_user_text = str(getattr(summary_or_record, "first_user_text", "") or "").strip()
+    if first_user_text:
+        return first_user_text
     source = fallback_record if fallback_record is not None else summary_or_record
     transcript = getattr(source, "transcript", None)
     if isinstance(transcript, list):

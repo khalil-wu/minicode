@@ -3015,6 +3015,10 @@ class ConversationRepository:
             return self._commit_record(record, read_receipt_update=read_receipt_update)
         receipt = read_receipt_update if read_receipt_update is not None else manifest.get("read_receipt")
         bind_read_receipt(record, receipt)
+        if (context_delta is not None and content_changed) or (record.transcript and not record.first_user_text):
+            from backend.conversations.search import extract_first_user_text
+
+            record.first_user_text = extract_first_user_text(record.transcript)
         revision = record.revision + 1
         metadata = {**record.to_meta_dict(), "revision": revision}
         payload = {**manifest, "version": _STORAGE_MANIFEST_VERSION, "revision": revision, "metadata": metadata}
@@ -3400,11 +3404,18 @@ class ConversationRepository:
         previous_record = cached if cache_is_current else self._load_record_for_mutation(record.id)
         previous_content_version = (record.content_revision, record.content_updated_at)
         if previous_record is None or previous_record.transcript != record.transcript:
+            from backend.conversations.search import extract_first_user_text
+
             record.content_revision = next_generation
             record.content_updated_at = record.updated_at
+            record.first_user_text = extract_first_user_text(record.transcript)
         else:
             record.content_revision = previous_record.content_revision
             record.content_updated_at = previous_record.content_updated_at
+            if not record.first_user_text and record.transcript:
+                from backend.conversations.search import extract_first_user_text
+
+                record.first_user_text = extract_first_user_text(record.transcript)
         record.revision = next_generation
         receipt = read_receipt_update if read_receipt_update is not None else (manifest or {}).get("read_receipt")
         bind_read_receipt(record, receipt)

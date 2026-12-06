@@ -1023,7 +1023,7 @@ def generated_artifact_native_payload(
     if not fixed_conversation_id:
         raise ChatApiServiceError(400, "conversation_id is required.")
     conversation = session.conversation_repo.get_conversation(fixed_conversation_id)
-    if conversation is None or bool(getattr(conversation, "archived", False)):
+    if conversation is None:
         raise ChatApiServiceError(404, "The artifact conversation is not available.")
 
     artifact_store = getattr(session, "artifact_store", None)

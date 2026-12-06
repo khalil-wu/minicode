@@ -26,7 +26,7 @@ def conversation_resource_page(
     if session is None:
         raise ChatApiServiceError(404, "Session is not connected.")
     conversation = _repository_read(session.conversation_repo.get_conversation, conversation_id)
-    if conversation is None or conversation.archived:
+    if conversation is None:
         raise ChatApiServiceError(404, "Conversation is not available.")
     workspace_root = str(session.session_lifecycle.workspace_root_for_conversation(conversation) or "")
     if expected_workspace_root is not None and canonical_workspace_root(expected_workspace_root) != canonical_workspace_root(workspace_root):
