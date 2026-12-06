@@ -230,3 +230,11 @@
 - 根使用隔离配置的真实Electron+当前Vite源码+真实后端复现两处UI问题：设置轨道231px但侧栏77px、搜索13px；正常模式切换点击被顶栏按钮拦截。首次路径笔误和一次Tailwind工作目录不对已修探针，最终无页面错误/配置警告。所有本次临时目录和进程收尾，无模型回合或用户状态修改。
 - 用户追问旧版回流后，根实时ls-remote确认 `desktop-updates=e9a3a17e`，其tree与任务HEAD完全相同；三个agent进一步核合并父树、dist加载、旧参考和精确父子diff。确认3f3e6cda设置比例误植、4b3a9d4f布局补偿被内联覆盖、c8eefb1f撤回父提交菜单shadow/blur；没有整套旧界面覆盖的证据。见 [来源调查](cross-review-2026-12-06/REGRESSION_ORIGIN.md)。
 - 原103项仅保留历史修复登记，删除“全部通过UI验收”的总断言；4921全量仍未完成。跨域1181最新路径包含partial/参考，过期SHA与其他作者compared状态不自动核销。本批只提交根2文件和独占新证据，不推送、不创建PR。
+
+## 2026-12-06 B01：连续调用链核查
+
+- 延续 `aff74ba2`，四路核通知、memory、environments和配置约束。新证据写独占 `continuation-2026-12-06-b01/`，不覆盖原四域正在写入的ISSUES/READ_LOG/coverage；统一明确全文未核完参考为read-not-compared，partial只表实际局部读取，不允许把“做过部分比较”重定义成整文件compared。
+- 主审读各probe并复跑通知9、记忆4、进程恢复4场景；真实配置查询4组及现装参考审批者过滤器5组另有前端agent交叉复核。3新P2与2旧项子范围详 [B01](continuation-2026-12-06-b01/REVIEW.md)，不以“观察断言通过”冒充功能修复。
+- 主审确认memory在claim前截断候选与Rust成功领取计数差异；确认进程恢复的Session级重试与普通RPC不重放必须分开；确认runtime仍保留审批者要求，缺失仅发生API投影，未写成权限绕过。配置双层rules覆写与搜索disabled字段候选保留未确认。
+- 收尾发现桌面和浏览器多个新产品WIP；只读核diff并确认通知三函数未变后，在新main.js上复跑。原SHA记录保留，独立新证据见current-source-recheck。未暂存任何产品或原域WIP。
+- 用户再次要求每页/每组件/字/按钮/字体/图标与全部harness，已扩充AUDIT_PLAN显式状态验收规则，并启动真实入口的页面/harness防漏索引和设置常规同视口截图。范围索引不计验收完成。

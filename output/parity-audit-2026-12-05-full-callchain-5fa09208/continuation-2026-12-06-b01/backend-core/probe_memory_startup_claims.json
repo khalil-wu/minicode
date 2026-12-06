@@ -1,0 +1,305 @@
+{
+  "scope": "Actual coordinator startup, stage1 claim/completion and SQLite; synthetic repository; extraction/phase2 stubbed",
+  "network_calls": 0,
+  "real_user_memories_read": false,
+  "source_sha256": {
+    "backend/memory/generation.py": "57aaac36cb9909ccaae83c2e58bb860783b0183c33b73ebf426f51018b86ae88",
+    "backend/memory/job_store.py": "3c6be15b752669d0b86856a6276719ca6bc8fe990246917d5311068cf5a4f53a",
+    "backend/memory/file_memory.py": "7e365ac402629000dbb4a53bb96f6c4275cbd610c985b4760d98dab6fd0cf09b",
+    "backend/memory/settings.py": "29f22efa6b02b8135fe6352c830e4a36cfca1eb15f71f791733ed9c8d06a8391"
+  },
+  "cases": [
+    {
+      "version": "v1",
+      "extractor_returns_empty": false,
+      "max_rollouts_per_startup": 2,
+      "eligible_ids": [
+        "synthetic-0",
+        "synthetic-1",
+        "synthetic-2",
+        "synthetic-3"
+      ],
+      "startup_snapshots": [
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        },
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        },
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        }
+      ],
+      "direct_older_phase1_extracted_ids": [
+        "synthetic-0",
+        "synthetic-1",
+        "synthetic-2"
+      ],
+      "phase2_stub_calls": 3
+    },
+    {
+      "version": "v1",
+      "extractor_returns_empty": true,
+      "max_rollouts_per_startup": 2,
+      "eligible_ids": [
+        "synthetic-0",
+        "synthetic-1",
+        "synthetic-2",
+        "synthetic-3"
+      ],
+      "startup_snapshots": [
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        },
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        },
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        }
+      ],
+      "direct_older_phase1_extracted_ids": [
+        "synthetic-0",
+        "synthetic-1",
+        "synthetic-2"
+      ],
+      "phase2_stub_calls": 3
+    },
+    {
+      "version": "v2",
+      "extractor_returns_empty": false,
+      "max_rollouts_per_startup": 2,
+      "eligible_ids": [
+        "synthetic-0",
+        "synthetic-1",
+        "synthetic-2",
+        "synthetic-3"
+      ],
+      "startup_snapshots": [
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        },
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        },
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        }
+      ],
+      "direct_older_phase1_extracted_ids": [
+        "synthetic-0",
+        "synthetic-1",
+        "synthetic-2"
+      ],
+      "phase2_stub_calls": 3
+    },
+    {
+      "version": "v2",
+      "extractor_returns_empty": true,
+      "max_rollouts_per_startup": 2,
+      "eligible_ids": [
+        "synthetic-0",
+        "synthetic-1",
+        "synthetic-2",
+        "synthetic-3"
+      ],
+      "startup_snapshots": [
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        },
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        },
+        {
+          "extracted_ids": [
+            "synthetic-0",
+            "synthetic-1"
+          ],
+          "jobs": [
+            [
+              "synthetic-0",
+              "succeeded",
+              1
+            ],
+            [
+              "synthetic-1",
+              "succeeded",
+              1
+            ]
+          ]
+        }
+      ],
+      "direct_older_phase1_extracted_ids": [
+        "synthetic-0",
+        "synthetic-1",
+        "synthetic-2"
+      ],
+      "phase2_stub_calls": 3
+    }
+  ]
+}

@@ -1,0 +1,116 @@
+{
+  "reference_git_head": "37103d7f01e82162472c6fba7b4088d5a1303321",
+  "note": "Ranges copied from B01 READ_LOG; hashes captured 2026-12-06 after reading. No new reading/full-file coverage implied.",
+  "files": [
+    {
+      "path": ".tmp/codex-src/codex-rs/memories/write/src/start.rs",
+      "sha256": "33cd86a3f87bbb9418d718fb2427f5b7f0b3783640ed8aa332266ef5966d5c0f",
+      "read_ranges": [
+        [
+          1,
+          102
+        ]
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/memories/write/src/control.rs",
+      "sha256": "5f0880dab5afa54ed25f2813d8a3c7f72f4afab99d072b0e91e8ae899043a092",
+      "read_ranges": [
+        [
+          1,
+          117
+        ]
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/memories/write/src/guard.rs",
+      "sha256": "1d915a37d66b12540b13a4ae2ebaf5df27d6162a0ae2a7b47adf559c274d3907",
+      "read_ranges": [
+        [
+          1,
+          83
+        ]
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/memories/write/src/phase1.rs",
+      "sha256": "439241c11111659e488574b8e97d5504506d54ca0a14481e3df16f0ebbbcff4e",
+      "read_ranges": [
+        [
+          1,
+          223
+        ]
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/state/src/runtime/memories.rs",
+      "sha256": "9d1434ed09bfdfcb04c62d85f77c37a2f7d0bd0928a63c3ce1ac066865a2fd7e",
+      "read_ranges": [
+        [
+          135,
+          307
+        ]
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/memories/write/src/rollout_input.rs",
+      "sha256": "797b861edb0aa88794c998ce4129a85b6b5096de15aac952c0409d97962106cf",
+      "read_ranges": [
+        [
+          1,
+          376
+        ]
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/memories/write/src/phase2.rs",
+      "sha256": "714086427fbac7bb044dd37be8141ac3ecd3a5ad702a3a65907a50d6a0987938",
+      "read_ranges": [
+        [
+          1,
+          636
+        ]
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/memories/write/src/prompts.rs",
+      "sha256": "7018e242eb16b1f9ae5cee9ed23ef2fbb52cfab333b4f15b6c71ab9d058f653d",
+      "read_ranges": [
+        [
+          1,
+          175
+        ]
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/memories/write/src/workspace.rs",
+      "sha256": "8a19617e1824aa798d86da1ad3097ca4ec87b56aa9b65ec88c1469e507fd7177",
+      "read_ranges": [
+        [
+          1,
+          170
+        ]
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/config/src/types.rs",
+      "sha256": "eb5a934a38d238f3612baa86ae1fa69de2c9f24c70cc9ec9a44e7f8c9ea17245",
+      "read_ranges": [
+        [
+          324,
+          457
+        ]
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/core/src/stream_events_utils.rs",
+      "sha256": "85c0a3c700a0146ee4ddf9d2564c20a5d3d4b44663787c673529e01e6b85657a",
+      "read_ranges": [
+        [
+          144,
+          224
+        ]
+      ]
+    }
+  ]
+}

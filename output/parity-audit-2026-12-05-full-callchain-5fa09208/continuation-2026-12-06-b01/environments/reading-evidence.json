@@ -1,0 +1,444 @@
+{
+  "schema_version": 1,
+  "source_head": "aff74ba2e368f13e2de5823f6d23dd53c7849e0a",
+  "rust_reference_commit": "37103d7f01e82162472c6fba7b4088d5a1303321",
+  "purpose": "补齐既有 READ_LOG 所列附加生产调用链与 Rust 参考读取证据的 SHA；不更改 coverage.jsonl 十个主文件的状态。",
+  "records": [
+    {
+      "path": "backend/app_server/extended_handlers.py",
+      "kind": "production",
+      "sha256": "3ed26cb02bee75944e9389fb63d2b08c988feb1bc885c785a890c4fac2c3f05f",
+      "line_count": 4398,
+      "read_ranges": [
+        [
+          2180,
+          2320
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": "backend/app_server/service.py",
+      "kind": "production",
+      "sha256": "b5b5b2a34214c3bd6157f35e4d2c1e6fa5c04e72951990dd7f374a73f0ad8674",
+      "line_count": 15152,
+      "read_ranges": [
+        [
+          4095,
+          4137
+        ],
+        [
+          4677,
+          4692
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": "backend/bootstrap/app.py",
+      "kind": "production",
+      "sha256": "f01fd04ec3d5ca57bb10bc49c81b5e2d27f87d168b64309a9e63459b35e88ff7",
+      "line_count": 1356,
+      "read_ranges": [
+        [
+          112,
+          150
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": "backend/mcp/executor_http.py",
+      "kind": "production",
+      "sha256": "717897f1a8399ec56bcdaa8111e4d99d0468e9e9d63695699684cac994c1db24",
+      "line_count": 61,
+      "read_ranges": [
+        [
+          1,
+          61
+        ]
+      ],
+      "status": "read-not-compared",
+      "scope": "full-file",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": "backend/mcp/executor_stdio.py",
+      "kind": "production",
+      "sha256": "12405e98c5069a2b11b8f9722aea7de1d428cb047c28278998144a386d92702f",
+      "line_count": 311,
+      "read_ranges": [
+        [
+          1,
+          311
+        ]
+      ],
+      "status": "read-not-compared",
+      "scope": "full-file",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": "backend/workspace/executor_service.py",
+      "kind": "production",
+      "sha256": "574e3328ef627052b31a5975d6094311f0372123425b8a906143da2dd2c8d64e",
+      "line_count": 251,
+      "read_ranges": [
+        [
+          150,
+          251
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": "backend/network/native.py",
+      "kind": "production",
+      "sha256": "86564157718746dd35129d25d431ab32e8e6a9374424d19dd241fed0efd3e7ff",
+      "line_count": 502,
+      "read_ranges": [
+        [
+          255,
+          340
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": "backend/network/approval.py",
+      "kind": "production",
+      "sha256": "08e2a6b6899384ea664b9c73886d990046e53770470af282587075849f5889c9",
+      "line_count": 365,
+      "read_ranges": [
+        [
+          90,
+          149
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": "backend/terminal/executor_runner.py",
+      "kind": "production",
+      "sha256": "97f8f593d5cf902bc7a8cd353c70f383765e9b19006f0cd47a36cd1c0ef4d8c7",
+      "line_count": 536,
+      "read_ranges": [
+        [
+          240,
+          285
+        ],
+        [
+          430,
+          514
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": "backend/mcp/node_repl.py",
+      "kind": "production",
+      "sha256": "1527d69d8b6178cdea0b0f4cf06bc180bf7e48339472f4f46624730ffe8a7b68",
+      "line_count": 418,
+      "read_ranges": [
+        [
+          55,
+          120
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/exec-server/src/environment/connect_options.rs",
+      "kind": "rust-reference",
+      "sha256": "9237b143358846adc75ec9a98d3f0e7ecc9e55823cfff58b21238310884be32f",
+      "line_count": 116,
+      "read_ranges": [
+        [
+          1,
+          116
+        ]
+      ],
+      "status": "read-not-compared",
+      "scope": "full-file",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/exec-server/src/environment.rs",
+      "kind": "rust-reference",
+      "sha256": "a3ed37c471b4c69e624fe29633a8814a16ba30d5d18306e3e95c17004b884c21",
+      "line_count": 2060,
+      "read_ranges": [
+        [
+          300,
+          425
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/exec-server/src/process.rs",
+      "kind": "rust-reference",
+      "sha256": "efe005663cbf1bfb11be1070ff899e705d26dba489e4afdf5e66c11fcf2bd542",
+      "line_count": 317,
+      "read_ranges": [
+        [
+          25,
+          198
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/exec-server/src/remote_process.rs",
+      "kind": "rust-reference",
+      "sha256": "1758ad47b6f7b43a458e679c8dda2165d624c596d469610fe92db8bc451c8a6e",
+      "line_count": 137,
+      "read_ranges": [
+        [
+          1,
+          137
+        ]
+      ],
+      "status": "read-not-compared",
+      "scope": "full-file",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/exec-server/src/client.rs",
+      "kind": "rust-reference",
+      "sha256": "86e90fc57b7949b136671afbc2a1f654179d537db73eb3c9a24c17b4e86d7c85",
+      "line_count": 3687,
+      "read_ranges": [
+        [
+          925,
+          1090
+        ],
+        [
+          1390,
+          1497
+        ],
+        [
+          1690,
+          1810
+        ],
+        [
+          1830,
+          1870
+        ],
+        [
+          1916,
+          1990
+        ],
+        [
+          3092,
+          3207
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/exec-server/src/client_recovery.rs",
+      "kind": "rust-reference",
+      "sha256": "e30d4ccc95a7af6b6b2fbc7ddcbdf4ef73749d80a206c4c33eab13721319f3b0",
+      "line_count": 979,
+      "read_ranges": [
+        [
+          1,
+          280
+        ],
+        [
+          360,
+          455
+        ],
+        [
+          650,
+          732
+        ],
+        [
+          733,
+          855
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/exec-server/src/rpc.rs",
+      "kind": "rust-reference",
+      "sha256": "5f45767911640c01e2757c1a7aa59e07d5b27863693ad22953b4ec408e56dcd5",
+      "line_count": 1497,
+      "read_ranges": [
+        [
+          365,
+          435
+        ],
+        [
+          530,
+          596
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/exec-server/src/connection.rs",
+      "kind": "rust-reference",
+      "sha256": "6e813f979ae16f5c83d6b8bf96f37b9b9c27261f75e675fc50e6bcf57229a0ad",
+      "line_count": 1244,
+      "read_ranges": [
+        [
+          121,
+          255
+        ],
+        [
+          295,
+          380
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/exec-server/src/client_transport.rs",
+      "kind": "rust-reference",
+      "sha256": "a31dd953cbfaa662c73331245b21e5dd861ebba53498fa665d9d1f52331cd16b",
+      "line_count": 915,
+      "read_ranges": [
+        [
+          830,
+          915
+        ]
+      ],
+      "status": "partial",
+      "scope": "listed-ranges-only",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/exec-server/src/client/http_response_body_stream.rs",
+      "kind": "rust-reference",
+      "sha256": "f822da4a4a3770e2ccac8b2e1df7664acf258bae18b34a1dfcc6569f6fb0fbe7",
+      "line_count": 468,
+      "read_ranges": [
+        [
+          1,
+          468
+        ]
+      ],
+      "status": "read-not-compared",
+      "scope": "full-file",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/exec-server/src/client/rpc_http_client.rs",
+      "kind": "rust-reference",
+      "sha256": "4dadf153afb6f30c275f99139e68c7f9c144433ed1055d8f94cdde054e3db127",
+      "line_count": 121,
+      "read_ranges": [
+        [
+          1,
+          121
+        ]
+      ],
+      "status": "read-not-compared",
+      "scope": "full-file",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/app-server/src/request_processors/environment_processor.rs",
+      "kind": "rust-reference",
+      "sha256": "490cf179feb99a4975914adba467985c7b065b971cbb42d05080d90811274436",
+      "line_count": 101,
+      "read_ranges": [
+        [
+          1,
+          101
+        ]
+      ],
+      "status": "read-not-compared",
+      "scope": "full-file",
+      "comparison_status": "branch-comparisons-recorded-in-READ_LOG; overall-not-complete",
+      "actual_ui_status": "not-run",
+      "evidence_origin": "existing READ_LOG.md; no additional source reading claimed by this hash supplement"
+    }
+  ],
+  "excluded_claims": [
+    "主文件证据仍在 coverage.jsonl，不在本补充重复计数。",
+    "client_recovery.rs 856行以后未补读，不计为已读；approval.py 后续截断输出不计入。",
+    "Desktop asar 仅已读 READ_LOG 的三个字符窗口，绝非全文阅读；已锁定资源 SHA 在 READ_LOG。",
+    "先前 cross-review 和12/04历史报告承接范围见 READ_LOG；缺少精确已读行边界，不在这里补造 read_ranges。"
+  ],
+  "validation": {
+    "all_paths_exist": true,
+    "ranges_within_file": true,
+    "full_file_claims_match_line_counts": true,
+    "production_records": 10,
+    "rust_reference_records": 12,
+    "product_modified_by_this_supplement": false
+  }
+}
