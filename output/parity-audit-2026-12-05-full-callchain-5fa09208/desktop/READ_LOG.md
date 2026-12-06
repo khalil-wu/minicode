@@ -286,3 +286,18 @@
 - 跨域全文BrowserBookmarksSettings、panels/browserBookmarks，desktop/browser-bookmarks全文重读；BrowserIntegrationTab125–158、BrowserPanel710–755、preload/IPC/main真实存储初始化与桥接已显示。原版完整xU/xq/x$/xV1143937–1153403、UI14069421800–24500/33300–39700、1359647000–11300实际gate→dispatcher→appServices消费已读。UI搜索命中不当全文；原版native文件存储内部未执行/未假称全量原生阅读。
 - references/desk018-memory-probe.cjs/result.json执行精确AST生产edit/import/persist/add/delete回调、完整本地helper/store和完整原版服务/model。edit成功后重读恢复旧title、JSON导入成功后消失，add/delete正控正常；原版title编辑确实native.update且新service重读保留。依赖全部memory fixture，无真实书签文件、窗口、网络、输入。JSON导入是MiniCode现有额外入口，只作为相同丢写根因的本地复现，不声称原版也有JSON导入。
 - 冻结期mini-quick-chat529、preload48全文重读，main112–143实际注入读出；继续追原版快捷键/焦点/路由生命周期，不根据旧测试名视作对齐。辅助frontend听写候选去重：旧170 W15B-HOLD-03明确可保留上次字幕，170b只核插入能力，提醒不得单凭lastTranscript未清零认定串录音缺陷；尚无desktop新项。
+
+## 批次 34：续接会话、Quick Chat 显式快捷键与默认冲突配置核验
+
+- 续接时核目录/分支/HEAD/工作树/暂存区，HEAD `ef054c799e873f17e121f65a3efdcf39e942fc06`，暂存区空；只写本 desktop 审计目录，产品 WIP、旧总账及其他域不动。先完整阅读本审计计划与根第十批复核记录，主分配 383 个文件虽均有记录，仍有 337 read-not-compared + 46 resource-reviewed，不能宣称全部分支比较完成。
+- mini-quick-chat529与专用preload48全文重读；新增全文显示跨域 MiniQuickChat.tsx113行，实际IPC669–705/1520–1539、main90–155/1880–1920/3000–3045、preload208–228、GeneralTab730–875与mini测试1–150已核。mini焦点/route还有未完成的参考分支，本批只确认快捷键配置差异，未以测试名核销其他行为。
+- 现装main真实显示Unicode codepoint588000–593000/596000–598000的focus/外部应用恢复/三态切换、1694580–1696040完整eta、1741100–1744100真实ert构造/update消费；UTF16原样probe保存eta范围。完整模块及真实detector/原版eta内存probe四组交叉+两个本地正控通过；默认冲突本地fallback原版clear，显式Alt+Space冲突本地仍改绑原版跳过检测。登记DESK019，待主审复核。外部helper、keymap文件/解析器与OS registration均边界fixture，没有读取真实用户偏好或执行外部进程。
+- iframe导航候选实际读manager2710–2865/3540–3765/2240–2435/4680–4729/4760–4990及原版main2274000–2284000/2286000–2301500、完整lO490284起与2323189/2464742转发。参考404 chunk27781的V$E实际仅allow HTTP(S)/about:blank，subFrame另豁免data/about:srcdoc；不能把本地private-network子帧早退直接称为原版同策略漏洞。尚需可达输入、原生行为和其他权限层证明，保留候选未计确认。
+- 原版快键真实调用链与12/04总账所有专题/门禁去重，frontend确认无同项；报告67原要求宽泛，81b/90b绿门禁未验证显式绑定豁免。只对已证分支续证部分重开，不改旧总账。没有相符真实UI截图，不制作伪参考图。
+
+## 批次 35：Quick Chat 退出取消资源恢复与真实确认消费
+
+- DESK019 已由主审完整读取探针、本地注册/UI/IPC链及原版 eta/ert 后复跑 6 例通过；原版 ert 仍明确仅源码，动态只为 eta 与本地完整模块。问题状态已更新。
+- 实际显示 main2580–2718/2168–2201、window-manager440–515、pet-manager265–340，并回查旧40:15–45、63:46/281、67/81b/90b、全部专题/门禁检索。发现常规退出准备先注销Mini全局热键，用户取消后cancelClose只撤disposing，未恢复注册。登记 DESK020 为 W11DESK-11 的退出取消漏子场景，互参但不重开 W7DT-01 已修Promise死锁。
+- probe执行真实main quit/cancel与window close三callback（AST精确范围保存）及完整mini模块，连接未发送Git评审评论取消：应用继续存活、配置保留、注册表1→0；显式重绑1为正控。原版完整before-quit callback UTF16[4105614,4106506)实际读后执行，取消只preventDefault不markAppQuitting，批准正控进入标记。所有窗口/dialog/OS是内存fixture，无真实退出、评论修改或用户设置。
+- 原版webview719845对toggle-quick-chat/l8/iq键盘归属消息实际显示片段，只用于后续焦点候选；未将查询命中或bundle机械载入算全文。iframe协议限制仍缺可达性与原生证明，保留候选，未计确认。

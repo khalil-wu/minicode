@@ -6,7 +6,7 @@
 
 ## 已确认问题
 
-当前汇总 97 处已确认差距：30 项旧账本遗漏、2 项已登记功能漏掉的子场景、65 项旧 issue 的部分验收未闭合。后 67 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 97 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 6 项，P2 共 88 项，P3 共 3 项；尚待对应验收闭合。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
+当前汇总 103 处已确认差距：32 项旧账本遗漏、3 项已登记功能漏掉的子场景、68 项旧 issue 的部分验收未闭合。后 71 项是覆盖范围补充或重开依据，不应再与旧条目相加，冒充 103 个净新增功能；同一个旧 issue 的不同根因分开列出验收。P1 共 6 项，P2 共 94 项，P3 共 3 项；尚待对应验收闭合。主审已独立核对两端关键调用链，域内其余文件仍在继续阅读和对照。
 
 | ID | 优先级 | 问题 | 证据报告 | 关联旧 issue | 状态 |
 | --- | --- | --- | --- | --- | --- |
@@ -107,6 +107,12 @@
 | AUDIT261205-FE-032 | P2 | 钩子审查切工作区仍显示旧项目，旧审批回执可短时覆盖当前待审提示 | [前端](frontend/ISSUES.md) | W11UI-10：工作区生命周期子项重开 | 完整Banner内存时序、原版owner key；后端拒错key且0写入 |
 | AUDIT261205-CORE-017 | P2 | Terra请求能力目录遗漏，所选verbosity和priority未进入真实请求 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；SKL-06基础目录修复正控仍有效 | 三模型主/侧六次真实loopback HTTP，参考请求构建消费确认 |
 | AUDIT261205-SVC-015 | P2 | wait_threads不读实时运行/审批状态，进度却唤醒，省略超时变成立即返回 | [后端服务](backend-services/ISSUES.md) | W10APP-01：实际等待语义子项重开 | 真实注册运行/审批future/partial提交与HTTP入口；原版完整等待类内存对照 |
+| AUDIT261205-FE-033 | P2 | /memories忽略当前会话权威值，发送失败或被拒后仍显示已修改 | [前端](frontend/ISSUES.md) | W11UI-14：当前会话值与失败结算子项重开 | 真实卡片/发送/后端拒绝消费者与原版模块内存对照 |
+| AUDIT261205-SVC-016 | P2 | handoff_thread仅预检，不执行交接或follow-up，规范状态查询不通 | [后端服务](backend-services/ISSUES.md) | W10APP-01：实际交接执行与状态子项重开 | 隔离Git/仓储的HTTP及MCP入口；原版完整编排至外部依赖fixture |
+| AUDIT261205-DESK-019 | P2 | Quick Chat显式Alt+Space仍被默认冲突检测改绑，默认冲突也自行选替代键 | [桌面](desktop/ISSUES.md) | W11DESK-11：快捷键配置来源子项重开 | 两端真实detector内存对照，未注册OS快捷键 |
+| AUDIT261205-DESK-020 | P2 | 取消退出后Quick Chat快捷键保持注销，应用继续运行但无法热键唤起 | [桌面](desktop/ISSUES.md) | W11DESK-11：退出取消漏子场景；W7DT-01互参 | 真实quit/close/cancel回调与完整mini模块，窗口/OS为内存fixture |
+| AUDIT261205-CORE-018 | P2 | V2语音打断停了本地播放，却未向上游截断当前音频项 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；REALTIME-01接线正控仍有效 | 真实AppServer/runtime/loopback WS五例，参考实际截断消费者 |
+| AUDIT261205-CORE-019 | P2 | V3 existingCall停止错误关闭原通话，短暂断线直接终结且不重连 | [后端核心](backend-core/ISSUES.md) | 原账本遗漏；旁路生命周期与普通WS区分 | 真实AppServer/loopback WS三例，参考detach/retry实际消费者 |
 
 旧总账仍保留原状态；本表记录新证据与需要重新验收的具体范围，没有批量改写旧 `[x]` 或其他任务的修改。每项触发条件、影响、根因、参考版本/偏移、去重及验收边界见对应域报告。
 

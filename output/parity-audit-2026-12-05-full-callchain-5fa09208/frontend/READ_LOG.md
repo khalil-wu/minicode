@@ -295,3 +295,19 @@
 - 补录已读sessionEvents280–325、noticeEvents115–159、Composer2135–2162/2270–2315、types1545–1572、chat-slice1000–1040、Composer.test1505–1570及runtime-commands460–525；后者确认/memories实际事件producer。保留历史ranges，全部仅局部阅读，memory候选尚无定项。noticeEvents原读取请求到165而文件止于159，登记脚本有效范围检查拦下后按真实159修正；先成功的一条sessionEvents保留，未重复计数。
 - 本批7记录后303 records/242 unique：207 read-not-compared、1 compared、34 partial，即208完整阅读；2166分配清单仍1924项无记录。FE30时238份最新SHA/ranges先复核无误；本批冻结前复核最新242份和diff格式。
 - 按主审要求，此记录后冻结frontend/所有写入含probe结果，只读下一组，未落盘的新读取不计上述覆盖。仅本域output写入，无产品、WIP或Git写操作，无构建/测试套件。
+
+## 批次 FE-31 · 接续第十批，记忆卡权威值与草稿生命周期全文
+
+- 新会话接续原目标，主审重新授权本域写入；核对项目目录、任务分支、HEAD ef054c79与空暂存区，保护既有产品WIP/旧账。先恢复FE30b状态与候选，未把旧摘要计为新全文阅读。
+- FE033将旧W11UI-14的当前会话值/失败结算子项重开：完整实际卡片+outbox、真实后端handler/helper/parse与active asyncio task受控probe首轮通过；原版dY/fj7z完整实际模块内存执行，创建种子真正调用点也已读。初始权威disabled却显示enabled；断连返回false、运行中拒绝0写入后，卡/全局localStorage依旧显示disabled而真实enabled。原版按thread读、失败回滚/成功保留及本地草稿正控通过。没有端到端WS/用户会话/真实UI，后端回执分离验证，边界详ISSUES和probe。等待主审独立复核。
+- 新完整阅读conversation-drafts760行（四段连续1–200/201–400/401–580/581–760），noticeEvents159行由partial升级全文。覆盖草稿创建/复用、模型异步选择、偏好、删除/收养、materialize幂等、创建后激活、失败恢复与元数据转移；尚未逐分支对照参考，均read-not-compared。其它新增读取仅实际行范围合并，ws-outbox/ComposerExtended既有全文不重复计数，backend两文件只partial。
+- 读旧69:211–225、150b和162真实验收范围去重；不重开草稿use_memories已修接线。原版现装852088字符256634–263158/534500–539000、337991162235–162556；只记实际模块/范围，不将bundle作为整包读完。
+- 本批9记录后312 records/245 unique：209 read-not-compared、1 compared、35 partial，即210完整阅读；2166清单仍1923无记录。新增FE033后前端33处未修。仅本域output写入，无产品、Git暂存/提交、构建或测试套件。全量审计仍继续。
+
+## 批次 FE-32 · 目标编辑器、完整既有测试及跨域交接复核
+
+- FE033主审已独立读完整probe、卡/notice/outbox/后端及完整原版dY/fj7z与创建调用，复跑通过，ISSUES状态更新。只确认该单分支，未把整个记忆功能标为完成。
+- 完整读取goal-state615、goal.css44、goal-source-icons12、goal-source-artwork30、GoalControls.chain.test820、GoalPanel160，以及既有GoalBar95全文重读。覆盖目标恢复确认、缓存/长文本文件恢复、附件归属与物化/清理、草稿修剪、保存busy/owner检查、状态动作、计时与现有测试边界；全部read-not-compared。测试只阅读未执行，CSS/SVG没有视觉渲染验收。
+- 不登记仅凭await推导的目标跨会话候选：submitComposerGoal的selectionRefs仅file选段/browser_annotation，两者在实际buildContextPayload中同步产出文本；仅插入一个人为延迟fixture不能证明用户点击事件可在该微任务期间切owner。创建/附件分支已有捕获owner，继续真实入口比较。
+- 按主审要求只读复核根handoff两份完整probe/JSON，并读本地service885–970、HTTP/MCP、插件217–245，以及现装400187完整f5n5 2640879–2641669、QDwu2641670–2655074、DKhY5756518–5762293。认可只preflight/无执行、operationId与自交接差异，强调参考Git/native/fork/归档是fixture、运行态/跨host未动态验证。未运行会改写域外结果的脚本，不冒领handoff全链或参考UI。
+- 本批7记录后319 records/251 unique：215 read-not-compared、1 compared、35 partial，即216全文读；2166主清单仍1917无记录。前端33处未修，无新goal issue，参考逐支比较继续。仅本域output写入，无产品/Git写操作、构建或测试套件。

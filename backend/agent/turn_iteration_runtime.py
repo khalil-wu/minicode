@@ -675,13 +675,7 @@ class TurnIterationRuntime:
                         if isinstance(steer_additional, list):
                             for entry in steer_additional:
                                 if isinstance(entry, dict):
-                                    ctx_text = str(entry.get("content") or entry.get("text") or "").strip()
-                                    if ctx_text:
-                                        self.context.append_developer_context(
-                                            ctx_text,
-                                            content_kind="additional_context",
-                                            content_metadata={"source": str(entry.get("source") or entry.get("type") or "application")},
-                                        )
+                                    self.context.append_additional_context_entry(entry)
                         steer_resp_meta = submitted_input.get("responsesapi_client_metadata")
                         if isinstance(steer_resp_meta, dict) and steer_resp_meta:
                             merged_meta = dict(self.metadata.get("_source_responses_metadata") or {})

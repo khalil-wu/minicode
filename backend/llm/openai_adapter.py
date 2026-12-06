@@ -11,6 +11,7 @@ OpenAI 适配器（DESIGN.md §一 LLM Adapter）。
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 
 import base64
@@ -2541,6 +2542,7 @@ class OpenAIAdapter(LLMAdapter):
         self._compaction_image_budget = True
         self._compaction_stream_max_retries: int | None = self._stream_max_retries
         self._retain_client_developer_messages = False
+        self._retain_client_tool_outputs = True
         self._session_warmups: dict[tuple[str, ...], tuple[asyncio.Task, float, str]] = {}
         self._session_warmup_tasks: dict[asyncio.Task, tuple[str, ...]] = {}
         self._http_client: httpx.AsyncClient | None = http_client
@@ -2816,6 +2818,7 @@ class OpenAIAdapter(LLMAdapter):
         *,
         charge_images: bool = True,
         retain_client_developer_messages: bool | None = None,
+        retain_client_tool_outputs: bool | None = None,
         stream_max_retries: int | None = None,
     ) -> None:
         if support not in {"unsupported", "v2"}:
@@ -2826,6 +2829,8 @@ class OpenAIAdapter(LLMAdapter):
         self._compaction_image_budget = charge_images
         if retain_client_developer_messages is not None:
             self._retain_client_developer_messages = bool(retain_client_developer_messages)
+        if retain_client_tool_outputs is not None:
+            self._retain_client_tool_outputs = bool(retain_client_tool_outputs)
         if stream_max_retries is not None and not isinstance(stream_max_retries, bool):
             self._compaction_stream_max_retries = max(0, int(stream_max_retries))
 

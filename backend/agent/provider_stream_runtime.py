@@ -20,7 +20,7 @@ from backend.agent.provider_stream_event_dispatch import ProviderDispatchResult,
 from backend.agent.provider_stream_error_event import ProviderErrorBranchResult, run_provider_error_branch
 from backend.agent.provider_stream_wait import ProviderWaitResult, wait_for_next_provider_event
 from backend.agent.provider_stream_settlement import ProviderStreamResult, record_provider_attempt_usage, settle_provider_eof, complete_provider_response
-from backend.agent.provider_stream_failures import ProviderExceptionBranchResult, run_stream_exception_branch, close_provider_stream, finish_provider_stream
+from backend.agent.provider_stream_failures import ProviderExceptionBranchResult, run_stream_exception_branch, close_provider_stream, finalize_provider_stream_attempt, build_timeout_recovery_error
 from backend.agent.provider_attempt import provider_progress_id
 from backend.agent.provider_protocol import build_provider_attempt_metadata
 from backend.agent.provider_stream_transport import ProviderTransportFailureResult, handle_provider_transport_failure
@@ -76,17 +76,10 @@ async def stream_provider_response(
     end_llm_span: Callable[[], None] | None = None
 
     def settle_attempt_usage(raw: dict[str, Any] | None = None, *, completed: bool | None = None) -> None:
-        is_completed = request_completed if completed is None else bool(completed)
         record_provider_attempt_usage(
-            llm=llm,
-            provider_attempt=provider_attempt,
-            stream_state=stream_state,
-            provider_raw_done=provider_raw_done,
-            budget_runtime=budget_runtime,
-            turn_usage=turn_usage,
-            chain=chain,
-            raw=raw,
-            completed=is_completed,
+            llm=llm, provider_attempt=provider_attempt, stream_state=stream_state,
+            provider_raw_done=provider_raw_done, budget_runtime=budget_runtime, turn_usage=turn_usage,
+            chain=chain, raw=raw, completed=(request_completed if completed is None else bool(completed)),
         )
 
     async def _close_stream() -> None:
@@ -145,9 +138,7 @@ async def stream_provider_response(
                     for hook_event in await model_hooks.settle("failed", error=str(cause) or "Provider request timed out", usage=usage, reported=provider_attempt.usage_reported, tool_stream=tool_stream):
                         yield hook_event
                     if stream_state.committed_tool_ids:
-                        from backend.llm.errors import llm_error_raw
-                        recovery_error = StreamEvent(type=StreamEventType.ERROR, content=str(cause) or "Provider request timed out", raw=llm_error_raw(cause, provider=""))
-                        failure_received_at = monotonic()
+                        recovery_error, failure_received_at = build_timeout_recovery_error(cause), monotonic()
                         break
                     transport_result = None
                     async for transport_update in handle_provider_transport_failure(
@@ -277,32 +268,25 @@ async def stream_provider_response(
 
     except (asyncio.CancelledError, Exception) as exc:
         exception_result = None
-        async for exception_update in run_stream_exception_branch(
-            exc, request_completed=request_completed, model_hooks=model_hooks, tool_stream=tool_stream, settle_attempt_usage=settle_attempt_usage, stream_state=stream_state,
-            stream_text=stream_text, visible_text_sanitizer=visible_text_sanitizer, settings=settings, awaiting_trailing_tool_done=awaiting_trailing_tool_done,
-            close_stream=_close_stream, tool_tracker=tool_tracker, iteration_id_value=iteration_id_value, turn_kernel=turn_kernel, provider_attempt=provider_attempt,
-            budget_runtime=budget_runtime, state=state, context_builder=context_builder, turn_usage=turn_usage, usage=usage, pending_tool_calls=pending_tool_calls,
+        async for u in run_stream_exception_branch(
+            exc, request_completed=request_completed, model_hooks=model_hooks, tool_stream=tool_stream, settle_attempt_usage=settle_attempt_usage,
+            stream_state=stream_state, stream_text=stream_text, visible_text_sanitizer=visible_text_sanitizer, settings=settings,
+            awaiting_trailing_tool_done=awaiting_trailing_tool_done, close_stream=_close_stream, tool_tracker=tool_tracker,
+            iteration_id_value=iteration_id_value, turn_kernel=turn_kernel, provider_attempt=provider_attempt, budget_runtime=budget_runtime,
+            state=state, context_builder=context_builder, turn_usage=turn_usage, usage=usage, pending_tool_calls=pending_tool_calls,
             degrade_and_finish=degrade_and_finish,
         ):
-            if isinstance(exception_update, ProviderExceptionBranchResult): exception_result = exception_update
-            else: yield exception_update
+            if isinstance(u, ProviderExceptionBranchResult): exception_result = u
+            else: yield u
         if exception_result is None: raise RuntimeError("provider exception branch returned without a result")
         if isinstance(exc, asyncio.CancelledError): raise
         retry_budget_boundary = exception_result.retry_budget_boundary
     else:
-        # Settle EOF before consumer-close cancellation.
         settle_attempt_usage()
-        async for event in settle_provider_eof(
-            turn_kernel=turn_kernel, provider_attempt=provider_attempt, stream_state=stream_state, finish_reason=finish_reason,
-            tool_tracker=tool_tracker, iteration_id=iteration_id_value, recovery_error=recovery_error,
-        ):
+        async for event in settle_provider_eof(turn_kernel=turn_kernel, provider_attempt=provider_attempt, stream_state=stream_state, finish_reason=finish_reason, tool_tracker=tool_tracker, iteration_id=iteration_id_value, recovery_error=recovery_error):
             yield event
     finally:
-        if end_llm_span is not None: end_llm_span()
-        model_hooks.abandon(completed=request_completed, usage=usage, reported=provider_attempt is not None and provider_attempt.usage_reported)
-        if tool_stream is not None: await tool_stream.abort_deferred()
-        settle_attempt_usage()
-        await finish_provider_stream(_close_stream, turn_kernel, provider_attempt)
+        await finalize_provider_stream_attempt(end_llm_span=end_llm_span, model_hooks=model_hooks, request_completed=request_completed, usage=usage, provider_attempt=provider_attempt, tool_stream=tool_stream, settle_attempt_usage=settle_attempt_usage, close_stream=_close_stream, turn_kernel=turn_kernel)
 
     async for update in complete_provider_response(
         retry_budget_boundary=retry_budget_boundary, budget_runtime=budget_runtime, turn_kernel=turn_kernel, provider_attempt=provider_attempt, finish_reason=finish_reason,

@@ -116,6 +116,7 @@ def retained_input(
     max_tokens: int = 64_000,
     charge_images: bool = True,
     retain_client_developer_messages: bool = False,
+    retain_client_tool_outputs: bool = True,
 ) -> list[dict]:
     candidates = []
     for message in messages:
@@ -124,7 +125,7 @@ def retained_input(
             candidates.extend(deepcopy(item) for window in windows for item in window["output"]
                 if item.get("role") == "user"
                 or item.get("type") == "agent_message" and _retained_agent_item(item)
-                or _is_retained_client_tool_output_item(item)
+                or (retain_client_tool_outputs and _is_retained_client_tool_output_item(item))
                 or (retain_client_developer_messages and _is_retained_client_developer_item(item)))
         elif message.input_origin == "agent":
             candidates.extend(deepcopy(item) for item in message.provider_items
@@ -134,11 +135,12 @@ def retained_input(
                 deepcopy(item)
                 for item in message.provider_items
                 if isinstance(item, dict) and _is_retained_client_tool_output_item(item)
-            ]
+            ] if retain_client_tool_outputs else []
             if retained_items:
                 candidates.extend(retained_items)
             elif (
-                message.role == "tool"
+                retain_client_tool_outputs
+                and message.role == "tool"
                 and not (message.tool_call_id or "").strip()
                 and bool((message.name or "").strip())
             ):
@@ -232,6 +234,9 @@ def prepare_request(adapter, messages, *, tools, metadata) -> PreparedCompaction
             charge_images=adapter._compaction_image_budget,
             retain_client_developer_messages=bool(
                 getattr(adapter, "_retain_client_developer_messages", False)
+            ),
+            retain_client_tool_outputs=bool(
+                getattr(adapter, "_retain_client_tool_outputs", True)
             ),
         ),
         adapter.native_context_origin, adapter._responses_url(), adapter._responses_headers())

@@ -2,6 +2,17 @@
 
 本域从上传解析、附件存储及 LaTeX 编译调用链开始逐文件审阅。逐文件状态见 `coverage.jsonl`；完整阅读但尚未完成两端参考比对的文件保留 `read-not-compared`，不计作已对齐。
 
+## AUDIT261205-SVC-016 — handoff_thread 仅执行预检，无交接执行或后续回合，状态协议也未接通
+
+- **优先级/状态**：P2；两端真实消费者和受控探针确认。旧 `AUDIT261204-W10APP-01` 会话交接执行/状态子项部分重开；区别于 SVC014 的 create/send 回合准入和 SVC015 的运行状态等待。本项不声称普通 UI 交接入口也没有执行。
+- **触发/影响**：另一会话绑定到干净 Git checkout，调用 `handoff_thread`，可附 `followUpPrompt`。HTTP/MCP 返回成功与 `status: ready`，但没有创建工作树、改变绑定或提交后续消息；再次查询仍 ready。标准 `get_handoff_status({operationId})` 参数被忽略且查不到操作。用户无法靠此工具完成交接或等待交接完成。
+- **本地完整调用链**：内置插件 `backend/plugins/bundled/codex-app-tools/server.mjs:89,217–245,429–436` 将 handoff 交给后端，不在 desktop pipe 分流清单中；HTTP/MCP `backend/api/routes_app_tools.py:39–67,114–136` → `backend/services/codex_app_tools_service.py:910–945`，只读取记录、调用真实 `build_handoff_preflight`、写进程 `_HANDOFF_STATUS` 并返回。`followUpPrompt` 不被消费，`destinationHostId` 只抄入状态；947–953只回读该字典，没有执行者/后台任务/队列补偿消费者。目录219–230与插件90的查询签名是handoffId/threadId，缺operationId/afterRevision/waitMs。目标等于调用者也没有拒绝；该附加差异动态已证，但没有实际移动自身的副作用。
+- **已有执行链未复用**：`backend/ws/handlers/conversation.py:2699–2782` 的 UI execute 在预检指纹与运行所有权检查后创建 `_handle_conversation_worktree_handoff_claimed` 任务，实际创建/绑定在2783–3090等分支。该入口与 App tool没有调用关系；原有preflight安全检查可正常阻止无工作区样本，不能用“预检通过”代替执行验收。
+- **真实参考**：现装26.1123 `400187.2ef54b8a93.js` SHA-256 `90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55`。完整QDwu UTF-16 `[2641670,2655074)` 先拒绝self handoff，确认host/项目/Git/queued composer及运行状态，按来源生成交接计划，发布queued/running后实际启动run；完成后更新目标thread、归档源thread并消费followUpPrompt，失败更新error及step状态。完整DKhY `[5756518,5762293)` 的本机→worktree执行器调用创建/复用工作树、createBranch、Git worker `move-thread-to-worktree`，随后fork/绑定owner并转移展示状态。完整f5n5 `[2640879,2641669)` 按operationId/revision维护状态，查询支持有界等待。这三模块均已实际全文输出阅读，范围末端不含；跨host与to-local执行器本批没有动态运行。
+- **本地受控复现**：[probe_handoff_dispatch.py](probe_handoff_dispatch.py)/[结果](probe_handoff_dispatch.json)使用本审计目录下自动清理的真实临时Git仓库、真实ConversationRepository、HTTP/MCP handler及完整preflight。三组（HTTP、MCP、self）均allowed/ready、0 runtime入口/新async task、worktree_count仍1、绑定未变、destination不存在、0 transcript消息；标准operationId查询为none。无工作区负控正确blocked。只隔离鉴权、repo owner查找、用户偏好文件与managed worktree根；未mock preflight/Git快照或仓储逻辑。sys.profile先排除声明模块加载，不把类型定义初始化误计执行。没有操作用户聊天、用户Git仓库或真实worktree。
+- **参考受控验证**：[probe_handoff_reference.cjs](probe_handoff_reference.cjs)/[结果](probe_handoff_reference.json)运行完整未改动QDwu/DKhY/f5n5，成功分支调用创建worktree、准备分支、move worker、fork/owner、archive及followUp；worker拒绝时状态error、没有archive/followUp；self在执行前拒绝。Git/native、host/app state、fork/archive/followUp、disposal为明确内存fixture，因此只证明真实编排会调用执行消费者和正确结算，不声称原版原生Git、真实回合、UI或跨host端到端通过。首版模块边界字符串误截断和微任务观察过早均修正于探针，不算产品缺陷。
+- **去重/验收**：旧报告61:79/91–95明确要求会话交接，131:13只验证真实repository签名零异常便宣称闭环，没有验证工作树变化/目标thread/后续回合/终态。应通过可用实际执行owner完成准入、交接、错误回滚与状态查询，校验operationId/revision、有界等待和self拒绝；分别核本机及显式启用的跨host分支，保留预检拒绝正控。没有真实状态对应截图，本条提供源码和受控行为证据。
+
 ## AUDIT261205-SVC-015 — wait_threads 没有接入实时运行/交互状态，等待及唤醒条件不一致
 
 - **优先级/状态**：P2；两端源码与生产方法受控执行确认。旧 `AUDIT261204-W10APP-01` 的实际等待语义部分重开，关联 W10APP-03，不重复计算 SVC014 的消息准入/执行缺口。

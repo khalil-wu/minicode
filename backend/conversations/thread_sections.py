@@ -6,6 +6,7 @@ import json
 import logging
 from pathlib import Path
 import time
+from typing import Any
 
 from backend.atomic_io import atomic_write_text, canonical_file_path_key, file_mutation_locks
 from backend.conversations.sidebar_order import replace_visible_slots

@@ -5443,8 +5443,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         # When querying a loaded thread, also include hooks bound to its active environments,
         # strictly honoring global/managed disable_all_hooks and managed-only gates.
         thread_envs = getattr(thread_runtime, "thread_environments", None) if thread_runtime is not None else None
-        effective_cfg = config_stack.effective_config() if config_stack is not None else {}
-        requirements = getattr(config_stack, "requirements", None) if config_stack is not None else None
+        effective_cfg = stack.effective_config() if stack is not None else {}
+        requirements = getattr(stack, "requirements", None) if stack is not None else None
         env_hooks_blocked = bool(disabled_reason) or (
             requirements is not None
             and (
@@ -10403,6 +10403,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             only_needing_auth=True,
         )
         self._invalidate_skills_cache()
+        raw_cwd = params.get("cwd")
+        cwd = (
+            Path(raw_cwd.strip()).expanduser().resolve()
+            if isinstance(raw_cwd, str) and raw_cwd.strip()
+            else self.default_workspace
+        )
         try:
             await self._refresh_and_broadcast_app_list({"cwd": str(cwd)}, trigger_session=_session)
         except Exception:

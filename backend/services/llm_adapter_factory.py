@@ -648,6 +648,10 @@ def _bind_config_model_request_policy(adapter: LLMAdapter, config: "AppConfig", 
                 retain_client_developer_messages=bool(
                     getattr(config, "retain_client_developer_messages", False)
                 ),
+                retain_client_tool_outputs=config.feature_flags.enabled(
+                    "retain_client_tool_outputs",
+                    True,
+                ),
                 stream_max_retries=stream_retries,
             )
     else:

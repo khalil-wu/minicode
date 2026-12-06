@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
+from pathlib import Path
 
 from backend.agent.message import AgentEvent, UserCommand
 from backend.agent.turn_input import RealtimeDelegationCommand
@@ -308,9 +309,7 @@ def _build_current_thread_section(history: list) -> str | None:
     return "\n".join(lines) if retained_turn_count > 0 else None
 
 
-def _resolve_git_root(path_like) -> "Path | None":
-    from pathlib import Path
-
+def _resolve_git_root(path_like) -> Path | None:
     if not path_like:
         return None
     try:

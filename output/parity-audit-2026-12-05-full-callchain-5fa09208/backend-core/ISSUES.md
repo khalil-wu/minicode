@@ -25,6 +25,9 @@
 
 - [ ] `[AUDIT261205-CORE-017]` [P2] gpt-6.1-terra缺少请求能力目录，已配置的verbosity和priority档位在真实主/侧Responses请求中被静默丢弃；基础模型上下文目录已修。
 
+- [ ] `[AUDIT261205-CORE-018]` [P2] V2语音打断仅停本地播放，未按当前音频item及累积时长向上游发conversation.item.truncate。
+- [ ] `[AUDIT261205-CORE-019]` [P2] V3 existingCall旁路停止错误发送session.close，短暂断线立即终结且无同call重连。
+
 ## 旧项重开（不计入净新项）
 
 - [ ] `[AUDIT261204-W11RPC-11]` [P2] 仅补model_catalog_json归属/移除子项：一个项目加载的目录写入进程全局，无目录的其他项目及删除配置后的本项目仍使用其上下文窗口；真实预算、runtime、adapter与草稿选择一起串用。
@@ -723,3 +726,35 @@ Reviewer回答由ControlledRuntime注入固定deny，父子harness、service、�
 **去重/范围**：旧SKL-06原报告18及Gate116只涉及reasoning枚举与`model_catalog.py`中Terra基本上下文/effort记录；本探针专门确认旧基本目录修复仍工作。本项是另一个`source-model-request-capabilities.json`注册点到真实wire消费者，按新ID计数、互参旧项，不把SKL-06整组重开。admission/context另外两份JSON也缺Terra，并能观察spawn版本/NodeREPL来源helper差异，但未完成实际工具注册/审批消费，本条不以此宣称安全绕过；Bedrock/GCP模型名单也不纳入本项。
 
 **验收**：请求能力目录包含当前reference的Terra记录；用户选择的verbosity与priority在真实主/侧请求中出现，未知模型的能力保守回退继续正确。
+
+## AUDIT261205-CORE-018 — V2语音打断只停本地播放，缺少上游会话音频截断
+
+**状态：净新P2；生产AppServer入口、持久仓储与真实loopback WS五场景完成。主审已独立读完整探针、两端实际消费者并复跑通过；参考Rust为源码核验。**
+
+**触发**：V2已经接收带`item_id`的有效输出PCM，接着收到`input_audio_buffer.speech_started`，其`item_id`省略或匹配当前输出项。参考向上游发送`conversation.item.truncate`，带当前输出项、`content_index:0`及累积已发音频时长；当前只转发`itemAdded`，完全没有截断请求。参考不要求对不匹配的item发送截断，本条严格保持这一条件。
+
+**真实参考链**：`codex-api/src/endpoint/realtime_websocket/protocol_v2.rs:28–58,109–137`将输出音频及speech_started解析成事件，`core/src/realtime_conversation.rs:2446–2464`送进实际`handle_realtime_server_event`。`:2889–2924`先积累输出、后在speech_started时取出当前音频并发送truncate；`:3051–3093`按samples_per_channel或解码PCM字节/声道计算并累加毫秒，`:2935–2987`在完成、取消和handoff时清理旧状态。不是仅从测试推断应有行为。
+
+**当前真实链**：`backend/app_server/service.py:14214–14348`实际构造并启动`RealtimeRuntime`；`backend/realtime/runtime.py:93–96`处理WS帧，`:164–170`仅投影输出音频，`:218–219`仅投影speech_started，完整runtime中无输出音频时长状态或truncate发送者。`frontend/src.v2/composer/realtime-controller.ts:376–389`确实调用`interruptOutput()`停止本地播放，因此本项不声称麦克风打断后仍继续播放；缺口在服务端会话的音频/转录上下文裁剪。后续回答可能基于未按参考裁去的输出；实际远端模型影响尚未实测。
+
+**动态证据**：`probe_realtime_transport_lifecycle.py/.json`前五例使用真实`handle_thread_realtime_start`、隔离`ConversationRepository`、通知序列化、生产runtime与TCP WS；上游帧和配置端点为显式fixture。连续两帧各480单声道样本/24000Hz，匹配item与省略item两例期望`audio_end_ms:40`，经过双向FIFO屏障后实际都无truncate；未给samples_per_channel的例子由有效base64 PCM提供相同时长。错误item、response.done之后、无输出音频三例不截断正控符合条件。没有修改解析/分派或凭空给runtime塞状态。
+
+**去重**：12-04报告03的REALTIME-01只要求AppServer接到既有runtime、正确通知及voiceSessionId参数，甚至将既有状态机写成“高度对齐”；报告55核销的是该接线。W5FE1-01是前端停止/设备失败，W7FE2-08是closed时转录UI收口，均未要求V2上游音频截断。精确搜索最新全部报告及历史issue命名文档未找到`conversation.item.truncate`/`audio_end_ms`/`speech_started`对应项，按新ID记录，不重开已修接线。
+
+**验收边界**：累积、换item、无/错item、PCM推算、完成/取消重置按参考分支匹配；保留本地播放中断。此次没有实际播放/采集音频、外部Realtime provider、参考Rust服务或Electron界面，五例通过只表示差异/正控被复现。
+
+## AUDIT261205-CORE-019 — V3既有通话旁路连接缺少独立停止与恢复生命周期
+
+**状态：净新P2；生产AppServer入口与真实loopback WS三场景完成。主审已独立读完整探针、两端实际消费者及完整sideband/existing_call参考并复跑通过；参考Rust未动态运行。**
+
+**触发/影响**：客户端已创建的V3通话通过`transport:{type:"existingCall",callId:...}`附着后，调用`thread/realtime/stop`。当前发送`session.close`再关闭socket，会请求结束客户端拥有的原通话；参考只关闭观察旁路transport。另一分支是既有通话旁路短暂1011断线：当前立即结束runtime并发`closed(reason:error)`，参考在200ms起步、上限5秒的退避后重连同一call，保留转录和未送达的文本/交接内容。这两处来自把旁路直接复用普通WS会话生命周期；不声称所有普通WS断线也应自动重连。
+
+**真实参考链**：`app-server-protocol/src/protocol/v2/realtime.rs:285–303`明示existingCall属于已由客户端创建/协商的通话。`core/src/realtime_conversation.rs:826–846`→`realtime_conversation/existing_call.rs:77–107`建立观察连接并交给专用sideband task。停止经`realtime_conversation.rs:2327–2353`→`:1392–1407`取消token；`sideband.rs:139–143,194–206`调用`close_sideband_transport`，明确注明不能使用会发SessionClose的writer.close。`codex-api/.../methods.rs:486–498`只发WS正常关闭帧。`sideband.rs:146–181,216–221`仅V3且非策略拒绝的transport loss进入退避重连；连接稳定30秒重置退避，重连404/410终结，完整文件226行已经逐段读取。
+
+**当前真实链**：AppServer start/stop实际消费者为`backend/app_server/service.py:14214–14348,14407–14423`。`backend/realtime/transport.py:178–208`虽按existingCall路径附着且不发送session.update，但`:303–310`只按version判定，所有V3关闭一律`session.close`。`runtime.py:83–120,394–401`读异常后直接最终清理，没有sideband重连分支、已有call身份/转录恢复owner或待发送恢复队列。
+
+**动态证据**：同一`probe_realtime_transport_lifecycle.py/.json`后三例：1）普通V3 websocket结束时本地上游能收到session.close（传输捕获正控，只对应writer.close接口合同，不宣称执行参考完整stop链）；2）existingCall真实请求路径为`/v1/live/frontend-call-fixture`，stop同样收到session.close，和参考detach合同相反；3）上游1011关闭后生产task已经终态、AppServer status inactive、closed reason error，350ms后连接数仍1。第三例不是仅凭等待超时推断，任务退出与终态通知同时给出不能继续重连的证据。
+
+**去重/范围**：旧REALTIME-01为AppServer接线且已修，本项是在真实接线后证实已有通话的独立生命周期缺失；DTX-08涉及桌面窗口释放/语音claim停机，W5FE1-01涉及本地UI停止失败，均不含V3旁路detach/retry。最新报告全部及历史issue命名文档精确去重无对应条。两个分支以同一“旁路复用普通WS生命周期”归口，不重复计数。
+
+**验收边界**：existingCall及core-created WebRTC旁路停止仅detach，普通主动关闭保持其自身合同；V3短暂断线按同call恢复，策略拒绝/404/410/用户stop正确终止并保留未交付数据语义。动态仅覆盖existingCall，core-created WebRTC分支为源码推导，未跑SDP/媒体宿主、外部第一方服务、真实通话或参考Rust服务。原通话实际被结束的服务端后果来自SessionClose协议，不冒称已挂断真实用户通话。

@@ -488,11 +488,7 @@ async def _bootstrap_agent_loop_impl(
             resolved_mode, sandbox_mode=effective_permission_context.sandbox_mode,
         ),
         requirements_source=str(approval_source or sandbox_source or ""),
-        source=(
-            effective_permission_context.source
-            if requirement_violation is None
-            else f"managed_requirements:{requirement_source or 'system'}"
-        ),
+        source=effective_permission_context.source,
     )
     if managed_requirements.filesystem_deny_read:
         managed_constraints = {
@@ -993,3 +989,31 @@ async def _bootstrap_agent_loop_impl(
 
     await start_remote_board_notifications(tool_context)
     yield bootstrap_result
+
+
+async def cleanup_failed_bootstrap(
+    context_builder: Any,
+    state: Any,
+    run_context: Any,
+) -> None:
+    """Clean up resources acquired before loop bootstrap failed or was cancelled."""
+    from backend.agent.terminal_projection import finish_loop_resources
+
+    bound_tool_ctx = (
+        getattr(context_builder, "_tool_execution_context", None)
+        if context_builder is not None
+        else None
+    )
+    if bound_tool_ctx is not None and getattr(bound_tool_ctx, "permission_grants", None) is not None:
+        try:
+            bound_tool_ctx.permission_grants.end_turn(getattr(bound_tool_ctx, "turn_id", ""))
+        except Exception:
+            pass
+    if run_context is not None:
+        pending_tasks = list(run_context.lifecycle_cleanup_tasks)
+        for pending in pending_tasks:
+            if not pending.done():
+                pending.cancel()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
+        await finish_loop_resources(state, run_context)

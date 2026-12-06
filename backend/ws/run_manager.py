@@ -13,7 +13,7 @@ from backend.agent.parent_notification_outbox import (
     release_parent_notification_wake,
     subscribe_parent_notification_enqueued,
 )
-from backend.agent.message import UserCommand
+from backend.agent.message import AgentEvent, UserCommand
 from backend.atomic_io import await_task_despite_cancellation
 from backend.ws.utils import USER_INPUT_METADATA_KEYS, project_public_user_input
 from backend.agent.run_context import RunContext, SUSPEND_CANCEL_REASONS

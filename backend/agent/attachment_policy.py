@@ -17,8 +17,35 @@ NATIVE_PDF_LIMIT_BYTES = 20 * 1024 * 1024
 NATIVE_PDF_PAGE_LIMIT = 100
 NATIVE_MEDIA_COUNT_LIMIT = 100
 NATIVE_MEDIA_UNIFIED_BUDGET_BYTES = 20 * 1024 * 1024
+UNIFIED_IMAGE_BUDGET_DEFAULT_BYTES = 16 * 1024 * 1024
 
 PDF_MEDIA_TYPE = "application/pdf"
+
+
+def unified_image_budget_enabled(
+    feature_flags: Any = None,
+    *,
+    model_info: Any = None,
+    llm: Any = None,
+) -> bool:
+    """Return True when Feature::UnifiedImageBudget applies to the target model."""
+    enabled = True
+    if feature_flags is not None:
+        checker = getattr(feature_flags, "enabled", None)
+        if callable(checker):
+            enabled = bool(checker("unified_image_budget", True))
+        elif isinstance(feature_flags, dict):
+            enabled = bool(feature_flags.get("unified_image_budget", True))
+    if not enabled:
+        return False
+    info = model_info
+    if info is None and llm is not None:
+        info = getattr(llm, "model_info", None) or getattr(llm, "_model_info", None)
+    if info is None:
+        return True
+    if getattr(info, "use_responses_lite", False) or getattr(info, "supports_image_detail_original", False):
+        return True
+    return bool(getattr(info, "supports_vision", True))
 
 
 def format_image_resize_notice(
@@ -116,6 +143,7 @@ def build_attachment_input_plan(
     retain_native_media: bool = False,
     emit_resize_notice: bool = False,
     max_total_media_bytes: int | None = None,
+    unified_image_budget: bool | None = None,
 ) -> AttachmentInputPlan:
     """Choose native multimodal payloads and cheap artifact fallbacks.
 
@@ -133,6 +161,12 @@ def build_attachment_input_plan(
     inlined_texts: list[dict[str, str]] = []
     unavailable: list[dict[str, str]] = []
     total_media_bytes = 0
+    use_unified_budget = True if unified_image_budget is None else bool(unified_image_budget)
+    effective_media_budget = (
+        max_total_media_bytes
+        if max_total_media_bytes is not None
+        else (UNIFIED_IMAGE_BUDGET_DEFAULT_BYTES if use_unified_budget else None)
+    )
 
     for attachment in attachments:
         file_name = (
@@ -203,7 +237,7 @@ def build_attachment_input_plan(
 
         used_native = False
         within_unified_budget = _fits_unified_media_budget(
-            total_media_bytes, size_bytes, max_total_media_bytes
+            total_media_bytes, size_bytes, effective_media_budget
         )
         if kind == "image" and data:
             metadata_hint = _attachment_source_hint(

@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import asdict, replace
+from typing import Any
 
 from backend.agent.message import AgentEvent
 from backend.agent.code_execution_output import code_mode_model_output

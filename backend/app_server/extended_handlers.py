@@ -5,6 +5,7 @@ from collections.abc import Mapping
 import asyncio
 import copy
 from pathlib import Path
+import re
 import subprocess
 import threading
 import time

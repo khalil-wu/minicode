@@ -300,3 +300,35 @@ def build_agent_loop_components(
         llm_request_metadata=llm_request_metadata,
         provider_completion=provider_completion,
     )
+
+
+def ensure_code_execution_runtime(
+    run_context: Any,
+    tool_registry: Any,
+    *,
+    settings: Any,
+    state: Any,
+    context: Any,
+    tool_context: Any,
+    permission_checker: Any,
+    skill_manager: Any,
+    turn_kernel: Any,
+) -> None:
+    """Attach code execution runtime and gate when ``tool_exec`` is exposed."""
+    if run_context.code_execution is not None or tool_registry.get_tool("tool_exec") is None:
+        return
+    from backend.agent.code_execution import CodeExecutionRuntime
+    from backend.agent.tool_execution_gate import ToolExecutionGate
+
+    run_context.tool_execution_gate = ToolExecutionGate(
+        limit=settings.max_tool_calls,
+        initial_completed=len(state.tool_calls),
+    )
+    run_context.code_execution = CodeExecutionRuntime(
+        context=context,
+        state=state,
+        tool_context=tool_context,
+        permission_checker=permission_checker,
+        skill_manager=skill_manager,
+        turn_kernel=turn_kernel,
+    )

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 import anyio
 from mcp import types
@@ -265,7 +265,7 @@ async def executor_stdio_client(lease, argv: list[str], cwd_uri: str, *, env: di
                         if isinstance(rpc, types.JSONRPCNotification) and rpc.method == "minicode/cua/host_cancel":
                             cancel_params = rpc.params if isinstance(rpc.params, dict) else None
                             if cancel_params is None or "requestId" not in cancel_params:
-                                logger.warning("Ignoring malformed CUA host_cancel notification (%s)", self_program if False else argv[0])
+                                logger.warning("Ignoring malformed CUA host_cancel notification (%s)", argv[0])
                                 continue
                             original = cua_requests.get(cancel_params.get("requestId"))
                             if original is not None:

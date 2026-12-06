@@ -8,6 +8,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from backend.environments import ExecutorError
 from backend.mcp.policy import mcp_policy_from_requirements
 from backend.workspace.executor_paths import ExecutorPath
 

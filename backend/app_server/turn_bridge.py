@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Mapping, Sequence
 import copy
 from dataclasses import dataclass, field, replace
+import json
+import logging
 from pathlib import Path
 import re
 import time
@@ -14,6 +16,8 @@ import uuid
 from backend.agent.turn_input import TurnInput, TurnInputQueue
 from backend.async_cleanup import to_thread_cancel_safe
 from .protocol import JsonRpcSession
+
+logger = logging.getLogger(__name__)
 
 
 _COMMAND_TOOLS = frozenset({
@@ -1639,7 +1643,12 @@ def validate_and_normalize_additional_context(raw_ctx: Any) -> list[dict[str, st
         raw_text = entry.get("text") if "text" in entry else entry.get("content")
         if not isinstance(raw_text, str) or not raw_text.strip():
             raise ValueError("additionalContext item requires non-empty text/content")
-        normalized.append({"source": raw_kind, "content": raw_text})
+        normalized_entry: dict[str, str] = {"source": raw_kind, "content": raw_text}
+        if isinstance(entry.get("key"), str) and entry["key"].strip():
+            normalized_entry["key"] = entry["key"].strip()
+        if isinstance(entry.get("name"), str) and entry["name"].strip():
+            normalized_entry["name"] = entry["name"].strip()
+        normalized.append(normalized_entry)
     return normalized
 
 
@@ -4062,11 +4071,7 @@ async def run_thread_turn(
             memory_manager=run_memory_manager,
         )
         for ctx_entry in additional_context_items:
-            context_builder.append_developer_context(
-                ctx_entry["content"],
-                content_kind="additional_context",
-                content_metadata={"source": ctx_entry["source"]},
-            )
+            context_builder.append_additional_context_entry(ctx_entry)
         if tool_output_spec is not None:
             from backend.llm.base import LLMMessage
 
@@ -6198,13 +6203,7 @@ async def run_thread_turn(
             if isinstance(next_additional, list):
                 for ctx_entry in next_additional:
                     if isinstance(ctx_entry, Mapping):
-                        ctx_text = str(ctx_entry.get("content") or ctx_entry.get("text") or "").strip()
-                        if ctx_text:
-                            context_builder.append_developer_context(
-                                ctx_text,
-                                content_kind="additional_context",
-                                content_metadata={"source": str(ctx_entry.get("source") or ctx_entry.get("type") or "application")},
-                            )
+                        context_builder.append_additional_context_entry(ctx_entry)
             next_resp_meta = next_cmd_map.get("responsesapi_client_metadata")
             if isinstance(next_resp_meta, Mapping) and next_resp_meta:
                 merged_meta = dict(turn_base_metadata.get("_source_responses_metadata") or {})
@@ -6448,13 +6447,7 @@ async def run_thread_turn(
                     if isinstance(cmd_additional, list) and live_cb is not None:
                         for ctx_entry in cmd_additional:
                             if isinstance(ctx_entry, Mapping):
-                                ctx_text = str(ctx_entry.get("content") or ctx_entry.get("text") or "").strip()
-                                if ctx_text:
-                                    live_cb.append_developer_context(
-                                        ctx_text,
-                                        content_kind="additional_context",
-                                        content_metadata={"source": str(ctx_entry.get("source") or ctx_entry.get("type") or "application")},
-                                    )
+                                live_cb.append_additional_context_entry(ctx_entry)
                     if not content.strip() and not cmd_attachments:
                         continue
                     if live_cb is not None and callable(getattr(live_cb, "append_user", None)):

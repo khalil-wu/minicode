@@ -400,3 +400,40 @@ async def run_stream_exception_branch(
     if isinstance(exc, asyncio.CancelledError):
         raise
     yield ProviderExceptionBranchResult(retry_budget_boundary=exception_result.retry_budget_boundary)
+
+
+async def finalize_provider_stream_attempt(
+    *,
+    end_llm_span: Callable[[], None] | None,
+    model_hooks: Any,
+    request_completed: bool,
+    usage: UsageInfo,
+    provider_attempt: Any,
+    tool_stream: Any | None,
+    settle_attempt_usage: Callable[..., None],
+    close_stream: Callable[[], Awaitable[None]],
+    turn_kernel: Any,
+) -> None:
+    """Release tracing spans, hooks, tool streams, and attempt state on exit."""
+    if end_llm_span is not None:
+        end_llm_span()
+    model_hooks.abandon(
+        completed=request_completed,
+        usage=usage,
+        reported=provider_attempt is not None and provider_attempt.usage_reported,
+    )
+    if tool_stream is not None:
+        await tool_stream.abort_deferred()
+    settle_attempt_usage()
+    await finish_provider_stream(close_stream, turn_kernel, provider_attempt)
+
+
+def build_timeout_recovery_error(cause: BaseException) -> Any:
+    """Build synthetic ERROR event when streaming times out after committed tools."""
+    from backend.llm.base import StreamEvent, StreamEventType
+
+    return StreamEvent(
+        type=StreamEventType.ERROR,
+        content=str(cause) or "Provider request timed out",
+        raw=llm_error_raw(cause, provider=""),
+    )

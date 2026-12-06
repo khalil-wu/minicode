@@ -299,3 +299,70 @@ async def close_terminal_boundary(
         state=state,
         context_builder=context_builder,
     )
+
+
+async def settle_loop_cancellation(
+    *,
+    turn_kernel: Any,
+    run_context: Any,
+    session_id: str,
+    user_message: str,
+    context_builder: Any,
+    stream_text: Any,
+    scrub_text: Callable[[str], str],
+) -> tuple[bool, list[AgentEvent]]:
+    """Suspend or interrupt an active turn on cancellation; returns ``(suspended, events)``."""
+    if is_turn_suspension_cancel(run_context):
+        from backend.async_cleanup import to_thread_cancel_safe
+
+        await to_thread_cancel_safe(
+            turn_kernel.suspend,
+            session_id=session_id,
+            user_message=user_message,
+            context_builder=context_builder,
+            stream_text=stream_text,
+            reason=str(getattr(run_context, "cancel_reason", "") or "").strip() or "session_shutdown",
+        )
+        return True, []
+    events = list(
+        turn_kernel.interrupt(
+            context_builder=context_builder,
+            stream_text=stream_text,
+            scrub_text=scrub_text,
+        )
+    )
+    return False, events
+
+
+async def settle_loop_failure(
+    exc: Exception,
+    *,
+    turn_kernel: Any,
+    session_id: str,
+    user_message: str,
+    state: Any,
+    context_builder: Any,
+    usage: UsageInfo,
+    terminal_projection: TurnTerminalProjection | None,
+) -> list[AgentEvent]:
+    """Log an unhandled loop failure and emit canonical terminal failure events."""
+    reason, failure_event = terminal_failure_event(exc)
+    if failure_event.data["recoverable"]:
+        logger.warning("Stopping turn after execution authority or provider context failure: %s", exc)
+    else:
+        logger.exception("Unhandled MiniCode agent-loop failure")
+    if turn_kernel.completion_emitted:
+        return []
+    _set_terminal_reason(state, reason, status="failed")
+    boundary = await terminal_boundary_events(
+        turn_kernel=turn_kernel,
+        session_id=session_id,
+        user_message=user_message,
+        state=state,
+        context_builder=context_builder,
+        usage=usage,
+        terminal_projection=terminal_projection,
+        status="failed",
+        reason=reason,
+    )
+    return [failure_event, *boundary]

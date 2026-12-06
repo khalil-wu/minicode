@@ -41,6 +41,7 @@ from backend.agent.attachment_policy import (
     AttachmentInputPlan,
     AttachmentUnavailableError,
     build_attachment_input_plan,
+    unified_image_budget_enabled,
     unsupported_image_hint,
     supports_native_pdf_input,
 )
@@ -544,6 +545,22 @@ class _ToolResultBudgetCandidate:
     content: str
     size: int
 
+# Bounded additional_context tool output naming (`codex-rs/context-fragments`).
+ADDITIONAL_CONTEXT_TOOL_NAMESPACE = "agent"
+_MAX_ADDITIONAL_CONTEXT_TOOL_NAME_CHARS = 128
+
+
+def _derive_additional_context_tool_name(
+    key: str, explicit_name: str | None = None
+) -> str:
+    candidate = str(explicit_name or "").strip()
+    if candidate:
+        return candidate[:_MAX_ADDITIONAL_CONTEXT_TOOL_NAME_CHARS]
+    clean = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(key or "").strip()).strip("_")
+    derived = f"additional_context_{clean}" if clean else "additional_context"
+    return derived[:_MAX_ADDITIONAL_CONTEXT_TOOL_NAME_CHARS]
+
+
 # Per-message tool result budget: when a single user message's tool_result
 # blocks together exceed this many characters, the largest fresh results are
 # persisted to disk and replaced with previews. Each message is
@@ -892,6 +909,7 @@ class ContextBuilder:
         self._compact_prompt_inline = str(compact_prompt or "").strip() or None
         self._compact_prompt_file = str(experimental_compact_prompt_file or "").strip() or None
         self._skill_role_features = role_features or {}
+        self._feature_flags: Any | None = None
         self._source_agent_role = source_agent_role
         self._skill_snapshot_source: tuple[int, str, str | None] | None = None
         self._skill_snapshot_turn_id = ""
@@ -1152,6 +1170,28 @@ class ContextBuilder:
         self.configure_context_window(resolve_context_window_config(prepared.config, prepared.model_info))
         self._model_context_window_config = resolve_model_context_window_config(prepared.config, prepared.model_info)
         return prepared
+
+    @property
+    def _active_feature_flags(self) -> Any | None:
+        if self._feature_flags is not None:
+            return self._feature_flags
+        src_cfg = getattr(self, "_context_window_source_config", None)
+        flags = getattr(src_cfg, "feature_flags", None)
+        if flags is not None:
+            return flags
+        tool_ctx = getattr(self, "_tool_execution_context", None)
+        run_ctx = getattr(tool_ctx, "run_context", None)
+        model_exec = getattr(run_ctx, "model_execution", None)
+        return getattr(getattr(model_exec, "config", None), "feature_flags", None)
+
+    def _feature_flag_enabled(self, key: str, default: bool = False) -> bool:
+        flags = self._active_feature_flags
+        checker = getattr(flags, "enabled", None)
+        if callable(checker):
+            return bool(checker(key, default))
+        if isinstance(flags, Mapping):
+            return bool(flags.get(key, default))
+        return bool(default)
 
     @property
     def token_budget_enabled(self) -> bool:
@@ -1860,6 +1900,11 @@ class ContextBuilder:
             workspace_root=str(workspace_root or ""),
             retain_native_media=True,
             emit_resize_notice=bool(getattr(self._agent_settings, "image_resize_notice", False)),
+            unified_image_budget=unified_image_budget_enabled(
+                self._active_feature_flags,
+                model_info=getattr(self, "_context_window_model_info", None),
+                llm=self._llm,
+            ),
         )
         if attachment_plan.unavailable:
             raise AttachmentUnavailableError(attachment_plan.unavailable)
@@ -2435,13 +2480,58 @@ class ContextBuilder:
         content = "<realtime_conversation>\n" + body + "\n</realtime_conversation>"
         self._history_store.append(LLMMessage(role="developer", content=content, content_kind=kind), raw_content=content)
 
-    def inject_untrusted_context_for_turn(self, turn_id: str, key: str, value: str) -> LLMMessage | None:
+    def inject_untrusted_context_for_turn(
+        self,
+        turn_id: str,
+        key: str,
+        value: str,
+        *,
+        untrusted_as_tool_output: bool | None = None,
+    ) -> LLMMessage | None:
         """Append untrusted per-turn additional context without touching Guardian user-authorization evidence."""
         clean_key = str(key or "").strip()
         clean_value = str(value or "").strip()
         if not clean_key or not clean_value:
             return None
         source = f"untrusted-turn-context:{turn_id}:{clean_key}"
+        as_tool = (
+            self._feature_flag_enabled("untrusted_as_tool_output", True)
+            if untrusted_as_tool_output is None
+            else bool(untrusted_as_tool_output)
+        )
+        if as_tool:
+            tool_name = _derive_additional_context_tool_name(clean_key)
+            for existing in self._history:
+                if existing.answer_source == source and existing.content == clean_value:
+                    return existing
+            message = LLMMessage(
+                role="tool",
+                name=tool_name,
+                tool_call_id="",
+                content=clean_value,
+                provider_items=[
+                    {
+                        "type": "function_call_output",
+                        "call_id": None,
+                        "name": tool_name,
+                        "namespace": ADDITIONAL_CONTEXT_TOOL_NAMESPACE,
+                        "output": clean_value,
+                    }
+                ],
+                content_kind="additional_context.tool_output",
+                content_metadata={
+                    "key": clean_key,
+                    "turn_id": turn_id,
+                    "trust": "untrusted",
+                    "source": "untrusted",
+                    "additional_context_tool_output": True,
+                },
+                answer_source=source,
+                private_model_only=True,
+                is_user_input=False,
+            )
+            self._history_store.append(message, raw_content=clean_value)
+            return message
         content = f'<additional_context key="{clean_key}" trust="untrusted">\n{clean_value}\n</additional_context>'
         for existing in self._history:
             if existing.answer_source == source and existing.content == content:
@@ -4456,6 +4546,73 @@ class ContextBuilder:
             raw_content=content,
         )
 
+    def append_additional_context_entry(
+        self,
+        entry: Mapping[str, Any],
+        *,
+        untrusted_as_tool_output: bool | None = None,
+    ) -> LLMMessage | None:
+        """Append client `additionalContext` respecting Feature::UntrustedAsToolOutput."""
+        text = str(entry.get("content") or entry.get("text") or "").strip()
+        if not text:
+            return None
+        source = str(entry.get("source") or entry.get("type") or "application").strip().lower()
+        if source == "untrusted":
+            as_tool = (
+                self._feature_flag_enabled("untrusted_as_tool_output", True)
+                if untrusted_as_tool_output is None
+                else bool(untrusted_as_tool_output)
+            )
+            key = str(entry.get("key") or "context").strip() or "context"
+            explicit_name = str(entry.get("name") or "").strip() or None
+            if as_tool:
+                tool_name = _derive_additional_context_tool_name(key, explicit_name)
+                msg = LLMMessage(
+                    role="tool",
+                    name=tool_name,
+                    tool_call_id="",
+                    content=text,
+                    provider_items=[
+                        {
+                            "type": "function_call_output",
+                            "call_id": None,
+                            "name": tool_name,
+                            "namespace": ADDITIONAL_CONTEXT_TOOL_NAMESPACE,
+                            "output": text,
+                        }
+                    ],
+                    content_kind="additional_context.tool_output",
+                    content_metadata={
+                        "source": "untrusted",
+                        "trust": "untrusted",
+                        "key": key,
+                        "additional_context_tool_output": True,
+                    },
+                    private_model_only=True,
+                    is_user_input=False,
+                )
+                self._history_store.append(msg, raw_content=text)
+                return msg
+            wrapped = f'<external_{key}>\n{text}\n</external_{key}>'
+            msg = LLMMessage(
+                role="user",
+                content=wrapped,
+                content_kind="untrusted_context",
+                content_metadata={"source": "untrusted", "trust": "untrusted", "key": key},
+                private_model_only=True,
+                is_user_input=False,
+            )
+            self._history_store.append(msg, raw_content=wrapped)
+            return msg
+        msg = LLMMessage(
+            role="developer",
+            content=text,
+            content_kind="additional_context",
+            content_metadata={"source": source or "application"},
+        )
+        self._history_store.append(msg, raw_content=text)
+        return msg
+
     def append_hook_contexts(self, contexts: tuple[HookContext, ...]) -> None:
         for context in contexts:
             self.append_developer_context(context.text, content_kind="hooks.additional_context",
@@ -5867,11 +6024,47 @@ class ContextBuilder:
         # Source replaces active items with a new initial context. Skills are
         # still selected host context; user turns and tool evidence stay only
         # in the durable prior-window checkpoint and the execution journal.
+        retain_tool_outputs = self._feature_flag_enabled("retain_client_tool_outputs", True)
+        retain_dev_msgs = bool(
+            getattr(self._context_window_source_config, "retain_client_developer_messages", False)
+        )
+        prior_messages = list(self._history)
+        retained_client_messages: list[LLMMessage] = []
+        if retain_tool_outputs or retain_dev_msgs:
+            from backend.llm.compaction_v2 import (
+                _is_retained_client_developer_item,
+                _is_retained_client_tool_output_item,
+            )
+
+            for prior in prior_messages:
+                meta = prior.content_metadata if isinstance(prior.content_metadata, Mapping) else {}
+                has_retained_tool = retain_tool_outputs and (
+                    (bool(getattr(prior, "client_authored", False))
+                     and prior.role == "tool"
+                     and not str(getattr(prior, "tool_call_id", "") or "").strip()
+                     and bool(str(getattr(prior, "name", "") or "").strip()))
+                    or bool(meta.get("retain"))
+                    or any(
+                        isinstance(p, dict) and _is_retained_client_tool_output_item(p)
+                        for p in (getattr(prior, "provider_items", None) or ())
+                    )
+                )
+                has_retained_dev = retain_dev_msgs and (
+                    (bool(getattr(prior, "client_authored", False)) and prior.role == "developer")
+                    or any(
+                        isinstance(p, dict) and _is_retained_client_developer_item(p)
+                        for p in (getattr(prior, "provider_items", None) or ())
+                    )
+                )
+                if has_retained_tool or has_retained_dev:
+                    retained_client_messages.append(deepcopy(prior))
         self._history = [
             LLMMessage(role="user", content=self._render_skill_payload(payload))
             for payload in self._invoked_skill_payloads.values()
         ]
         self._history_store.append(LLMMessage(role="user", content=self._build_environment_context_xml(state)))
+        for retained_msg in retained_client_messages:
+            self._history_store.append(retained_msg, raw_content=retained_msg.content)
         self._history_frozen_count = 0
         self._pending_hydration_frozen_prefix_count = 0
         if self._side_conversation_boundary_index is not None:

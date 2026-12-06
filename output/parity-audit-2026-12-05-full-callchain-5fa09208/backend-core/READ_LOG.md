@@ -327,3 +327,14 @@
 - 当前376条coverage、271最新路径、239全文、assigned236/545；17净新CORE+15旧ID子项=32unchecked。
 - 第十批提交前主审独立阅读并复跑catalog六例、Terra六次TCP请求，两端消费者通过复核；主审另补reference core/client1295–1316确认responses_lite仍保留text/service_tier。该参考补读归主审，不虚计本域逐行阅读。其他Terra metadata/cloud能力仍仅候选。
 - 按主审要求完成状态登记、覆盖统计与SHA/range校验后冻结backend-core目录全部写入（含probe结果），提交后等待显式解冻；冻结期仅只读，产品无编辑。
+
+## 批次 39：接续实时语音协议、打断与既有通话生命周期
+
+- 新聊天接续原目标，开工核cwd/分支/HEAD为`/Volumes/D/MiniCode`、`codex/wave44-dec1-parity-fixes-20261204`、`ef054c799e873f17e121f65a3efdcf39e942fc06`，暂存为空；主审已明确backend-core审计目录独占解冻，产品WIP全部只读。本批首次主清单阅读从realtime域展开，没有重复登记已确认CORE017。
+- 全文读realtime的`__init__`1、desktop_client43、prompts82、protocol163、runtime401、session789、transport310，以及tools/realtime_tools92；跨域ws/handlers/realtime62全文，guardian/truncation21全文复读。runtime首次和检索合并输出截断后已单独1–220/221–401重读完整，session按1–210/211–420/421–630/631–789读取。AppServer构造、真实start/append/stop/status、通知归属及frontend error/interrupt消费者仅实际片段，未冒领大文件全文。
+- 参考全文新增11文件：realtime三个版本parser99/210/99、common83、frameless methods129、module22；AppServer realtime协议487、核心sideband226、existing_call108、sideband_tests37及持久realtime协议59。core/realtime_conversation和methods.rs只精确范围，见coverage。完整事件parser、start选路/stop/token、主输入循环、音频时长与真正sideband重连消费者已对读，其他委托/BEM/上下文分支继续待审。
+- CORE018 P2：实际AppServer→真实隔离repo→runtime与TCP WS五例，匹配输出item/省略speech item两例均缺期望40ms的conversation.item.truncate；错item、done后、无音频三正控。前端已interruptOutput，因此明确不报“本地音频继续播放”，缺口为上游会话截断。
+- CORE019 P2：同探针三例，V3 existingCall stop错误发送session.close，1011断线任务终态而不重连。普通WS本地能收到session.close仅作捕获正控，依据writer.close合同，不声称参考完整stop实际也发送。停止旁路必须close_transport是参考真实cancel消费者明确调用；core-created WebRTC未跑SDP，只作源码范围。真实用户通话/音频/界面/外部provider均未运行。
+- 普通provider error仅通知的候选不登记：前端handleEvent会发stop补偿，独立RPC客户端语义还可续审，不能直接声称用户界面永久挂住。输入音频仅传base64与参考一致；V3 session.update和UTF-8 500-byte分片同样排除误报。listVoices缺v3目录只是下一批线索，尚未核到真实消费，不计issue。
+- probe首次八例全部复现，文件`probe_realtime_transport_lifecycle.py/.json`；随后只补普通WS对照的证据边界文字，未改变运行逻辑。所有临时仓储在本域目录创建并自动清理，只保留探针和JSON。参考期望为源码核验，未执行Rust服务。
+- 当前403条coverage、296最新路径（270 read-not-compared、26 partial），本域主分配257/545有记录、248全文；全文状态不表示已全对齐。19净新CORE+15旧ID子项=34unchecked；新两项待根独立复核。仅本域审计写入，无暂存、提交或产品编辑，继续未读主清单与参考分支。
