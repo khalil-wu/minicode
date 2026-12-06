@@ -19,12 +19,54 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+_TERMINAL_WORKSPACE_KEYS: tuple[str, ...] = ("execution_cwd", "workspace_root", "workspace", "cwd")
+
+
+def _workspace_terminal_owner_key(workspace_root: str) -> str:
+    root = str(workspace_root or "").strip()
+    return f"workspace:{Path(root).expanduser().resolve()}" if root else ""
+
+
+def _terminal_owner_key(scope: CommandScope) -> str:
+    return scope.conversation_id or _workspace_terminal_owner_key(scope.workspace_root)
+
+
+def _wants_workspace_terminal_scope(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    if _requested_conversation_id(data):
+        return False
+    has_workspace = any(str(data.get(key) or "").strip() for key in _TERMINAL_WORKSPACE_KEYS)
+    explicit_empty_owner = any(
+        key in data and not str(data.get(key) or "").strip()
+        for key in ("conversation_id", "owner_conversation_id", "ownerConversationId")
+    )
+    return has_workspace and (not _active_conversation_id(session) or explicit_empty_owner)
+
+
 def _active_conversation_id(session: "WebSocketSession") -> str:
     return str(getattr(session, "active_conversation_id", "") or "").strip()
 
 
-def _owned_terminal(session: "WebSocketSession", session_id: str) -> Any | None:
-    return _terminal_owned_by_conversation(session, session_id, _active_conversation_id(session))
+def _owned_terminal(
+    session: "WebSocketSession",
+    session_id: str,
+    data: dict[str, Any] | None = None,
+) -> Any | None:
+    payload = data or {}
+    try:
+        if _wants_workspace_terminal_scope(session, payload):
+            scope = resolve_command_scope(
+                session,
+                payload,
+                require_conversation=False,
+                require_workspace=True,
+                workspace_keys=_TERMINAL_WORKSPACE_KEYS,
+                allow_standalone_workspace=True,
+            )
+        else:
+            scope = resolve_command_scope(session, payload)
+        return _terminal_owned_by_conversation(session, session_id, _terminal_owner_key(scope))
+    except (ValueError, PermissionError):
+        return None
 
 
 def _terminal_owned_by_conversation(
@@ -42,7 +84,12 @@ def _terminal_owned_by_conversation(
 
 
 def _requested_conversation_id(data: dict[str, Any]) -> str:
-    return str(data.get("conversation_id") or "").strip()
+    return str(
+        data.get("owner_conversation_id")
+        or data.get("ownerConversationId")
+        or data.get("conversation_id")
+        or ""
+    ).strip()
 
 
 def _known_conversation(session: "WebSocketSession", conversation_id: str) -> bool:
@@ -54,7 +101,17 @@ async def _resolve_terminal_scope(
     data: dict[str, Any],
     command: str,
 ) -> CommandScope | None:
+    standalone = _wants_workspace_terminal_scope(session, data)
     try:
+        if standalone:
+            return resolve_command_scope(
+                session,
+                data,
+                require_conversation=False,
+                require_workspace=True,
+                workspace_keys=_TERMINAL_WORKSPACE_KEYS,
+                allow_standalone_workspace=True,
+            )
         scope = resolve_command_scope(session, data)
         if command in {"terminal.create", "terminal.exec"}:
             if not scope.workspace_root:
@@ -63,46 +120,56 @@ async def _resolve_terminal_scope(
                     scope.conversation_id,
                 )
                 session.session_lifecycle.bind_execution_for_operation(conversation)
-            scope = resolve_command_scope(session, data, require_workspace=True)
+            scope = resolve_command_scope(
+                session,
+                data,
+                require_workspace=True,
+            )
         return scope
-    except ValueError as exc:
+    except (ValueError, PermissionError) as exc:
         await emit_command_error(session, command, exc)
         return None
 
 
 async def handle_terminal_create(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     from backend.services.terminal_service import terminal_created_payload
+    from backend.services.workspace_service import resolve_workspace_cwd
 
     scope = await _resolve_terminal_scope(session, data, "terminal.create")
     if scope is None:
         return True
-    conversation_id = scope.conversation_id
+    owner_key = _terminal_owner_key(scope)
     cwd = str(data.get("cwd", "")).strip() or None
     if not cwd:
         cwd = scope.workspace_root
     try:
-        cwd_path = session.resolve_workspace_cwd(cwd)
+        if scope.conversation_id:
+            cwd_path = session.resolve_workspace_cwd(cwd)
+        else:
+            cwd_path = resolve_workspace_cwd(Path(scope.workspace_root).expanduser().resolve(), cwd)
         terminal_session = await session.terminal_manager.create_session(
             cwd=str(cwd_path),
             shell=str(data.get("shell") or ""),
             on_output=lambda sid, chunk, start, end: session.session_lifecycle.on_terminal_output(
-                sid, chunk, start, end, conversation_id
+                sid, chunk, start, end, owner_key
             ),
             on_exit=lambda sid, code: session.session_lifecycle.on_terminal_exit(
-                sid, code, conversation_id
+                sid, code, owner_key
             ),
-            conversation_id=conversation_id,
+            conversation_id=owner_key,
         )
         session.active_terminal_session_id = terminal_session.session_id
         payload = terminal_created_payload(terminal_session)
         scope.apply(payload)
+        if not scope.conversation_id:
+            payload["conversation_id"] = owner_key
         await session.send_payload(payload, log_context="terminal.created")
         await session.emit_command_result(
             "terminal.create",
             "",
             data={
                 "session_id": terminal_session.session_id,
-                "conversation_id": scope.conversation_id,
+                "conversation_id": owner_key,
                 "workspace_root": scope.workspace_root,
             },
         )
@@ -115,7 +182,7 @@ async def handle_terminal_create(session: "WebSocketSession", data: dict[str, An
 async def handle_terminal_input(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     session_id = str(data.get("session_id", ""))
     input_data = str(data.get("data", ""))
-    terminal_session = _owned_terminal(session, session_id)
+    terminal_session = _owned_terminal(session, session_id, data)
     if terminal_session is None:
         await emit_command_error(session, "terminal.input", f"Terminal session '{session_id}' not found")
         return True
@@ -139,11 +206,12 @@ async def handle_terminal_resize(session: "WebSocketSession", data: dict[str, An
     cols = int(data.get("cols") or data.get("columns") or 80)
     rows = int(data.get("rows") or 24)
 
-    terminal_session = _owned_terminal(session, session_id)
+    terminal_session = _owned_terminal(session, session_id, data)
     if terminal_session is None:
         await emit_command_error(session, "terminal.resize", f"Terminal session '{session_id}' not found")
         return True
 
+    owner_key = str(getattr(terminal_session, "conversation_id", "") or _active_conversation_id(session))
     resized = apply_terminal_resize(terminal_session, cols=cols, rows=rows)
 
     await session.send_payload(
@@ -152,7 +220,7 @@ async def handle_terminal_resize(session: "WebSocketSession", data: dict[str, An
             cols=cols,
             rows=rows,
             applied=resized,
-            conversation_id=_active_conversation_id(session),
+            conversation_id=owner_key,
         ),
         log_context="terminal.resize",
     )
@@ -163,13 +231,15 @@ async def handle_terminal_kill(session: "WebSocketSession", data: dict[str, Any]
     from backend.services.terminal_service import terminal_killed_payload
 
     session_id = str(data.get("session_id", ""))
-    if _owned_terminal(session, session_id) is None:
+    terminal_session = _owned_terminal(session, session_id, data)
+    if terminal_session is None:
         await emit_command_error(session, "terminal.kill", f"Terminal session '{session_id}' not found")
         return True
+    owner_key = str(getattr(terminal_session, "conversation_id", "") or _active_conversation_id(session))
     try:
         destroyed = await session.terminal_manager.destroy_session(
             session_id,
-            conversation_id=_active_conversation_id(session),
+            conversation_id=owner_key,
         )
     except RuntimeError as exc:
         await emit_command_error(session, "terminal.kill", exc)
@@ -177,15 +247,14 @@ async def handle_terminal_kill(session: "WebSocketSession", data: dict[str, Any]
     if destroyed:
         if getattr(session, "active_terminal_session_id", None) == session_id:
             session.active_terminal_session_id = None
-        conversation_id = _active_conversation_id(session)
         await session.send_payload(
-            terminal_killed_payload(session_id, conversation_id=conversation_id),
+            terminal_killed_payload(session_id, conversation_id=owner_key),
             log_context="terminal.killed",
         )
         await session.emit_command_result(
             "terminal.kill",
             "Terminal stopped",
-            data={"session_id": session_id, "conversation_id": conversation_id},
+            data={"session_id": session_id, "conversation_id": owner_key},
         )
     else:
         await emit_command_error(session, "terminal.kill", f"Terminal session '{session_id}' not found")
@@ -197,11 +266,11 @@ async def handle_terminal_restart(session: "WebSocketSession", data: dict[str, A
     from backend.services.terminal_service import terminal_created_payload, terminal_killed_payload
 
     session_id = str(data.get("session_id", "")).strip()
-    conversation_id = _active_conversation_id(session)
-    terminal_session = _terminal_owned_by_conversation(session, session_id, conversation_id)
+    terminal_session = _owned_terminal(session, session_id, data)
     if terminal_session is None:
         await emit_command_error(session, "terminal.restart", f"Terminal session '{session_id}' not found")
         return True
+    conversation_id = str(getattr(terminal_session, "conversation_id", "") or _active_conversation_id(session))
 
     cwd = terminal_session._initial_cwd
     shell = str(data.get("shell") or getattr(terminal_session, "_requested_shell", "") or "")
@@ -266,9 +335,12 @@ async def handle_terminal_list(session: "WebSocketSession", data: dict[str, Any]
     scope = await _resolve_terminal_scope(session, data, "terminal.list")
     if scope is None:
         return True
-    sessions = session.terminal_manager.list_sessions_for_conversation(scope.conversation_id)
-    payload = terminal_list_payload(sessions, conversation_id=scope.conversation_id)
+    owner_key = _terminal_owner_key(scope)
+    sessions = session.terminal_manager.list_sessions_for_conversation(owner_key)
+    payload = terminal_list_payload(sessions, conversation_id=owner_key)
     scope.apply(payload)
+    if not scope.conversation_id:
+        payload["conversation_id"] = owner_key
     await session.send_payload(
         payload,
         log_context="terminal.list",
@@ -277,7 +349,7 @@ async def handle_terminal_list(session: "WebSocketSession", data: dict[str, Any]
         "terminal.list",
         "",
         data={
-            "conversation_id": scope.conversation_id,
+            "conversation_id": owner_key,
             "workspace_root": scope.workspace_root,
             "session_count": len(sessions),
         },
@@ -295,7 +367,7 @@ async def handle_terminal_snapshot_request(session: "WebSocketSession", data: di
     scope = await _resolve_terminal_scope(session, data, "terminal.snapshot.request")
     if scope is None:
         return True
-    conversation_id = scope.conversation_id
+    conversation_id = _terminal_owner_key(scope)
     session_id = resolve_terminal_session_id(
         data,
         active_session_id=str(getattr(session, "active_terminal_session_id", "") or ""),
@@ -362,6 +434,7 @@ async def handle_terminal_clear(session: "WebSocketSession", data: dict[str, Any
     scope = await _resolve_terminal_scope(session, data, "terminal.clear")
     if scope is None:
         return True
+    owner_key = _terminal_owner_key(scope)
     session_id = resolve_terminal_session_id(
         data,
         active_session_id=str(getattr(session, "active_terminal_session_id", "") or ""),
@@ -371,24 +444,26 @@ async def handle_terminal_clear(session: "WebSocketSession", data: dict[str, Any
         return True
     if not session.terminal_manager.clear_output(
         session_id,
-        conversation_id=scope.conversation_id,
+        conversation_id=owner_key,
     ):
         await emit_command_error(session, "terminal.clear", f"Terminal session '{session_id}' not found")
         return True
 
     snapshot = session.terminal_manager.snapshot(
         session_id,
-        conversation_id=scope.conversation_id,
+        conversation_id=owner_key,
     )
     payload = terminal_snapshot_payload(snapshot)
     scope.apply(payload)
+    if not scope.conversation_id:
+        payload["conversation_id"] = owner_key
     await session.send_payload(payload, log_context="terminal.snapshot")
     await session.emit_command_result(
         "terminal.clear",
         "Terminal scrollback cleared",
         data={
             "session_id": session_id,
-            "conversation_id": scope.conversation_id,
+            "conversation_id": owner_key,
             "workspace_root": scope.workspace_root,
             "output_cursor": snapshot["output_end_cursor"],
         },
