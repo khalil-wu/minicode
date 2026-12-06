@@ -527,6 +527,7 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 /* Cursor's published editor uses connected tabs and a flat path row. The
  * dimensions below follow the pinned VS Code normal tabs/breadcrumb source. */
 .mc-editor-panel[data-workbench="code"] {
+  --mc-code-tab-h: 31px;
   background: var(--mc-code-editor-bg);
 }
 .mc-editor-panel[data-workbench="code"] .mc-editor-explorer {
@@ -877,6 +878,10 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
   border-bottom: 1px solid var(--mc-code-border, var(--border-subtle));
   background: var(--mc-code-tabs-bg, var(--surface-sidebar));
   font-size: var(--text-xs);
+}
+.mc-editor-panel[data-workbench="code"] .mc-editor-split-container .mc-editor-split-secondary .mc-editor-split-header {
+  height: var(--mc-code-tab-h);
+  min-height: var(--mc-code-tab-h);
 }
 .mc-editor-split-secondary[data-active-group="true"] .mc-editor-split-header {
   box-shadow: inset 0 1.5px 0 var(--accent-primary);
