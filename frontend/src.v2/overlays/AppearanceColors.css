@@ -21,12 +21,13 @@
 @media (width < 40rem) { .appearance-contrast-control { width: 100%; min-width: 0; } }
 @media (max-width: 560px) { .appearance-theme-heading { flex-wrap: wrap; } .appearance-theme-heading-controls { flex-wrap: wrap; margin-left: auto; } }
 .appearance-color-control {
+  position: relative;
   display: flex;
   align-items: center;
   flex: 0 0 auto;
   gap: 8px;
   box-sizing: border-box;
-  min-width: calc(112px * var(--app-text-scale, 1));
+  min-width: calc(88px * var(--app-text-scale, 1));
   width: auto;
   height: 28px;
   padding: 0 10px 0 8px;
@@ -45,9 +46,17 @@
   border-radius: 50%;
   cursor: pointer;
 }
+.appearance-color-control > .appearance-color-semantic-label {
+  font-size: calc(12px * var(--app-text-scale, 1));
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
 .appearance-color-control > input {
-  min-width: calc(64px * var(--app-text-scale, 1));
-  width: 7.5ch;
+  position: absolute;
+  inset: 0 8px 0 28px;
+  min-width: 0;
+  width: auto;
   border: 0;
   outline: 0;
   padding: 0;
@@ -58,6 +67,13 @@
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   text-transform: uppercase;
+}
+.appearance-color-control:not(:focus-within):not([data-editing="true"]) > input {
+  opacity: 0;
+  cursor: text;
+}
+.appearance-color-control:is(:focus-within, [data-editing="true"]) > .appearance-color-semantic-label {
+  visibility: hidden;
 }
 .appearance-color-popover {
   position: fixed;
