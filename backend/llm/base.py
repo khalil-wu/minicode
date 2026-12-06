@@ -1355,6 +1355,8 @@ class LLMAdapter(ABC):
                     delay_seconds = _SIDE_QUERY_BASE_DELAY_SECONDS * (2**attempt)
                     delay_seconds *= 0.9 + random.random() * 0.2
                     if server_delay is not None:
+                        # Validated server advice owns the retry deadline; a
+                        # local backoff cap must not shorten Retry-After.
                         delay_seconds = server_delay
                     attempt += 1
                     logger.warning(

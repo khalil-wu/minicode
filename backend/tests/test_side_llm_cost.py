@@ -511,6 +511,65 @@ def test_compaction_side_query_uses_the_server_retry_deadline_once(monkeypatch, 
     assert adapter.calls == 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wire_api", ["responses", "chat"])
+@pytest.mark.parametrize("cancel_wait", [False, True], ids=["resume", "cancel"])
+async def test_real_side_query_transport_preserves_retry_after_and_cancellation(monkeypatch, wire_api, cancel_wait):
+    import httpx
+
+    waits = []
+    requests = []
+    turn = LLMTurnContext(cost_session_id="auxiliary-retry-owner")
+
+    async def wait(delay):
+        waits.append(delay)
+        if cancel_wait:
+            raise asyncio.CancelledError
+
+    async def respond(request):
+        requests.append((request.url.path, json.loads(request.content)))
+        if len(requests) == 1:
+            return httpx.Response(429, headers={"Retry-After": "600"}, json={
+                "error": {"type": "rate_limit_error", "code": "rate_limit_exceeded", "message": "Rate limited"},
+            })
+        assert waits == [600.0]
+        if wire_api == "responses":
+            body = {"type": "response.completed", "response": {
+                "id": "auxiliary-retry", "object": "response", "status": "completed", "model": "custom-model",
+                "output": [{"type": "message", "id": "answer", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": "condensed", "annotations": []}]}],
+                "usage": {"input_tokens": 4, "output_tokens": 1}}}
+        else:
+            body = {"id": "auxiliary-retry", "object": "chat.completion.chunk", "model": "custom-model",
+                "choices": [{"index": 0, "delta": {"content": "condensed"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 1}}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+            content=("data: " + json.dumps(body) + "\n\ndata: [DONE]\n\n").encode())
+
+    monkeypatch.setattr("backend.llm.base.asyncio.sleep", wait)
+    settings = LLMSettings(api_key="fixture", provider="custom", model="custom-model",
+        wire_api=wire_api, base_url="https://provider.test/v1", request_max_retries=0)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        adapter = OpenAIAdapter(settings, http_client=client)
+        try:
+            call = adapter.side_query([LLMMessage(role="user", content="history")],
+                options=SideQueryOptions(operation="compact", max_retries=1), turn_context=turn)
+            if cancel_wait:
+                with pytest.raises(asyncio.CancelledError):
+                    await call
+            else:
+                assert await call == "condensed"
+        finally:
+            await adapter.aclose()
+    assert waits == [600.0]
+    assert len(requests) == (1 if cancel_wait else 2)
+    assert all(path == ("/v1/responses" if wire_api == "responses" else "/v1/chat/completions") for path, _ in requests)
+    record, = turn.side_call_records
+    assert record["status"] == ("cancelled" if cancel_wait else "completed")
+    assert record["retry_count"] == 1
+    assert record["model"] == "custom-model"
+
+
 def test_overloaded_side_query_without_server_advice_is_not_retried(monkeypatch) -> None:
     class _BusyAdapter(LLMAdapter):
         def __init__(self) -> None:
