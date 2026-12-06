@@ -328,7 +328,7 @@ def ensure_code_execution_runtime(
     if (
         existing_code_exec is not None
         and not getattr(existing_code_exec, "_closed", False)
-        and getattr(existing_code_exec, "turn_kernel", None) is turn_kernel
+        and getattr(existing_code_exec, "kernel", None) is turn_kernel
     ):
         return
     from backend.agent.code_execution import CodeExecutionRuntime

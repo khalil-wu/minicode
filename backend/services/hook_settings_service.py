@@ -32,6 +32,18 @@ def _source_bucket_spec(
     return "unknown", "unknown", "", ""
 
 
+def _is_hidden_ui_plugin(source: str, plugin_id: str) -> bool:
+    if source != "plugin" or not plugin_id:
+        return False
+    from backend.plugins.bundled_policy import is_plugin_excluded_for_surface
+    from backend.plugins.identity import parse_plugin_id
+
+    parsed = parse_plugin_id(plugin_id)
+    if not parsed.name:
+        return False
+    return is_plugin_excluded_for_surface(parsed.name, parsed.marketplace, surface="ui")
+
+
 def _collect_hook_settings(
     workspace_root: str = "",
 ) -> tuple[dict[str, Any], dict[str, str]]:
@@ -86,6 +98,10 @@ def _collect_hook_settings(
         snapshot = manager.snapshot
         definitions = {entry.key: entry for entry in snapshot.entries}
         for entry in payload["hooks"]:
+            entry_source = str(entry.get("source") or "unknown")
+            entry_plugin_id = str(entry.get("plugin_id") or "")
+            if _is_hidden_ui_plugin(entry_source, entry_plugin_id):
+                continue
             defn = definitions[entry["key"]]
             enriched = {
                 **entry,
@@ -96,17 +112,19 @@ def _collect_hook_settings(
             hooks_by_key.setdefault(entry["key"], enriched)
             entry_cwd = (
                 _project_root_for_path(str(entry.get("source_path") or ""), root_path)
-                if entry.get("source") == "project"
+                if entry_source == "project"
                 else ""
             )
             bucket = _ensure_bucket(
-                source=str(entry.get("source") or "unknown"),
+                source=entry_source,
                 is_managed=bool(entry.get("is_managed")),
-                plugin_id=str(entry.get("plugin_id") or ""),
+                plugin_id=entry_plugin_id,
                 cwd=entry_cwd,
             )
             bucket["hooks"].setdefault(entry["key"], enriched)
         for warning in snapshot.warning_records:
+            if _is_hidden_ui_plugin(warning.source.value, warning.plugin_id):
+                continue
             bucket = _ensure_bucket(
                 source=warning.source.value,
                 is_managed=warning.is_managed,
@@ -116,6 +134,8 @@ def _collect_hook_settings(
             if warning.message not in bucket["warnings"]:
                 bucket["warnings"].append(warning.message)
         for err in snapshot.errors:
+            if _is_hidden_ui_plugin(err.source.value, err.plugin_id):
+                continue
             err_payload = err.to_payload()
             err_key = (err.path, err.message)
             errors_by_key.setdefault(err_key, err_payload)

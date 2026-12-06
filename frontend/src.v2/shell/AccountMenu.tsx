@@ -828,6 +828,10 @@ export function ProfileAccountMenu({
       return;
     }
     if (event.key === "Tab") {
+      if (view.kind === "root" || view.kind === "help") {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       return;
     }
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;

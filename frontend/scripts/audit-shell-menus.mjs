@@ -4,18 +4,22 @@ export async function auditShellMenus({ page, capture, checks }) {
   const profile = page.getByRole("button", { name: "打开个人资料菜单", exact: true });
   await profile.click();
   await capture("shell-01-profile-menu");
+  const rootMenuBottom = await page.getByRole("menu").evaluate(element => element.getBoundingClientRect().bottom);
   const help = page.getByRole("menuitem", { name: "帮助", exact: true });
   await help.focus();
   await page.keyboard.press("ArrowRight");
   const helpMenu = page.getByRole("menu", { name: "帮助", exact: true });
   await helpMenu.waitFor();
   await helpMenu.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
-  assert.deepEqual(await helpMenu.getByRole("menuitem").allTextContents(), ["新增内容", "键盘快捷键", "使用指南"]);
-  assert.equal(await helpMenu.getByRole("separator").count(), 1);
+  const helpLabels = await helpMenu.getByRole("menuitem").allTextContents();
+  assert.equal(helpLabels[0], "新增内容");
+  assert(helpLabels.includes("完整更新日志"));
+  assert.deepEqual(helpLabels.slice(-2), ["键盘快捷键", "使用指南"]);
+  assert.equal(await helpMenu.getByTestId("whats-new-timeline").locator("[data-changelog-version]").count(), 3);
+  assert.equal(await helpMenu.getByRole("separator").count(), 2);
   assert.equal(await helpMenu.getByRole("menuitem").first().evaluate(element => document.activeElement === element), true);
-  const helpBottom = await help.evaluate(element => element.getBoundingClientRect().bottom);
   const submenuBottom = await helpMenu.evaluate(element => element.getBoundingClientRect().bottom);
-  assert(Math.abs(submenuBottom - helpBottom - 4) <= 1);
+  assert(Math.abs(submenuBottom - rootMenuBottom) <= 1);
   const helpGeometry = await helpMenu.evaluate(element => {
     const row = element.querySelector('[role="menuitem"]');
     return { padding: getComputedStyle(element).padding, borderWidth: getComputedStyle(element).borderTopWidth,
@@ -23,7 +27,7 @@ export async function auditShellMenus({ page, capture, checks }) {
       rowPadding: getComputedStyle(row).padding,
       transformIsIdentity: new DOMMatrixReadOnly(getComputedStyle(element).transform).isIdentity };
   });
-  assert.deepEqual(helpGeometry, { padding: "4px", borderWidth: "0px", blur: "none", fontSize: "13px", rowPadding: "5px 8px", transformIsIdentity: true });
+  assert.deepEqual(helpGeometry, { padding: "4px", borderWidth: "0px", blur: "blur(8px)", fontSize: "13px", rowPadding: "8px 10px", transformIsIdentity: true });
   await capture("shell-02-help-submenu");
   await page.keyboard.press("End");
   const guide = helpMenu.getByRole("menuitem", { name: "使用指南", exact: true });
@@ -41,14 +45,22 @@ export async function auditShellMenus({ page, capture, checks }) {
 
   const actions = page.getByRole("button", { name: "聊天操作", exact: true });
   await actions.click();
+  const isMac = process.platform === "darwin";
+  const formatExpected = (modAlt, modShift) => isMac
+    ? (modAlt ? `⌥⌘${modAlt}` : `⇧⌘${modShift}`)
+    : (modAlt ? `Ctrl+Alt+${modAlt}` : `Ctrl+Shift+${modShift}`);
   const shortcuts = {};
-  for (const [label, expected] of [["重命名", "Ctrl + Alt + R"], ["打开侧边聊天", "Ctrl + Alt + S"], ["归档", "Ctrl + Shift + A"]]) {
+  for (const [label, expected] of [
+    ["重命名", formatExpected("R", null)],
+    ["打开侧边聊天", formatExpected("S", null)],
+    ["归档", formatExpected(null, "A")],
+  ]) {
     const actual = await page.getByRole("menuitem", { name: label, exact: true }).locator(".mc-menu-shortcut").innerText();
     assert.equal(actual, expected);
     shortcuts[label] = actual;
   }
   const pinHint = await page.getByRole("menuitem", { name: /^(固定|取消固定)$/ }).locator(".mc-menu-shortcut").innerText();
-  assert.equal(pinHint, "Ctrl + Alt + P");
+  assert.equal(pinHint, formatExpected("P", null));
   shortcuts.pin = pinHint;
   await capture("shell-04-chat-actions-menu");
   const copy = page.getByRole("menuitem", { name: "复制", exact: true });
@@ -56,8 +68,11 @@ export async function auditShellMenus({ page, capture, checks }) {
   await page.keyboard.press("ArrowRight");
   const copyMenu = page.getByRole("menu", { name: "复制", exact: true });
   await copyMenu.waitFor();
-  assert.deepEqual(await copyMenu.locator(".mc-menu-content").allTextContents(), ["复制深度链接", "复制为 Markdown", "复制工作目录"]);
-  for (const [label, expected] of [["复制深度链接", "Ctrl + Alt + L"], ["复制工作目录", "Ctrl + Shift + C"]]) {
+  assert.deepEqual(await copyMenu.locator(".mc-menu-content").allTextContents(), ["复制深度链接", "复制会话 ID", "复制为 Markdown", "复制工作目录"]);
+  for (const [label, expected] of [
+    ["复制深度链接", formatExpected("L", null)],
+    ["复制工作目录", formatExpected(null, "C")],
+  ]) {
     const actual = await copyMenu.getByRole("menuitem", { name: label, exact: true }).locator(".mc-menu-shortcut").innerText();
     assert.equal(actual, expected);
     shortcuts[label] = actual;

@@ -264,7 +264,9 @@ class TurnInputQueue:
         event = asyncio.Event()
         waiter = (loop, event)
         with self._lock:
-            if self._phase is MailboxDeliveryPhase.CURRENT_TURN and self._steering:
+            if self._phase is MailboxDeliveryPhase.CURRENT_TURN and any(
+                queued.input_origin != "heartbeat" for queued in self._steering
+            ):
                 event.set()
             self._steer_waiters.add(waiter)
         try:
@@ -422,9 +424,10 @@ class TurnInputQueue:
             self._phase = MailboxDeliveryPhase.CURRENT_TURN
             self._activity_seq += 1
             waiters = tuple(self._activity_waiters)
-            steer_waiters = tuple(self._steer_waiters)
+            steer_waiters = tuple(self._steer_waiters) if item.input_origin != "heartbeat" else ()
         self._notify_activity_waiters(waiters)
-        self._notify_activity_waiters(steer_waiters)
+        if steer_waiters:
+            self._notify_activity_waiters(steer_waiters)
         return item
 
     def pop_steer(self) -> TurnInput | None:
