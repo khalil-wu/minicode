@@ -79,6 +79,7 @@ from backend.ws.stream_state import apply_stream_event, create_stream_state
 from backend.ws.turn_wait_state import TurnWaitState
 from backend.ws.ui_agent_state_store import UiAgentStateStore
 from backend.ws.payload_contracts import validate_session_projection_payload
+from backend.ws.terminal_owner_projection import is_workspace_terminal_payload
 from backend.ws.utils import (
     build_effective_user_message,
     build_summary_from_transcript,
@@ -219,6 +220,8 @@ def _requires_conversation_owner(event_type: str, payload: dict[str, Any]) -> bo
     if event_type not in CONVERSATION_SCOPED_EVENT_TYPES:
         return False
     if event_type == "task.update" and isinstance(payload.get("session"), dict):
+        return False
+    if is_workspace_terminal_payload(payload):
         return False
     return True
 

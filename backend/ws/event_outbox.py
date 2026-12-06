@@ -34,6 +34,7 @@ from backend.ws.payload_contracts import (
     is_non_replayable_event_type,
     validate_session_projection_payload,
 )
+from backend.ws.terminal_owner_projection import project_terminal_wire_owner
 
 logger = logging.getLogger(__name__)
 
@@ -311,6 +312,7 @@ class EventOutbox:
             details = payload.get("data") or {}
             for key, value in zip(("conversation_id", "workspace_root"), owner):
                 payload.setdefault(key, details.get(key, value))
+        payload = project_terminal_wire_owner(payload)
         validate_session_projection_payload(payload)
         payload = sanitize_ws_live_payload(payload)
         event_type = str(payload.get("type") or "").strip()
