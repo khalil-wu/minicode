@@ -374,6 +374,7 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
       <SettingsRow title={t("压缩本地保存的聊天历史记录")} description={t("压缩较早的本地聊天历史以节省磁盘空间。重启 MiniCode 后生效。") }>
         <button type="button" className="settings-toggle" role="switch" aria-label={t("压缩本地保存的聊天历史记录")}
           aria-checked={preferences.localHistoryCompression} data-active={preferences.localHistoryCompression}
+          disabled={!active || Boolean(preferences.localHistoryCompressionLocked) || Boolean(pendingKeys?.has("localHistoryCompression"))}
           onClick={() => void update({ localHistoryCompression: !preferences.localHistoryCompression })}><span /></button>
       </SettingsRow>
       <ReasoningEffortVisibility active={active} />
@@ -826,8 +827,16 @@ const QuickChatHotkeyPreferences = ({ active }: { active: boolean }) => {
         {conflict && (
           <span className="settings-popout-error" role="alert" data-quick-chat-hotkey-conflict="true">
             {isEn
-              ? `Hotkey conflict for ${conflict.desired}${hotkeyState?.registeredAccelerator ? ` (using fallback ${hotkeyState.registeredAccelerator})` : ""}.`
-              : `热键 ${conflict.desired} 存在冲突${hotkeyState?.registeredAccelerator ? `（已自动回退至 ${hotkeyState.registeredAccelerator}）` : ""}。`}
+              ? (conflict.reason === "launcher-conflict"
+                ? (conflict.conflicts?.length
+                  ? `Default hotkey ${conflict.desired} conflicts with ${conflict.conflicts.join(", ")} and was cleared. Record a custom hotkey to enable it.`
+                  : `Default hotkey ${conflict.desired} conflicts with a system shortcut and was cleared. Record a custom hotkey to enable it.`)
+                : `Hotkey ${conflict.desired} could not be registered because it is already in use.`)
+              : (conflict.reason === "launcher-conflict"
+                ? (conflict.conflicts?.length
+                  ? `默认热键 ${conflict.desired} 存在冲突（${conflict.conflicts.join("、")}），已自动清除，请重新录制自定义热键。`
+                  : `默认热键 ${conflict.desired} 存在冲突，已自动清除，请重新录制自定义热键。`)
+                : `热键 ${conflict.desired} 已被占用，无法注册。`)}
           </span>
         )}
         {captureError && <span className="settings-popout-error" role="alert">{captureError}</span>}

@@ -130,14 +130,27 @@ function stopBackendRealtimeViaWebSocket({
       if (!msg || typeof msg !== "object") return;
       const isCommandResult = msg.type === "command.result" || msg.type === "command_result";
       if (!isCommandResult) return;
-      const data = msg.data && typeof msg.data === "object" ? msg.data : msg;
-      if (data.command !== "thread/realtime/stop") return;
-      const resultConvId = data.data?.conversation_id ?? data.conversation_id;
+      // Real backend `AgentEvent.command_result().to_ws_message()` flattens `command`,
+      // `level`, and `message` at top level while `data` holds payload details
+      // (`{ conversation_id, ... }`). Keep compatibility with legacy wrapped fixtures
+      // where `msg.data` itself carries `{ command, level, message, data }`.
+      const nested = msg.data && typeof msg.data === "object" ? msg.data : null;
+      const resultObj = typeof msg.command === "string"
+        ? msg
+        : (nested && typeof nested.command === "string" ? nested : msg);
+      if (resultObj.command !== "thread/realtime/stop") return;
+      const receiptCommandId = msg.client_command_id ?? resultObj.client_command_id ?? nested?.client_command_id;
+      if (typeof receiptCommandId === "string" && receiptCommandId && receiptCommandId !== commandId) return;
+      const resultConvId =
+        resultObj.data?.conversation_id
+        ?? resultObj.conversation_id
+        ?? nested?.conversation_id
+        ?? msg.conversation_id;
       if (resultConvId && resultConvId !== threadId) return;
-      if (data.level === "error") {
-        finish(new Error(String(data.message || "Backend rejected thread/realtime/stop.")));
+      if (resultObj.level === "error") {
+        finish(new Error(String(resultObj.message || "Backend rejected thread/realtime/stop.")));
       } else {
-        finish(null, { ok: true, threadId, message: String(data.message || "") });
+        finish(null, { ok: true, threadId, message: String(resultObj.message || "") });
       }
     };
 

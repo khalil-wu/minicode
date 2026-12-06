@@ -143,7 +143,14 @@ const LEGACY_SITE_CATEGORIES = { media: ["camera", "microphone"], geolocation: [
 const sessionDeviceGrants = new Map();
 let browserSettingsPath = "";
 let browserSettingsLoaded = false;
-let sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {}, cookieUpdatedAt: {} };
+let sitePolicyMeta = {
+  originUpdatedAt: {},
+  defaultsUpdatedAt: {},
+  deviceGrantedAt: {},
+  cookieUpdatedAt: {},
+  originFirstSeenAt: {},
+  storageTrackingSince: 0,
+};
 let sitePolicyMetaLoaded = false;
 let sitePolicyMetaSaveTimer = null;
 let browserGuestMode = false;
@@ -817,7 +824,14 @@ function pruneCookieUpdatedAt(map) {
 
 function loadSitePolicyMeta() {
   if (sitePolicyMetaLoaded) return sitePolicyMeta;
-  sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {}, cookieUpdatedAt: {} };
+  sitePolicyMeta = {
+    originUpdatedAt: {},
+    defaultsUpdatedAt: {},
+    deviceGrantedAt: {},
+    cookieUpdatedAt: {},
+    originFirstSeenAt: {},
+    storageTrackingSince: 0,
+  };
   const file = sitePolicyMetaPath();
   if (file && fs.existsSync(file)) {
     try {
@@ -852,6 +866,16 @@ function loadSitePolicyMeta() {
           }
           pruneCookieUpdatedAt(sitePolicyMeta.cookieUpdatedAt);
         }
+        if (parsed.originFirstSeenAt && typeof parsed.originFirstSeenAt === "object") {
+          for (const [origin, ts] of Object.entries(parsed.originFirstSeenAt)) {
+            if (normalizeOrigin(origin) === origin && Number.isFinite(Number(ts)) && Number(ts) > 0) {
+              sitePolicyMeta.originFirstSeenAt[origin] = Number(ts);
+            }
+          }
+        }
+        if (Number.isFinite(Number(parsed.storageTrackingSince)) && Number(parsed.storageTrackingSince) > 0) {
+          sitePolicyMeta.storageTrackingSince = Number(parsed.storageTrackingSince);
+        }
       }
     } catch {}
   }
@@ -866,11 +890,18 @@ function saveSitePolicyMeta(nextMeta) {
   }
   const cookieUpdatedAt = { ...(nextMeta?.cookieUpdatedAt ?? sitePolicyMeta.cookieUpdatedAt ?? {}) };
   pruneCookieUpdatedAt(cookieUpdatedAt);
+  const originFirstSeenAt = { ...(nextMeta?.originFirstSeenAt ?? sitePolicyMeta.originFirstSeenAt ?? {}) };
+  const rawTrackingSince = nextMeta?.storageTrackingSince ?? sitePolicyMeta.storageTrackingSince ?? 0;
+  const storageTrackingSince = Number.isFinite(Number(rawTrackingSince)) && Number(rawTrackingSince) > 0
+    ? Number(rawTrackingSince)
+    : 0;
   sitePolicyMeta = {
     originUpdatedAt: { ...(nextMeta?.originUpdatedAt || {}) },
     defaultsUpdatedAt: { ...(nextMeta?.defaultsUpdatedAt || {}) },
     deviceGrantedAt: { ...(nextMeta?.deviceGrantedAt || {}) },
     cookieUpdatedAt,
+    originFirstSeenAt,
+    storageTrackingSince,
   };
   sitePolicyMetaLoaded = true;
   const file = sitePolicyMetaPath();
@@ -883,11 +914,18 @@ function saveSitePolicyMeta(nextMeta) {
 function scheduleSitePolicyMetaSave(nextMeta) {
   const cookieUpdatedAt = { ...(nextMeta?.cookieUpdatedAt ?? sitePolicyMeta.cookieUpdatedAt ?? {}) };
   pruneCookieUpdatedAt(cookieUpdatedAt);
+  const originFirstSeenAt = { ...(nextMeta?.originFirstSeenAt ?? sitePolicyMeta.originFirstSeenAt ?? {}) };
+  const rawTrackingSince = nextMeta?.storageTrackingSince ?? sitePolicyMeta.storageTrackingSince ?? 0;
+  const storageTrackingSince = Number.isFinite(Number(rawTrackingSince)) && Number(rawTrackingSince) > 0
+    ? Number(rawTrackingSince)
+    : 0;
   sitePolicyMeta = {
     originUpdatedAt: { ...(nextMeta?.originUpdatedAt || {}) },
     defaultsUpdatedAt: { ...(nextMeta?.defaultsUpdatedAt || {}) },
     deviceGrantedAt: { ...(nextMeta?.deviceGrantedAt || {}) },
     cookieUpdatedAt,
+    originFirstSeenAt,
+    storageTrackingSince,
   };
   sitePolicyMetaLoaded = true;
   if (sitePolicyMetaSaveTimer) clearTimeout(sitePolicyMetaSaveTimer);
@@ -896,6 +934,23 @@ function scheduleSitePolicyMetaSave(nextMeta) {
     saveSitePolicyMeta(sitePolicyMeta);
   }, 150);
   sitePolicyMetaSaveTimer.unref?.();
+}
+
+function recordOriginFirstSeen(rawUrl, timestamp = Date.now()) {
+  const origin = normalizeOrigin(rawUrl);
+  if (!origin) return;
+  const ts = Number.isFinite(Number(timestamp)) && Number(timestamp) > 0 ? Number(timestamp) : Date.now();
+  const meta = effectiveSitePolicyMeta();
+  let changed = false;
+  if (!meta.storageTrackingSince) {
+    meta.storageTrackingSince = ts;
+    changed = true;
+  }
+  if (!(origin in meta.originFirstSeenAt)) {
+    meta.originFirstSeenAt[origin] = ts;
+    changed = true;
+  }
+  if (changed) scheduleSitePolicyMetaSave(meta);
 }
 
 function flushSitePolicyMeta() {
@@ -934,6 +989,10 @@ function effectiveSitePolicyMeta() {
   const defaultsUpdatedAt = { ...meta.defaultsUpdatedAt };
   const deviceGrantedAt = { ...meta.deviceGrantedAt };
   const cookieUpdatedAt = { ...meta.cookieUpdatedAt };
+  const originFirstSeenAt = { ...(meta.originFirstSeenAt || {}) };
+  const storageTrackingSince = Number.isFinite(Number(meta.storageTrackingSince)) && Number(meta.storageTrackingSince) > 0
+    ? Number(meta.storageTrackingSince)
+    : 0;
   const raw = browserSettings.sitePolicy;
   if (raw?.originUpdatedAt && typeof raw.originUpdatedAt === "object") {
     for (const [origin, ts] of Object.entries(raw.originUpdatedAt)) {
@@ -954,7 +1013,7 @@ function effectiveSitePolicyMeta() {
       deviceGrantedAt[device.id] = Number(device.grantedAt);
     }
   }
-  return { originUpdatedAt, defaultsUpdatedAt, deviceGrantedAt, cookieUpdatedAt };
+  return { originUpdatedAt, defaultsUpdatedAt, deviceGrantedAt, cookieUpdatedAt, originFirstSeenAt, storageTrackingSince };
 }
 
 function readSitePolicy() {
@@ -4396,6 +4455,8 @@ function attachViewEvents(entry) {
       return;
     }
     entry.url = url;
+    entry.lastNavigatedAt = Date.now();
+    recordOriginFirstSeen(url, entry.lastNavigatedAt);
     applyAudioPolicy(entry);
     entry.faviconUrl = "";
     if (browserHistory) entry.historyId = browserHistory.recordVisit(url, entry.title || "", entry.visitSource);
@@ -4411,6 +4472,8 @@ function attachViewEvents(entry) {
       return;
     }
     entry.url = url;
+    entry.lastNavigatedAt = Date.now();
+    recordOriginFirstSeen(url, entry.lastNavigatedAt);
     applyAudioPolicy(entry);
     if (browserHistory) entry.historyId = browserHistory.recordVisit(url, entry.title || "", entry.visitSource);
     pageSnapshotStore.persistCurrent(entry);
@@ -5006,7 +5069,77 @@ async function getBrowsingDataSummary(timeRange = "lastHour") {
       formData: Boolean(browserPersonalData && browserPersonalData.listPasswords().available),
       siteSettings: true,
     },
+    boundedStoragePreservesOlderSites: cutoff > 0 && browserSession?.supportsTimeRangeClearData !== true,
   };
+}
+
+/**
+ * Return ONLY origins provably first created within `[cutoff, now]` (zero prior
+ * visits, downloads, policies, cookies, or pre-tracking partition history).
+ *
+ * Stock Electron's `session.clearData({ origins })` and `session.clearStorageData({ origin })`
+ * have no native `timeRange` filter and wipe ALL non-cookie storage/cache for each listed
+ * origin. Passing a recently visited pre-existing origin would destroy older localStorage,
+ * IndexedDB, CacheStorage, and HTTP cache from before `cutoff` (DESK-017).
+ */
+function collectExclusivelyRecentStorageOrigins(cutoff, allCookies = null) {
+  if (cutoff <= 0) return [];
+  const meta = effectiveSitePolicyMeta();
+  if (!meta.storageTrackingSince || meta.storageTrackingSince > cutoff) {
+    return [];
+  }
+  const candidates = new Set();
+  const excluded = new Set();
+  for (const [origin, firstSeen] of Object.entries(meta.originFirstSeenAt || {})) {
+    const normalized = normalizeOrigin(origin);
+    if (!normalized) continue;
+    const ts = Number(firstSeen || 0);
+    if (ts >= cutoff) candidates.add(normalized);
+    else if (ts > 0) excluded.add(normalized);
+  }
+  if (candidates.size === 0) return [];
+
+  if (browserHistory?.search) {
+    try {
+      const visits = browserHistory.search({ text: "", source: "all" }) || [];
+      for (const visit of visits) {
+        const origin = normalizeOrigin(visit?.url);
+        if (!origin) continue;
+        if (Number(visit?.visitTime || 0) < cutoff) excluded.add(origin);
+      }
+    } catch {}
+  }
+  try {
+    for (const record of listDownloads()) {
+      const origin = normalizeOrigin(record?.url);
+      if (!origin) continue;
+      if (Number(record?.startedAt || 0) < cutoff) excluded.add(origin);
+    }
+  } catch {}
+  for (const [origin, ts] of Object.entries(meta.originUpdatedAt || {})) {
+    if (Number(ts || 0) < cutoff) excluded.add(origin);
+  }
+  if (Array.isArray(allCookies)) {
+    for (const origin of candidates) {
+      let host = "";
+      try { host = new URL(origin).hostname.toLowerCase(); } catch { host = ""; }
+      if (!host) {
+        excluded.add(origin);
+        continue;
+      }
+      const hostSet = new Set([host]);
+      for (const cookie of allCookies) {
+        if (!cookieMatchesHostnames(cookie, hostSet)) continue;
+        const key = cookieMetaKey(cookie);
+        const trackedTs = key ? Number(meta.cookieUpdatedAt[key] || 0) : 0;
+        if (trackedTs > 0 ? trackedTs < cutoff : cookie?.session !== true) {
+          excluded.add(origin);
+          break;
+        }
+      }
+    }
+  }
+  return Array.from(candidates).filter(origin => !excluded.has(origin));
 }
 
 function collectRecentBrowsingOrigins(cutoff) {
@@ -5086,6 +5219,7 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
     const browserSession = session.fromPartition(DEFAULT_PARTITION);
     attachCookieChangeTracker(browserSession);
     const hasNativeClearData = typeof browserSession?.clearData === "function";
+    const supportsNativeTimeRange = hasNativeClearData && browserSession?.supportsTimeRangeClearData === true;
     if (cutoff === 0) {
       if (hasNativeClearData) {
         const clearDataTypes = [];
@@ -5105,27 +5239,52 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
         if (storages.length) await browserSession.clearStorageData({ storages });
         if (wantsCache) await browserSession.clearCache();
       }
-      if (wantsCookies) {
-        const meta = effectiveSitePolicyMeta();
-        if (Object.keys(meta.cookieUpdatedAt).length > 0) {
-          meta.cookieUpdatedAt = {};
-          saveSitePolicyMeta(meta);
-        }
+      const meta = effectiveSitePolicyMeta();
+      let metaChanged = false;
+      if (wantsCookies && Object.keys(meta.cookieUpdatedAt).length > 0) {
+        meta.cookieUpdatedAt = {};
+        metaChanged = true;
+      }
+      if (wantsSiteData && wantsCache) {
+        meta.originFirstSeenAt = {};
+        meta.storageTrackingSince = Date.now();
+        metaChanged = true;
+      }
+      if (metaChanged) saveSitePolicyMeta(meta);
+    } else if (supportsNativeTimeRange) {
+      // Custom Electron builds with native Chromium BrowsingDataRemover timeRange support
+      // (1:1 with Codex `lD`): pass `siteData` directly with `timeRange`.
+      const nativeTypes = [];
+      if (wantsCookies) nativeTypes.push("cookies");
+      if (wantsSiteData) nativeTypes.push("siteData");
+      if (wantsCache) nativeTypes.push("cache");
+      if (nativeTypes.length > 0) {
+        await browserSession.clearData({ dataTypes: nativeTypes, timeRange: normalized.timeRange });
       }
     } else {
-      // Strictly honor bounded timeRange using only documented Electron APIs:
+      // Strictly honor bounded timeRange on standard Electron without destroying
+      // pre-cutoff non-cookie storage or HTTP cache on recently visited origins (DESK-017):
       // 1) Never pass an unsupported `timeRange` property to session.clearData().
-      // 2) Never bundle "cookies" into origin-scoped session.clearData() which would
-      //    destroy older persistent login cookies on recently visited sites.
-      // 3) Remove cookies individually based on real sidecar timestamps captured via
-      //    session.cookies.on("changed") (plus untracked ephemeral session cookies on
-      //    recently visited hosts), preserving all older persistent cookies.
-      if (wantsCookies && browserSession?.cookies?.get && browserSession?.cookies?.remove) {
+      // 2) Remove cookies individually using real sidecar write timestamps captured via
+      //    session.cookies.on("changed"), preserving all older persistent cookies.
+      // 3) For non-cookie siteData and cache, NEVER wipe pre-existing origins just because
+      //    they were recently visited; only clear origins provably first created >= cutoff.
+      let allCookies = null;
+      if (browserSession?.cookies?.get) {
+        try {
+          allCookies = await browserSession.cookies.get({});
+        } catch {
+          allCookies = null;
+        }
+      }
+      const safeBoundedStorageOrigins = (wantsSiteData || wantsCache)
+        ? collectExclusivelyRecentStorageOrigins(cutoff, allCookies)
+        : [];
+      if (wantsCookies && Array.isArray(allCookies) && browserSession?.cookies?.remove) {
         const meta = effectiveSitePolicyMeta();
-        const allCookies = await browserSession.cookies.get({});
         let removedAny = false;
         let metaChanged = false;
-        for (const cookie of allCookies || []) {
+        for (const cookie of allCookies) {
           const key = cookieMetaKey(cookie);
           const trackedTs = key ? Number(meta.cookieUpdatedAt[key] || 0) : 0;
           const inRange = trackedTs > 0
@@ -5146,32 +5305,41 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
         if (metaChanged) saveSitePolicyMeta(meta);
       }
 
-      if (hasNativeClearData) {
-        const siteAndCacheTypes = [];
-        if (wantsSiteData) siteAndCacheTypes.push("fileSystems", "indexedDB", "localStorage", "webSQL", "serviceWorkers");
-        if (wantsCache) siteAndCacheTypes.push("cache");
-        if (siteAndCacheTypes.length > 0 && recentOrigins.length > 0) {
-          await browserSession.clearData({
-            dataTypes: siteAndCacheTypes,
-            origins: recentOrigins,
-          });
-        }
-        if (wantsSiteData && recentOrigins.length > 0 && typeof browserSession.clearStorageData === "function") {
-          for (const origin of recentOrigins) {
-            await browserSession.clearStorageData({ origin, storages: ["cachestorage"] });
+      if (safeBoundedStorageOrigins.length > 0) {
+        if (hasNativeClearData) {
+          const siteAndCacheTypes = [];
+          if (wantsSiteData) siteAndCacheTypes.push("fileSystems", "indexedDB", "localStorage", "webSQL", "serviceWorkers");
+          if (wantsCache) siteAndCacheTypes.push("cache");
+          if (siteAndCacheTypes.length > 0) {
+            await browserSession.clearData({
+              dataTypes: siteAndCacheTypes,
+              origins: safeBoundedStorageOrigins,
+            });
           }
-        }
-      } else {
-        if (wantsSiteData && typeof browserSession?.clearStorageData === "function") {
-          for (const origin of recentOrigins) {
+          if (wantsSiteData && typeof browserSession.clearStorageData === "function") {
+            for (const origin of safeBoundedStorageOrigins) {
+              await browserSession.clearStorageData({ origin, storages: ["cachestorage"] });
+            }
+          }
+        } else if (wantsSiteData && typeof browserSession?.clearStorageData === "function") {
+          for (const origin of safeBoundedStorageOrigins) {
             await browserSession.clearStorageData({
               origin,
               storages: ["filesystem", "indexdb", "localstorage", "serviceworkers", "cachestorage"],
             });
           }
         }
-        // Note: without session.clearData({ origins }), Electron's clearCache() is
-        // globally unscoped and cannot honor bounded timeRange, so never call it here.
+        if (wantsSiteData && wantsCache) {
+          const meta = effectiveSitePolicyMeta();
+          let pruned = false;
+          for (const origin of safeBoundedStorageOrigins) {
+            if (origin in meta.originFirstSeenAt) {
+              delete meta.originFirstSeenAt[origin];
+              pruned = true;
+            }
+          }
+          if (pruned) saveSitePolicyMeta(meta);
+        }
       }
     }
   }

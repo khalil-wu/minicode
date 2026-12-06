@@ -138,3 +138,40 @@ test("W7DT-02: syncPreferences triggers immediate async compression, dynamically
   assert.equal(worker.isTimerActive(), false);
   worker.dispose();
 });
+
+test("DESK-015: general maintenance obeys authoritative getCompressionEnabled over stale desktop preferences", async () => {
+  const { startGeneralMaintenance } = require("./general-maintenance");
+  const runsA = [];
+  const workerA = startGeneralMaintenance({
+    getPreferences: () => ({ autoArchiveAfterDays: 0, localHistoryCompression: false }),
+    getCompressionEnabled: async () => true,
+    getIdleSeconds: () => 600,
+    now: () => 20_000_000,
+    schedule: () => 1,
+    cancel: () => {},
+    runMaintenance: async (payload) => { runsA.push(payload); },
+    onError: (err) => { throw err; },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(runsA.length, 1, "startup must compress when backend feature=true even if desktop pref=false");
+  assert.deepEqual(runsA[0], { auto_archive_after_days: 0, compress_local_history: true });
+  workerA.dispose();
+
+  const runsB = [];
+  const workerB = startGeneralMaintenance({
+    getPreferences: () => ({ autoArchiveAfterDays: 0, localHistoryCompression: true }),
+    getCompressionEnabled: async () => false,
+    getIdleSeconds: () => 600,
+    now: () => 20_000_000,
+    schedule: () => 1,
+    cancel: () => {},
+    runMaintenance: async (payload) => { runsB.push(payload); },
+    onError: (err) => { throw err; },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(runsB.length, 0, "startup must NOT compress when backend feature=false even if desktop pref=true");
+  workerB.syncPreferences();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(runsB.length, 0, "syncPreferences() must keep obeying backend feature=false");
+  workerB.dispose();
+});

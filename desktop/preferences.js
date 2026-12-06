@@ -362,6 +362,14 @@ function getDictationPreferences() {
   return Object.fromEntries(DICTATION_KEYS.map(key => [key, key === "dictationDictionary" ? [...preferences[key]] : preferences[key]]));
 }
 
+function syncLocalHistoryCompressionCache(enabled) {
+  if (typeof enabled !== "boolean") return getPreferences();
+  if (preferences.localHistoryCompression !== enabled) {
+    preferences = { ...preferences, localHistoryCompression: enabled };
+  }
+  return getPreferences();
+}
+
 function setPreferences(patch) {
   for (const [key, value] of Object.entries(patch)) {
     if (key === "sidebarWidth" && Number.isFinite(value) && value >= MIN_SIDEBAR_WIDTH && value <= MAX_SIDEBAR_WIDTH) continue;
@@ -639,6 +647,7 @@ module.exports = {
   initializeSidebarWidth,
   getDictationPreferences,
   setPreferences,
+  syncLocalHistoryCompressionCache,
   migrateDictationPreferences,
   preferredFileOpenTarget,
   setPreferredFileOpenTarget,

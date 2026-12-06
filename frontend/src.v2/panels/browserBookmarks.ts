@@ -1,9 +1,13 @@
 import {
   browserBookmarkAdd,
+  browserBookmarkUpdate,
+  browserBookmarksClear,
+  browserBookmarksImport,
   browserBookmarksList,
   browserBookmarksRemove,
   desktop,
   isDesktop,
+  onDesktopBrowserBookmarksChanged,
   type BrowserBookmark as DesktopBrowserBookmark,
 } from "../desktop/runtime";
 
@@ -47,22 +51,27 @@ function normalizeDesktopBookmark(entry: DesktopBrowserBookmark): BrowserBookmar
   };
 }
 
+function normalizeDesktopBookmarkList(rawDesktop: readonly DesktopBrowserBookmark[]): BrowserBookmark[] {
+  const merged: BrowserBookmark[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawDesktop) {
+    const normalized = normalizeDesktopBookmark(raw);
+    if (!normalized) continue;
+    const key = `${(normalized.folder || "").trim().toLowerCase()}\0${normalizeBookmarkUrl(normalized.url)}`;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(normalized);
+  }
+  return merged;
+}
+
 export async function syncDesktopBrowserBookmarks(): Promise<BrowserBookmark[]> {
   const local = loadBrowserBookmarks();
   if (!hasDesktopBookmarkStore()) return local;
   try {
     const rawDesktop = await browserBookmarksList();
     if (!Array.isArray(rawDesktop)) return local;
-    const merged: BrowserBookmark[] = [];
-    const seen = new Set<string>();
-    for (const raw of rawDesktop) {
-      const normalized = normalizeDesktopBookmark(raw);
-      if (!normalized) continue;
-      const key = normalizeBookmarkUrl(normalized.url);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      merged.push(normalized);
-    }
+    const merged = normalizeDesktopBookmarkList(rawDesktop);
     saveBrowserBookmarks(merged);
     return merged;
   } catch {
@@ -88,6 +97,66 @@ export async function addDesktopBrowserBookmark(input: {
   } catch {
     return null;
   }
+}
+
+export async function updateDesktopBrowserBookmark(
+  id: string,
+  patch: { title?: string; url?: string; folder?: string },
+): Promise<BrowserBookmark | null> {
+  if (!hasDesktopBookmarkStore() || !id.trim()) return null;
+  const normalizedUrl = patch.url !== undefined ? normalizeBookmarkUrl(patch.url) : undefined;
+  if (patch.url !== undefined && !normalizedUrl) {
+    throw new Error("Bookmark requires a valid http:// or https:// URL.");
+  }
+  const updated = await browserBookmarkUpdate(id.trim(), {
+    ...(patch.title !== undefined ? { title: patch.title } : {}),
+    ...(normalizedUrl !== undefined ? { url: normalizedUrl } : {}),
+    ...(patch.folder !== undefined ? { folder: patch.folder } : {}),
+  });
+  return updated ? normalizeDesktopBookmark(updated) : null;
+}
+
+export async function importDesktopBrowserBookmarks(
+  items: Array<{ id?: string; title?: string; url: string; folder?: string; createdAt?: number; addedAt?: number; source?: string }>,
+  options?: { source?: string },
+): Promise<{ imported: number; skippedExisting: number; skippedInvalid: number; total: number; bookmarks: BrowserBookmark[] } | null> {
+  if (!hasDesktopBookmarkStore()) return null;
+  const result = await browserBookmarksImport(items, options);
+  if (!result) return null;
+  const normalizedBookmarks = Array.isArray(result.bookmarks)
+    ? normalizeDesktopBookmarkList(result.bookmarks)
+    : await syncDesktopBrowserBookmarks();
+  saveBrowserBookmarks(normalizedBookmarks);
+  return {
+    imported: Number(result.imported || 0),
+    skippedExisting: Number(result.skippedExisting || 0),
+    skippedInvalid: Number(result.skippedInvalid || 0),
+    total: Number(result.total ?? normalizedBookmarks.length),
+    bookmarks: normalizedBookmarks,
+  };
+}
+
+export async function clearDesktopBrowserBookmarks(): Promise<boolean> {
+  if (!hasDesktopBookmarkStore()) return false;
+  try {
+    const cleared = await browserBookmarksClear();
+    if (cleared) saveBrowserBookmarks([]);
+    return cleared;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeDesktopBrowserBookmarksChanged(
+  callback: (bookmarks: BrowserBookmark[]) => void,
+): () => void {
+  if (!hasDesktopBookmarkStore()) return () => {};
+  return onDesktopBrowserBookmarksChanged((rawItems) => {
+    if (!Array.isArray(rawItems)) return;
+    const normalized = normalizeDesktopBookmarkList(rawItems);
+    saveBrowserBookmarks(normalized);
+    callback(normalized);
+  });
 }
 
 export async function removeDesktopBrowserBookmarks(ids: string[]): Promise<boolean> {

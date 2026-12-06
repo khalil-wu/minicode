@@ -174,8 +174,7 @@ function sleep(ms) {
 // Environment helpers
 // ---------------------------------------------------------------------------
 
-function sanitizedPtyEnv() {
-  const env = { ...process.env, TERM: "xterm-256color" };
+function stripSensitiveEnvVars(env) {
   for (const key of Object.keys(env)) {
     const upper = key.toUpperCase();
     if (_SENSITIVE_ENV_NAMES.has(upper)) { delete env[key]; continue; }
@@ -185,6 +184,205 @@ function sanitizedPtyEnv() {
     }
   }
   return env;
+}
+
+function normalizeWorktreeShellEnvDelta(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (raw.set !== undefined && (!raw.set || typeof raw.set !== "object" || Array.isArray(raw.set))) return null;
+  if (raw.exclude !== undefined && !Array.isArray(raw.exclude)) return null;
+  const set = {};
+  if (raw.set && typeof raw.set === "object") {
+    for (const [key, value] of Object.entries(raw.set)) {
+      if (
+        typeof key === "string"
+        && key.length > 0
+        && !key.includes("\0")
+        && typeof value === "string"
+        && !value.includes("\0")
+        && !value.includes("\n")
+        && !value.includes("\r")
+      ) {
+        set[key] = value;
+      }
+    }
+  }
+  const exclude = [];
+  if (Array.isArray(raw.exclude)) {
+    const seen = new Set();
+    for (const item of raw.exclude) {
+      if (typeof item === "string" && item.length > 0 && !item.includes("\0") && !seen.has(item)) {
+        seen.add(item);
+        exclude.push(item);
+      }
+    }
+  }
+  return { set, exclude };
+}
+
+function canonicalEnvPathKey(targetPath, platform = process.platform) {
+  if (typeof targetPath !== "string" || !targetPath.trim()) return "";
+  let resolved = path.resolve(targetPath);
+  if (typeof fs.realpathSync === "function") {
+    try {
+      resolved = fs.realpathSync(resolved);
+    } catch {
+      // Path may not exist yet or may be mocked; keep path.resolve result.
+    }
+  }
+  const normalized = path.normalize(resolved);
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+function resolveGitDirForAncestor(dir) {
+  if (typeof fs.statSync !== "function" || typeof fs.readFileSync !== "function") return null;
+  const dotGit = path.join(dir, ".git");
+  try {
+    const st = fs.statSync(dotGit);
+    if (st.isDirectory()) return dotGit;
+    if (st.isFile()) {
+      const content = fs.readFileSync(dotGit, "utf8");
+      const match = /^gitdir:\s*(.+?)\s*$/m.exec(content);
+      if (match && match[1]) {
+        return path.resolve(dir, match[1]);
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function readWorktreeShellEnvironmentForCwd(cwd, options = {}) {
+  if (typeof cwd !== "string" || !cwd.trim()) return null;
+  const platform = options.platform || process.platform;
+  const logger = typeof options.logger === "function" ? options.logger : () => {};
+  const candidates = [];
+  if (typeof options.shellEnvironmentsFile === "string" && options.shellEnvironmentsFile.trim()) {
+    candidates.push(path.resolve(options.shellEnvironmentsFile.trim()));
+  }
+  if (typeof process.env?.MINICODE_SHELL_ENVIRONMENTS_FILE === "string" && process.env.MINICODE_SHELL_ENVIRONMENTS_FILE.trim()) {
+    candidates.push(path.resolve(process.env.MINICODE_SHELL_ENVIRONMENTS_FILE.trim()));
+  }
+  const stateRoots = Array.isArray(options.stateRoots) ? options.stateRoots : [];
+  for (const root of stateRoots) {
+    if (typeof root === "string" && root.trim()) {
+      candidates.push(path.join(path.resolve(root.trim()), "data", "local-environment-shell.json"));
+    }
+  }
+  const uniqueFiles = [...new Set(candidates)];
+  const ancestors = [];
+  let cursor = path.resolve(cwd);
+  if (typeof fs.realpathSync === "function") {
+    try {
+      cursor = fs.realpathSync(cursor);
+    } catch {
+      // Keep resolved path when cwd does not exist on disk.
+    }
+  }
+  while (cursor) {
+    ancestors.push(cursor);
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+
+  for (const filePath of uniqueFiles) {
+    if (typeof fs.existsSync === "function" && !fs.existsSync(filePath)) continue;
+    if (typeof fs.readFileSync !== "function") continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    } catch (error) {
+      logger(`[desktop] Could not load worktree shell environment from ${filePath}: ${error?.message || error}`);
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const normalizedEntries = new Map();
+    for (const [rawKey, rawVal] of Object.entries(parsed)) {
+      const normalizedKey = platform === "win32"
+        ? path.normalize(rawKey).toLowerCase()
+        : path.normalize(rawKey);
+      normalizedEntries.set(normalizedKey, rawVal);
+    }
+    for (const ancestor of ancestors) {
+      const lookupKey = canonicalEnvPathKey(ancestor, platform);
+      const rawDelta = parsed[lookupKey] ?? normalizedEntries.get(lookupKey);
+      if (rawDelta !== undefined) {
+        const delta = normalizeWorktreeShellEnvDelta(rawDelta);
+        if (delta) return delta;
+      }
+    }
+  }
+
+  // Fallback to Codex's per-worktree gitdir `codex-shell-environment.json`.
+  for (const ancestor of ancestors) {
+    const gitDir = resolveGitDirForAncestor(ancestor);
+    if (!gitDir) continue;
+    const codexEnvFile = path.join(gitDir, "codex-shell-environment.json");
+    if (typeof fs.existsSync === "function" && !fs.existsSync(codexEnvFile)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(codexEnvFile, "utf8"));
+      const delta = normalizeWorktreeShellEnvDelta(parsed);
+      if (delta) return delta;
+    } catch (error) {
+      logger(`[desktop] Could not load codex-shell-environment.json from ${codexEnvFile}: ${error?.message || error}`);
+    }
+  }
+
+  return null;
+}
+
+function applyWorktreeShellEnvironment(baseEnv, rawDelta, { platform = process.platform } = {}) {
+  const env = { ...(baseEnv && typeof baseEnv === "object" ? baseEnv : {}) };
+  const delta = normalizeWorktreeShellEnvDelta(rawDelta);
+  if (!delta) return env;
+  const caseInsensitive = platform === "win32";
+  for (const key of delta.exclude) {
+    if (caseInsensitive) {
+      const target = key.toLowerCase();
+      for (const existing of Object.keys(env)) {
+        if (existing.toLowerCase() === target) delete env[existing];
+      }
+    } else {
+      delete env[key];
+    }
+  }
+  for (const [key, value] of Object.entries(delta.set)) {
+    if (caseInsensitive) {
+      const target = key.toLowerCase();
+      for (const existing of Object.keys(env)) {
+        if (existing !== key && existing.toLowerCase() === target) delete env[existing];
+      }
+    }
+    env[key] = value;
+  }
+  return env;
+}
+
+function sanitizedPtyEnv(options = null) {
+  const opts = options && typeof options === "object" ? options : {};
+  const platform = opts.platform || process.platform;
+  const isLocal = opts.isLocal !== false;
+  let env = { ...(opts.baseEnv && typeof opts.baseEnv === "object" ? opts.baseEnv : process.env) };
+  if (typeof opts.conversationTitle === "string" && opts.conversationTitle.length > 0) {
+    env.CODEX_APP_TITLE = opts.conversationTitle;
+  }
+  if (isLocal) {
+    if (platform !== "win32" && !env.LANG && !env.LC_ALL && !env.LC_CTYPE) {
+      env.LANG = platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8";
+    }
+    if (opts.worktreeEnv) {
+      env = applyWorktreeShellEnvironment(env, opts.worktreeEnv, { platform });
+    }
+  }
+  if (platform !== "win32") {
+    env.TERM = "xterm-256color";
+    delete env.TERMINFO;
+    delete env.TERMINFO_DIRS;
+  } else if (!env.TERM) {
+    env.TERM = "xterm-256color";
+  }
+  return stripSensitiveEnvVars(env);
 }
 
 // ---------------------------------------------------------------------------
@@ -454,6 +652,10 @@ module.exports = {
 
   // Environment
   sanitizedPtyEnv,
+  canonicalEnvPathKey,
+  normalizeWorktreeShellEnvDelta,
+  applyWorktreeShellEnvironment,
+  readWorktreeShellEnvironmentForCwd,
 
   // Port
   canUsePort,

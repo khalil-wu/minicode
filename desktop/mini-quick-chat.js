@@ -185,6 +185,7 @@ function createMiniQuickChat({
   let hotkeyConflict = null;
   let configuredHotkey = null;
   let hotkeyRegistrationSeq = 0;
+  let savedAcceleratorBeforeClose = null;
   const isEnabled = () => quickChatEnabled(platform, readFeatureGate);
   const isOpen = () => Boolean(window && !window.isDestroyed() && window.isVisible());
   const publishVisibility = () => window?.webContents.send("minicode:miniQuickChat:visibility", isOpen());
@@ -245,6 +246,9 @@ function createMiniQuickChat({
   };
   const prepareClose = () => {
     focusRequest++;
+    if (!disposing) {
+      savedAcceleratorBeforeClose = registeredAccelerator;
+    }
     disposing = true;
     unregisterGlobalHotkey();
     if (window && !window.isDestroyed()) {
@@ -362,46 +366,40 @@ function createMiniQuickChat({
     hide({ restoreFocus: true });
     return { state: "hidden", visible: false, focused: false, restoredExternalFocus };
   };
-  const applyHotkeyCandidates = (desired, conflictInfo) => {
+  const applyHotkeyCandidates = (desired, conflictInfo, { isDefaultBinding = false } = {}) => {
     unregisterGlobalHotkey();
     hotkeyConflict = null;
     if (!isEnabled() || disposing || !globalShortcut || typeof globalShortcut.register !== "function") {
       return getHotkeyState();
     }
-    const isDefaultMacAltSpace = platform === "darwin" && desired.toLowerCase() === DEFAULT_MAC_HOTKEY.toLowerCase();
-    const candidates = [desired];
-    if (isDefaultMacAltSpace) {
-      if (conflictInfo?.conflicted) {
-        hotkeyConflict = {
-          desired,
-          conflicts: Array.isArray(conflictInfo.conflicts) ? conflictInfo.conflicts : ["system"],
-          reason: "launcher-conflict",
-        };
-        candidates.length = 0;
-        candidates.push(...MAC_FALLBACK_HOTKEYS);
-      } else {
-        candidates.push(...MAC_FALLBACK_HOTKEYS);
+    // 1:1 with Codex `eta`/`eeG`: conflict detection ONLY clears the macOS default
+    // `Alt+Space` binding when the user has not explicitly bound a hotkey; never
+    // silently invent an unrequested fallback accelerator and never override an
+    // explicit user choice (including explicit `Alt+Space`).
+    const isDefaultMacAltSpace = isDefaultBinding
+      && platform === "darwin"
+      && desired.toLowerCase() === DEFAULT_MAC_HOTKEY.toLowerCase();
+    if (isDefaultMacAltSpace && conflictInfo?.conflicted) {
+      hotkeyConflict = {
+        desired,
+        conflicts: Array.isArray(conflictInfo.conflicts) ? conflictInfo.conflicts : ["system"],
+        reason: "launcher-conflict",
+        clearedDefault: true,
+      };
+      return getHotkeyState();
+    }
+    try {
+      const ok = globalShortcut.register(desired, () => {
+        void toggleFromHotkey().catch(onError);
+      });
+      if (ok) {
+        registeredAccelerator = desired;
+        return getHotkeyState();
       }
+    } catch (error) {
+      onError?.(error);
     }
-    for (const candidate of candidates) {
-      try {
-        const ok = globalShortcut.register(candidate, () => {
-          void toggleFromHotkey().catch(onError);
-        });
-        if (ok) {
-          registeredAccelerator = candidate;
-          if (candidate !== desired && !hotkeyConflict) {
-            hotkeyConflict = { desired, conflicts: ["os-registered"], reason: "registration-conflict" };
-          }
-          return getHotkeyState();
-        }
-      } catch (error) {
-        onError?.(error);
-      }
-    }
-    if (!hotkeyConflict) {
-      hotkeyConflict = { desired, conflicts: ["os-registered"], reason: "registration-failed" };
-    }
+    hotkeyConflict = { desired, conflicts: ["os-registered"], reason: "registration-failed" };
     return getHotkeyState();
   };
   const registerGlobalHotkey = (customHotkey = configuredHotkey) => {
@@ -413,14 +411,17 @@ function createMiniQuickChat({
       return getHotkeyState();
     }
     if (configuredHotkey === "") return getHotkeyState();
-    const desired = typeof configuredHotkey === "string" && configuredHotkey.trim()
+    const isDefaultBinding = configuredHotkey === null;
+    const desired = !isDefaultBinding && typeof configuredHotkey === "string" && configuredHotkey.trim()
       ? configuredHotkey.trim()
       : defaultQuickChatHotkey(platform);
-    const isDefaultMacAltSpace = platform === "darwin" && desired.toLowerCase() === DEFAULT_MAC_HOTKEY.toLowerCase();
-    const conflictInfo = isDefaultMacAltSpace && typeof detectHotkeyConflicts === "function"
+    const shouldCheckDefaultConflict = isDefaultBinding
+      && platform === "darwin"
+      && desired.toLowerCase() === DEFAULT_MAC_HOTKEY.toLowerCase();
+    const conflictInfo = shouldCheckDefaultConflict && typeof detectHotkeyConflicts === "function"
       ? detectHotkeyConflicts({ platform })
       : { conflicted: false, conflicts: [] };
-    return applyHotkeyCandidates(desired, conflictInfo);
+    return applyHotkeyCandidates(desired, conflictInfo, { isDefaultBinding });
   };
   const registerGlobalHotkeyAsync = async (customHotkey = configuredHotkey) => {
     configuredHotkey = customHotkey === undefined ? null : customHotkey;
@@ -431,12 +432,15 @@ function createMiniQuickChat({
       return getHotkeyState();
     }
     if (configuredHotkey === "") return getHotkeyState();
-    const desired = typeof configuredHotkey === "string" && configuredHotkey.trim()
+    const isDefaultBinding = configuredHotkey === null;
+    const desired = !isDefaultBinding && typeof configuredHotkey === "string" && configuredHotkey.trim()
       ? configuredHotkey.trim()
       : defaultQuickChatHotkey(platform);
-    const isDefaultMacAltSpace = platform === "darwin" && desired.toLowerCase() === DEFAULT_MAC_HOTKEY.toLowerCase();
+    const shouldCheckDefaultConflict = isDefaultBinding
+      && platform === "darwin"
+      && desired.toLowerCase() === DEFAULT_MAC_HOTKEY.toLowerCase();
     let conflictInfo = { conflicted: false, conflicts: [] };
-    if (isDefaultMacAltSpace) {
+    if (shouldCheckDefaultConflict) {
       if (typeof detectHotkeyConflicts === "function") {
         conflictInfo = await Promise.resolve(detectHotkeyConflicts({ platform }));
       } else if (typeof detectHotkeyConflictsAsync === "function") {
@@ -444,7 +448,7 @@ function createMiniQuickChat({
       }
     }
     if (seq !== hotkeyRegistrationSeq || disposing) return getHotkeyState();
-    return applyHotkeyCandidates(desired, conflictInfo);
+    return applyHotkeyCandidates(desired, conflictInfo, { isDefaultBinding });
   };
   const getHotkeyState = () => ({
     enabled: isEnabled(),
@@ -503,7 +507,24 @@ function createMiniQuickChat({
       return true;
     },
     prepareClose,
-    cancelClose() { disposing = false; },
+    cancelClose() {
+      const restoreAccelerator = disposing ? savedAcceleratorBeforeClose : null;
+      disposing = false;
+      savedAcceleratorBeforeClose = null;
+      if (
+        restoreAccelerator
+        && configuredHotkey !== ""
+        && isEnabled()
+        && globalShortcut
+        && typeof globalShortcut.register === "function"
+      ) {
+        hotkeyRegistrationSeq += 1;
+        applyHotkeyCandidates(restoreAccelerator, { conflicted: false, conflicts: [] }, {
+          isDefaultBinding: configuredHotkey === null,
+        });
+      }
+      return getHotkeyState();
+    },
     async dispose({ timeoutMs = 8_000 } = {}) {
       prepareClose();
       if (window && !window.isDestroyed()) {

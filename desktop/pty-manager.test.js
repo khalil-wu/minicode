@@ -903,3 +903,72 @@ test("TERMINAL-08: pty-manager honors explicit shellProfile override and preserv
   const s2 = isolated.spawnSession(__dirname, "conv_shell_profile", "win_shell_profile", { shellProfile: "default" });
   assert.equal(s2.shell_profile, "zsh", "shell_profile must record resolved target.id rather than raw alias");
 });
+
+test("DESK-005: worktree setup shell environment delta is injected into local PTYs and skipped for remote hosts", async (t) => {
+  const utils = require("./utils");
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-desk005-pty-"));
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  const stateRoot = path.join(tempRoot, "state");
+  const worktreeRoot = path.join(tempRoot, "worktree");
+  const nestedCwd = path.join(worktreeRoot, "packages", "app");
+  fs.mkdirSync(path.join(stateRoot, "data"), { recursive: true });
+  fs.mkdirSync(nestedCwd, { recursive: true });
+  const key = utils.canonicalEnvPathKey(worktreeRoot);
+  fs.writeFileSync(
+    path.join(stateRoot, "data", "local-environment-shell.json"),
+    JSON.stringify({
+      [key]: {
+        set: { VIRTUAL_ENV: "/opt/wt-venv", PATH: "/opt/wt-venv/bin:/usr/bin", CUSTOM_WT_FLAG: "enabled" },
+        exclude: ["STALE_OLD_FLAG"],
+      },
+    }),
+    "utf8",
+  );
+
+  const spawnedEnvs = [];
+  manager.init({
+    pty: {
+      spawn(_shell, _args, opts) {
+        spawnedEnvs.push({ cwd: opts.cwd, env: { ...opts.env } });
+        let exitCb = null;
+        return {
+          pid: 500 + spawnedEnvs.length,
+          process: "zsh",
+          write() {},
+          resize() {},
+          kill() { exitCb?.({ exitCode: 0, signal: 0 }); },
+          onData() {},
+          onExit(cb) { exitCb = cb; },
+        };
+      },
+    },
+    assertTrustedPath: v => v,
+    sanitizedPtyEnv: (opts) => utils.sanitizedPtyEnv({
+      ...opts,
+      baseEnv: { PATH: "/usr/bin", STALE_OLD_FLAG: "old-value", KEEP_ME: "ok" },
+    }),
+    getWorktreeShellEnvironmentForCwd: (cwd) => utils.readWorktreeShellEnvironmentForCwd(cwd, { stateRoots: [stateRoot] }),
+    getWindowByInstanceId: () => ({ isDestroyed: () => false, webContents: { send() {} } }),
+  });
+
+  const localSession = manager.spawnSession(nestedCwd, "conv-desk005-local", "win-desk005", { hostId: "local" });
+  assert.equal(spawnedEnvs[0].env.VIRTUAL_ENV, "/opt/wt-venv");
+  assert.equal(spawnedEnvs[0].env.PATH, "/opt/wt-venv/bin:/usr/bin");
+  assert.equal(spawnedEnvs[0].env.CUSTOM_WT_FLAG, "enabled");
+  assert.equal("STALE_OLD_FLAG" in spawnedEnvs[0].env, false);
+  assert.equal(spawnedEnvs[0].env.KEEP_ME, "ok");
+
+  // Restart preserves worktree env injection
+  const restarted = await manager.restartSession(localSession.session_id, "conv-desk005-local", "win-desk005");
+  assert.ok(restarted);
+  assert.equal(spawnedEnvs[1].env.VIRTUAL_ENV, "/opt/wt-venv");
+  assert.equal("STALE_OLD_FLAG" in spawnedEnvs[1].env, false);
+
+  // Remote host does NOT receive local worktree shell env delta
+  manager.spawnSession(nestedCwd, "conv-desk005-remote", "win-desk005", { hostId: "ssh-prod" });
+  assert.equal("VIRTUAL_ENV" in spawnedEnvs[2].env, false);
+  assert.equal(spawnedEnvs[2].env.PATH, "/usr/bin");
+  assert.equal(spawnedEnvs[2].env.STALE_OLD_FLAG, "old-value");
+  await manager.killConversation("conv-desk005-local", undefined, "win-desk005");
+  await manager.killConversation("conv-desk005-remote", undefined, "win-desk005");
+});

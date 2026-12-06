@@ -167,7 +167,11 @@ function createThreadCatalogStore({
     return result;
   }
 
-  async function upsertThreads(hostId, entries = [], { hostKind = "local", displayName, syncWatermark } = {}) {
+  async function upsertThreads(
+    hostId,
+    entries = [],
+    { hostKind = "local", displayName, syncWatermark, removedThreadIds = [], authoritativeSnapshot = false } = {},
+  ) {
     if (!Array.isArray(entries)) return 0;
     const result = await callWorker("upsertThreads", {
       hostId: String(hostId || "local"),
@@ -175,6 +179,8 @@ function createThreadCatalogStore({
       hostKind,
       displayName,
       syncWatermark,
+      removedThreadIds: Array.isArray(removedThreadIds) ? removedThreadIds : [],
+      authoritativeSnapshot: Boolean(authoritativeSnapshot),
     });
     await refreshBootstrapCache();
     return Number(result?.upserted || 0);
@@ -188,7 +194,9 @@ function createThreadCatalogStore({
   async function removeThread(hostId, threadId) {
     const payload = typeof hostId === "object" && hostId !== null
       ? hostId
-      : { hostId: String(hostId || "local"), threadId: String(threadId || "") };
+      : (Array.isArray(threadId)
+        ? { hostId: String(hostId || "local"), threadIds: threadId }
+        : { hostId: String(hostId || "local"), threadId: String(threadId || "") });
     const result = await callWorker("removeThread", payload);
     await refreshBootstrapCache();
     return Number(result?.removed || 0);

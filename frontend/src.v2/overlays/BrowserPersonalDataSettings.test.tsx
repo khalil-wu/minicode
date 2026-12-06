@@ -4,6 +4,8 @@ import { useRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserPersonalDataSettings } from "./BrowserPersonalDataSettings";
+import { BrowserBookmarksSettings } from "./BrowserBookmarksSettings";
+import { syncDesktopBrowserBookmarks } from "../panels/browserBookmarks";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { LanguageProvider } from "../i18n";
 import { clearBrowserData } from "../lib/browser-data";
@@ -11,8 +13,62 @@ import * as toast from "./ToastContainer";
 import { recordQueuedMessageUndo, resetQueuedMessageHistoryForTests, routeQueuedMessageHistory } from "../composer/queued-message-undo";
 import type { BrowserContact, BrowserDataSummary, BrowserDataTimeRange, BrowserSavedPassword } from "../desktop/runtime";
 
-const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock } = vi.hoisted(() => {
+const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmarksStore, bookmarksApi } = vi.hoisted(() => {
   let undoSeq = 0;
+  const bookmarksStore = {
+    items: [] as Array<{ id: string; title: string; url: string; folder: string; createdAt: number }>,
+    listeners: new Set<(items: any[]) => void>(),
+  };
+  const emitBookmarks = () => {
+    const snap = bookmarksStore.items.map(item => ({ ...item }));
+    for (const cb of bookmarksStore.listeners) cb(snap);
+  };
+  const bookmarksApi = {
+    bookmarks: vi.fn(async () => bookmarksStore.items.map(item => ({ ...item }))),
+    addBookmark: vi.fn(async (entry: { title?: string; url: string; folder?: string }) => {
+      const next = { id: `bm-${bookmarksStore.items.length + 1}`, title: entry.title || entry.url, url: entry.url, folder: entry.folder || "", createdAt: Date.now() };
+      bookmarksStore.items = [next, ...bookmarksStore.items.filter(i => !(i.url === next.url && i.folder === next.folder))];
+      emitBookmarks();
+      return { bookmark: next, bookmarks: bookmarksStore.items.map(i => ({ ...i })) };
+    }),
+    updateBookmark: vi.fn(async (id: string, patch: { title?: string; url?: string; folder?: string }) => {
+      bookmarksStore.items = bookmarksStore.items.map(item => item.id === id
+        ? { ...item, title: patch.title ?? item.title, url: patch.url ?? item.url, folder: patch.folder ?? item.folder }
+        : item);
+      const updated = bookmarksStore.items.find(i => i.id === id) ?? null;
+      emitBookmarks();
+      return updated;
+    }),
+    removeBookmarks: vi.fn(async ({ ids }: { ids: string[] }) => {
+      const removeSet = new Set(ids);
+      bookmarksStore.items = bookmarksStore.items.filter(i => !removeSet.has(i.id));
+      emitBookmarks();
+      return ids.length;
+    }),
+    importBookmarks: vi.fn(async (items: Array<{ title?: string; url: string; folder?: string }>) => {
+      let imported = 0;
+      let skippedExisting = 0;
+      for (const item of items) {
+        const folder = item.folder || "";
+        if (!bookmarksStore.items.some(existing => existing.url === item.url && existing.folder === folder)) {
+          bookmarksStore.items.push({ id: `imp-${++imported}`, title: item.title || item.url, url: item.url, folder, createdAt: Date.now() });
+        } else {
+          skippedExisting += 1;
+        }
+      }
+      emitBookmarks();
+      return { imported, skippedExisting, skippedInvalid: 0, total: bookmarksStore.items.length, bookmarks: bookmarksStore.items.map(i => ({ ...i })) };
+    }),
+    clearBookmarks: vi.fn(async () => {
+      bookmarksStore.items = [];
+      emitBookmarks();
+      return true;
+    }),
+    onBookmarksChanged: (cb: (items: any[]) => void) => {
+      bookmarksStore.listeners.add(cb);
+      return () => { bookmarksStore.listeners.delete(cb); };
+    },
+  };
   const records = {
     passwords: [] as BrowserSavedPassword[],
     removedPasswords: [] as Array<{ token: string; record: BrowserSavedPassword }>,
@@ -67,11 +123,19 @@ const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock } = vi.h
     downloads: { count: timeRange === "lastHour" ? 1 : 4 },
     capabilities: { history: true, siteData: true, cache: true, downloads: true, formData: true, siteSettings: true },
   }));
-  return { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock };
+  return { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmarksStore, bookmarksApi };
 });
 vi.mock("../desktop/runtime", async (load) => ({
   ...await load<typeof import("../desktop/runtime")>(),
-  desktop: () => ({ preferences: sidebarWidthHost, browserPersonalData: api, embeddedBrowser: { clearBrowsingData: clearBrowsingDataMock, getBrowsingDataSummary: getBrowsingDataSummaryMock } }),
+  isDesktop: () => true,
+  desktop: () => ({ preferences: sidebarWidthHost, browserPersonalData: api, browser: bookmarksApi, embeddedBrowser: { clearBrowsingData: clearBrowsingDataMock, getBrowsingDataSummary: getBrowsingDataSummaryMock } }),
+  browserBookmarksList: () => bookmarksApi.bookmarks(),
+  browserBookmarkAdd: (entry: { title?: string; url: string; folder?: string }) => bookmarksApi.addBookmark(entry),
+  browserBookmarkUpdate: (id: string, patch: { title?: string; url?: string; folder?: string }) => bookmarksApi.updateBookmark(id, patch),
+  browserBookmarksRemove: (ids: string[]) => bookmarksApi.removeBookmarks({ ids }),
+  browserBookmarksImport: (items: Array<{ title?: string; url: string; folder?: string }>) => bookmarksApi.importBookmarks(items),
+  browserBookmarksClear: () => bookmarksApi.clearBookmarks(),
+  onDesktopBrowserBookmarksChanged: (cb: (items: any[]) => void) => bookmarksApi.onBookmarksChanged(cb),
   embeddedBrowserClearBrowsingData: (...args: Parameters<typeof clearBrowsingDataMock>) => clearBrowsingDataMock(...args),
   embeddedBrowserGetBrowsingDataSummary: (...args: Parameters<typeof getBrowsingDataSummaryMock>) => getBrowsingDataSummaryMock(...args),
 }));
@@ -1668,4 +1732,50 @@ it("W4FE2-03: renders malformed saved password origins without crashing and guar
   records.contacts = [];
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(() => fireEvent.click(editMenuItem)).not.toThrow();
+});
+
+it("DESK-018: BrowserBookmarksSettings persists bookmark edits, JSON imports, and clear-all through desktop IPC across sync", async () => {
+  localStorage.clear();
+  bookmarksStore.items = [
+    { id: "bm-1", title: "Original Docs", url: "https://docs.example.com/", folder: "Work", createdAt: 1000 },
+  ];
+  render(<LanguageProvider><BrowserBookmarksSettings active /></LanguageProvider>);
+
+  // Initial desktop sync loads persisted bookmark
+  expect(await screen.findByText(/Original Docs/)).toBeTruthy();
+
+  // 1) Edit bookmark -> persists via browserBookmarkUpdate and survives subsequent desktop sync
+  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+  const titleInput = screen.getByDisplayValue("Original Docs");
+  fireEvent.change(titleInput, { target: { value: "Edited Docs Title" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(bookmarksApi.updateBookmark).toHaveBeenCalledWith("bm-1", expect.objectContaining({
+    title: "Edited Docs Title",
+    url: "https://docs.example.com/",
+    folder: "Work",
+  })));
+  await syncDesktopBrowserBookmarks();
+  expect(await screen.findByText(/Edited Docs Title/)).toBeTruthy();
+
+  // 2) JSON import -> persists via browserBookmarksImport and survives subsequent desktop sync
+  const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+  const jsonFile = new File(
+    [JSON.stringify([{ title: "Imported Guide", url: "https://guide.example.com/", folder: "Ref" }])],
+    "bookmarks.json",
+    { type: "application/json" },
+  );
+  Object.defineProperty(jsonFile, "text", {
+    value: async () => JSON.stringify([{ title: "Imported Guide", url: "https://guide.example.com/", folder: "Ref" }]),
+  });
+  fireEvent.change(fileInput, { target: { files: [jsonFile] } });
+  await waitFor(() => expect(bookmarksApi.importBookmarks).toHaveBeenCalledWith([
+    expect.objectContaining({ title: "Imported Guide", url: "https://guide.example.com/", folder: "Ref" }),
+  ]));
+  await syncDesktopBrowserBookmarks();
+  expect(await screen.findByText(/Imported Guide/)).toBeTruthy();
+
+  // 3) Clear all -> persists via browserBookmarksClear
+  fireEvent.click(screen.getByRole("button", { name: "清空全部" }));
+  await waitFor(() => expect(bookmarksApi.clearBookmarks).toHaveBeenCalledTimes(1));
+  expect(bookmarksStore.items).toEqual([]);
 });

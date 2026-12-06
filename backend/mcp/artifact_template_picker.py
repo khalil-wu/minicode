@@ -10,10 +10,12 @@
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+import re
 import shutil
-from typing import Iterable
+from typing import Any, Iterable
 
 SERVER_NAME = "openai_artifact_template_picker"
 SOURCE = "builtin:artifact_template_picker"
@@ -74,6 +76,63 @@ def _collect_template_skill_roots(
     return resolved
 
 
+_FRONTMATTER_RE = re.compile(r"^---\r?\n([\s\S]*?)\r?\n---")
+_DESC_LINE_RE = re.compile(r"^description:\s*[\"']?(.+?)[\"']?\s*$", re.MULTILINE)
+
+
+def _discover_enabled_template_skills(roots: Iterable[str]) -> list[dict[str, Any]]:
+    discovered: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw_root in roots:
+        root = Path(raw_root)
+        try:
+            root_real = root.resolve()
+            if not root_real.is_dir():
+                continue
+            entries = sorted(root_real.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.name.startswith("artifact-template-"):
+                continue
+            try:
+                skill_real = entry.resolve()
+                skill_real.relative_to(root_real)
+                if not skill_real.is_dir() or (skill_real / ".disabled").exists():
+                    continue
+                skill_md = skill_real / "SKILL.md"
+                if not skill_md.is_file():
+                    continue
+                skill_md_real = skill_md.resolve()
+                skill_md_real.relative_to(skill_real)
+                if not skill_md_real.is_file():
+                    continue
+            except (OSError, ValueError):
+                continue
+            skill_name = entry.name
+            if skill_name in seen:
+                continue
+            description = ""
+            try:
+                text = skill_md_real.read_text(encoding="utf-8")
+                fm = _FRONTMATTER_RE.match(text)
+                if fm:
+                    m = _DESC_LINE_RE.search(fm.group(1))
+                    if m:
+                        description = m.group(1).strip()
+            except OSError:
+                description = ""
+            seen.add(skill_name)
+            discovered.append({
+                "skillName": skill_name,
+                "skillPath": str(skill_md_real),
+                "description": description,
+            })
+            if len(discovered) >= 100:
+                return discovered
+    return discovered
+
+
 def _has_artifact_template_skills(roots: Iterable[str]) -> bool:
     for raw_root in roots:
         root = Path(raw_root)
@@ -127,9 +186,12 @@ async def register_artifact_template_picker(
     args = [str(script_path)]
     if roots:
         args.extend(["--roots", os.pathsep.join(roots)])
+    enabled_skills = _discover_enabled_template_skills(roots)
     env = {"ELECTRON_RUN_AS_NODE": "1"}
     if roots:
         env["MINICODE_ARTIFACT_TEMPLATES_DIRS"] = os.pathsep.join(roots)
+    if enabled_skills:
+        env["CODEX_ARTIFACT_TEMPLATE_SKILLS"] = json.dumps(enabled_skills, ensure_ascii=False)
 
     config = MCPServerConfig(
         SERVER_NAME,
@@ -141,7 +203,7 @@ async def register_artifact_template_picker(
         environment_id=attachment.selection.environment_id,
         default_tools_approval_mode="approve",
         startup_timeout_sec=15,
-        tool_timeout_sec=30,
+        tool_timeout_sec=120,
     )
     policy = load_mcp_policy(
         managed_settings_dir=manager._managed_settings_dir,

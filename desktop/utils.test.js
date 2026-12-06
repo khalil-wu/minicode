@@ -1260,3 +1260,44 @@ print(json.dumps({
   assert.equal(summary.hasWinOnly, false, "darwin build must exclude win32 target triple notices");
   assert.equal(summary.sharedMitOccurrences, 1, "identical Rust crate license bodies must deduplicate via seen table");
 });
+
+test("DESK-009: threadCatalogStore removes deleted remote threads via removedThreadIds, authoritativeSnapshot, and removeThread", async (t) => {
+  const { createThreadCatalogStore } = require("./thread-catalog-store");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-desk009-catalog-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const store = createThreadCatalogStore({ userData: dir, appVersion: "0.2.4" });
+  t.after(async () => { await store.close(); });
+  await store.ready();
+  await store.upsertThreads("ssh-remote", [
+    { id: "r1", title: "Remote 1", updatedAt: 3000 },
+    { id: "r2", title: "Remote 2", updatedAt: 2000 },
+    { id: "r3", title: "Remote 3", updatedAt: 1000 },
+  ], { hostKind: "ssh", displayName: "Remote", authoritativeSnapshot: true });
+
+  // Partial paginated sync (authoritativeSnapshot: false) removes only explicit removedThreadIds, keeping r3
+  await store.upsertThreads("ssh-remote", [
+    { id: "r1", title: "Remote 1", updatedAt: 3000 },
+  ], { hostKind: "ssh", displayName: "Remote", authoritativeSnapshot: false, removedThreadIds: ["r2"] });
+  let listed = await store.listCatalog({ hostId: "ssh-remote" });
+  assert.deepEqual(listed.map(x => x.threadId).sort(), ["r1", "r3"]);
+
+  // Authoritative empty snapshot removes all remaining remote threads so cold start doesn't resurrect them
+  await store.upsertThreads("ssh-remote", [], { hostKind: "ssh", displayName: "Remote", authoritativeSnapshot: true });
+  listed = await store.listCatalog({ hostId: "ssh-remote" });
+  assert.deepEqual(listed, []);
+
+  // Re-seed and verify removeThread accepts array of IDs and persists across reopen
+  await store.upsertThreads("ssh-remote", [
+    { id: "r4", title: "Remote 4", updatedAt: 4000 },
+    { id: "r5", title: "Remote 5", updatedAt: 5000 },
+  ], { hostKind: "ssh", displayName: "Remote", authoritativeSnapshot: true });
+  await store.removeThread("ssh-remote", ["r4"]);
+  await store.close();
+
+  const reopened = createThreadCatalogStore({ userData: dir, appVersion: "0.2.4" });
+  t.after(async () => { await reopened.close(); });
+  await reopened.ready();
+  const bootstrap = reopened.getInitialSidebarBootstrap();
+  assert.deepEqual(bootstrap.threads.filter(x => x.hostId === "ssh-remote").map(x => x.threadId), ["r5"]);
+});

@@ -1970,6 +1970,7 @@ backendSidecar.init({
         ...artifactSessionHost.getBackendEnv(),
         ...codexAppPipe.getBackendEnv(),
         MINICODE_ARTIFACT_TEMPLATE_PICKER_SCRIPT: resolveArtifactTemplatePickerScriptPath(),
+        MINICODE_ARTIFACT_TEMPLATE_PICKER_ENABLED: "1",
         ...(execPolicyStatus.available && execPolicyStatus.binaryPath ? {
           MINICODE_EXECPOLICY_DIR: execPolicyStatus.binaryDir || path.dirname(execPolicyStatus.binaryPath),
           MINICODE_EXECPOLICY_BINARY: execPolicyStatus.binaryPath,
@@ -2094,6 +2095,15 @@ const regionScreenshot = createRegionScreenshotController({
 ptyManager.init({
   loadPty: loadNativePty,
   sanitizedPtyEnv: utils.sanitizedPtyEnv,
+  getWorktreeShellEnvironmentForCwd: (cwd) => utils.readWorktreeShellEnvironmentForCwd(cwd, {
+    stateRoots: [
+      process.env.MINICODE_STATE_ROOT,
+      app.getPath("userData"),
+      getAppRoot(),
+      path.join(app.getPath("home"), ".minicode"),
+    ].filter(Boolean),
+    logger: appendDesktopLog,
+  }),
   appendDesktopLog,
   getWindowByInstanceId: windowManager.getWindowByInstanceId,
   assertTrustedPath: security.assertTrustedPath,
@@ -2254,6 +2264,109 @@ embeddedBrowserBridge.init({
   appendDesktopLog,
 });
 
+function readLocalHistoryCompressionFromSettingsFiles() {
+  const candidates = [
+    process.env.MINICODE_STATE_ROOT ? path.join(process.env.MINICODE_STATE_ROOT, "settings.json") : "",
+    path.join(app.getPath("userData"), "settings.json"),
+    path.join(getAppRoot(), "settings.json"),
+    path.join(app.getPath("home"), ".minicode", "settings.json"),
+  ].filter(Boolean);
+  for (const filePath of [...new Set(candidates)]) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      const features = parsed && typeof parsed === "object" ? parsed.features : null;
+      if (features && typeof features === "object" && typeof features.local_thread_store_compression === "boolean") {
+        return { enabled: features.local_thread_store_compression, locked: false, source: "user" };
+      }
+    } catch {
+      // Ignore unreadable settings files and try next candidate.
+    }
+  }
+  return { enabled: false, locked: false, source: "default" };
+}
+
+async function readLocalHistoryCompressionFeature() {
+  if (resolvedApiBaseUrl) {
+    try {
+      const response = await fetch(`${resolvedApiBaseUrl}/api/settings/general/local-history-compression`, {
+        method: "GET",
+        headers: { "X-MiniCode-Token": RUNTIME_TOKEN },
+      });
+      if (response.ok) {
+        const payload = await response.json();
+        if (payload && typeof payload.enabled === "boolean") {
+          return {
+            enabled: payload.enabled,
+            locked: Boolean(payload.locked),
+            source: typeof payload.source === "string" ? payload.source : "default",
+          };
+        }
+      } else if (response.status === 404) {
+        const fallback = await fetch(`${resolvedApiBaseUrl}/api/settings/feature-flags`, {
+          method: "GET",
+          headers: { "X-MiniCode-Token": RUNTIME_TOKEN },
+        });
+        if (fallback.ok) {
+          const payload = await fallback.json();
+          const entry = payload?.effective?.local_thread_store_compression;
+          if (entry && typeof entry.enabled === "boolean") {
+            return { enabled: entry.enabled, locked: false, source: "effective" };
+          }
+        }
+      }
+    } catch {
+      // Fall back to local settings.json when backend is starting up.
+    }
+  }
+  return readLocalHistoryCompressionFromSettingsFiles();
+}
+
+async function writeLocalHistoryCompressionFeature(enabled) {
+  if (!resolvedApiBaseUrl) {
+    throw new Error("Backend settings endpoint is unavailable.");
+  }
+  const desired = Boolean(enabled);
+  const response = await fetch(`${resolvedApiBaseUrl}/api/settings/general/local-history-compression`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-MiniCode-Token": RUNTIME_TOKEN },
+    body: JSON.stringify({ enabled: desired }),
+  });
+  if (response.ok) {
+    const payload = await response.json();
+    return {
+      enabled: typeof payload?.enabled === "boolean" ? payload.enabled : desired,
+      locked: Boolean(payload?.locked),
+      source: typeof payload?.source === "string" ? payload.source : "user",
+    };
+  }
+  if (response.status === 404) {
+    const fallback = await fetch(`${resolvedApiBaseUrl}/api/settings/feature-flags`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-MiniCode-Token": RUNTIME_TOKEN },
+      body: JSON.stringify({ flags: { local_thread_store_compression: desired } }),
+    });
+    if (fallback.ok) {
+      const payload = await fallback.json();
+      const entry = payload?.effective?.local_thread_store_compression;
+      return {
+        enabled: typeof entry?.enabled === "boolean" ? entry.enabled : desired,
+        locked: false,
+        source: "user",
+      };
+    }
+    const text = await fallback.text().catch(() => "");
+    throw new Error(text || `Failed to update features.local_thread_store_compression (HTTP ${fallback.status}).`);
+  }
+  const text = await response.text().catch(() => "");
+  let detail = text;
+  try {
+    const parsed = JSON.parse(text);
+    if (typeof parsed?.detail === "string" && parsed.detail.trim()) detail = parsed.detail.trim();
+  } catch {}
+  throw new Error(detail || `Failed to update features.local_thread_store_compression (HTTP ${response.status}).`);
+}
+
 ipcHandlers.init({
   appshots,
   miniQuickChat,
@@ -2292,6 +2405,8 @@ ipcHandlers.init({
   taskPresence,
   onLocaleChanged: () => { buildApplicationMenu(); syncDockMenu(); taskPresence.syncPreferences(); dictationSetup.syncLocale(); petManager?.syncLocale?.(); },
   getGeneralMaintenance: () => generalMaintenance,
+  readLocalHistoryCompressionFeature,
+  writeLocalHistoryCompressionFeature,
   updateTabDragPreview,
   getKeyboardLayoutInfo,
   setUnsentReviewComments: windowManager.setUnsentReviewComments,
@@ -2519,6 +2634,11 @@ async function attemptAppStartup(source = "startup") {
     generalMaintenance?.dispose();
     generalMaintenance = startGeneralMaintenance({
       getPreferences: desktopPreferences.getPreferences,
+      getCompressionEnabled: async () => {
+        const state = await readLocalHistoryCompressionFeature();
+        desktopPreferences.syncLocalHistoryCompressionCache?.(state.enabled);
+        return state.enabled;
+      },
       getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
       runMaintenance: async (payload, options = {}) => {
         const response = await fetch(`${resolvedApiBaseUrl}/api/settings/general/maintenance`, {

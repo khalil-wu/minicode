@@ -1217,3 +1217,66 @@ test("W10DW5-03: MCP App and in-memory Visualization sandbox partitions enforce 
   vizPrefs.session.webRequest.checkRequest({ url: "https://cdn.jsdelivr.net/npm/chart.js", resourceType: "script", webContentsId: vizGuest.id }, r => { vizAllowed = r; });
   assert.deepEqual(vizAllowed, { cancel: false });
 });
+
+test("DESK-007: clearMcpAppData clears pre-restart persisted MCP connector and isolated app partitions on disk", async (t) => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { createSandboxServices, MCP_APP_PARTITION } = require("./sandbox-services");
+
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-desk007-"));
+  t.after(() => fs.rmSync(userDataDir, { recursive: true, force: true }));
+  const partitionsDir = path.join(userDataDir, "Partitions");
+  const diskConnDir = `minicode-mcp-conn-${"a".repeat(48)}`;
+  const diskAppDir = `minicode-mcp-app-${"b".repeat(32)}`;
+  fs.mkdirSync(path.join(partitionsDir, diskConnDir), { recursive: true });
+  fs.mkdirSync(path.join(partitionsDir, diskAppDir), { recursive: true });
+  fs.mkdirSync(path.join(partitionsDir, "minicode-embedded-browser"), { recursive: true });
+
+  const cleared = [];
+  const makeSession = () => {
+    const byPartition = new Map();
+    return {
+      defaultSession: { storagePath: userDataDir },
+      fromPartition(partition) {
+        if (byPartition.has(partition)) return byPartition.get(partition);
+        const s = {
+          partition,
+          on() {},
+          protocol: { handle() {} },
+          webRequest: { onBeforeRequest() {} },
+          setPermissionRequestHandler() {},
+          setPermissionCheckHandler() {},
+          async clearData(opts) { cleared.push({ partition, opts }); },
+        };
+        byPartition.set(partition, s);
+        return s;
+      },
+    };
+  };
+
+  // Run 1: prepare an isolated connector partition (records in durable registry)
+  const session1 = makeSession();
+  const svc1 = createSandboxServices({ session: session1, ipcMain: { on() {} }, logger() {}, userDataDir });
+  const prepared = svc1.mcpAppSandbox.prepare(
+    1,
+    `http://mcp-app-${"f".repeat(48)}.localhost:8799/mcp-app/frame/tok1`,
+    "http://127.0.0.1:8799",
+    { connectorId: "linear-workspace" },
+  );
+  assert.match(prepared.partition, /^persist:minicode-mcp-conn-/);
+
+  // Run 2 (simulated restart with fresh service instance; apps NOT reopened yet)
+  const session2 = makeSession();
+  const svc2 = createSandboxServices({ session: session2, ipcMain: { on() {} }, logger() {}, userDataDir });
+  await svc2.mcpAppSandbox.clearData();
+  const clearedPartitions = new Set(cleared.map(item => item.partition));
+  assert.equal(clearedPartitions.has(MCP_APP_PARTITION), true);
+  assert.equal(clearedPartitions.has(`persist:${diskConnDir}`), true);
+  assert.equal(clearedPartitions.has(`persist:${diskAppDir}`), true);
+  assert.equal(clearedPartitions.has(prepared.partition), true);
+  assert.equal(clearedPartitions.has("persist:minicode-embedded-browser"), false, "non-MCP browser partition must NEVER be cleared");
+  for (const item of cleared) {
+    assert.deepEqual(item.opts, { dataTypes: ["cache", "siteData"] });
+  }
+});

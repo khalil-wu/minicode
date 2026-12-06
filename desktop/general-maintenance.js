@@ -5,6 +5,7 @@ const DEFAULT_MAINTENANCE_TIMEOUT_MS = 120_000;
 /** Compression runs at startup and when toggled on; auto-archive keeps Source sQe/oQe idle cadence. */
 function startGeneralMaintenance({
   getPreferences,
+  getCompressionEnabled = null,
   getIdleSeconds,
   runMaintenance,
   onError = () => {},
@@ -104,21 +105,64 @@ function startGeneralMaintenance({
     }
   };
 
-  let lastCompressionEnabled = Boolean(getPreferences()?.localHistoryCompression);
-  if (lastCompressionEnabled) {
-    void triggerCompression();
+  let lastCompressionEnabled = false;
+  const resolveCompressionEnabled = () => {
+    if (typeof getCompressionEnabled === "function") {
+      try {
+        return getCompressionEnabled();
+      } catch (error) {
+        if (!disposed) onError(error);
+        return false;
+      }
+    }
+    return Boolean(getPreferences()?.localHistoryCompression);
+  };
+
+  const initialCompression = resolveCompressionEnabled();
+  if (initialCompression && typeof initialCompression.then === "function") {
+    void initialCompression
+      .then((enabled) => {
+        if (disposed) return;
+        lastCompressionEnabled = Boolean(enabled);
+        if (lastCompressionEnabled) {
+          void triggerCompression();
+        }
+      })
+      .catch((error) => {
+        if (!disposed) onError(error);
+      });
+  } else {
+    lastCompressionEnabled = Boolean(initialCompression);
+    if (lastCompressionEnabled) {
+      void triggerCompression();
+    }
   }
   ensureTimerState();
 
   const syncPreferences = (patch = null) => {
     if (disposed) return;
     ensureTimerState();
-    const currentCompression = Boolean(getPreferences()?.localHistoryCompression);
-    const explicitlyEnabled = Boolean(patch && typeof patch === "object" && patch.localHistoryCompression === true);
-    const flippedOn = currentCompression && !lastCompressionEnabled;
-    lastCompressionEnabled = currentCompression;
-    if (explicitlyEnabled || flippedOn) {
-      void triggerCompression();
+    const applyNext = (nextEnabled) => {
+      if (disposed) return;
+      const currentCompression = Boolean(nextEnabled);
+      const explicitlyEnabled = Boolean(patch && typeof patch === "object" && patch.localHistoryCompression === true);
+      const flippedOn = currentCompression && !lastCompressionEnabled;
+      lastCompressionEnabled = currentCompression;
+      if (explicitlyEnabled || flippedOn) {
+        void triggerCompression();
+      }
+    };
+    if (patch && typeof patch === "object" && typeof patch.localHistoryCompression === "boolean") {
+      applyNext(patch.localHistoryCompression);
+      return;
+    }
+    const nextOrPromise = resolveCompressionEnabled();
+    if (nextOrPromise && typeof nextOrPromise.then === "function") {
+      void nextOrPromise.then(applyNext).catch((error) => {
+        if (!disposed) onError(error);
+      });
+    } else {
+      applyNext(nextOrPromise);
     }
   };
 

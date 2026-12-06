@@ -151,6 +151,18 @@ export function hydrateConversationsFromThreadCatalog(): number {
   return 0;
 }
 
+function isInventoryPaginated(state: ReturnType<typeof useAppStore.getState>): boolean {
+  const dir = state.conversationDirectory;
+  if (!dir) return false;
+  if (typeof dir.nextCursor === "string" && dir.nextCursor.trim().length > 0) return true;
+  if (dir.projectCursors && typeof dir.projectCursors === "object") {
+    for (const cursor of Object.values(dir.projectCursors)) {
+      if (typeof cursor === "string" && cursor.trim().length > 0) return true;
+    }
+  }
+  return false;
+}
+
 export function startThreadCatalogSync(options?: { debounceMs?: number }): () => void {
   const native = desktop();
   if (!native) return () => {};
@@ -158,11 +170,13 @@ export function startThreadCatalogSync(options?: { debounceMs?: number }): () =>
   hydrateConversationsFromThreadCatalog();
 
   const upsertApi = native.threadCatalog?.upsert;
-  if (!upsertApi) return () => {};
+  const removeApi = native.threadCatalog?.remove;
+  if (!upsertApi && !removeApi) return () => {};
 
   let lastPayloadSignature = "";
   let timer: ReturnType<typeof setTimeout> | null = null;
   let dirty = false;
+  const syncedThreadIdsByHost = new Map<string, Set<string>>();
 
   const flushUpsert = () => {
     if (timer !== null) {
@@ -173,31 +187,47 @@ export function startThreadCatalogSync(options?: { debounceMs?: number }): () =>
     const state = useAppStore.getState();
     // Only write back authoritative inventory synced from the backend so an empty
     // cold-start store or speculative cache never overwrites SQLite state.
-    if (state.conversationInventoryRevision <= 0 || state.conversations.length === 0) return;
+    if (state.conversationInventoryRevision <= 0) return;
     const host = currentCatalogHost();
     const pinnedIds = new Set(state.pinnedConversationIds);
     const threads = state.conversations
       .filter((item) => item.id && !item.attachedToThreadId && item.conversationType !== "side_chat")
       .map((item) => mapConversationMetaToCatalogEntry(item, pinnedIds));
-    if (threads.length === 0) return;
+    const currentIds = new Set(threads.map((item) => String(item.threadId)));
+    const previousIds = syncedThreadIdsByHost.get(host.hostId);
+    const removedThreadIds = previousIds
+      ? [...previousIds].filter((id) => !currentIds.has(id))
+      : [];
+    const authoritativeSnapshot = !isInventoryPaginated(state);
+    if (threads.length === 0 && removedThreadIds.length === 0 && !authoritativeSnapshot) return;
     const payload = {
       hostId: host.hostId,
       hostKind: host.hostKind,
       displayName: host.displayName,
       threads,
+      ...(removedThreadIds.length > 0 ? { removedThreadIds } : {}),
+      authoritativeSnapshot,
     };
     const signature = JSON.stringify(payload);
     if (signature === lastPayloadSignature) return;
     lastPayloadSignature = signature;
-    void upsertApi(payload).catch((error) => {
-      lastPayloadSignature = "";
-      console.warn("[thread-catalog] upsert failed", error);
-    });
+    syncedThreadIdsByHost.set(host.hostId, currentIds);
+    if (removedThreadIds.length > 0 && typeof removeApi === "function") {
+      void removeApi({ hostId: host.hostId, threadIds: removedThreadIds }).catch((error) => {
+        console.warn("[thread-catalog] remove failed", error);
+      });
+    }
+    if (typeof upsertApi === "function") {
+      void upsertApi(payload).catch((error) => {
+        lastPayloadSignature = "";
+        console.warn("[thread-catalog] upsert failed", error);
+      });
+    }
   };
 
   const scheduleUpsert = () => {
     const state = useAppStore.getState();
-    if (state.conversationInventoryRevision <= 0 || state.conversations.length === 0) return;
+    if (state.conversationInventoryRevision <= 0) return;
     dirty = true;
     if (debounceMs <= 0) {
       flushUpsert();
@@ -209,9 +239,17 @@ export function startThreadCatalogSync(options?: { debounceMs?: number }): () =>
 
   scheduleUpsert();
   const unsubscribe = useAppStore.subscribe(
-    (state) => [state.conversations, state.pinnedConversationIds, state.conversationInventoryRevision] as const,
+    (state) => [
+      state.conversations,
+      state.pinnedConversationIds,
+      state.conversationInventoryRevision,
+      state.conversationDirectory,
+    ] as const,
     scheduleUpsert,
-    { equalityFn: (left, right) => left[0] === right[0] && left[1] === right[1] && left[2] === right[2] },
+    {
+      equalityFn: (left, right) =>
+        left[0] === right[0] && left[1] === right[1] && left[2] === right[2] && left[3] === right[3],
+    },
   );
 
   return () => {

@@ -336,6 +336,8 @@ test("W11SET-03: artifact-template-picker-mcp.mjs stdio JSON-RPC server lists/ch
   t.after(() => { try { child.kill(); } catch {} });
 
   const responses = new Map();
+  const serverRequests = [];
+  let onServerRequest = null;
   let buf = "";
   child.stdout.on("data", (chunk) => {
     buf += chunk.toString("utf8");
@@ -344,6 +346,11 @@ test("W11SET-03: artifact-template-picker-mcp.mjs stdio JSON-RPC server lists/ch
     for (const line of lines) {
       if (!line.trim()) continue;
       const msg = JSON.parse(line);
+      if (typeof msg.method === "string") {
+        serverRequests.push(msg);
+        if (typeof onServerRequest === "function") onServerRequest(msg);
+        continue;
+      }
       if (msg.id != null) {
         const resolver = responses.get(msg.id);
         if (resolver) {
@@ -361,8 +368,13 @@ test("W11SET-03: artifact-template-picker-mcp.mjs stdio JSON-RPC server lists/ch
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
   });
 
-  const initRes = await rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1.0" } });
-  assert.equal(initRes.result.serverInfo.name, "minicode_artifact_template_picker");
+  const replyToServer = (id, result) => {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+  };
+
+  // Without client form/elicitation capability, choose_artifact_template MUST return unsupported instead of silently selecting
+  const initNoCaps = await rpc(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1.0" } });
+  assert.equal(initNoCaps.result.serverInfo.name, "minicode_artifact_template_picker");
 
   const listTools = await rpc(2, "tools/list");
   assert.deepEqual(listTools.result.tools.map((tool) => tool.name), ["list_artifact_templates", "choose_artifact_template"]);
@@ -376,13 +388,78 @@ test("W11SET-03: artifact-template-picker-mcp.mjs stdio JSON-RPC server lists/ch
   assert.deepEqual(ids.sort(), ["artifact-template-budget-sheet", "artifact-template-quarterly-deck"]);
   assert.equal(ids.includes("artifact-template-symlink-escape"), false, "symlink escaping root must be filtered out");
 
-  const chosen = await rpc(5, "tools/call", { name: "choose_artifact_template", arguments: { templateId: "artifact-template-quarterly-deck" } });
-  assert.equal(chosen.result.isError, undefined);
+  const unsupportedRes = await rpc(5, "tools/call", {
+    name: "choose_artifact_template",
+    arguments: { artifactKind: "presentation", templates: [{ skillName: "artifact-template-quarterly-deck" }] },
+  });
+  assert.equal(unsupportedRes.result.structuredContent.status, "unsupported");
+  assert.equal(serverRequests.length, 0);
+
+  // Re-initialize with openai/elicitation form capability and verify preview select, cancel, and upload roundtrips
+  await rpc(6, "initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: { extensions: { "openai/elicitation": { form: {} } } },
+    clientInfo: { name: "test", version: "1.0" },
+  });
+
+  // 1) User selects offered template from preview prompt
+  onServerRequest = (req) => {
+    assert.equal(req.method, "openai/elicitation/create");
+    const selectionProp = req.params.requestedSchema.properties.selection;
+    assert.equal(selectionProp["x-openai-input"].options.length, 1);
+    assert.deepEqual(selectionProp["x-openai-input"].userOptions.accept, [".pptx"]);
+    replyToServer(req.id, {
+      action: "accept",
+      content: { selection: selectionProp["x-openai-input"].options[0].uri },
+    });
+  };
+  const chosen = await rpc(7, "tools/call", {
+    name: "choose_artifact_template",
+    arguments: { artifactKind: "presentation", templates: [{ skillName: "artifact-template-quarterly-deck" }] },
+  });
+  assert.equal(chosen.result.structuredContent.status, "selected");
+  assert.equal(chosen.result.structuredContent.skillName, "artifact-template-quarterly-deck");
   assert.equal(chosen.result.structuredContent.selected.artifactType, "presentation");
   assert.ok(chosen.result.structuredContent.selected.templateFile.endsWith("deck.pptx"));
 
-  const traversal = await rpc(6, "tools/call", { name: "choose_artifact_template", arguments: { templateId: "../outside-secret" } });
-  assert.equal(traversal.result.isError, true);
+  // 2) User cancels picker
+  onServerRequest = (req) => {
+    replyToServer(req.id, { action: "cancel" });
+  };
+  const cancelled = await rpc(8, "tools/call", {
+    name: "choose_artifact_template",
+    arguments: { artifactKind: "presentation", templates: [{ skillName: "artifact-template-quarterly-deck" }] },
+  });
+  assert.equal(cancelled.result.structuredContent.status, "cancelled");
+
+  // 3) User uploads a local .pptx reference and declines saving for future reuse
+  let step = 0;
+  const uploadPath = path.join(root, "board-deck.pptx");
+  const { pathToFileURL } = require("node:url");
+  onServerRequest = (req) => {
+    step += 1;
+    if (step === 1) {
+      replyToServer(req.id, { action: "accept", content: { selection: pathToFileURL(uploadPath).href } });
+    } else {
+      assert.equal(req.params.requestedSchema.properties.displayName.default, "Board Deck");
+      replyToServer(req.id, { action: "decline" });
+    }
+  };
+  const uploaded = await rpc(9, "tools/call", {
+    name: "choose_artifact_template",
+    arguments: { artifactKind: "presentation", templates: [{ skillName: "artifact-template-quarterly-deck" }] },
+  });
+  assert.equal(uploaded.result.structuredContent.status, "uploaded");
+  assert.equal(uploaded.result.structuredContent.path, uploadPath);
+  assert.equal(uploaded.result.structuredContent.saveForFutureUse, false);
+
+  // 4) Traversal skillName is rejected
+  onServerRequest = null;
+  const traversal = await rpc(10, "tools/call", {
+    name: "choose_artifact_template",
+    arguments: { artifactKind: "presentation", templates: [{ skillName: "../outside-secret" }] },
+  });
+  assert.equal(traversal.error.code, -32602);
   child.kill();
 });
 

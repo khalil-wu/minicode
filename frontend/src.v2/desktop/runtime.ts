@@ -399,10 +399,57 @@ export interface BrowserExtensionsSnapshot {
   warning?: string;
 }
 
+export interface BrowserNavigationSnapshotEntry {
+  url: string;
+  title: string;
+  pageState?: string;
+}
+
+export interface BrowserPageRestoredSnapshotSummary {
+  url: string;
+  committedUrl: string;
+  title: string;
+  faviconUrl: string | null;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  isSuspended: boolean;
+  tabType?: string;
+  navigation: {
+    currentIndex: number | null;
+    entries: BrowserNavigationSnapshotEntry[];
+  };
+}
+
+export interface BrowserPageRestoreRequest {
+  browserStorageId: string;
+  browserTabId: string;
+  conversationId: string;
+}
+
+export type BrowserPageRestoreResult =
+  | { status: "already-live"; browserStorageId: string; snapshot: EmbeddedBrowserState }
+  | { status: "snapshot-ready"; browserStorageId: string; snapshot: BrowserPageRestoredSnapshotSummary }
+  | { status: "missing" }
+  | { status: "owned-by-another-window" };
+
+export interface BrowserTeardownRequestPayload {
+  id: string;
+  browserTabId: string;
+  conversationId: string;
+  browserStorageId: string;
+  mountGeneration: number;
+  reason: string;
+  teardownId: string;
+}
+
 export interface EmbeddedBrowserState {
   id: string;
   conversationId: string;
   conversation_id?: string;
+  browserStorageId?: string | null;
+  sessionState?: "live-presented" | "live-detached" | "restoring" | "suspended";
+  isSuspended?: boolean;
+  snapshot?: BrowserPageRestoredSnapshotSummary;
   type:
     | "page"
     | "loading"
@@ -410,6 +457,9 @@ export interface EmbeddedBrowserState {
     | "error"
     | "new-tab-request"
     | "closed"
+    | "suspended"
+    | "restored"
+    | "teardown-requested"
     | "presentation-requested"
     | "find-result"
     | "find-request"
@@ -534,6 +584,7 @@ export interface BrowserDataSummary {
   cache: { sizeBytes: number } | null;
   downloads: { count: number } | null;
   capabilities?: Partial<Record<Exclude<BrowserDataType, "cookies">, boolean>>;
+  boundedStoragePreservesOlderSites?: boolean;
 }
 export type ImportableBrowserSource = "chrome" | "edge" | "brave" | "arc" | "chromium";
 export interface ImportableBrowserProfile {
@@ -741,6 +792,7 @@ export interface DesktopPreferences extends DictationPreferences {
   sidebarWidth?: number;
   autoArchiveAfterDays: 0 | 1 | 7 | 14 | 30 | 90;
   localHistoryCompression: boolean;
+  localHistoryCompressionLocked?: boolean;
   notificationSound: NotificationSound;
   defaultTaskDirectory: string;
   readonly taskDirectoryOverride: string | null;
@@ -1399,7 +1451,16 @@ export interface MiniCodeDesktop {
     };
   };
   threadCatalog?: {
-    upsert(payload: { hostId?: string; hostKind?: string; displayName?: string; threads?: Array<Record<string, unknown>>; turnSummaries?: Array<{ threadId: string; turnId: string; summaryText: string }> }): Promise<{ upserted: number }>;
+    upsert(payload: {
+      hostId?: string;
+      hostKind?: string;
+      displayName?: string;
+      threads?: Array<Record<string, unknown>>;
+      removedThreadIds?: string[];
+      authoritativeSnapshot?: boolean;
+      turnSummaries?: Array<{ threadId: string; turnId: string; summaryText: string }>;
+    }): Promise<{ upserted: number }>;
+    remove?(payload: { hostId?: string; threadId?: string; threadIds?: string[] }): Promise<{ removed: number }>;
     list(options?: { hostId?: string; includeArchived?: boolean; limit?: number }): Promise<Array<Record<string, unknown>>>;
   };
   chatSearch?: {
@@ -1645,11 +1706,19 @@ export interface MiniCodeDesktop {
     readDraggedImage?(url: string): { type: string; bytes: Uint8Array } | null;
   };
   pty: {
-    spawn(cwd: string | undefined, conversationId?: string): Promise<{ sessionId?: string; session_id?: string; conversationId?: string; conversation_id?: string; pid?: number; shell?: string; cwd?: string }>;
+    spawn(
+      cwd: string | undefined,
+      conversationId?: string,
+      options?: { shellProfile?: string; shell?: string; hostId?: string; conversationTitle?: string },
+    ): Promise<{ sessionId?: string; session_id?: string; conversationId?: string; conversation_id?: string; pid?: number; shell?: string; cwd?: string }>;
     write(sessionId: string, data: string, conversationId: string): Promise<boolean>;
     resize(sessionId: string, cols: number, rows: number, conversationId: string): Promise<void>;
     kill(sessionId: string, conversationId: string): Promise<boolean>;
-    restart(sessionId: string, conversationId: string, options?: { cwd?: string }): Promise<Record<string, unknown> | null>;
+    restart(
+      sessionId: string,
+      conversationId: string,
+      options?: { cwd?: string; shellProfile?: string; shell?: string; hostId?: string; conversationTitle?: string },
+    ): Promise<Record<string, unknown> | null>;
     killConversation(conversationId: string, preserveHistory?: boolean): Promise<number>;
     list(conversationId?: string): Promise<Record<string, unknown>[]>;
     snapshot(sessionId: string, maxChars: number | undefined, conversationId: string): Promise<Record<string, unknown> | null>;
@@ -1682,7 +1751,18 @@ export interface MiniCodeDesktop {
     removeHistory(ids: string[]): Promise<boolean>;
     bookmarks?(query?: { text?: string; folder?: string }): Promise<BrowserBookmark[]>;
     addBookmark?(payload: { title: string; url: string; folder?: string }): Promise<BrowserBookmark | null>;
+    updateBookmark?(
+      idOrPatch: string | { id: string; title?: string; url?: string; folder?: string; source?: string },
+      patch?: { title?: string; url?: string; folder?: string; source?: string },
+    ): Promise<BrowserBookmark | null>;
     removeBookmarks?(ids: string[]): Promise<boolean>;
+    importBookmarks?(
+      items: Array<{ id?: string; title?: string; url: string; folder?: string; addedAt?: number; createdAt?: number; source?: string }>
+        | { items: Array<{ id?: string; title?: string; url: string; folder?: string; addedAt?: number; createdAt?: number; source?: string }>; source?: string },
+      options?: { source?: string },
+    ): Promise<{ imported: number; skippedExisting: number; skippedInvalid: number; total: number; bookmarks?: BrowserBookmark[] }>;
+    clearBookmarks?(): Promise<boolean>;
+    onBookmarksChanged?(callback: (items: BrowserBookmark[]) => void): () => void;
     discover(endpoint?: string): Promise<BrowserDiscoveryResult>;
     captureScreenshot(endpoint: string | undefined, targetId: string): Promise<BrowserScreenshotResult>;
     navigate(endpoint: string | undefined, targetId: string, url: string): Promise<BrowserActionResult>;
@@ -1804,6 +1884,43 @@ export interface MiniCodeDesktop {
     clearSiteData(payload: { id: string; conversationId: string }): Promise<boolean>;
     close(payload: { id: string; conversationId: string }): Promise<boolean>;
     closeConversation(conversationId: string): Promise<number>;
+    getPageRestoreResults?(payload: { requests: BrowserPageRestoreRequest[] } | BrowserPageRestoreRequest[]): Promise<BrowserPageRestoreResult[]>;
+    acknowledgeTeardown?(payload: {
+      id?: string;
+      browserTabId?: string;
+      conversationId?: string;
+      teardownId: string;
+      mountGeneration?: number;
+    }): Promise<{
+      finalized: boolean;
+      suspended?: boolean;
+      cancelled?: boolean;
+      reason?: string;
+      browserStorageId?: string;
+      snapshot?: BrowserPageRestoredSnapshotSummary;
+    }>;
+    suspendTab?(payload: { id: string; conversationId: string }): Promise<{
+      requested: boolean;
+      teardownId?: string;
+      mountGeneration?: number;
+      browserStorageId?: string;
+    } | null>;
+    restoreTab?(payload: { id: string; conversationId: string; browserStorageId?: string }): Promise<{
+      restored: boolean;
+      usedNavigationHistory?: boolean;
+      alreadyLive?: boolean;
+      target?: EmbeddedBrowserState;
+    }>;
+    getLifecycleState?(payload: { id: string; conversationId: string }): Promise<{
+      id: string;
+      conversationId: string;
+      browserStorageId: string;
+      sessionState: string;
+      isSuspended: boolean;
+      isRestoring: boolean;
+      mountGeneration: number;
+    } | null>;
+    onTeardownRequest?(callback: (payload: BrowserTeardownRequestPayload) => void): () => void;
     cursorArrived?(payload: { id: string; conversation_id: string; moveSequence: number }): Promise<{ ok: boolean; moveSequence?: number; matchedWaiter?: boolean }>;
     setCursorState?(payload: Partial<BrowserUseCursorState> & { id: string; conversation_id: string }): Promise<{ ok: boolean; cursor?: BrowserUseCursorState }>;
     setViewport?(payload: { id: string; conversation_id: string; locked?: boolean; width?: number; height?: number }): Promise<{ ok: boolean }>;
@@ -1952,10 +2069,38 @@ export const browserBookmarkAdd = async (payload: { title: string; url: string; 
   if (typeof api?.addBookmark !== "function") return null;
   return (await api.addBookmark(payload)) ?? null;
 };
+export const browserBookmarkUpdate = async (
+  id: string,
+  patch: { title?: string; url?: string; folder?: string; source?: string },
+): Promise<BrowserBookmark | null> => {
+  const api = desktop()?.browser;
+  if (typeof api?.updateBookmark !== "function") return null;
+  return (await api.updateBookmark(id, patch)) ?? null;
+};
 export const browserBookmarksRemove = async (ids: string[]): Promise<boolean> => {
   const api = desktop()?.browser;
   if (typeof api?.removeBookmarks !== "function") return false;
   return Boolean(await api.removeBookmarks(ids));
+};
+export const browserBookmarksImport = async (
+  items: Array<{ id?: string; title?: string; url: string; folder?: string; addedAt?: number; createdAt?: number; source?: string }>,
+  options?: { source?: string },
+): Promise<{ imported: number; skippedExisting: number; skippedInvalid: number; total: number; bookmarks?: BrowserBookmark[] } | null> => {
+  const api = desktop()?.browser;
+  if (typeof api?.importBookmarks !== "function") return null;
+  return (await api.importBookmarks(items, options)) ?? null;
+};
+export const browserBookmarksClear = async (): Promise<boolean> => {
+  const api = desktop()?.browser;
+  if (typeof api?.clearBookmarks !== "function") return false;
+  return Boolean(await api.clearBookmarks());
+};
+export const onDesktopBrowserBookmarksChanged = (
+  callback: (items: BrowserBookmark[]) => void,
+): (() => void) => {
+  const api = desktop()?.browser;
+  if (typeof api?.onBookmarksChanged !== "function") return () => {};
+  return api.onBookmarksChanged(callback);
 };
 export const embeddedBrowserGetBrowsingDataSummary = (timeRange?: BrowserDataTimeRange) => desktop()?.embeddedBrowser?.getBrowsingDataSummary?.(timeRange);
 export const embeddedBrowserClearBrowsingData = (request?: BrowserClearDataRequest) => desktop()!.embeddedBrowser.clearBrowsingData(request);
@@ -2233,12 +2378,25 @@ const normalizePtySession = (session: unknown, fallbackCwd = ""): PtySession | n
   };
 };
 
-export const ptySpawn = async (cwd: string | undefined, conversationId: string): Promise<PtySession | null> => {
+export interface PtySpawnOptions {
+  shellProfile?: string;
+  shell?: string;
+  hostId?: string;
+  conversationTitle?: string;
+}
+
+export const ptySpawn = async (
+  cwd: string | undefined,
+  conversationId: string,
+  options?: PtySpawnOptions,
+): Promise<PtySession | null> => {
   const owner = conversationId.trim();
   if (!owner) return null;
   const pty = desktop()?.pty;
   if (!pty) return null;
-  const raw = await pty.spawn(cwd, owner);
+  const raw = options !== undefined
+    ? await pty.spawn(cwd, owner, options)
+    : await pty.spawn(cwd, owner);
   const session = normalizePtySession(raw, cwd ?? "");
   return session?.conversationId === owner ? session : null;
 };

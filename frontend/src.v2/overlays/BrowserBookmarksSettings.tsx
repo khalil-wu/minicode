@@ -5,12 +5,17 @@ import { openWebInBrowser } from "../chat/openWebInBrowser";
 import {
   addDesktopBrowserBookmark,
   BROWSER_BOOKMARKS_UPDATED_EVENT,
+  clearDesktopBrowserBookmarks,
+  hasDesktopBookmarkStore,
+  importDesktopBrowserBookmarks,
   loadBrowserBookmarks,
   normalizeBookmarkUrl,
   notifyBrowserBookmarksUpdated,
   removeDesktopBrowserBookmarks,
   saveBrowserBookmarks,
+  subscribeDesktopBrowserBookmarksChanged,
   syncDesktopBrowserBookmarks,
+  updateDesktopBrowserBookmark,
   type BrowserBookmark,
 } from "../panels/browserBookmarks";
 import { pushToast } from "./ToastContainer";
@@ -43,9 +48,13 @@ export function BrowserBookmarksSettings({
       if (mounted) setBookmarks(synced);
     });
     const onUpdated = () => setBookmarks(loadBrowserBookmarks());
+    const offDesktopChanged = subscribeDesktopBrowserBookmarksChanged((next) => {
+      if (mounted) setBookmarks(next);
+    });
     window.addEventListener(BROWSER_BOOKMARKS_UPDATED_EVENT, onUpdated);
     return () => {
       mounted = false;
+      offDesktopChanged();
       window.removeEventListener(BROWSER_BOOKMARKS_UPDATED_EVENT, onUpdated);
     };
   }, [active]);
@@ -95,7 +104,7 @@ export function BrowserBookmarksSettings({
     if (editingId === id) setEditingId(null);
   };
 
-  const handleSaveEdit = () => {
+  const handleSaveEdit = async () => {
     if (!editingId) return;
     const normalized = normalizeBookmarkUrl(editUrl);
     if (!normalized) {
@@ -103,19 +112,53 @@ export function BrowserBookmarksSettings({
       return;
     }
     setFormError("");
+    const nextTitle = editTitle.trim() || normalized;
+    const nextFolder = editFolder.trim();
+    let updatedDesktop: BrowserBookmark | null = null;
+    if (hasDesktopBookmarkStore()) {
+      try {
+        updatedDesktop = await updateDesktopBrowserBookmark(editingId, {
+          title: nextTitle,
+          url: normalized,
+          folder: nextFolder,
+        });
+        if (!updatedDesktop) {
+          throw new Error(isEn ? "Bookmark could not be updated in desktop storage." : "无法在桌面存储中更新书签。");
+        }
+      } catch (reason) {
+        const message = reason instanceof Error ? reason.message : String(reason);
+        setFormError(message);
+        pushToast(message, "error");
+        return;
+      }
+    }
     const next = bookmarks.map((item) =>
       item.id === editingId
-        ? {
+        ? (updatedDesktop ?? {
           ...item,
-          title: editTitle.trim() || normalized,
+          title: nextTitle,
           url: normalized,
-          folder: editFolder.trim() || undefined,
-        }
+          folder: nextFolder || undefined,
+        })
         : item,
     );
     persistBookmarks(next);
     setEditingId(null);
     pushToast(isEn ? "Bookmark updated" : "书签已更新", "success", 1800);
+  };
+
+  const handleClearAllBookmarks = async () => {
+    if (bookmarks.length === 0) return;
+    if (hasDesktopBookmarkStore()) {
+      const cleared = await clearDesktopBrowserBookmarks();
+      if (!cleared) {
+        pushToast(isEn ? "Failed to clear bookmarks" : "无法清空书签", "error");
+        return;
+      }
+    }
+    persistBookmarks([]);
+    setEditingId(null);
+    pushToast(isEn ? "All bookmarks cleared" : "已清空所有书签", "success", 1800);
   };
 
   const handleExportJson = () => {
@@ -139,23 +182,47 @@ export function BrowserBookmarksSettings({
       const text = await file.text();
       const parsed = JSON.parse(text) as unknown;
       if (!Array.isArray(parsed)) throw new Error("Invalid bookmark JSON");
-      const merged = [...bookmarks];
-      const existingUrls = new Set(merged.map((b) => normalizeBookmarkUrl(b.url)));
-      let addedCount = 0;
+      const candidates: Array<{ title: string; url: string; folder?: string; createdAt: number }> = [];
       for (const raw of parsed) {
         if (!raw || typeof raw !== "object") continue;
         const record = raw as Record<string, unknown>;
         const url = normalizeBookmarkUrl(String(record.url ?? ""));
-        if (!url || existingUrls.has(url)) continue;
-        existingUrls.add(url);
+        if (!url) continue;
         const title = typeof record.title === "string" && record.title.trim() ? record.title.trim() : url;
         const folder = typeof record.folder === "string" && record.folder.trim() ? record.folder.trim() : undefined;
-        merged.unshift({
-          id: `bm:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+        candidates.push({
           url,
           title,
           createdAt: typeof record.createdAt === "number" ? record.createdAt : Date.now(),
           ...(folder ? { folder } : {}),
+        });
+      }
+      if (hasDesktopBookmarkStore()) {
+        const result = await importDesktopBrowserBookmarks(candidates, { source: "imported" });
+        if (!result) {
+          throw new Error(isEn ? "Desktop bookmark import is unavailable." : "桌面书签导入不可用。");
+        }
+        persistBookmarks(result.bookmarks);
+        pushToast(
+          isEn ? `Imported ${result.imported} bookmark(s)` : `已导入 ${result.imported} 条书签`,
+          "success",
+          2200,
+        );
+        return;
+      }
+      const merged = [...bookmarks];
+      const existingKeys = new Set(merged.map((b) => `${(b.folder || "").trim().toLowerCase()}\0${normalizeBookmarkUrl(b.url)}`));
+      let addedCount = 0;
+      for (const candidate of candidates) {
+        const key = `${(candidate.folder || "").trim().toLowerCase()}\0${candidate.url}`;
+        if (existingKeys.has(key)) continue;
+        existingKeys.add(key);
+        merged.unshift({
+          id: `bm:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+          url: candidate.url,
+          title: candidate.title,
+          createdAt: candidate.createdAt,
+          ...(candidate.folder ? { folder: candidate.folder } : {}),
         });
         addedCount += 1;
       }
@@ -211,6 +278,15 @@ export function BrowserBookmarksSettings({
             onClick={handleExportJson}
           >
             <Download size={13} /> {isEn ? "Export JSON" : "导出 JSON"}
+          </button>
+          <button
+            type="button"
+            className="settings-action-button"
+            data-testid="bookmarks-clear-btn"
+            disabled={bookmarks.length === 0}
+            onClick={() => void handleClearAllBookmarks()}
+          >
+            <Trash2 size={13} /> {isEn ? "Clear all" : "清空全部"}
           </button>
         </div>
       </div>
@@ -296,7 +372,7 @@ export function BrowserBookmarksSettings({
                       value={editFolder}
                       onChange={(event) => setEditFolder(event.target.value)}
                     />
-                    <button type="button" className="settings-action-button" onClick={handleSaveEdit}>
+                    <button type="button" className="settings-action-button" onClick={() => void handleSaveEdit()}>
                       <Check size={13} /> {isEn ? "Save" : "保存"}
                     </button>
                     <button type="button" className="settings-text-button" onClick={() => setEditingId(null)}>

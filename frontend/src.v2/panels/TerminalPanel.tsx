@@ -288,34 +288,6 @@ const workspaceRootDisplayName = (root: string): string => {
   return parts[parts.length - 1] || normalized;
 };
 
-const normalizeDesktopPtySpawnResult = (
-  raw: unknown,
-  fallbackCwd: string,
-  expectedOwner: string,
-): PtySession | null => {
-  if (!raw || typeof raw !== "object") return null;
-  const value = raw as Record<string, unknown>;
-  const sessionId = typeof value.sessionId === "string"
-    ? value.sessionId
-    : typeof value.session_id === "string"
-      ? value.session_id
-      : "";
-  const conversationId = typeof value.conversationId === "string"
-    ? value.conversationId.trim()
-    : typeof value.conversation_id === "string"
-      ? value.conversation_id.trim()
-      : "";
-  if (!sessionId || conversationId !== expectedOwner) return null;
-  return {
-    sessionId,
-    conversationId,
-    pid: typeof value.pid === "number" ? value.pid : 0,
-    shell: typeof value.shell === "string" && value.shell ? value.shell : "shell",
-    cwd: typeof value.cwd === "string" && value.cwd ? value.cwd : fallbackCwd,
-    terminalMode: "pty",
-  };
-};
-
 const ackDesktopPtyOutput = (
   sessionId: string,
   ack: { endCursor?: number; chars: number },
@@ -1289,28 +1261,9 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     try {
       if (isDesktop()) {
         const requestedProfile = shellProfile?.trim() || "";
-        let session: PtySession | null;
-        if (requestedProfile) {
-          const bridgeSpawn = (desktop()?.pty as {
-            spawn?: (
-              cwd: string | undefined,
-              conversationId: string,
-              options?: { shellProfile?: string },
-            ) => Promise<Record<string, unknown> | null>;
-          } | undefined)?.spawn;
-          if (typeof bridgeSpawn === "function") {
-            const raw = await bridgeSpawn(cwd, ownerConversationId, { shellProfile: requestedProfile });
-            session = normalizeDesktopPtySpawnResult(raw, cwd, ownerConversationId);
-          } else {
-            session = await (ptySpawn as (
-              cwd: string | undefined,
-              conversationId: string,
-              options?: { shellProfile?: string },
-            ) => Promise<PtySession | null>)(cwd, ownerConversationId, { shellProfile: requestedProfile });
-          }
-        } else {
-          session = await ptySpawn(cwd, ownerConversationId);
-        }
+        const session: PtySession | null = requestedProfile
+          ? await ptySpawn(cwd, ownerConversationId, { shellProfile: requestedProfile })
+          : await ptySpawn(cwd, ownerConversationId);
         if (!session) {
           if (!isCurrent()) return null;
           setStatusNotice(keyNotice("terminal.status.runnerReady"));

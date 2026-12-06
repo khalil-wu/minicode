@@ -675,4 +675,52 @@ test("W10DW3-01 & W10DW3-02: preload exposes realtimeVoice.onControl on dedicate
   assert.equal(noWsRes.ok, false);
   assert.equal(noWsRes.stopped, false);
   assert.equal(noWsRes.status, 404);
+
+  // (f) DESK-016: real flattened backend AgentEvent.command_result().to_ws_message() frames settle immediately (success & error)
+  const flatOkPromise = stopBackendRealtimeViaWebSocket({
+    wsBaseUrl: "ws://127.0.0.1:8123",
+    runtimeToken: "desk016-token",
+    threadId: "conv-flat-ok",
+    timeoutMs: 1500,
+    WebSocketImpl: MockWebSocket,
+  });
+  const wsFlatOk = sockets.at(-1);
+  wsFlatOk.readyState = 1;
+  wsFlatOk.emit("open", {});
+  const flatClientCmdId = wsFlatOk.sent[0].client_command_id;
+  wsFlatOk.emit("message", {
+    data: JSON.stringify({
+      type: "command.result",
+      command: "thread/realtime/stop",
+      level: "info",
+      message: "Realtime voice session stopped.",
+      data: { conversation_id: "conv-flat-ok", stopped: true },
+      client_command_id: flatClientCmdId,
+    }),
+  });
+  const flatOkRes = await flatOkPromise;
+  assert.equal(flatOkRes.ok, true);
+  assert.equal(wsFlatOk.closed, true);
+
+  const flatErrPromise = stopBackendRealtimeViaWebSocket({
+    wsBaseUrl: "ws://127.0.0.1:8123",
+    runtimeToken: "desk016-token",
+    threadId: "conv-flat-err",
+    timeoutMs: 1500,
+    WebSocketImpl: MockWebSocket,
+  });
+  const wsFlatErr = sockets.at(-1);
+  wsFlatErr.readyState = 1;
+  wsFlatErr.emit("open", {});
+  wsFlatErr.emit("message", {
+    data: JSON.stringify({
+      type: "command.result",
+      command: "thread/realtime/stop",
+      level: "error",
+      message: "Unknown conversation",
+      client_command_id: wsFlatErr.sent[0].client_command_id,
+    }),
+  });
+  await assert.rejects(flatErrPromise, /Unknown conversation/);
+  assert.equal(wsFlatErr.closed, true);
 });

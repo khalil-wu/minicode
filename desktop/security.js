@@ -381,6 +381,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:network:online",
   "minicode:sidebar:bootstrap",
   "minicode:threadCatalog:upsert",
+  "minicode:threadCatalog:remove",
   "minicode:threadCatalog:list",
   "minicode:chatSearch:query",
   "minicode:power:setDisplaySleepBlock",

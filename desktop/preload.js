@@ -462,6 +462,7 @@ const runtimeConfig = {
     },
     threadCatalog: {
       upsert: payload => ipcRenderer.invoke("minicode:threadCatalog:upsert", payload),
+      remove: payload => ipcRenderer.invoke("minicode:threadCatalog:remove", payload),
       list: options => ipcRenderer.invoke("minicode:threadCatalog:list", options),
     },
     chatSearch: {

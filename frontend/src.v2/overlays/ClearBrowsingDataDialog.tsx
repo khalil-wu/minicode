@@ -307,6 +307,14 @@ export function ClearBrowsingDataDialog({
             })}
           </div>
 
+          {timeRange !== "allTime" && (selected.has("siteData") || selected.has("cache")) && summary?.boundedStoragePreservesOlderSites !== false && (
+            <p className="settings-row-description mc-clear-data-scope-note" data-bounded-storage-note="true">
+              {locale === "en-US"
+                ? "For limited time ranges, cookies are cleared by write time and older non-cookie storage and cache on previously visited sites are preserved. Choose \"All time\" to clear all site storage and cache."
+                : "在有限时间范围内，将按写入时间清理 Cookie，并保留此前已访问站点的旧非 Cookie 站点存储与缓存；如需全部清空，请选择“所有时间”。"}
+            </p>
+          )}
+
           {summaryWarning && (
             <div className="mc-clear-data-error-row" data-summary-warning="true">
               <p className="mc-clear-data-error" role="status">{summaryWarning}</p>

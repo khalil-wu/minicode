@@ -417,3 +417,60 @@ def test_cold_history_compression_handles_missing_storage_root(tmp_path):
     assert result["removed_history_temporaries"] == 0
     assert result["archived_conversation_ids"] == []
 
+
+def test_desk015_local_history_compression_routes_sync_with_feature_flag_settings(monkeypatch):
+    from fastapi import Response
+    from backend.api import routes_general_maintenance as route_mod
+
+    state = {"enabled": False}
+
+    def fake_get_settings():
+        return {
+            "effective": {"local_thread_store_compression": {"enabled": state["enabled"]}},
+            "overrides": {"local_thread_store_compression": state["enabled"]} if state["enabled"] else {},
+        }
+
+    async def fake_update_settings(updates, **_kwargs):
+        assert "local_thread_store_compression" in updates
+        state["enabled"] = bool(updates["local_thread_store_compression"])
+        return fake_get_settings()
+
+    monkeypatch.setattr(route_mod, "get_feature_flag_settings", fake_get_settings)
+    monkeypatch.setattr(route_mod, "update_feature_flag_settings", fake_update_settings)
+    monkeypatch.setattr(route_mod, "get_config_requirements", lambda: SimpleNamespace(feature_requirements={}))
+
+    initial = asyncio.run(route_mod.get_local_history_compression(Response()))
+    assert initial == {
+        "feature": "local_thread_store_compression",
+        "enabled": False,
+        "locked": False,
+        "source": "default",
+    }
+
+    updated = asyncio.run(
+        route_mod.set_local_history_compression(
+            route_mod.LocalHistoryCompressionUpdateRequest(enabled=True),
+            Response(),
+        )
+    )
+    assert updated == {
+        "feature": "local_thread_store_compression",
+        "enabled": True,
+        "locked": False,
+        "source": "user",
+    }
+    assert state["enabled"] is True
+
+    # GeneralMaintenanceRequest with omitted compress_local_history resolves from the authoritative feature flag
+    captured: dict = {}
+
+    async def fake_maintain_local_chats(_manager, *, auto_archive_after_days, compress_local_history):
+        captured["auto_archive_after_days"] = auto_archive_after_days
+        captured["compress_local_history"] = compress_local_history
+        return {"archived_conversation_ids": [], "compressed_files": 0}
+
+    monkeypatch.setattr(route_mod, "maintain_local_chats", fake_maintain_local_chats)
+    asyncio.run(route_mod.general_maintenance(route_mod.GeneralMaintenanceRequest(auto_archive_after_days=0)))
+    assert captured == {"auto_archive_after_days": 0, "compress_local_history": True}
+
+

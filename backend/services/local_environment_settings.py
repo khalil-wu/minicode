@@ -511,24 +511,61 @@ def environment_action(path: Path, request: LocalEnvironmentActionRequest) -> st
     return action["command"]
 
 
+def _normalize_shell_environment_delta(values: Any) -> dict[str, Any] | None:
+    if not isinstance(values, dict):
+        return None
+    raw_set = values.get("set")
+    raw_exclude = values.get("exclude")
+    if raw_set is not None and not isinstance(raw_set, dict):
+        return None
+    if raw_exclude is not None and not isinstance(raw_exclude, list):
+        return None
+    normalized_set = {
+        str(k): str(v)
+        for k, v in (raw_set or {}).items()
+        if isinstance(k, str) and k and isinstance(v, str) and "\n" not in v and "\r" not in v and "\0" not in k and "\0" not in v
+    }
+    normalized_exclude = list(dict.fromkeys(
+        str(item) for item in (raw_exclude or []) if isinstance(item, str) and item and "\0" not in item
+    ))
+    return {"set": normalized_set, "exclude": normalized_exclude}
+
+
 def store_worktree_shell_environment(worktree: Path, values: dict) -> None:
+    normalized = _normalize_shell_environment_delta(values) or {"set": {}, "exclude": []}
     with file_mutation_locks([SHELL_ENVIRONMENTS_FILE]):
         saved = json.loads(SHELL_ENVIRONMENTS_FILE.read_text(encoding="utf-8")) if SHELL_ENVIRONMENTS_FILE.exists() else {}
-        saved[canonical_file_path_key(worktree)] = values
+        if not isinstance(saved, dict):
+            saved = {}
+        saved[canonical_file_path_key(worktree)] = normalized
         SHELL_ENVIRONMENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(SHELL_ENVIRONMENTS_FILE, json.dumps(saved, ensure_ascii=False, indent=2))
 
 
+def read_worktree_shell_environment(cwd: Path) -> dict[str, Any] | None:
+    if not SHELL_ENVIRONMENTS_FILE.exists():
+        return None
+    with file_mutation_locks([SHELL_ENVIRONMENTS_FILE]):
+        try:
+            saved = json.loads(SHELL_ENVIRONMENTS_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+    if not isinstance(saved, dict):
+        return None
+    resolved = cwd.resolve()
+    for path in (resolved, *resolved.parents):
+        delta = _normalize_shell_environment_delta(saved.get(canonical_file_path_key(path)))
+        if delta is not None:
+            return delta
+    return None
+
+
 def worktree_shell_policy(policy, cwd: Path):
     from dataclasses import replace
-    if not SHELL_ENVIRONMENTS_FILE.exists(): return policy
-    with file_mutation_locks([SHELL_ENVIRONMENTS_FILE]):
-        saved = json.loads(SHELL_ENVIRONMENTS_FILE.read_text(encoding="utf-8"))
-    for path in (cwd.resolve(), *cwd.resolve().parents):
-        delta = saved.get(canonical_file_path_key(path))
-        if delta is not None:
-            # Explicit configured values and per-command overrides retain their
-            # usual precedence over exports from a successful setup script.
-            return replace(policy, set_values={**delta["set"], **policy.set_values},
-                exclude=tuple(dict.fromkeys((*policy.exclude, *delta["exclude"]))))
-    return policy
+    delta = read_worktree_shell_environment(cwd)
+    if delta is None:
+        return policy
+    # Explicit configured values and per-command overrides retain their
+    # usual precedence over exports from a successful setup script.
+    return replace(policy, set_values={**delta["set"], **policy.set_values},
+        exclude=tuple(dict.fromkeys((*policy.exclude, *delta["exclude"]))))

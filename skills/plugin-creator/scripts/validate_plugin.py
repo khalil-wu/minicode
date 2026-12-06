@@ -29,6 +29,12 @@ PLUGIN_MANIFEST_DIRECTORIES = (
     ".cursor-plugin",
 )
 PLUGIN_MANIFEST_FILENAME = "plugin.json"
+AGENT_PLUGIN_SCHEMA_URI = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+SUPPORTED_AGENT_PLUGIN_SCHEMA_URIS = (AGENT_PLUGIN_SCHEMA_URI,)
+AGENT_PLUGIN_SCHEMA_PREFIX = "https://agent-plugins.org/schemas/"
+AGENT_PLUGIN_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
+AGENT_PLUGIN_STRING_FIELDS = ("version", "description", "homepage", "repository", "license")
+AGENT_PLUGIN_AUTHOR_FIELDS = frozenset({"name", "email", "url"})
 PLUGIN_NAME_RE = re.compile(r"^(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,63}$")
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 SEMVER_RE = re.compile(r"^v?\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?$")
@@ -84,20 +90,48 @@ def _resolve_relative_path(
     return _ensure_within_root(root, target, label, errors)
 
 
+def _agent_plugin_schema_status(raw: Any) -> str:
+    """Classify root plugin.json $schema 1:1 with Rust `agent_plugin_schema_status`."""
+    if not isinstance(raw, dict):
+        return "unrelated"
+    schema = raw.get("$schema")
+    if not isinstance(schema, str):
+        return "unrelated"
+    if schema in SUPPORTED_AGENT_PLUGIN_SCHEMA_URIS:
+        return "supported"
+    if schema.startswith(AGENT_PLUGIN_SCHEMA_PREFIX):
+        return "unsupported"
+    return "unrelated"
+
+
+def _is_valid_agent_plugin_name(name: Any) -> bool:
+    """1:1 with Rust `agent_plugin_manifest.rs::is_valid_agent_plugin_name`."""
+    if not isinstance(name, str) or not name:
+        return False
+    if len(name.encode("utf-8")) > 64:
+        return False
+    if "--" in name or ".." in name:
+        return False
+    return bool(AGENT_PLUGIN_NAME_RE.fullmatch(name))
+
+
 def _find_manifest(plugin_root: Path, errors: list[str]) -> tuple[Path | None, str]:
     root_manifest = plugin_root / PLUGIN_MANIFEST_FILENAME
     root_st, root_missing = _lstat_safe(root_manifest)
+    root_unrelated_schema = False
     if not root_missing:
         if root_st is None or stat.S_ISLNK(root_st.st_mode) or not stat.S_ISREG(root_st.st_mode):
             errors.append(f"Root manifest '{root_manifest}' must be a regular file (not a symlink or directory).")
             return None, ""
         try:
             raw = json.loads(root_manifest.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            errors.append(f"Invalid JSON in root manifest '{root_manifest}': {exc}")
-            return None, ""
-        if isinstance(raw, dict) and isinstance(raw.get("$schema"), str):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            raw = None
+        schema_status = _agent_plugin_schema_status(raw)
+        if schema_status != "unrelated":
             return root_manifest, "agent_plugin"
+        if isinstance(raw, dict) and "$schema" in raw:
+            root_unrelated_schema = True
 
     for directory in PLUGIN_MANIFEST_DIRECTORIES:
         parent = plugin_root / directory
@@ -116,8 +150,18 @@ def _find_manifest(plugin_root: Path, errors: list[str]) -> tuple[Path | None, s
             return None, ""
         return manifest, "standard"
 
+    if root_unrelated_schema:
+        errors.append(
+            f"Root '{PLUGIN_MANIFEST_FILENAME}' is not an Agent Plugins manifest; "
+            f"expected '$schema' '{AGENT_PLUGIN_SCHEMA_URI}' or a legacy manifest directory."
+        )
+        return None, ""
+
     expected = ", ".join(f"{d}/{PLUGIN_MANIFEST_FILENAME}" for d in PLUGIN_MANIFEST_DIRECTORIES)
-    errors.append(f"No plugin manifest found in '{plugin_root}' (expected one of: {expected}, or root plugin.json with $schema).")
+    errors.append(
+        f"No plugin manifest found in '{plugin_root}' "
+        f"(expected one of: {expected}, or root plugin.json with $schema '{AGENT_PLUGIN_SCHEMA_URI}')."
+    )
     return None, ""
 
 
@@ -352,20 +396,26 @@ def _validate_mcp_map(servers: Any, label: str, errors: list[str]) -> None:
             errors.append(f"{label}: MCP server '{server_name}' field 'env' must be a string-to-string object.")
 
 
-def _validate_mcp(plugin_root: Path, manifest: dict[str, Any], errors: list[str]) -> None:
+def _validate_mcp(
+    plugin_root: Path,
+    manifest: dict[str, Any],
+    errors: list[str],
+    *,
+    default_filename: str = ".mcp.json",
+) -> None:
     raw_mcp = manifest.get("mcpServers") if "mcpServers" in manifest else manifest.get("mcp_servers")
     if raw_mcp is None:
-        default_mcp = plugin_root / ".mcp.json"
+        default_mcp = plugin_root / default_filename
         if default_mcp.exists():
             if default_mcp.is_symlink() or not default_mcp.is_file():
-                errors.append(".mcp.json must be a regular file.")
+                errors.append(f"{default_filename} must be a regular file.")
                 return
             try:
                 payload = json.loads(default_mcp.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-                errors.append(f"Invalid JSON in .mcp.json: {exc}")
+                errors.append(f"Invalid JSON in {default_filename}: {exc}")
                 return
-            _validate_mcp_map(payload, ".mcp.json", errors)
+            _validate_mcp_map(payload, default_filename, errors)
         return
     if isinstance(raw_mcp, str):
         resolved = _resolve_relative_path(plugin_root, raw_mcp, "manifest.mcpServers", errors)
@@ -384,6 +434,126 @@ def _validate_mcp(plugin_root: Path, manifest: dict[str, Any], errors: list[str]
         _validate_mcp_map(raw_mcp, "manifest.mcpServers", errors)
     else:
         errors.append("manifest.mcpServers must be a relative JSON path string or an inline server map.")
+
+
+def _validate_interface_assets(
+    resolved_root: Path,
+    interface: Any,
+    label: str,
+    errors: list[str],
+) -> None:
+    if interface is None:
+        return
+    if not isinstance(interface, dict):
+        errors.append(f"{label} must be a JSON object.")
+        return
+    for asset_key in ("logo", "logoDark", "composerIcon"):
+        raw_asset = interface.get(asset_key)
+        if raw_asset is None:
+            continue
+        if not isinstance(raw_asset, str):
+            errors.append(f"{label}.{asset_key} must be a relative path string.")
+            continue
+        resolved_asset = _resolve_relative_path(
+            resolved_root, raw_asset, f"{label}.{asset_key}", errors
+        )
+        if resolved_asset is not None and not resolved_asset.is_file():
+            errors.append(f"{label}.{asset_key} file does not exist: '{raw_asset}'")
+
+
+def _validate_relative_path_list(
+    resolved_root: Path,
+    raw_value: Any,
+    label: str,
+    errors: list[str],
+) -> None:
+    if raw_value is None:
+        return
+    if isinstance(raw_value, str):
+        _resolve_relative_path(resolved_root, raw_value, label, errors)
+    elif isinstance(raw_value, list):
+        for idx, item in enumerate(raw_value):
+            if not isinstance(item, str):
+                errors.append(f"{label}[{idx}] must be a relative path string.")
+            else:
+                _resolve_relative_path(resolved_root, item, f"{label}[{idx}]", errors)
+    else:
+        errors.append(f"{label} must be a relative path string or list of relative path strings.")
+
+
+def _validate_agent_plugin_manifest(
+    resolved_root: Path,
+    manifest: dict[str, Any],
+    errors: list[str],
+) -> str:
+    raw_schema = manifest.get("$schema")
+    if raw_schema not in SUPPORTED_AGENT_PLUGIN_SCHEMA_URIS:
+        errors.append(
+            f"unsupported Agent Plugins schema {raw_schema!r}; expected {AGENT_PLUGIN_SCHEMA_URI!r}."
+        )
+
+    raw_name = manifest.get("name")
+    plugin_name = raw_name if isinstance(raw_name, str) else ""
+    if not _is_valid_agent_plugin_name(raw_name):
+        errors.append(
+            f"invalid Agent Plugins name {raw_name!r}; use lowercase letters, numbers, dots, or hyphens "
+            "(no underscores, '--', or '..', max 64 bytes)."
+        )
+
+    for field in AGENT_PLUGIN_STRING_FIELDS:
+        if field in manifest and not isinstance(manifest[field], str):
+            errors.append(f"Agent Plugins '{field}' must be a string when present.")
+
+    if "keywords" in manifest:
+        keywords = manifest["keywords"]
+        if not isinstance(keywords, list) or not all(isinstance(k, str) for k in keywords):
+            errors.append("Agent Plugins 'keywords' must be a list of strings when present.")
+
+    if "author" in manifest:
+        author = manifest["author"]
+        if not isinstance(author, dict):
+            errors.append("Agent Plugins 'author' must be a JSON object when present.")
+        else:
+            unknown_author = sorted(set(author) - AGENT_PLUGIN_AUTHOR_FIELDS)
+            if unknown_author:
+                errors.append(
+                    f"Agent Plugins 'author' contains unsupported field(s): {', '.join(unknown_author)} "
+                    "(allowed: name, email, url)."
+                )
+            for key, value in author.items():
+                if key in AGENT_PLUGIN_AUTHOR_FIELDS and not isinstance(value, str):
+                    errors.append(f"Agent Plugins 'author.{key}' must be a string when present.")
+
+    com_openai: dict[str, Any] | None = None
+    extensions = manifest.get("extensions")
+    if isinstance(extensions, dict):
+        raw_openai_ext = extensions.get("com.openai")
+        if isinstance(raw_openai_ext, dict):
+            com_openai = raw_openai_ext
+
+    if com_openai is not None:
+        _validate_interface_assets(
+            resolved_root, com_openai.get("interface"), "manifest.extensions.com.openai.interface", errors
+        )
+        _validate_relative_path_list(
+            resolved_root, com_openai.get("apps"), "manifest.extensions.com.openai.apps", errors
+        )
+        onboarding = com_openai.get("onboardingSkill") or com_openai.get("onboarding_skill")
+        if onboarding is not None:
+            if not isinstance(onboarding, str):
+                errors.append("manifest.extensions.com.openai.onboardingSkill must be a relative path string.")
+            else:
+                _resolve_relative_path(
+                    resolved_root, onboarding, "manifest.extensions.com.openai.onboardingSkill", errors
+                )
+        _validate_hooks(resolved_root, com_openai, errors)
+    else:
+        _validate_hooks(resolved_root, {}, errors)
+
+    # Agent Plugins v1 fixes component locations to `./skills` and `./mcp.json`.
+    _validate_skills(resolved_root, {}, errors)
+    _validate_mcp(resolved_root, {}, errors, default_filename="mcp.json")
+    return plugin_name
 
 
 def _validate_marketplace(marketplace_path: Path, plugin_root: Path, plugin_name: str, errors: list[str]) -> None:
@@ -448,7 +618,7 @@ def validate_plugin(plugin_dir: str | Path, *, marketplace: str | Path | None = 
     resolved_root = plugin_root.resolve()
     _validate_no_escaping_symlinks(resolved_root, errors)
 
-    manifest_path, _manifest_format = _find_manifest(resolved_root, errors)
+    manifest_path, manifest_format = _find_manifest(resolved_root, errors)
     if manifest_path is None:
         return False, errors, resolved_root
 
@@ -462,42 +632,28 @@ def validate_plugin(plugin_dir: str | Path, *, marketplace: str | Path | None = 
         errors.append(f"Manifest '{manifest_path.relative_to(resolved_root)}' must be a JSON object.")
         return False, errors, resolved_root
 
-    raw_name = manifest.get("name")
-    plugin_name = raw_name.strip() if isinstance(raw_name, str) else ""
-    if not plugin_name or not PLUGIN_NAME_RE.fullmatch(plugin_name):
-        errors.append(
-            f"Manifest 'name' must match {PLUGIN_NAME_RE.pattern!r}, got {raw_name!r}."
-        )
+    if manifest_format == "agent_plugin":
+        plugin_name = _validate_agent_plugin_manifest(resolved_root, manifest, errors)
+    else:
+        raw_name = manifest.get("name")
+        plugin_name = raw_name.strip() if isinstance(raw_name, str) else ""
+        if not plugin_name or not PLUGIN_NAME_RE.fullmatch(plugin_name):
+            errors.append(
+                f"Manifest 'name' must match {PLUGIN_NAME_RE.pattern!r}, got {raw_name!r}."
+            )
 
-    description = manifest.get("description")
-    if not isinstance(description, str) or not description.strip():
-        errors.append("Manifest requires a non-empty string 'description'.")
+        if "description" in manifest and manifest["description"] is not None:
+            if not isinstance(manifest["description"], str):
+                errors.append("Manifest 'description' must be a string when present.")
 
-    version = manifest.get("version")
-    if version is not None and (not isinstance(version, str) or not SEMVER_RE.fullmatch(version.strip())):
-        errors.append(f"Manifest 'version' must be a valid version string (e.g. '0.1.0'), got {version!r}.")
+        version = manifest.get("version")
+        if version is not None and (not isinstance(version, str) or not SEMVER_RE.fullmatch(version.strip())):
+            errors.append(f"Manifest 'version' must be a valid version string (e.g. '0.1.0'), got {version!r}.")
 
-    interface = manifest.get("interface")
-    if interface is not None:
-        if not isinstance(interface, dict):
-            errors.append("Manifest 'interface' must be a JSON object.")
-        else:
-            for asset_key in ("logo", "logoDark", "composerIcon"):
-                raw_asset = interface.get(asset_key)
-                if raw_asset is None:
-                    continue
-                if not isinstance(raw_asset, str):
-                    errors.append(f"Manifest interface.{asset_key} must be a relative path string.")
-                    continue
-                resolved_asset = _resolve_relative_path(
-                    resolved_root, raw_asset, f"manifest.interface.{asset_key}", errors
-                )
-                if resolved_asset is not None and not resolved_asset.is_file():
-                    errors.append(f"Manifest interface.{asset_key} file does not exist: '{raw_asset}'")
-
-    _validate_skills(resolved_root, manifest, errors)
-    _validate_hooks(resolved_root, manifest, errors)
-    _validate_mcp(resolved_root, manifest, errors)
+        _validate_interface_assets(resolved_root, manifest.get("interface"), "manifest.interface", errors)
+        _validate_skills(resolved_root, manifest, errors)
+        _validate_hooks(resolved_root, manifest, errors)
+        _validate_mcp(resolved_root, manifest, errors)
 
     if marketplace is not None:
         _validate_marketplace(Path(marketplace).expanduser(), resolved_root, plugin_name, errors)

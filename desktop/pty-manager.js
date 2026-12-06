@@ -44,6 +44,7 @@ let pty = null;
 let loadPty = null;
 let ptyLoadAttempted = false;
 let sanitizedPtyEnv = () => ({});
+let getWorktreeShellEnvironmentForCwd = null;
 let appendDesktopLog = () => {};
 let getWindowByInstanceId = () => null;
 let assertTrustedPath = null;
@@ -76,6 +77,11 @@ function init(deps) {
     }
   }
   if (typeof deps.sanitizedPtyEnv === "function") sanitizedPtyEnv = deps.sanitizedPtyEnv;
+  if (deps.getWorktreeShellEnvironmentForCwd !== undefined) {
+    getWorktreeShellEnvironmentForCwd = typeof deps.getWorktreeShellEnvironmentForCwd === "function"
+      ? deps.getWorktreeShellEnvironmentForCwd
+      : null;
+  }
   if (typeof deps.appendDesktopLog === "function") appendDesktopLog = deps.appendDesktopLog;
   if (typeof deps.getWindowByInstanceId === "function") getWindowByInstanceId = deps.getWindowByInstanceId;
   if (typeof deps.assertTrustedPath === "function") assertTrustedPath = deps.assertTrustedPath;
@@ -437,6 +443,133 @@ function normalizeTerminalSize(cols, rows) {
   };
 }
 
+function isLocalTerminalHost(options) {
+  if (!options || typeof options !== "object") return true;
+  if (options.isLocal === false) return false;
+  const hostId = typeof options.hostId === "string" ? options.hostId.trim() : "";
+  return !hostId || hostId === "local";
+}
+
+function normalizeShellEnvDelta(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (raw.set !== undefined && (!raw.set || typeof raw.set !== "object" || Array.isArray(raw.set))) return null;
+  if (raw.exclude !== undefined && !Array.isArray(raw.exclude)) return null;
+  const set = {};
+  if (raw.set && typeof raw.set === "object") {
+    for (const [key, value] of Object.entries(raw.set)) {
+      if (
+        typeof key === "string"
+        && key.length > 0
+        && !key.includes("\0")
+        && typeof value === "string"
+        && !value.includes("\0")
+        && !value.includes("\n")
+        && !value.includes("\r")
+      ) {
+        set[key] = value;
+      }
+    }
+  }
+  const exclude = [];
+  if (Array.isArray(raw.exclude)) {
+    const seen = new Set();
+    for (const item of raw.exclude) {
+      if (typeof item === "string" && item.length > 0 && !item.includes("\0") && !seen.has(item)) {
+        seen.add(item);
+        exclude.push(item);
+      }
+    }
+  }
+  return { set, exclude };
+}
+
+function applyShellEnvDelta(baseEnv, rawDelta) {
+  const env = { ...(baseEnv && typeof baseEnv === "object" ? baseEnv : {}) };
+  const delta = normalizeShellEnvDelta(rawDelta);
+  if (!delta) return env;
+  const caseInsensitive = process.platform === "win32";
+  for (const key of delta.exclude) {
+    if (caseInsensitive) {
+      const target = key.toLowerCase();
+      for (const existing of Object.keys(env)) {
+        if (existing.toLowerCase() === target) delete env[existing];
+      }
+    } else {
+      delete env[key];
+    }
+  }
+  for (const [key, value] of Object.entries(delta.set)) {
+    if (caseInsensitive) {
+      const target = key.toLowerCase();
+      for (const existing of Object.keys(env)) {
+        if (existing !== key && existing.toLowerCase() === target) delete env[existing];
+      }
+    }
+    env[key] = value;
+  }
+  return env;
+}
+
+function finalizeTerminalEnv(baseEnv, delta, options = null) {
+  const opts = options && typeof options === "object" ? options : {};
+  const isLocal = isLocalTerminalHost(opts);
+  let env = { ...(baseEnv && typeof baseEnv === "object" ? baseEnv : {}) };
+  if (typeof opts.conversationTitle === "string" && opts.conversationTitle.length > 0) {
+    env.CODEX_APP_TITLE = opts.conversationTitle;
+  }
+  if (isLocal && delta) {
+    env = applyShellEnvDelta(env, delta);
+  }
+  if (process.platform !== "win32") {
+    if (!env.TERM) env.TERM = "xterm-256color";
+    delete env.TERMINFO;
+    delete env.TERMINFO_DIRS;
+  }
+  return env;
+}
+
+function resolveWorktreeEnvForSpawn(resolvedCwd, options = null) {
+  const opts = options && typeof options === "object" ? options : {};
+  if (!isLocalTerminalHost(opts)) return null;
+  const explicit = opts.worktreeEnv ?? opts.shellEnvDelta;
+  if (explicit && typeof explicit === "object") {
+    return normalizeShellEnvDelta(explicit);
+  }
+  if (typeof getWorktreeShellEnvironmentForCwd !== "function") return null;
+  try {
+    return getWorktreeShellEnvironmentForCwd(resolvedCwd);
+  } catch (error) {
+    appendDesktopLog(`[desktop] could not load worktree shell environment for ${resolvedCwd}: ${error?.message || error}`);
+    return null;
+  }
+}
+
+function buildTerminalEnv(cwd, options = null) {
+  const opts = options && typeof options === "object" ? options : {};
+  const isLocal = isLocalTerminalHost(opts);
+  const conversationTitle = typeof opts.conversationTitle === "string" ? opts.conversationTitle : undefined;
+  const deltaOrPromise = resolveWorktreeEnvForSpawn(cwd, opts);
+  const assemble = (delta) => {
+    const normalized = normalizeShellEnvDelta(delta);
+    const base = sanitizedPtyEnv({
+      cwd,
+      isLocal,
+      worktreeEnv: normalized,
+      conversationTitle,
+    });
+    return finalizeTerminalEnv(base, normalized, opts);
+  };
+  if (deltaOrPromise && typeof deltaOrPromise.then === "function") {
+    return deltaOrPromise
+      .catch((error) => {
+        appendDesktopLog(`[desktop] could not load worktree shell environment for ${cwd}: ${error?.message || error}`);
+        return null;
+      })
+      .then(assemble);
+  }
+  return assemble(deltaOrPromise);
+}
+
 function spawnSession(cwd, conversationId, windowInstanceId, options = null) {
   if (ptyCleanupDone) {
     throw new Error("Terminal manager is shutting down.");
@@ -475,112 +608,125 @@ function spawnSession(cwd, conversationId, windowInstanceId, options = null) {
       "Terminal unavailable: the native PTY owner is unavailable. Reinstall MiniCode desktop or run scripts/verify-pty-runtime.js.",
     );
   }
-  let ptyProcess;
-  try {
-    ptyProcess = pty.spawn(shellStr, shellArgs, {
-      name: "xterm-256color",
-      cols: 80,
-      rows: 24,
-      cwd: resolvedCwd,
-      env: sanitizedPtyEnv(),
-    });
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    appendDesktopLog(`[desktop] native PTY spawn failed: ${err instanceof Error ? err.stack || err.message : String(err)}`);
-    throw new Error(`Terminal spawn failed: ${detail}`);
-  }
 
-  const sessionId = `term_${ptyIdCounter++}`;
-  let resolveExit;
-  const exitPromise = new Promise((resolve) => {
-    resolveExit = resolve;
-  });
-  const session = {
-    process: ptyProcess,
-    conversationId: ownerConversationId,
-    windowInstanceId,
-    window,
-    cwd: resolvedCwd,
-    shell: shellStr,
-    shellProfile: target.id || null,
-    scrollbackChunks: [],
-    scrollbackChars: 0,
-    pendingChunks: [],
-    pendingChars: 0,
-    pendingStartCursor: null,
-    flushTimer: null,
-    burstSentInWindow: 0,
-    burstResetTimer: null,
-    pausedForBackpressure: false,
-    unackedChars: 0,
-    sentCursor: 0,
-    ackedCursor: 0,
-    ackFlowEnabled: false,
-    ackResumeTimer: null,
-    outputCursor: 0,
-    isAlive: true,
-    exitCode: null,
-    exitSignal: null,
-    exitedAt: null,
-    exitPromise,
-    resolveExit,
-    exitSettled: false,
-    killPromise: null,
-  };
-  ptySessions.set(sessionId, session);
-  try {
-    if (typeof onExecSpawned === "function" && Number.isInteger(ptyProcess.pid) && ptyProcess.pid > 1) {
-      onExecSpawned({ pid: ptyProcess.pid, kind: "active_exec", commandHint: shellStr });
-    }
-  } catch {}
-
-  ptyProcess.onData((data) => {
-    if (session.isAlive) appendSessionOutput(sessionId, session, data);
-  });
-
-  ptyProcess.onExit(({ exitCode, signal }) => {
-    if (ptySessions.get(sessionId) !== session || session.exitSettled) return;
-    // Flush any queued output before appending the exit banner so ordering stays exact.
-    flushSessionOutput(sessionId, session, { drainAll: true });
-    // Never normalize a signal/unknown termination into a fake code 0.
-    const hasRealExitCode = Number.isFinite(exitCode) && !signal;
-    const exitLabel = hasRealExitCode
-      ? `code ${exitCode}`
-      : `signal ${signal || "unknown"}`;
-    appendSessionOutput(sessionId, session, `\r\n[Process exited with ${exitLabel}]\r\n`, true, { immediate: true });
-    clearSessionTimers(session);
-    session.isAlive = false;
-    session.exitCode = hasRealExitCode ? exitCode : null;
-    session.exitSignal = hasRealExitCode ? null : (signal || "unknown");
-    session.exitedAt = Date.now();
-    session.exitSettled = true;
+  const spawnWithEnv = (resolvedEnv) => {
+    let ptyProcess;
     try {
-      if (typeof onExecExited === "function" && Number.isInteger(ptyProcess.pid) && ptyProcess.pid > 1) {
-        onExecExited(ptyProcess.pid);
+      ptyProcess = pty.spawn(shellStr, shellArgs, {
+        name: "xterm-256color",
+        cols: 80,
+        rows: 24,
+        cwd: resolvedCwd,
+        env: resolvedEnv,
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      appendDesktopLog(`[desktop] native PTY spawn failed: ${err instanceof Error ? err.stack || err.message : String(err)}`);
+      throw new Error(`Terminal spawn failed: ${detail}`);
+    }
+
+    const sessionId = `term_${ptyIdCounter++}`;
+    let resolveExit;
+    const exitPromise = new Promise((resolve) => {
+      resolveExit = resolve;
+    });
+    const session = {
+      process: ptyProcess,
+      conversationId: ownerConversationId,
+      windowInstanceId,
+      window,
+      cwd: resolvedCwd,
+      shell: shellStr,
+      shellProfile: target.id || null,
+      hostId: options && typeof options === "object" && typeof options.hostId === "string" ? options.hostId : null,
+      conversationTitle: options && typeof options === "object" && typeof options.conversationTitle === "string"
+        ? options.conversationTitle
+        : null,
+      scrollbackChunks: [],
+      scrollbackChars: 0,
+      pendingChunks: [],
+      pendingChars: 0,
+      pendingStartCursor: null,
+      flushTimer: null,
+      burstSentInWindow: 0,
+      burstResetTimer: null,
+      pausedForBackpressure: false,
+      unackedChars: 0,
+      sentCursor: 0,
+      ackedCursor: 0,
+      ackFlowEnabled: false,
+      ackResumeTimer: null,
+      outputCursor: 0,
+      isAlive: true,
+      exitCode: null,
+      exitSignal: null,
+      exitedAt: null,
+      exitPromise,
+      resolveExit,
+      exitSettled: false,
+      killPromise: null,
+    };
+    ptySessions.set(sessionId, session);
+    try {
+      if (typeof onExecSpawned === "function" && Number.isInteger(ptyProcess.pid) && ptyProcess.pid > 1) {
+        onExecSpawned({ pid: ptyProcess.pid, kind: "active_exec", commandHint: shellStr });
       }
     } catch {}
-    session.resolveExit();
-    const wc = getSendTarget(session);
-    if (wc) {
-      wc.send("minicode:pty:exit", {
-        sessionId,
-        conversationId: session.conversationId,
-        exitCode: session.exitCode,
-        exitSignal: session.exitSignal,
-        exitedAt: session.exitedAt,
-      });
-    }
-    pruneExitedSessions();
-  });
 
-  return {
-    session_id: sessionId,
-    conversation_id: ownerConversationId,
-    pid: ptyProcess.pid,
-    shell: shellStr,
-    shell_profile: session.shellProfile,
-    cwd: resolvedCwd,
+    ptyProcess.onData((data) => {
+      if (session.isAlive) appendSessionOutput(sessionId, session, data);
+    });
+
+    ptyProcess.onExit(({ exitCode, signal }) => {
+      if (ptySessions.get(sessionId) !== session || session.exitSettled) return;
+      // Flush any queued output before appending the exit banner so ordering stays exact.
+      flushSessionOutput(sessionId, session, { drainAll: true });
+      // Never normalize a signal/unknown termination into a fake code 0.
+      const hasRealExitCode = Number.isFinite(exitCode) && !signal;
+      const exitLabel = hasRealExitCode
+        ? `code ${exitCode}`
+        : `signal ${signal || "unknown"}`;
+      appendSessionOutput(sessionId, session, `\r\n[Process exited with ${exitLabel}]\r\n`, true, { immediate: true });
+      clearSessionTimers(session);
+      session.isAlive = false;
+      session.exitCode = hasRealExitCode ? exitCode : null;
+      session.exitSignal = hasRealExitCode ? null : (signal || "unknown");
+      session.exitedAt = Date.now();
+      session.exitSettled = true;
+      try {
+        if (typeof onExecExited === "function" && Number.isInteger(ptyProcess.pid) && ptyProcess.pid > 1) {
+          onExecExited(ptyProcess.pid);
+        }
+      } catch {}
+      session.resolveExit();
+      const wc = getSendTarget(session);
+      if (wc) {
+        wc.send("minicode:pty:exit", {
+          sessionId,
+          conversationId: session.conversationId,
+          exitCode: session.exitCode,
+          exitSignal: session.exitSignal,
+          exitedAt: session.exitedAt,
+        });
+      }
+      pruneExitedSessions();
+    });
+
+    return {
+      session_id: sessionId,
+      conversation_id: ownerConversationId,
+      pid: ptyProcess.pid,
+      shell: shellStr,
+      shell_profile: session.shellProfile,
+      cwd: resolvedCwd,
+    };
   };
+
+  const envOrPromise = buildTerminalEnv(resolvedCwd, options);
+  if (envOrPromise && typeof envOrPromise.then === "function") {
+    return envOrPromise.then(spawnWithEnv);
+  }
+  return spawnWithEnv(envOrPromise);
 }
 
 function writeToSession(sessionId, data, conversationId, windowInstanceId) {
@@ -777,7 +923,20 @@ async function restartSession(sessionId, conversationId, windowInstanceId, optio
   if (!await killSession(sessionId, conversationId, windowInstanceId)) return null;
   try {
     const nextShellProfile = options?.shellProfile || options?.shell || session.shellProfile || null;
-    const replacement = spawnSession(cwd, conversationId, windowInstanceId, nextShellProfile ? { shellProfile: nextShellProfile } : null);
+    const nextOptions = {
+      ...(nextShellProfile ? { shellProfile: nextShellProfile } : {}),
+      ...(options?.hostId || session.hostId ? { hostId: options?.hostId || session.hostId } : {}),
+      ...(options?.conversationTitle || session.conversationTitle
+        ? { conversationTitle: options?.conversationTitle || session.conversationTitle }
+        : {}),
+      ...(options?.worktreeEnv ? { worktreeEnv: options.worktreeEnv } : {}),
+    };
+    const replacement = await spawnSession(
+      cwd,
+      conversationId,
+      windowInstanceId,
+      Object.keys(nextOptions).length > 0 ? nextOptions : null,
+    );
     appendDesktopLog(`[desktop] restarted pty ${sessionId} as ${replacement.session_id}`);
     return replacement;
   } catch (error) {
@@ -972,4 +1131,5 @@ module.exports = {
   releaseWindow,
   resolveTerminalCwd,
   normalizeTerminalSize,
+  buildTerminalEnv,
 };

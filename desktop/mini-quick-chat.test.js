@@ -203,27 +203,51 @@ test("SKL-03 & W11DESK-11: global openAvatarOverlay hotkey registers with macOS 
   assert.equal(conflict.conflicted, true);
   assert.deepEqual(conflict.conflicts, ["Raycast"]);
 
-  // 2) Registration falls back cleanly on conflict and wires 3-state toggleFromHotkey + external focus restore
+  // 2) Default macOS Alt+Space conflict clears default binding without fabricating an unrequested fallback;
+  // explicit user Alt+Space skips default conflict detection and registers Alt+Space; 3-state toggle + external focus restore works.
   const registered = new Map();
   const unregistered = [];
   const restoredTargets = [];
+  let detectorCalls = 0;
   const globalShortcut = {
     register(acc, cb) { registered.set(acc, cb); return true; },
     unregister(acc) { unregistered.push(acc); registered.delete(acc); },
   };
   const f = fixture(t, {
     globalShortcut,
-    detectHotkeyConflicts: () => ({ conflicted: true, conflicts: ["Raycast"] }),
+    detectHotkeyConflicts: () => {
+      detectorCalls += 1;
+      return { conflicted: true, conflicts: ["Raycast"] };
+    },
     restoreExternalFocus: (extTarget) => { restoredTargets.push(extTarget); },
   });
 
   // resize() safely returns false before window creation or on invalid bounds
   assert.equal(f.manager.resize({ width: 300, height: 100 }), false);
 
+  // DESK-019: Default binding (null) + Raycast conflict -> clears default binding (no fallback registered)
   const hkState = f.manager.registerGlobalHotkey(null);
-  assert.equal(hkState.registeredAccelerator, MAC_FALLBACK_HOTKEYS[0]);
+  assert.equal(detectorCalls, 1);
+  assert.equal(hkState.registeredAccelerator, null);
   assert.equal(hkState.conflict.desired, DEFAULT_MAC_HOTKEY);
+  assert.equal(hkState.conflict.reason, "launcher-conflict");
   assert.deepEqual(hkState.conflict.conflicts, ["Raycast"]);
+  assert.equal(registered.size, 0);
+
+  // DESK-019: Explicit Alt+Space skips default conflict detector and registers Alt+Space directly
+  const explicitState = f.manager.registerGlobalHotkey(DEFAULT_MAC_HOTKEY);
+  assert.equal(detectorCalls, 1, "explicit binding must NOT invoke default conflict detector");
+  assert.equal(explicitState.registeredAccelerator, DEFAULT_MAC_HOTKEY);
+  assert.equal(explicitState.conflict, null);
+  assert.equal(registered.has(DEFAULT_MAC_HOTKEY), true);
+
+  // DESK-020: prepareClose unregisters hotkey; cancelClose immediately re-registers it
+  f.manager.prepareClose();
+  assert.equal(registered.size, 0);
+  assert.equal(f.manager.getHotkeyState().registeredAccelerator, null);
+  const restoredAfterCancel = f.manager.cancelClose();
+  assert.equal(restoredAfterCancel.registeredAccelerator, DEFAULT_MAC_HOTKEY);
+  assert.equal(registered.has(DEFAULT_MAC_HOTKEY), true);
 
   // State 1: Closed -> Open & focus
   const r1 = await f.manager.toggleFromHotkey();
@@ -249,7 +273,8 @@ test("SKL-03 & W11DESK-11: global openAvatarOverlay hotkey registers with macOS 
 
   // dispose unregisters OS global hotkey
   await f.manager.dispose();
-  assert.deepEqual(unregistered, [MAC_FALLBACK_HOTKEYS[0]]);
+  assert.ok(unregistered.includes(DEFAULT_MAC_HOTKEY));
+  assert.equal(registered.size, 0);
 });
 
 test("W10DW3-06: cross-platform Super+Alt+P, async plutil binary-plist Alfred/Raycast detection, and clearing stale previousExternalTarget to never hide MiniCode main window", async t => {
@@ -300,20 +325,31 @@ test("W10DW3-06: cross-platform Super+Alt+P, async plutil binary-plist Alfred/Ra
   assert.equal(conflictResult.conflicted, true);
   assert.deepEqual(conflictResult.conflicts, ["Raycast", "Alfred"]);
 
-  // Async macOS registration uses detectHotkeyConflictsAsync and falls back cleanly
+  // Async macOS registration uses detectHotkeyConflictsAsync and clears default binding on conflict (no unrequested fallback)
   const macRegistered = [];
+  let asyncDetectorCalls = 0;
   const fMac = fixture(t, {
     platform: "darwin",
     globalShortcut: {
       register(acc) { macRegistered.push(acc); return true; },
       unregister() {},
     },
-    detectHotkeyConflictsAsync: async () => ({ conflicted: true, conflicts: ["Alfred"] }),
+    detectHotkeyConflictsAsync: async () => {
+      asyncDetectorCalls += 1;
+      return { conflicted: true, conflicts: ["Alfred"] };
+    },
   });
   const macHk = await fMac.manager.registerGlobalHotkeyAsync(null);
-  assert.equal(macHk.registeredAccelerator, MAC_FALLBACK_HOTKEYS[0]);
+  assert.equal(asyncDetectorCalls, 1);
+  assert.equal(macHk.registeredAccelerator, null);
+  assert.equal(macHk.conflict.reason, "launcher-conflict");
   assert.deepEqual(macHk.conflict.conflicts, ["Alfred"]);
-  assert.deepEqual(macRegistered, [MAC_FALLBACK_HOTKEYS[0]]);
+  assert.deepEqual(macRegistered, []);
+  // Explicit Alt+Space via async registration bypasses default conflict detector
+  const macExplicit = await fMac.manager.registerGlobalHotkeyAsync("Alt+Space");
+  assert.equal(asyncDetectorCalls, 1);
+  assert.equal(macExplicit.registeredAccelerator, "Alt+Space");
+  assert.deepEqual(macRegistered, ["Alt+Space"]);
   await fMac.manager.dispose();
 
   // 3) Stale previousExternalTarget must be cleared when reopened from MiniCode main window so closing NEVER calls app.hide()

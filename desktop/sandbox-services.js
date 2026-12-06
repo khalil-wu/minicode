@@ -20,6 +20,14 @@ const MCP_APP_SCHEME = "minicode-mcp-host";
 const MCP_APP_PARTITION = "persist:minicode-mcp-apps";
 const MCP_APP_CONNECTOR_PARTITION_PREFIX = "persist:minicode-mcp-conn-";
 const MCP_APP_ISOLATED_PARTITION_PREFIX = "persist:minicode-mcp-app-";
+const MCP_APP_PARTITION_DIR_RE = /^minicode-mcp-(?:apps|conn-[a-f0-9]{48}|app-[a-f0-9]{32})$/;
+const MCP_APP_PARTITIONS_REGISTRY_FILE = "mcp-app-partitions.json";
+const persistedPartitionsBySession = new WeakMap();
+
+function isPersistentMcpAppPartition(partition) {
+  if (typeof partition !== "string" || !partition.startsWith("persist:")) return false;
+  return MCP_APP_PARTITION_DIR_RE.test(partition.slice("persist:".length));
+}
 const MAX_DIAGNOSTIC_ENTRIES = 50;
 const VISUALIZATION_SCHEME = "minicode-visualization";
 const VISUALIZATION_GUEST_CHANNEL = "minicode:visualization:guest-init";
@@ -264,6 +272,53 @@ function createSandboxServices({
   const surfaceDiagnostics = new Map();
   const report = (reason, details) => logger(`visualization_sandbox.init_rejected ${JSON.stringify({ reason, ...details })}`);
   const guestSurface = contents => guests.get(contents.id)?.surface;
+  const partitionsRegistryPath = userDataDir ? path.join(userDataDir, MCP_APP_PARTITIONS_REGISTRY_FILE) : "";
+
+  const getSessionPartitionRegistry = () => {
+    if (!session || (typeof session !== "object" && typeof session !== "function")) return null;
+    let set = persistedPartitionsBySession.get(session);
+    if (!set) {
+      set = new Set();
+      persistedPartitionsBySession.set(session, set);
+    }
+    return set;
+  };
+
+  const readPersistedPartitionRegistry = () => {
+    const partitions = new Set();
+    if (!partitionsRegistryPath || typeof fs.readFileSync !== "function") return partitions;
+    try {
+      const raw = JSON.parse(fs.readFileSync(partitionsRegistryPath, "utf8"));
+      const items = Array.isArray(raw) ? raw : (Array.isArray(raw?.partitions) ? raw.partitions : []);
+      for (const item of items) {
+        if (isPersistentMcpAppPartition(item)) partitions.add(item);
+      }
+    } catch { /* missing or malformed registry is non-fatal */ }
+    return partitions;
+  };
+
+  const writePersistedPartitionRegistry = (partitions) => {
+    if (!partitionsRegistryPath || typeof fs.writeFileSync !== "function") return;
+    try {
+      if (typeof fs.mkdirSync === "function") {
+        fs.mkdirSync(path.dirname(partitionsRegistryPath), { recursive: true });
+      }
+      const list = Array.from(partitions).filter(isPersistentMcpAppPartition).sort();
+      fs.writeFileSync(partitionsRegistryPath, `${JSON.stringify({ version: 1, partitions: list }, null, 2)}\n`, "utf8");
+    } catch { /* best-effort persistence */ }
+  };
+
+  const recordPersistentMcpPartition = (partition) => {
+    if (!isPersistentMcpAppPartition(partition)) return;
+    getSessionPartitionRegistry()?.add(partition);
+    if (partitionsRegistryPath) {
+      const saved = readPersistedPartitionRegistry();
+      if (!saved.has(partition)) {
+        saved.add(partition);
+        writePersistedPartitionRegistry(saved);
+      }
+    }
+  };
 
   const recordDiagnostic = (surfaceId, entry) => {
     const list = surfaceDiagnostics.get(surfaceId) || [];
@@ -273,8 +328,12 @@ function createSandboxServices({
   };
 
   function getMcpSession(partition) {
-    if (mcpSessions.has(partition)) return mcpSessions.get(partition);
+    if (mcpSessions.has(partition)) {
+      recordPersistentMcpPartition(partition);
+      return mcpSessions.get(partition);
+    }
     const isolated = session.fromPartition(partition);
+    recordPersistentMcpPartition(partition);
     markManagedNetworkSession(isolated);
     try { isolated.setWebsiteReportingEnabled?.(false); } catch {}
     isolated.setPermissionCheckHandler((contents, permission, origin) => {
@@ -1138,10 +1197,90 @@ function createSandboxServices({
     }, event.ports);
   });
 
+  async function discoverPersistedMcpPartitions(defaultSession) {
+    const discovered = new Set([MCP_APP_PARTITION]);
+    for (const partition of mcpSessions.keys()) {
+      if (isPersistentMcpAppPartition(partition)) discovered.add(partition);
+    }
+    const sessionRegistry = getSessionPartitionRegistry();
+    if (sessionRegistry) {
+      for (const partition of sessionRegistry) {
+        if (isPersistentMcpAppPartition(partition)) discovered.add(partition);
+      }
+    }
+    for (const partition of readPersistedPartitionRegistry()) {
+      discovered.add(partition);
+    }
+    const partitionDirs = new Set();
+    const defaultStoragePath = typeof defaultSession?.storagePath === "string" && defaultSession.storagePath.trim()
+      ? defaultSession.storagePath.trim()
+      : "";
+    if (defaultStoragePath) {
+      partitionDirs.add(path.dirname(defaultStoragePath));
+    }
+    if (userDataDir) {
+      partitionDirs.add(path.join(userDataDir, "Partitions"));
+    }
+    if (typeof fs.promises?.readdir === "function") {
+      for (const dir of partitionDirs) {
+        let entries;
+        try {
+          entries = await fs.promises.readdir(dir, { withFileTypes: true });
+        } catch (error) {
+          if (error && typeof error === "object" && error.code === "ENOENT") {
+            continue;
+          }
+          throw error;
+        }
+        for (const entry of entries || []) {
+          if (!entry || typeof entry.name !== "string") continue;
+          if (typeof entry.isDirectory === "function" && !entry.isDirectory()) continue;
+          const candidate = `persist:${entry.name}`;
+          if (isPersistentMcpAppPartition(candidate)) {
+            discovered.add(candidate);
+          }
+        }
+      }
+    }
+    return discovered;
+  }
+
+  async function clearSessionData(target) {
+    if (!target) return;
+    if (typeof target.clearData === "function") {
+      await target.clearData({ dataTypes: ["cache", "siteData"] });
+      return;
+    }
+    if (typeof target.clearStorageData === "function") {
+      await target.clearStorageData();
+    }
+    if (typeof target.clearCache === "function") {
+      await target.clearCache();
+    }
+  }
+
   async function clearMcpAppData() {
+    const defaultSession = session.fromPartition(MCP_APP_PARTITION);
+    const partitions = await discoverPersistedMcpPartitions(defaultSession);
     const targets = new Set(mcpSessions.values());
-    targets.add(session.fromPartition(MCP_APP_PARTITION));
-    await Promise.all(Array.from(targets, target => target.clearData({ dataTypes: ["cache", "siteData"] })));
+    targets.add(defaultSession);
+    for (const partition of partitions) {
+      if (partition === MCP_APP_PARTITION) continue;
+      const target = mcpSessions.get(partition) || session.fromPartition(partition);
+      if (target) targets.add(target);
+    }
+    await Promise.all(Array.from(targets, target => clearSessionData(target)));
+    const activePartitions = new Set(
+      [...surfaces.values()]
+        .filter(surface => surface.kind === "mcp" && isPersistentMcpAppPartition(surface.partition))
+        .map(surface => surface.partition),
+    );
+    const sessionRegistry = getSessionPartitionRegistry();
+    if (sessionRegistry) {
+      sessionRegistry.clear();
+      for (const partition of activePartitions) sessionRegistry.add(partition);
+    }
+    writePersistedPartitionRegistry(activePartitions);
   }
 
   return {
@@ -1169,6 +1308,6 @@ function createSandboxServices({
   };
 }
 
-module.exports = { createSandboxServices, registerSandboxSchemes, SANDBOX_PRIVILEGED_SCHEMES, MCP_APP_SCHEME, MCP_APP_PARTITION,
-  MCP_APP_CONNECTOR_PARTITION_PREFIX, VISUALIZATION_SCHEME, VISUALIZATION_GUEST_CHANNEL,
+module.exports = { createSandboxServices, registerSandboxSchemes, isPersistentMcpAppPartition, SANDBOX_PRIVILEGED_SCHEMES, MCP_APP_SCHEME, MCP_APP_PARTITION,
+  MCP_APP_CONNECTOR_PARTITION_PREFIX, MCP_APP_ISOLATED_PARTITION_PREFIX, VISUALIZATION_SCHEME, VISUALIZATION_GUEST_CHANNEL,
   VISUALIZATION_HOST_CHANNEL, REQUIRED_PORTS, visualizationScopeHash };

@@ -422,8 +422,16 @@ function createThreadCatalogEngine({
     return { hostId: resolvedId, lastSyncedAt: now };
   }
 
-  function upsertThreads({ hostId = "local", entries = [], hostKind = "local", displayName, syncWatermark } = {}) {
-    if (!Array.isArray(entries)) return { upserted: 0 };
+  function upsertThreads({
+    hostId = "local",
+    entries = [],
+    hostKind = "local",
+    displayName,
+    syncWatermark,
+    removedThreadIds = [],
+    authoritativeSnapshot = false,
+  } = {}) {
+    if (!Array.isArray(entries)) return { upserted: 0, removed: 0 };
     const conn = ensureDb();
     const resolvedHostId = String(hostId || "local");
     upsertHost({
@@ -450,13 +458,16 @@ function createThreadCatalogEngine({
         metadata_json = excluded.metadata_json
     `);
     let count = 0;
+    let removedCount = 0;
     let maxUpdatedAt = Number(syncWatermark || 0) || 0;
+    const keptIds = new Set();
     conn.exec("BEGIN IMMEDIATE");
     try {
       for (const item of entries) {
         if (!item || typeof item !== "object") continue;
         const threadId = String(item.threadId || item.id || item.conversationId || "").trim();
         if (!threadId) continue;
+        keptIds.add(threadId);
         const title = stripMarkdownSnippet(item.title || "", 160);
         const preview = stripMarkdownSnippet(item.preview || item.lastMessage || item.last_message || "", 240);
         const workspaceRoot = String(item.workspaceRoot || item.workspace_root || item.cwd || "").trim();
@@ -483,6 +494,33 @@ function createThreadCatalogEngine({
         if (updatedAt > maxUpdatedAt) maxUpdatedAt = updatedAt;
         count += 1;
       }
+      const toDelete = new Set();
+      if (Array.isArray(removedThreadIds)) {
+        for (const rawId of removedThreadIds) {
+          const clean = String(rawId || "").trim();
+          if (clean && !keptIds.has(clean)) toDelete.add(clean);
+        }
+      }
+      if (authoritativeSnapshot === true) {
+        const existingRows = conn.prepare("SELECT thread_id FROM local_thread_catalog WHERE host_id = ?").all(resolvedHostId);
+        for (const row of existingRows) {
+          const existingId = String(row?.thread_id || "").trim();
+          if (existingId && !keptIds.has(existingId)) {
+            toDelete.add(existingId);
+          }
+        }
+      }
+      if (toDelete.size > 0) {
+        const delCatalog = conn.prepare("DELETE FROM local_thread_catalog WHERE host_id = ? AND thread_id = ?");
+        const delSummary = conn.prepare("DELETE FROM thread_turn_summaries WHERE host_id = ? AND thread_id = ?");
+        const delActive = conn.prepare("DELETE FROM active_chat_turns WHERE host_id = ? AND thread_id = ?");
+        for (const deadId of toDelete) {
+          const info = delCatalog.run(resolvedHostId, deadId);
+          delSummary.run(resolvedHostId, deadId);
+          delActive.run(resolvedHostId, deadId);
+          removedCount += Number(info?.changes || 0);
+        }
+      }
       const now = Date.now();
       conn.prepare(`
         INSERT INTO local_thread_catalog_sync_state (
@@ -499,7 +537,7 @@ function createThreadCatalogEngine({
       try { conn.exec("ROLLBACK"); } catch {}
       throw error;
     }
-    return { upserted: count, watermarkUpdatedAt: maxUpdatedAt };
+    return { upserted: count, removed: removedCount, watermarkUpdatedAt: maxUpdatedAt };
   }
 
   function upsertTurnSummary({ hostId = "local", threadId, turnId, summaryText } = {}) {
@@ -521,18 +559,33 @@ function createThreadCatalogEngine({
     return true;
   }
 
-  function removeThread({ hostId = "local", threadId } = {}) {
-    if (!threadId) return { removed: 0 };
+  function removeThread({ hostId = "local", threadId, threadIds } = {}) {
+    const ids = [];
+    if (typeof threadId === "string" && threadId.trim()) ids.push(threadId.trim());
+    if (Array.isArray(threadIds)) {
+      for (const raw of threadIds) {
+        const clean = String(raw || "").trim();
+        if (clean) ids.push(clean);
+      }
+    }
+    const uniqueIds = [...new Set(ids)];
+    if (uniqueIds.length === 0) return { removed: 0 };
     const conn = ensureDb();
     const h = String(hostId || "local");
-    const t = String(threadId);
+    let removed = 0;
     conn.exec("BEGIN IMMEDIATE");
     try {
-      const info = conn.prepare("DELETE FROM local_thread_catalog WHERE host_id = ? AND thread_id = ?").run(h, t);
-      conn.prepare("DELETE FROM thread_turn_summaries WHERE host_id = ? AND thread_id = ?").run(h, t);
-      conn.prepare("DELETE FROM active_chat_turns WHERE host_id = ? AND thread_id = ?").run(h, t);
+      const delCatalog = conn.prepare("DELETE FROM local_thread_catalog WHERE host_id = ? AND thread_id = ?");
+      const delSummary = conn.prepare("DELETE FROM thread_turn_summaries WHERE host_id = ? AND thread_id = ?");
+      const delActive = conn.prepare("DELETE FROM active_chat_turns WHERE host_id = ? AND thread_id = ?");
+      for (const t of uniqueIds) {
+        const info = delCatalog.run(h, t);
+        delSummary.run(h, t);
+        delActive.run(h, t);
+        removed += Number(info?.changes || 0);
+      }
       conn.exec("COMMIT");
-      return { removed: Number(info?.changes || 0) };
+      return { removed };
     } catch (error) {
       try { conn.exec("ROLLBACK"); } catch {}
       throw error;

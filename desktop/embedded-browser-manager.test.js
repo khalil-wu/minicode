@@ -1412,9 +1412,10 @@ test("W5FE2-01: clearBrowsingData honors timeRange across cookies, siteData, cac
     ["https://new-site.example/", "recent_sid"],
     ["https://sso.example/", "sso_recent"],
   ]);
-  // SiteData: scoped strictly to recent origin, never an unscoped wipe without `origin`.
-  assert.equal(fallbackStorageCalls.every(call => typeof call.origin === "string" && call.origin === "https://new-site.example"), true);
-  assert.equal(fallbackStorageCalls.length, 1);
+  // DESK-017: SiteData/cache MUST NOT wipe an existing site's older non-cookie storage
+  // just because that site was visited recently (new-site.example has a 2-day-old login cookie
+  // and no storageTrackingSince proof that all of its storage was created inside lastHour).
+  assert.equal(fallbackStorageCalls.length, 0);
   // Fallback without session.clearData({ origins }) MUST NOT invoke unscoped global clearCache() for bounded timeRange!
   assert.equal(cacheClearedA, 0);
   // FormData: Old Contact preserved, Recent Contact deleted.
@@ -1426,8 +1427,8 @@ test("W5FE2-01: clearBrowsingData honors timeRange across cookies, siteData, cac
   assert.equal(policyAfterHour.defaults.pdfDocuments, "download");
   assert.equal(policyAfterHour.defaults.notifications, "ask");
 
-  // Part B: native Electron 43 session.clearData receives ONLY documented options ({ dataTypes, origins }) —
-  // NO undocumented `timeRange` property and NO `"cookies"` bundled into origin-wide wipe!
+  // Part B: native Electron 43 session.clearData MUST NOT issue origin-wide siteData/cache wipes
+  // for pre-existing recently visited origins under bounded timeRange; cookies still clear by timestamp.
   const nativeClearDataCalls = [];
   const nativeRemovedCookies = [];
   const nativeCookiesEmitter = new EventEmitter();
@@ -1447,23 +1448,21 @@ test("W5FE2-01: clearBrowsingData honors timeRange across cookies, siteData, cac
   const managerB = loadManagerWithSession(nativeSession);
   managerB.init({ browserSettingsPath: settingsFile, browserHistory: history, browserPersonalData: reloadedPersonal, getMainWindows: () => [] });
   await managerB.clearBrowsingData({ dataTypes: ["cookies", "siteData", "cache"], timeRange: "lastHour" });
-  assert.equal(nativeClearDataCalls.length, 1);
-  assert.deepEqual(Array.from(nativeClearDataCalls[0].origins), ["https://new-site.example"]);
-  assert.equal("timeRange" in nativeClearDataCalls[0], false);
-  assert.equal(nativeClearDataCalls[0].dataTypes.includes("cookies"), false);
-  assert.equal(nativeClearDataCalls[0].dataTypes.includes("cache"), true);
+  assert.equal(nativeClearDataCalls.length, 0, "must preserve older non-cookie siteData and cache on pre-existing recently visited sites");
   assert.deepEqual(nativeRemovedCookies, [["https://new-site.example/", "recent_ephem"]]);
 
   // Part C: allTime clears remaining historical contacts, siteSettings, and runs unscoped clearData (including cookies).
-  await managerB.clearBrowsingData({ dataTypes: ["cookies", "formData", "siteSettings"], timeRange: "allTime" });
+  await managerB.clearBrowsingData({ dataTypes: ["cookies", "siteData", "cache", "formData", "siteSettings"], timeRange: "allTime" });
   assert.equal(reloadedPersonal.listContacts().length, 0);
   assert.equal(reloadedPersonal.listPasswords().items.length, 1);
   assert.equal(managerB.getSitePolicy().sites.length, 0);
   assert.equal(managerB.getSitePolicy().devices.length, 0);
   assert.equal(managerB.getSitePolicy().defaults.pdfDocuments, "open-in-browser");
-  assert.equal(nativeClearDataCalls.length, 2);
-  assert.equal("origins" in nativeClearDataCalls[1], false);
-  assert.equal(nativeClearDataCalls[1].dataTypes.includes("cookies"), true);
+  assert.equal(nativeClearDataCalls.length, 1);
+  assert.equal("origins" in nativeClearDataCalls[0], false);
+  assert.equal("timeRange" in nativeClearDataCalls[0], false);
+  assert.equal(nativeClearDataCalls[0].dataTypes.includes("cookies"), true);
+  assert.equal(nativeClearDataCalls[0].dataTypes.includes("cache"), true);
   managerA.disposeAll();
   managerB.disposeAll();
 });

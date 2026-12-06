@@ -1251,8 +1251,17 @@ function registerIpcHandlers() {
       : (record?.remoteHostId || "local");
     const hostKind = payload.hostKind || (record?.remoteHostId ? (record.runtime?.remoteHost?.kind || "ssh") : "local");
     const displayName = payload.displayName || record?.runtime?.remoteHost?.displayName || (hostId === "local" ? "Local" : hostId);
-    const upserted = Array.isArray(payload.threads)
-      ? await store.upsertThreads(hostId, payload.threads, { hostKind, displayName })
+    const removedThreadIds = Array.isArray(payload.removedThreadIds)
+      ? payload.removedThreadIds.map(id => String(id || "").trim()).filter(Boolean)
+      : [];
+    const authoritativeSnapshot = payload.authoritativeSnapshot === true;
+    const upserted = (Array.isArray(payload.threads) || removedThreadIds.length > 0 || authoritativeSnapshot)
+      ? await store.upsertThreads(hostId, Array.isArray(payload.threads) ? payload.threads : [], {
+        hostKind,
+        displayName,
+        removedThreadIds,
+        authoritativeSnapshot,
+      })
       : 0;
     if (Array.isArray(payload.turnSummaries)) {
       for (const summary of payload.turnSummaries) {
@@ -1262,6 +1271,27 @@ function registerIpcHandlers() {
       }
     }
     return { upserted };
+  }));
+  ipcMain.handle("minicode:threadCatalog:remove", withMainSender("minicode:threadCatalog:remove", async (event, payload) => {
+    const store = ctx.threadCatalogStore;
+    if (!store || !payload || typeof payload !== "object") return { removed: 0 };
+    const record = getWindowRecord(getWin(event));
+    const hostId = typeof payload.hostId === "string" && payload.hostId.trim()
+      ? payload.hostId.trim()
+      : (record?.remoteHostId || "local");
+    const threadIds = [];
+    if (typeof payload.threadId === "string" && payload.threadId.trim()) {
+      threadIds.push(payload.threadId.trim());
+    }
+    if (Array.isArray(payload.threadIds)) {
+      for (const raw of payload.threadIds) {
+        const clean = String(raw || "").trim();
+        if (clean) threadIds.push(clean);
+      }
+    }
+    if (threadIds.length === 0) return { removed: 0 };
+    const removed = await store.removeThread({ hostId, threadIds });
+    return { removed };
   }));
   ipcMain.handle("minicode:threadCatalog:list", withMainSender("minicode:threadCatalog:list", async (_event, options) => {
     return (await ctx.threadCatalogStore?.listCatalog?.(options || {})) ?? [];
@@ -1389,7 +1419,24 @@ function registerIpcHandlers() {
       coexistenceGroups: ctx.desktopPreferences?.SHORTCUT_COEXISTENCE_GROUPS ?? [],
     };
   }));
-  const preferencesSnapshot = () => ({ ...ctx.desktopPreferences.getPreferences(), systemLocale: app.getLocale() });
+  const preferencesSnapshot = async () => {
+    const base = { ...ctx.desktopPreferences.getPreferences(), systemLocale: app.getLocale() };
+    if (typeof ctx.readLocalHistoryCompressionFeature === "function") {
+      try {
+        const feature = await ctx.readLocalHistoryCompressionFeature();
+        if (feature && typeof feature.enabled === "boolean") {
+          base.localHistoryCompression = feature.enabled;
+          if (typeof feature.locked === "boolean") {
+            base.localHistoryCompressionLocked = feature.locked;
+          }
+          ctx.desktopPreferences.syncLocalHistoryCompressionCache?.(feature.enabled);
+        }
+      } catch {
+        // Preserve existing snapshot when feature config read is temporarily unavailable.
+      }
+    }
+    return base;
+  };
   let discoveringPreferenceTargets;
   const preferenceTargets = () => {
     if (!discoveringPreferenceTargets) {
@@ -1515,14 +1562,23 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:preferences:set", withMainSender("minicode:preferences:set", async (_event, patch) => {
     const previousPrefs = ctx.desktopPreferences.getPreferences();
-    if ("popoutWindowShortcut" in patch) ctx.popoutWindow.update(patch);
-    else ctx.desktopPreferences.setPreferences(patch);
-    if ("dockIconPreference" in patch) ctx.dockIcon.sync();
-    if ("localeOverride" in patch) ctx.onLocaleChanged();
-    if ("macMenuBarEnabled" in patch || "preventSleepWhileRunning" in patch) ctx.taskPresence.syncPreferences();
-    if ("miniQuickChatEnabled" in patch) ctx.appshots?.syncFeatureState?.();
-    if ("localHistoryCompression" in patch || "autoArchiveAfterDays" in patch) {
-      ctx.getGeneralMaintenance?.()?.syncPreferences?.(patch);
+    let effectivePatch = patch && typeof patch === "object" ? { ...patch } : {};
+    if ("localHistoryCompression" in effectivePatch && typeof ctx.writeLocalHistoryCompressionFeature === "function") {
+      const requested = Boolean(effectivePatch.localHistoryCompression);
+      const written = await ctx.writeLocalHistoryCompressionFeature(requested);
+      const confirmed = typeof written === "boolean"
+        ? written
+        : (typeof written?.enabled === "boolean" ? written.enabled : requested);
+      effectivePatch = { ...effectivePatch, localHistoryCompression: confirmed };
+    }
+    if ("popoutWindowShortcut" in effectivePatch) ctx.popoutWindow.update(effectivePatch);
+    else ctx.desktopPreferences.setPreferences(effectivePatch);
+    if ("dockIconPreference" in effectivePatch) ctx.dockIcon.sync();
+    if ("localeOverride" in effectivePatch) ctx.onLocaleChanged();
+    if ("macMenuBarEnabled" in effectivePatch || "preventSleepWhileRunning" in effectivePatch) ctx.taskPresence.syncPreferences();
+    if ("miniQuickChatEnabled" in effectivePatch) ctx.appshots?.syncFeatureState?.();
+    if ("localHistoryCompression" in effectivePatch || "autoArchiveAfterDays" in effectivePatch) {
+      ctx.getGeneralMaintenance?.()?.syncPreferences?.(effectivePatch);
     }
     if ("miniQuickChatEnabled" in patch || "miniQuickChatHotkey" in patch) {
       const nextHotkey = ctx.desktopPreferences.getPreferences().miniQuickChatHotkey;
@@ -2641,7 +2697,14 @@ function registerIpcHandlers() {
   // -----------------------------------------------------------------------
 
   ipcMain.handle("minicode:pty:spawn", withMainSender("minicode:pty:spawn", (_event, cwd, conversationId, options) => {
-    return ptyManager.spawnSession(cwd, conversationId, getWindowInstanceId(_event), options);
+    const record = getWindowRecord(getWin(_event));
+    const hostId = record?.remoteHostId || "local";
+    const normalizedOptions = typeof options === "string"
+      ? { shellProfile: options, hostId }
+      : (options && typeof options === "object" && !Array.isArray(options)
+        ? { hostId, ...options }
+        : { hostId });
+    return ptyManager.spawnSession(cwd, conversationId, getWindowInstanceId(_event), normalizedOptions);
   }));
 
   ipcMain.handle("minicode:pty:write", withMainSender("minicode:pty:write", (_event, sessionId, data, conversationId) => {
@@ -2657,7 +2720,14 @@ function registerIpcHandlers() {
   }));
 
   ipcMain.handle("minicode:pty:restart", withMainSender("minicode:pty:restart", (_event, sessionId, conversationId, options) => {
-    return ptyManager.restartSession(sessionId, conversationId, getWindowInstanceId(_event), options);
+    const record = getWindowRecord(getWin(_event));
+    const hostId = record?.remoteHostId || "local";
+    const normalizedOptions = typeof options === "string"
+      ? { cwd: options, hostId }
+      : (options && typeof options === "object" && !Array.isArray(options)
+        ? { hostId, ...options }
+        : { hostId });
+    return ptyManager.restartSession(sessionId, conversationId, getWindowInstanceId(_event), normalizedOptions);
   }));
 
   ipcMain.handle("minicode:pty:killConversation", withMainSender("minicode:pty:killConversation", (_event, conversationId, preserveHistory) => {
