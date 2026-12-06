@@ -965,3 +965,108 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   assert.ok(htmlText.includes("<svg "));
   assert.ok(htmlText.includes("border-radius:50%"));
 });
+
+test("AUDIT261205-FE-004 & FE-006: artifact-session-host imports real XLSX/PPTX/TSV files from disk, writes back atomically on markSaved, detects external conflicts, and preserves edits across destroy/reopen", async (t) => {
+  const os = require("node:os");
+  const {
+    createArtifactSessionHost,
+    parseDelimitedRecords,
+    buildSpreadsheetStateFromDelimited,
+  } = require("./artifact-session-host");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-fe004-roundtrip-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  // 1) Seed a real XLSX file on disk via exporter
+  const seedWb = host.createSession({ artifactType: "spreadsheet", title: "Seed" });
+  host.applyOps({
+    sessionId: seedWb.sessionId,
+    ops: [
+      { type: "cell.set", cell: "A1", value: "Item" },
+      { type: "cell.set", cell: "B1", value: "Cost" },
+      { type: "cell.set", cell: "A2", value: "GPU" },
+      { type: "cell.set", cell: "B2", value: 120 },
+      { type: "cell.set", cell: "K1", value: "BeyondJ" },
+      { type: "cell.set", cell: "B3", formula: "=B2*2" },
+    ],
+  });
+  const xlsxPath = path.join(tmpDir, "existing-model.xlsx");
+  const exportedXlsx = host.exportSession({ sessionId: seedWb.sessionId, format: "xlsx" });
+  fs.writeFileSync(xlsxPath, Buffer.from(exportedXlsx.dataBase64, "base64"));
+  host.destroySession({ sessionId: seedWb.sessionId });
+
+  // Open existing XLSX from disk -> verify real import -> edit -> save -> destroy -> reopen
+  const openedWb = host.createSession({ artifactType: "spreadsheet", title: "existing-model.xlsx", filePath: xlsxPath });
+  assert.equal(openedWb.state.sheets[0].cells.A2.value, "GPU");
+  assert.equal(openedWb.state.sheets[0].cells.K1.value, "BeyondJ");
+  assert.equal(openedWb.state.sheets[0].cells.B3.computed, 240);
+
+  host.applyOps({
+    sessionId: openedWb.sessionId,
+    ops: [{ type: "cell.set", cell: "B2", value: 300 }],
+  });
+  const savedWb = host.markSaved({ sessionId: openedWb.sessionId });
+  assert.equal(savedWb.dirty, false);
+  host.destroySession({ sessionId: openedWb.sessionId });
+
+  const reopenedWb = host.createSession({ artifactType: "spreadsheet", title: "existing-model.xlsx", filePath: xlsxPath });
+  assert.equal(reopenedWb.state.sheets[0].cells.B2.value, 300);
+  assert.equal(reopenedWb.state.sheets[0].cells.B3.computed, 600);
+
+  // External disk modification must reject markSaved with ERR_EXTERNAL_CONFLICT and keep dirty=true
+  host.applyOps({ sessionId: reopenedWb.sessionId, ops: [{ type: "cell.set", cell: "C1", value: "LocalEdit" }] });
+  fs.writeFileSync(xlsxPath, Buffer.concat([fs.readFileSync(xlsxPath), Buffer.from(" ")]));
+  assert.throws(
+    () => host.markSaved({ sessionId: reopenedWb.sessionId }),
+    (err) => err.code === "ERR_EXTERNAL_CONFLICT",
+  );
+  assert.equal(host.getSession(reopenedWb.sessionId).dirty, true);
+
+  // 2) Real PPTX disk import -> edit -> atomic markSaved -> destroy -> reopen
+  const seedDeck = host.createSession({ artifactType: "presentation", title: "Deck" });
+  host.applyOps({
+    sessionId: seedDeck.sessionId,
+    ops: [
+      { type: "slide.updateBackground", slideId: "slide-1", background: "#1e293b" },
+      { type: "element.upsert", slideId: "slide-1", element: { id: "t1", kind: "text", x: 40, y: 50, width: 400, height: 60, text: "Original Slide", fontSize: 28, color: "#ffffff" } },
+      { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "Initial notes" },
+    ],
+  });
+  const pptxPath = path.join(tmpDir, "existing-deck.pptx");
+  const exportedPptx = host.exportSession({ sessionId: seedDeck.sessionId, format: "pptx" });
+  fs.writeFileSync(pptxPath, Buffer.from(exportedPptx.dataBase64, "base64"));
+  host.destroySession({ sessionId: seedDeck.sessionId });
+
+  const openedDeck = host.createSession({ artifactType: "presentation", title: "existing-deck.pptx", filePath: pptxPath });
+  assert.equal(openedDeck.state.slides[0].background, "#1e293b");
+  assert.equal(openedDeck.state.slides[0].elements[0].text, "Original Slide");
+  assert.equal(openedDeck.state.slides[0].speakerNotes, "Initial notes");
+
+  host.applyOps({
+    sessionId: openedDeck.sessionId,
+    ops: [{ type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "Persisted presenter notes" }],
+  });
+  host.markSaved({ sessionId: openedDeck.sessionId });
+  host.destroySession({ sessionId: openedDeck.sessionId });
+
+  const reopenedDeck = host.createSession({ artifactType: "presentation", title: "existing-deck.pptx", filePath: pptxPath });
+  assert.equal(reopenedDeck.state.slides[0].speakerNotes, "Persisted presenter notes");
+
+  // 3) RFC-4180 TSV & multiline quoted CSV import with >200x40 support and TSV write-back
+  const tsvPath = path.join(tmpDir, "table.tsv");
+  fs.writeFileSync(tsvPath, 'name\tnote\nalpha\t"line1\nline2 ""q"""\n', "utf8");
+  const tsvSess = host.createSession({ artifactType: "spreadsheet", title: "table.tsv", filePath: tsvPath });
+  assert.equal(tsvSess.state.sheets[0].cells.A2.value, "alpha");
+  assert.equal(tsvSess.state.sheets[0].cells.B2.value, 'line1\nline2 "q"');
+  host.applyOps({ sessionId: tsvSess.sessionId, ops: [{ type: "cell.set", cell: "B2", value: "updated" }] });
+  host.markSaved({ sessionId: tsvSess.sessionId });
+  assert.ok(fs.readFileSync(tsvPath, "utf8").includes("alpha\tupdated"));
+
+  assert.equal(parseDelimitedRecords("a\tb\n1\t2\n", "\t")[1][1], "2");
+  const bigRows = Array.from({ length: 225 }, (_, r) => Array.from({ length: 45 }, (_, c) => `V${r + 1}_${c + 1}`).join(",")).join("\n");
+  const bigState = buildSpreadsheetStateFromDelimited(bigRows, ",", "Big");
+  assert.equal(bigState.sheets[0].cells.AS225.value, "V225_45");
+});

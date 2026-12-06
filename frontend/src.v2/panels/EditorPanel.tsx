@@ -99,7 +99,11 @@ import { codeFontFamily, THEME_FONTS_READY } from "../lib/theme-fonts";
 import "./EditorChrome.css";
 import { EditorNavigation, editorHistoryShortcuts } from "./editorNavigation";
 import { formatEditorModel } from "./editorNativeServices";
-import { compileWorkspaceLatex } from "../protocol/workspace-latex";
+import {
+  compileWorkspaceLatex,
+  resolveLatexSourceLocation,
+  type LatexSourceMap,
+} from "../protocol/workspace-latex";
 import { cancelInlinePrediction, hasNonEmptyEditorSelection, hasPendingInlinePrediction, registerInlinePredictionTabAcceptance, triggerInlinePrediction } from "./editorInlineCompletion";
 import { editorLanguages, guessEditorLanguage as guessLanguage, loadEditorLanguages } from "./editorLanguages";
 import {
@@ -712,6 +716,21 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   } | null>(null);
   const compareRequestSeqRef = useRef(0);
   const [compilingLatex, setCompilingLatex] = useState(false);
+  const latexCompileSeqRef = useRef(0);
+  const [latexCompileArtifacts, setLatexCompileArtifacts] = useState<
+    Record<
+      string,
+      {
+        compileId: string;
+        workspaceRoot: string;
+        mainTexRelativePath: string;
+        pdfRelativePath: string;
+        sourceMap: LatexSourceMap | null;
+        compiledContent: string;
+        status: "compiling" | "ready" | "error";
+      }
+    >
+  >({});
   const inlineEditSeqRef = useRef(0);
   const [inlineEditSession, setInlineEditSession] = useState<{
     id: number;
@@ -2800,23 +2819,82 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         const relativePath = toWorkspaceRelativePath(activeTab.path, workingDirectory);
         if (!relativePath) return;
         setCompilingLatex(true);
+        const compileSeq = ++latexCompileSeqRef.current;
         const targetTab = activeTab;
         const targetRoot = workingDirectory;
+        const expectedPdfRel = relativePath.replace(/\.tex$/i, ".pdf");
+        const artifactKey = (rootDir: string, pdfRel: string) =>
+          `${rootDir.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()}::${pdfRel.replace(/\\/g, "/").toLowerCase()}`;
+        const pendingKey = artifactKey(targetRoot, expectedPdfRel);
+        setLatexCompileArtifacts((prev) => ({
+          ...prev,
+          [pendingKey]: {
+            compileId: `pending-${compileSeq}`,
+            workspaceRoot: targetRoot,
+            mainTexRelativePath: relativePath,
+            pdfRelativePath: expectedPdfRel,
+            sourceMap: null,
+            compiledContent: targetTab.content,
+            status: "compiling",
+          },
+        }));
         void (async () => {
           try {
             if (!targetTab.readOnly && targetTab.content !== targetTab.original) {
               await saveTab(targetTab, targetRoot);
             }
+            const compiledContent = targetTab.content;
             const res = await compileWorkspaceLatex(relativePath, targetRoot);
+            if (latexCompileSeqRef.current !== compileSeq) return;
             if (!res.ok) {
+              setLatexCompileArtifacts((prev) => ({
+                ...prev,
+                [pendingKey]: {
+                  compileId: res.compile_id || `err-${compileSeq}`,
+                  workspaceRoot: targetRoot,
+                  mainTexRelativePath: relativePath,
+                  pdfRelativePath: expectedPdfRel,
+                  sourceMap: null,
+                  compiledContent,
+                  status: "error",
+                },
+              }));
               pushToast(res.error || tr("LaTeX 编译失败"), "error", 4500);
               return;
             }
+            const finalPdfRel = (res.relative_pdf_path || expectedPdfRel).replace(/\\/g, "/");
+            const finalKey = artifactKey(targetRoot, finalPdfRel);
+            setLatexCompileArtifacts((prev) => ({
+              ...prev,
+              [finalKey]: {
+                compileId: res.compile_id || `ok-${compileSeq}`,
+                workspaceRoot: targetRoot,
+                mainTexRelativePath: relativePath,
+                pdfRelativePath: finalPdfRel,
+                sourceMap: res.source_map ?? null,
+                compiledContent,
+                status: "ready",
+              },
+            }));
             pushToast(tr("LaTeX 编译成功（{v0}）", { v0: res.compiler || "tex" }), "success");
             if (res.relative_pdf_path) {
               useAppStore.getState().openEditorFile(res.relative_pdf_path, undefined, { exact: true, preview: false });
             }
           } catch (error) {
+            if (latexCompileSeqRef.current === compileSeq) {
+              setLatexCompileArtifacts((prev) => ({
+                ...prev,
+                [pendingKey]: {
+                  compileId: `err-${compileSeq}`,
+                  workspaceRoot: targetRoot,
+                  mainTexRelativePath: relativePath,
+                  pdfRelativePath: expectedPdfRel,
+                  sourceMap: null,
+                  compiledContent: targetTab.content,
+                  status: "error",
+                },
+              }));
+            }
             pushToast(error instanceof Error ? error.message : String(error), "error", 4500);
           } finally {
             setCompilingLatex(false);
@@ -3587,7 +3665,56 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           ) : isImagePath(activeTab.path) ? (
             <ImageViewer path={activeTab.path} workingDirectory={workingDirectory} />
           ) : isPdfPath(activeTab.path) ? (
-            <PdfViewer path={activeTab.path} workingDirectory={workingDirectory} />
+            (() => {
+            const pdfRel = workingDirectory ? toWorkspaceRelativePath(activeTab.path, workingDirectory) : "";
+            const key = workingDirectory && pdfRel
+              ? `${workingDirectory.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()}::${pdfRel.replace(/\\/g, "/").toLowerCase()}`
+              : "";
+            const artifact = key ? latexCompileArtifacts[key] : undefined;
+            const trackedFiles = new Set<string>(
+              artifact?.sourceMap
+                ? [artifact.mainTexRelativePath, ...(artifact.sourceMap.files ?? [])].map((f) => f.replace(/\\/g, "/").toLowerCase())
+                : [],
+            );
+            const hasStaleSource = (currentTabs: typeof tabs): boolean => {
+              if (!artifact) return true;
+              for (const t of currentTabs) {
+                const rel = toWorkspaceRelativePath(t.path, artifact.workspaceRoot)?.replace(/\\/g, "/").toLowerCase();
+                if (!rel || !trackedFiles.has(rel)) continue;
+                if (!t.readOnly && t.content !== t.original) return true;
+                if (rel === artifact.mainTexRelativePath.replace(/\\/g, "/").toLowerCase() && t.content !== artifact.compiledContent) {
+                  return true;
+                }
+              }
+              return false;
+            };
+            const canNavigateSource = Boolean(
+              !compilingLatex
+              && artifact
+              && artifact.status === "ready"
+              && artifact.sourceMap
+              && workspaceRootsEqual(artifact.workspaceRoot, workingDirectory)
+              && !hasStaleSource(tabs),
+            );
+            const handleLatexSourceClick = canNavigateSource && artifact?.sourceMap
+              ? (pageNumber: number, xPt: number, yPt: number) => {
+                  const latestState = useAppStore.getState();
+                  if (!workspaceRootsEqual(artifact.workspaceRoot, latestState.workingDirectory)) return;
+                  if (hasStaleSource(latestState.editorTabs)) return;
+                  const located = resolveLatexSourceLocation(artifact.sourceMap, pageNumber, xPt, yPt);
+                  if (!located) return;
+                  latestState.openEditorFile(located.path, undefined, { line: located.line, exact: true, preview: false });
+                }
+              : undefined;
+            return (
+              <PdfViewer
+                path={activeTab.path}
+                workingDirectory={workingDirectory}
+                onSourceClick={handleLatexSourceClick}
+                sourceClickRequiresModifier={Boolean(secondaryTab)}
+              />
+            );
+          })()
           ) : !isEditablePath(activeTab.path) ? (
             <HexBinaryViewer
               path={activeTab.path}
@@ -4512,12 +4639,29 @@ const ImageViewer = ({ path, workingDirectory }: { path: string; workingDirector
   );
 };
 
-const PdfViewer = ({ path, workingDirectory }: { path: string; workingDirectory: string }) => {
+const PdfViewer = ({
+  path,
+  workingDirectory,
+  onSourceClick,
+  sourceClickRequiresModifier = false,
+}: {
+  path: string;
+  workingDirectory: string;
+  onSourceClick?: (pageNumber: number, xPt: number, yPt: number) => void;
+  sourceClickRequiresModifier?: boolean;
+}) => {
   const [retryNonce, setRetryNonce] = useState(0);
   const src = useRawFileUrl(path, workingDirectory, retryNonce);
   return (
     <Suspense fallback={<EditorLoading />}>
-      <LazyPdfPreview url={src} name={basename(path)} onRetry={() => setRetryNonce((value) => value + 1)} />
+      <LazyPdfPreview
+        url={src}
+        name={basename(path)}
+        filePath={path}
+        onRetry={() => setRetryNonce((value) => value + 1)}
+        onSourceClick={onSourceClick}
+        sourceClickRequiresModifier={sourceClickRequiresModifier}
+      />
     </Suspense>
   );
 };

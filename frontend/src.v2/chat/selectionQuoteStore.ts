@@ -9,6 +9,13 @@ export type SelectionQuoteKind =
   | "pdf_quote"
   | "pdf_comment";
 
+export interface PdfAnnotationGeometry {
+  kind: "point" | "region";
+  pagePoint?: { x: number; y: number };
+  pageRect?: { x: number; y: number; width: number; height: number };
+  pageSize: { width: number; height: number };
+}
+
 export interface SelectionQuoteItem {
   id: string;
   kind: SelectionQuoteKind;
@@ -21,6 +28,11 @@ export interface SelectionQuoteItem {
   startLine?: number;
   endLine?: number;
   pageNumber?: number;
+  annotationNumber?: number;
+  pdfGeometry?: PdfAnnotationGeometry;
+  screenshotDataUrl?: string;
+  screenshotWidth?: number;
+  screenshotHeight?: number;
   createdAt: number;
 }
 
@@ -47,6 +59,8 @@ interface RegisteredAnnotationAnchor {
   endLine?: number;
   pageNumber?: number;
   sourceLabel?: string;
+  annotationNumber?: number;
+  pdfGeometry?: PdfAnnotationGeometry;
 }
 const annotationAnchorRegistry = new Map<string, RegisteredAnnotationAnchor>();
 
@@ -91,6 +105,8 @@ export const useSelectionQuoteStore = create<SelectionQuoteStoreState>((set) => 
       endLine: item.endLine,
       pageNumber: item.pageNumber,
       sourceLabel: item.sourceLabel,
+      annotationNumber: item.annotationNumber,
+      pdfGeometry: item.pdfGeometry,
     });
     set((state) => {
       const current = state.byOwner[owner] ?? [];
@@ -115,6 +131,8 @@ export const useSelectionQuoteStore = create<SelectionQuoteStoreState>((set) => 
         endLine: item.endLine,
         pageNumber: item.pageNumber,
         sourceLabel: item.sourceLabel,
+        annotationNumber: item.annotationNumber,
+        pdfGeometry: item.pdfGeometry,
       });
     }
     set((state) => {
@@ -215,8 +233,16 @@ export const summarizeSelectionQuotesForDisplay = (items: readonly SelectionQuot
 } => {
   if (!items.length) return { quoteSummary: "", commentSummary: "" };
   const quoteParts = items.map((item) => {
+    const geomLabel = item.pdfGeometry
+      ? item.pdfGeometry.kind === "region" && item.pdfGeometry.pageRect
+        ? ` [Region ${Math.round(item.pdfGeometry.pageRect.x)},${Math.round(item.pdfGeometry.pageRect.y)} ${Math.round(item.pdfGeometry.pageRect.width)}x${Math.round(item.pdfGeometry.pageRect.height)}]`
+        : item.pdfGeometry.pagePoint
+          ? ` [Point ${Math.round(item.pdfGeometry.pagePoint.x)},${Math.round(item.pdfGeometry.pagePoint.y)}]`
+          : ""
+      : "";
     const excerpt = item.text.length > 140 ? `${item.text.slice(0, 140)}…` : item.text;
-    return `[${item.sourceLabel}] ${excerpt}`;
+    const prefix = item.annotationNumber ? `#${item.annotationNumber} ` : "";
+    return `[${prefix}${item.sourceLabel}${geomLabel}] ${excerpt || item.comment || ""}`.trim();
   });
   const commentParts = items
     .filter((item) => Boolean(item.comment?.trim()))
@@ -239,13 +265,24 @@ export const formatSelectionQuotesForBackend = (items: readonly SelectionQuoteIt
     ...(typeof item.startLine === "number" ? { startLine: item.startLine } : {}),
     ...(typeof item.endLine === "number" ? { endLine: item.endLine } : {}),
     ...(typeof item.pageNumber === "number" ? { pageNumber: item.pageNumber } : {}),
+    ...(typeof item.annotationNumber === "number" ? { annotationNumber: item.annotationNumber } : {}),
+    ...(item.pdfGeometry ? { localPdfCommentMetadata: item.pdfGeometry } : {}),
+    ...(item.screenshotDataUrl
+      ? {
+          screenshot: {
+            dataUrl: item.screenshotDataUrl,
+            ...(typeof item.screenshotWidth === "number" ? { width: item.screenshotWidth } : {}),
+            ...(typeof item.screenshotHeight === "number" ? { height: item.screenshotHeight } : {}),
+          },
+        }
+      : {}),
     quote: item.text,
     ...(item.comment ? { comment: item.comment } : {}),
   }));
   const lines = items.map((item, idx) => {
     const index = idx + 1;
     const anchorParts: string[] = [];
-    if (item.filePath) {
+    if (item.filePath && typeof item.pageNumber !== "number") {
       const range = typeof item.startLine === "number"
         ? typeof item.endLine === "number" && item.endLine !== item.startLine
           ? `L${item.startLine}-L${item.endLine}`
@@ -253,12 +290,28 @@ export const formatSelectionQuotesForBackend = (items: readonly SelectionQuoteIt
         : "";
       anchorParts.push(range ? `${item.filePath}:${range}` : item.filePath);
     } else if (typeof item.pageNumber === "number") {
-      anchorParts.push(`${item.sourceLabel} (Page ${item.pageNumber})`);
+      const pdfRef = item.filePath ? `${item.filePath} (Page ${item.pageNumber})` : `${item.sourceLabel} (Page ${item.pageNumber})`;
+      anchorParts.push(pdfRef);
+      if (item.pdfGeometry?.kind === "point" && item.pdfGeometry.pagePoint) {
+        anchorParts.push(
+          `point (${Math.round(item.pdfGeometry.pagePoint.x)}, ${Math.round(item.pdfGeometry.pagePoint.y)}) on ${Math.round(item.pdfGeometry.pageSize.width)}x${Math.round(item.pdfGeometry.pageSize.height)}pt`,
+        );
+      } else if (item.pdfGeometry?.kind === "region" && item.pdfGeometry.pageRect) {
+        const r = item.pdfGeometry.pageRect;
+        anchorParts.push(
+          `region (${Math.round(r.x)}, ${Math.round(r.y)}, ${Math.round(r.width)}x${Math.round(r.height)}) on ${Math.round(item.pdfGeometry.pageSize.width)}x${Math.round(item.pdfGeometry.pageSize.height)}pt`,
+        );
+      }
+      if (item.screenshotDataUrl) {
+        anchorParts.push(
+          `cropped screenshot${item.screenshotWidth && item.screenshotHeight ? ` ${item.screenshotWidth}x${item.screenshotHeight}px` : ""}`,
+        );
+      }
     } else {
       anchorParts.push(item.sourceLabel);
     }
     const header = `[${index}] (${item.id}) ${anchorParts.join(" · ")}`;
-    const body = `> ${item.text.replace(/\r?\n/g, "\n> ")}`;
+    const body = item.text ? `> ${item.text.replace(/\r?\n/g, "\n> ")}` : "";
     const note = item.comment
       ? item.kind === "file_edit"
         ? `Requested edit: ${item.comment}`
@@ -321,7 +374,16 @@ export const focusQuotedSourceAnchor = (target: { id?: string; messageId?: strin
       }
     }).catch(() => {});
     window.dispatchEvent(new CustomEvent("pdf-viewer:goto-page", {
-      detail: { pageNumber, sourceLabel: registered.sourceLabel },
+      detail: {
+        pageNumber,
+        sourceLabel: registered.sourceLabel,
+        ...(registered.pdfGeometry
+          ? {
+              ...(target.id ? { annotationId: target.id } : {}),
+              pdfGeometry: registered.pdfGeometry,
+            }
+          : {}),
+      },
     }));
     const pageEl = document.querySelector<HTMLElement>(`.page[data-page-number="${pageNumber}"]`);
     pageEl?.scrollIntoView?.({ block: "center", behavior: "smooth" });

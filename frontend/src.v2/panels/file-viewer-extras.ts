@@ -10,17 +10,21 @@ export interface ParsedDelimitedTable {
 }
 
 /**
- * RFC 4180 compliant CSV / TSV parser supporting quoted fields,
- * escaped quotes (""), and embedded newlines.
+ * RFC 4180 compliant CSV / TSV record parser supporting quoted fields,
+ * escaped quotes (""), embedded CR/LF newlines, custom delimiter (comma or tab),
+ * and preserving legitimate empty fields while trimming only trailing all-empty rows.
  */
-export function parseDelimitedTable(content: string, delimiter: "," | "\t" = ","): ParsedDelimitedTable {
+export function parseDelimitedRecords(content: string, delimiter: "," | "\t" = ","): string[][] {
   const records: string[][] = [];
   let row: string[] = [];
   let field = "";
   let inQuotes = false;
+  let fieldStarted = false;
 
   const normalized = content.replace(/^\uFEFF/, "");
-  for (let i = 0; i < normalized.length; i++) {
+  if (normalized.length === 0) return [];
+
+  for (let i = 0; i < normalized.length; i += 1) {
     const ch = normalized[i];
     if (inQuotes) {
       if (ch === '"') {
@@ -35,30 +39,52 @@ export function parseDelimitedTable(content: string, delimiter: "," | "\t" = ","
       }
       continue;
     }
-    if (ch === '"' && field.length === 0) {
+
+    if (ch === '"' && !fieldStarted) {
       inQuotes = true;
+      fieldStarted = true;
     } else if (ch === delimiter) {
       row.push(field);
       field = "";
+      fieldStarted = false;
     } else if (ch === "\r" || ch === "\n") {
       if (ch === "\r" && normalized[i + 1] === "\n") i += 1;
       row.push(field);
       field = "";
-      if (row.some((cell) => cell.length > 0)) {
-        records.push(row);
-      }
+      fieldStarted = false;
+      records.push(row);
       row = [];
     } else {
       field += ch;
-    }
-  }
-  if (field.length > 0 || row.length > 0) {
-    row.push(field);
-    if (row.some((cell) => cell.length > 0)) {
-      records.push(row);
+      fieldStarted = true;
     }
   }
 
+  if (fieldStarted || field.length > 0 || row.length > 0) {
+    row.push(field);
+    records.push(row);
+  }
+
+  // Only remove trailing all-empty rows (matching Codex 697097.19f96cd070.js parser).
+  while (records.length > 0 && records[records.length - 1].every((cell) => cell.length === 0)) {
+    records.pop();
+  }
+
+  if (records.length === 0) return [];
+  const columnCount = records.reduce((max, rec) => Math.max(max, rec.length), 0);
+  return records.map((rec) =>
+    rec.length < columnCount
+      ? [...rec, ...Array.from({ length: columnCount - rec.length }, () => "")]
+      : rec,
+  );
+}
+
+/**
+ * RFC 4180 compliant CSV / TSV parser supporting quoted fields,
+ * escaped quotes (""), and embedded newlines.
+ */
+export function parseDelimitedTable(content: string, delimiter: "," | "\t" = ","): ParsedDelimitedTable {
+  const records = parseDelimitedRecords(content, delimiter).filter((rec) => rec.some((cell) => cell.length > 0));
   if (records.length === 0) return { headers: [], rows: [] };
   const columnCount = records.reduce((max, rec) => Math.max(max, rec.length), 0);
   const headers = Array.from({ length: columnCount }, (_, idx) => records[0][idx]?.trim() || `Column ${idx + 1}`);

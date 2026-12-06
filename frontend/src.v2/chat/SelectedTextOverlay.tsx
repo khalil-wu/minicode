@@ -6,10 +6,12 @@ import { copyText } from "../lib/clipboard";
 import { useAppStore } from "../stores";
 import {
   addSelectionQuote,
+  focusQuotedSourceAnchor,
   removeSelectionQuote,
   selectSelectionQuotes,
   selectionQuoteOwnerKey,
   useSelectionQuoteStore,
+  type PdfAnnotationGeometry,
   type SelectionQuoteItem,
   type SelectionQuoteKind,
 } from "./selectionQuoteStore";
@@ -23,6 +25,11 @@ export interface ResolvedSelectionAnchor {
   startLine?: number;
   endLine?: number;
   pageNumber?: number;
+  annotationNumber?: number;
+  pdfGeometry?: PdfAnnotationGeometry;
+  screenshotDataUrl?: string;
+  screenshotWidth?: number;
+  screenshotHeight?: number;
   editable?: boolean;
 }
 
@@ -302,6 +309,11 @@ export function SelectedTextOverlay({
       startLine: snapshot.anchor.startLine,
       endLine: snapshot.anchor.endLine,
       pageNumber: snapshot.anchor.pageNumber,
+      annotationNumber: snapshot.anchor.annotationNumber,
+      pdfGeometry: snapshot.anchor.pdfGeometry,
+      screenshotDataUrl: snapshot.anchor.screenshotDataUrl,
+      screenshotWidth: snapshot.anchor.screenshotWidth,
+      screenshotHeight: snapshot.anchor.screenshotHeight,
     });
     clearAllSelections(containerRef.current);
     dismiss();
@@ -459,6 +471,22 @@ export function SelectionQuoteStrip({ ownerKey }: { ownerKey: string }) {
   if (items.length === 0) return null;
 
   const chipLabel = (item: SelectionQuoteItem): string => {
+    if (typeof item.pageNumber === "number") {
+      const base = item.sourceLabel || item.filePath?.split(/[\\/]/).pop() || "PDF";
+      const prefix = typeof item.annotationNumber === "number" ? `#${item.annotationNumber} · ` : "";
+      const geom = item.pdfGeometry
+        ? item.pdfGeometry.kind === "region" && item.pdfGeometry.pageRect
+          ? isEn
+            ? ` · Region ${Math.round(item.pdfGeometry.pageRect.width)}×${Math.round(item.pdfGeometry.pageRect.height)}`
+            : ` · 区域 ${Math.round(item.pdfGeometry.pageRect.width)}×${Math.round(item.pdfGeometry.pageRect.height)}`
+          : item.pdfGeometry.pagePoint
+            ? isEn
+              ? ` · Point (${Math.round(item.pdfGeometry.pagePoint.x)}, ${Math.round(item.pdfGeometry.pagePoint.y)})`
+              : ` · 点位 (${Math.round(item.pdfGeometry.pagePoint.x)}, ${Math.round(item.pdfGeometry.pagePoint.y)})`
+            : ""
+        : "";
+      return `${prefix}${base} · P.${item.pageNumber}${geom}`;
+    }
     if (item.filePath) {
       const base = item.filePath.split(/[\\/]/).pop() || item.filePath;
       if (typeof item.startLine === "number") {
@@ -468,9 +496,6 @@ export function SelectionQuoteStrip({ ownerKey }: { ownerKey: string }) {
         return `${base}:${range}`;
       }
       return base;
-    }
-    if (typeof item.pageNumber === "number") {
-      return `${item.sourceLabel} · P.${item.pageNumber}`;
     }
     return item.sourceLabel;
   };
@@ -483,13 +508,44 @@ export function SelectionQuoteStrip({ ownerKey }: { ownerKey: string }) {
       data-testid="selection-quote-strip"
     >
       {items.map((item) => (
-        <div key={item.id} className="mc-selection-quote-chip" role="listitem" data-quote-kind={item.kind}>
-          <Quote size={12} aria-hidden="true" />
+        <div
+          key={item.id}
+          className="mc-selection-quote-chip"
+          role="listitem"
+          data-quote-kind={item.kind}
+          data-pdf-annotation-kind={item.pdfGeometry?.kind}
+        >
+          {item.screenshotDataUrl ? (
+            <button
+              type="button"
+              onClick={() => focusQuotedSourceAnchor({ id: item.id, messageId: item.messageId })}
+              title={isEn ? "Jump to PDF annotation" : "跳转到 PDF 批注位置"}
+              style={{ border: "none", background: "transparent", padding: 0, cursor: "pointer", flexShrink: 0 }}
+            >
+              <img
+                src={item.screenshotDataUrl}
+                alt={chipLabel(item)}
+                data-testid="selection-quote-screenshot"
+                style={{
+                  width: 44,
+                  height: 32,
+                  objectFit: "cover",
+                  borderRadius: 4,
+                  border: "1px solid var(--border-subtle)",
+                  display: "block",
+                }}
+              />
+            </button>
+          ) : (
+            <Quote size={12} aria-hidden="true" />
+          )}
           <div className="mc-selection-quote-chip-body">
             <span className="mc-selection-quote-chip-source">{chipLabel(item)}</span>
-            <span className="mc-selection-quote-chip-text" title={item.text}>
-              “{item.text.length > 72 ? `${item.text.slice(0, 72)}…` : item.text}”
-            </span>
+            {item.text && (
+              <span className="mc-selection-quote-chip-text" title={item.text}>
+                “{item.text.length > 72 ? `${item.text.slice(0, 72)}…` : item.text}”
+              </span>
+            )}
             {item.comment && (
               <span className="mc-selection-quote-chip-comment" title={item.comment}>
                 {item.kind === "file_edit"

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import glob
+import gzip
 import hashlib
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 from typing import Any
+import uuid
 
 from backend.runtime_env import sanitized_subprocess_env
 from backend.sandbox import (
@@ -50,6 +52,16 @@ _RERUN_PATTERNS = (
 )
 _AUX_SUFFIXES = (".aux", ".toc", ".lof", ".lot", ".out", ".bbl", ".bcf", ".nav", ".snm", ".idx", ".ind")
 MAX_DIRECT_PASSES = 5
+_SYNCTEX_BOX_RE = re.compile(
+    r"^([\[\(vh])(\d+),(\d+)(?:,\d+)?:(-?\d+),(-?\d+):(-?\d+),(-?\d+),(-?\d+)\s*$"
+)
+_SYNCTEX_POINT_RE = re.compile(
+    r"^([xkg\$])(\d+),(\d+)(?:,\d+)?:(-?\d+),(-?\d+)(?::(-?\d+))?\s*$"
+)
+_SYNCTEX_MAX_ENTRIES_PER_PAGE = 4000
+_SYNCTEX_MAX_TOTAL_ENTRIES = 40000
+_SYNCTEX_MAX_RAW_BYTES = 16 * 1024 * 1024
+_SYNCTEX_SP_TO_PDF_PT = (72.0 / 72.27) / 65536.0
 
 _KPSEWHICH_TREES_CACHE: dict[str, tuple[Path, ...]] = {}
 
@@ -497,6 +509,241 @@ def _read_final_tex_log(staging_path: Path, stem: str, fallback: str) -> str:
     return fallback
 
 
+def _resolve_synctex_workspace_path(
+    raw_path: str,
+    *,
+    workspace_root: Path,
+    source_dir: Path,
+) -> str | None:
+    cleaned = str(raw_path or "").strip()
+    if not cleaned:
+        return None
+    # Normalize `/./` segments emitted by TeX engines before resolving.
+    normalized = cleaned.replace("\\", "/")
+    candidate_paths: list[Path] = []
+    p = Path(normalized)
+    if p.is_absolute():
+        candidate_paths.append(p)
+    else:
+        candidate_paths.append(source_dir / p)
+        candidate_paths.append(workspace_root / p)
+    for base_candidate in list(candidate_paths):
+        if base_candidate.suffix == "":
+            candidate_paths.append(base_candidate.with_suffix(".tex"))
+
+    for cand in candidate_paths:
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            continue
+        if resolved != workspace_root and workspace_root not in resolved.parents:
+            continue
+        if resolved.is_file():
+            try:
+                return str(resolved.relative_to(workspace_root)).replace("\\", "/")
+            except ValueError:
+                continue
+    return None
+
+
+def parse_synctex_bytes(
+    raw_bytes: bytes,
+    *,
+    workspace_root: Path,
+    source_dir: Path,
+    main_relative_path: str,
+) -> dict[str, Any] | None:
+    """Parse SyncTeX (.synctex / .synctex.gz) bytes into a compact workspace-scoped source map."""
+    if not raw_bytes or len(raw_bytes) > _SYNCTEX_MAX_RAW_BYTES:
+        return None
+    payload = raw_bytes
+    if raw_bytes[:2] == b"\x1f\x8b":
+        try:
+            payload = gzip.decompress(raw_bytes)
+        except OSError:
+            return None
+        if len(payload) > _SYNCTEX_MAX_RAW_BYTES * 4:
+            return None
+    text = payload.decode("utf-8", errors="replace")
+
+    root = workspace_root.resolve()
+    src_dir = source_dir.resolve()
+    files: list[str] = []
+    file_to_index: dict[str, int] = {}
+    tag_to_file_index: dict[int, int] = {}
+
+    def register_file(rel_path: str) -> int:
+        existing = file_to_index.get(rel_path)
+        if existing is not None:
+            return existing
+        idx = len(files)
+        files.append(rel_path)
+        file_to_index[rel_path] = idx
+        return idx
+
+    unit = 1.0
+    magnification = 1000.0
+    x_offset = 0.0
+    y_offset = 0.0
+    current_page: int | None = None
+    pages: dict[str, list[dict[str, Any]]] = {}
+    seen_per_page: dict[str, set[tuple[int, int, int, int, int, int]]] = {}
+    total_entries = 0
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("Input:"):
+            parts = line.split(":", 2)
+            if len(parts) == 3:
+                try:
+                    tag = int(parts[1])
+                except ValueError:
+                    continue
+                rel = _resolve_synctex_workspace_path(parts[2], workspace_root=root, source_dir=src_dir)
+                if rel is not None:
+                    tag_to_file_index[tag] = register_file(rel)
+            continue
+        if line.startswith("Unit:"):
+            try:
+                parsed_unit = float(line.split(":", 1)[1].strip())
+                if parsed_unit > 0:
+                    unit = parsed_unit
+            except ValueError:
+                pass
+            continue
+        if line.startswith("Magnification:"):
+            try:
+                parsed_mag = float(line.split(":", 1)[1].strip())
+                if parsed_mag > 0:
+                    magnification = parsed_mag
+            except ValueError:
+                pass
+            continue
+        if line.startswith("X Offset:"):
+            try:
+                x_offset = float(line.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+            continue
+        if line.startswith("Y Offset:"):
+            try:
+                y_offset = float(line.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+            continue
+        if line.startswith("{"):
+            try:
+                page_num = int(line[1:])
+                if page_num > 0:
+                    current_page = page_num
+            except ValueError:
+                pass
+            continue
+        if line.startswith("}"):
+            current_page = None
+            continue
+        if current_page is None or total_entries >= _SYNCTEX_MAX_TOTAL_ENTRIES:
+            continue
+
+        scale = unit * (magnification / 1000.0) * _SYNCTEX_SP_TO_PDF_PT
+        box_match = _SYNCTEX_BOX_RE.match(line)
+        if box_match:
+            tag = int(box_match.group(2))
+            src_line = int(box_match.group(3))
+            if src_line <= 0 or tag not in tag_to_file_index:
+                continue
+            h_val = float(box_match.group(4))
+            v_val = float(box_match.group(5))
+            w_val = float(box_match.group(6))
+            height_val = float(box_match.group(7))
+            depth_val = float(box_match.group(8))
+            x_pt = round((h_val + x_offset) * scale, 2)
+            y_pt = round((v_val - height_val + y_offset) * scale, 2)
+            w_pt = round(max(1.0, abs(w_val) * scale), 2)
+            h_pt = round(max(6.0, abs(height_val + depth_val) * scale), 2)
+            file_idx = tag_to_file_index[tag]
+        else:
+            point_match = _SYNCTEX_POINT_RE.match(line)
+            if not point_match:
+                continue
+            tag = int(point_match.group(2))
+            src_line = int(point_match.group(3))
+            if src_line <= 0 or tag not in tag_to_file_index:
+                continue
+            h_val = float(point_match.group(4))
+            v_val = float(point_match.group(5))
+            w_val = float(point_match.group(6)) if point_match.group(6) is not None else 0.0
+            x_pt = round((h_val + x_offset) * scale, 2)
+            y_pt = round((v_val + y_offset) * scale - 10.0, 2)
+            w_pt = round(max(6.0, abs(w_val) * scale), 2)
+            h_pt = 12.0
+            file_idx = tag_to_file_index[tag]
+
+        page_key = str(current_page)
+        page_entries = pages.setdefault(page_key, [])
+        if len(page_entries) >= _SYNCTEX_MAX_ENTRIES_PER_PAGE:
+            continue
+        dedup_set = seen_per_page.setdefault(page_key, set())
+        dedup_key = (file_idx, src_line, int(round(x_pt)), int(round(y_pt)), int(round(w_pt)), int(round(h_pt)))
+        if dedup_key in dedup_set:
+            continue
+        dedup_set.add(dedup_key)
+        page_entries.append({
+            "file": file_idx,
+            "line": src_line,
+            "x": x_pt,
+            "y": y_pt,
+            "w": w_pt,
+            "h": h_pt,
+        })
+        total_entries += 1
+
+    if total_entries == 0:
+        return None
+
+    return {
+        "version": 1,
+        "root": "",
+        "main_file": main_relative_path,
+        "files": files,
+        "pages": pages,
+    }
+
+
+def _extract_synctex_source_map(
+    staging_path: Path,
+    source_dir: Path,
+    stem: str,
+    *,
+    workspace_root: Path,
+    main_relative_path: str,
+) -> dict[str, Any] | None:
+    candidates = (
+        staging_path / f"{stem}.synctex.gz",
+        staging_path / f"{stem}.synctex",
+        source_dir / f"{stem}.synctex.gz",
+        source_dir / f"{stem}.synctex",
+    )
+    for cand in candidates:
+        if not cand.is_file() or cand.is_symlink():
+            continue
+        try:
+            raw = cand.read_bytes()
+        except OSError:
+            continue
+        parsed = parse_synctex_bytes(
+            raw,
+            workspace_root=workspace_root,
+            source_dir=source_dir,
+            main_relative_path=main_relative_path,
+        )
+        if parsed is not None:
+            return parsed
+    return None
+
+
 async def compile_latex_file(
     workspace_root: Path,
     relative_path: str,
@@ -518,6 +765,8 @@ async def compile_latex_file(
     if not target.is_file():
         raise ValueError(f"LaTeX source file not found: {raw_rel}")
 
+    compile_id = uuid.uuid4().hex
+    main_relative_path = str(target.relative_to(root)).replace("\\", "/")
     if compiler is None and engine is None:
         detected = detect_latex_compiler()
     else:
@@ -525,9 +774,11 @@ async def compile_latex_file(
     if detected is None:
         return {
             "ok": False,
+            "compile_id": compile_id,
             "compiler": None,
             "pdf_path": None,
             "relative_pdf_path": None,
+            "source_map": None,
             "diagnostics": [],
             "log": "",
             "error": "未检测到 Tectonic / XeLaTeX / pdfLaTeX 编译器，请先安装 tectonic 或 TeX Live。",
@@ -613,6 +864,7 @@ async def compile_latex_file(
                     str(staging_path),
                     "--outfmt",
                     "pdf",
+                    "--synctex",
                     "--print",
                     "--untrusted",
                     target.name,
@@ -633,7 +885,7 @@ async def compile_latex_file(
                 }[kind]
                 engine_cmd = (
                     f"{shlex.quote(executable)} -no-shell-escape -interaction=nonstopmode "
-                    f"-halt-on-error -file-line-error %O %S"
+                    f"-halt-on-error -file-line-error -synctex=1 %O %S"
                 )
                 argv = [
                     latexmk_path,
@@ -679,6 +931,7 @@ async def compile_latex_file(
                         "-interaction=nonstopmode",
                         "-halt-on-error",
                         "-file-line-error",
+                        "-synctex=1",
                         "-output-directory",
                         str(staging_path),
                         target.name,
@@ -748,9 +1001,11 @@ async def compile_latex_file(
         except SandboxUnavailableError as exc:
             return {
                 "ok": False,
+                "compile_id": compile_id,
                 "compiler": kind,
                 "pdf_path": None,
                 "relative_pdf_path": None,
+                "source_map": None,
                 "diagnostics": [],
                 "log": "",
                 "error": f"LaTeX 编译沙箱不可用: {exc}",
@@ -758,9 +1013,11 @@ async def compile_latex_file(
         except Exception as exc:
             return {
                 "ok": False,
+                "compile_id": compile_id,
                 "compiler": kind,
                 "pdf_path": None,
                 "relative_pdf_path": None,
+                "source_map": None,
                 "diagnostics": [],
                 "log": "",
                 "error": f"LaTeX 编译中断或超时: {exc}",
@@ -770,6 +1027,7 @@ async def compile_latex_file(
 
         staged_pdf = staging_path / f"{target.stem}.pdf"
         produced_pdf = False
+        source_map: dict[str, Any] | None = None
         if returncode == 0:
             if staged_pdf.is_symlink():
                 raise ValueError("Refusing to copy symlinked PDF output.")
@@ -798,15 +1056,26 @@ async def compile_latex_file(
             elif not pdf_target.is_symlink() and pdf_target.is_file() and pdf_target.stat().st_mtime_ns != pre_mtime:
                 produced_pdf = True
 
+            if produced_pdf:
+                source_map = _extract_synctex_source_map(
+                    staging_path,
+                    source_dir,
+                    target.stem,
+                    workspace_root=root,
+                    main_relative_path=main_relative_path,
+                )
+
         if returncode != 0 or not produced_pdf:
             first_diag = diagnostics[0]["message"] if diagnostics else ""
             return {
                 "ok": False,
+                "compile_id": compile_id,
                 "compiler": kind,
                 "runner": runner_mode,
                 "passes": passes,
                 "pdf_path": None,
                 "relative_pdf_path": None,
+                "source_map": None,
                 "diagnostics": diagnostics,
                 "log": combined_log,
                 "error": first_diag or f"LaTeX 编译失败（退出码 {returncode}）。",
@@ -814,12 +1083,14 @@ async def compile_latex_file(
 
     return {
         "ok": True,
+        "compile_id": compile_id,
         "compiler": kind,
         "runner": runner_mode,
         "passes": passes,
         "unresolved_references": _has_unresolved_references(combined_log),
         "pdf_path": str(pdf_target),
         "relative_pdf_path": str(pdf_target.relative_to(root)).replace("\\", "/"),
+        "source_map": source_map,
         "diagnostics": diagnostics,
         "log": combined_log,
         "error": None,

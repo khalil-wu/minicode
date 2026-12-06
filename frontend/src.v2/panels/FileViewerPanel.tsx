@@ -54,6 +54,8 @@ import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewW
 import { openImagePreviewOverlay } from "../components/image-preview/image-preview-state";
 import { SelectedTextOverlay } from "../chat/SelectedTextOverlay";
 import { detectArtifactTypeForPath, openArtifactEditor } from "../lib/artifact-editor-navigation";
+import { bytesToBase64 } from "../lib/artifact-session-client";
+import type { PdfFindCommand, PdfFindState } from "./PdfAttachmentPreview";
 import "./FileViewerPanel.css";
 
 const LazyPdfAttachmentPreview = lazy(() =>
@@ -241,6 +243,15 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const [findFocusNonce, setFindFocusNonce] = useState(0);
   const [query, setQuery] = useState("");
   const [hit, setHit] = useState(0);
+  const [pdfFindState, setPdfFindState] = useState<PdfFindState>({ current: 0, total: 0, pending: false, query: "" });
+  const [pdfFindCommand, setPdfFindCommand] = useState<PdfFindCommand | null>(null);
+  const pdfFindNonceRef = useRef(0);
+  const isPdfFileRef = useRef(false);
+  const [openingRichEditor, setOpeningRichEditor] = useState(false);
+  const dispatchPdfFindCommand = (action: PdfFindCommand["action"], nextQuery?: string) => {
+    pdfFindNonceRef.current += 1;
+    setPdfFindCommand({ nonce: pdfFindNonceRef.current, action, query: nextQuery });
+  };
   const queryRef = useRef(query);
   queryRef.current = query;
   const hitsLenRef = useRef(0);
@@ -282,6 +293,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         setFind(false);
         setQuery("");
         setHit(0);
+        if (isPdfFileRef.current) dispatchPdfFindCommand("close");
         return;
       }
       if (detail.externalHost) {
@@ -290,17 +302,25 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         if (typeof detail.query === "string" && detail.query !== queryRef.current) {
           setQuery(detail.query);
           setHit(0);
+          if (isPdfFileRef.current) dispatchPdfFindCommand("search", detail.query);
         }
         if (detail.direction) {
-          const total = hitsLenRef.current;
-          if (total > 0) {
-            setHit((value) => (value + (detail.direction === "prev" ? -1 : 1) + total) % total);
+          if (isPdfFileRef.current) {
+            dispatchPdfFindCommand(detail.direction, detail.query ?? queryRef.current);
+          } else {
+            const total = hitsLenRef.current;
+            if (total > 0) {
+              setHit((value) => (value + (detail.direction === "prev" ? -1 : 1) + total) % total);
+            }
           }
         }
         return;
       }
       setExternalFindActive(false);
-      if (typeof detail.query === "string") setQuery(detail.query);
+      if (typeof detail.query === "string") {
+        setQuery(detail.query);
+        if (isPdfFileRef.current) dispatchPdfFindCommand("search", detail.query);
+      }
       setFind(true);
       if (detail.focus !== false) setFindFocusNonce((value) => value + 1);
     };
@@ -335,6 +355,8 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     setActiveHunkIndex(0);
     setLspPanel(null);
     setRenderCsvTable(Boolean(isDelimitedTableFile(tab.path)));
+    setPdfFindState({ current: 0, total: 0, pending: false, query: "" });
+    setPdfFindCommand(null);
   }, [fileKey, tab.path]);
   const [mediaSource, setMediaUrl] = useState<{ key: string; url: string }>();
   const mediaUrl = mediaSource?.key === refreshKey ? mediaSource.url : "";
@@ -434,6 +456,8 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   }, [fileKey, active, connected, isGitRepo, base, version]);
 
   const media = preview?.media_type ?? "";
+  const isPdfFile = media === "application/pdf";
+  isPdfFileRef.current = isPdfFile;
   const nativeMedia = /^(image\/|audio\/|video\/|application\/pdf)/.test(media);
   useEffect(() => {
     if (!active || !connected || !previewCurrent || !nativeMedia) return;
@@ -533,16 +557,18 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     });
     return results;
   }, [rows, normalizedQuery, query.length]);
-  hitsLenRef.current = hits.length;
+  hitsLenRef.current = isPdfFile ? pdfFindState.total : hits.length;
   useEffect(() => { setHit(0); }, [query]);
+  const effectiveFindTotal = isPdfFile ? pdfFindState.total : hits.length;
+  const effectiveFindCurrent = isPdfFile
+    ? pdfFindState.current
+    : (hits.length > 0 ? (hit % hits.length) + 1 : 0);
   useEffect(() => {
     if (!active || (!externalFindActive && !find)) return;
-    const total = hits.length;
-    const current = total > 0 ? (hit % total) + 1 : 0;
     window.dispatchEvent(new CustomEvent("file-viewer:find-state", {
-      detail: { tabId, current, total },
+      detail: { tabId, current: effectiveFindCurrent, total: effectiveFindTotal },
     }));
-  }, [active, externalFindActive, find, hits.length, hit, query, tabId]);
+  }, [active, externalFindActive, find, effectiveFindCurrent, effectiveFindTotal, query, tabId]);
   const activeHit = hits.length ? hits[hit % hits.length] : null;
   const revealRow = useMemo(() => !active ? -1 : activeHit ? activeHit.row
     : jumpLine !== null ? rows.findIndex(value => value.newLine === jumpLine)
@@ -782,7 +808,11 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       </div>
     </div>}
     beforeContent={<>
-      {find && <div className="mc-file-viewer-find"><Search size={14} /><input ref={findInput} aria-label={t("在文件中搜索")} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+      {find && <div className="mc-file-viewer-find"><Search size={14} /><input ref={findInput} aria-label={t("在文件中搜索")} value={query} onChange={event => {
+        const nextQuery = event.target.value;
+        setQuery(nextQuery);
+        if (isPdfFile) dispatchPdfFindCommand("search", nextQuery);
+      }} onKeyDown={event => {
       const native = event.nativeEvent as globalThis.KeyboardEvent | undefined;
       const composing = Boolean(
         native?.isComposing
@@ -795,9 +825,31 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         if (event.key === "Escape" || event.key === "Enter") event.stopPropagation();
         return;
       }
-      if (event.key === "Escape") { event.stopPropagation(); setFind(false); setQuery(""); }
-      if (event.key === "Enter" && hits.length) { event.preventDefault(); setHit(value => (value + (event.shiftKey ? -1 : 1) + hits.length) % hits.length); }
-    }} /><span>{hits.length ? `${hit % hits.length + 1}/${hits.length}` : "0/0"}</span><button type="button" aria-label={t("上一个匹配项")} disabled={!hits.length} onClick={() => setHit(value => (value - 1 + hits.length) % hits.length)}><ChevronUp size={14} /></button><button type="button" aria-label={t("下一个匹配项")} disabled={!hits.length} onClick={() => setHit(value => (value + 1) % hits.length)}><ChevronDown size={14} /></button><button type="button" aria-label={t("关闭搜索")} onClick={() => { setFind(false); setQuery(""); }}><X size={14} /></button></div>}
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setFind(false);
+        setQuery("");
+        if (isPdfFile) dispatchPdfFindCommand("close");
+      }
+      if (event.key === "Enter" && effectiveFindTotal) {
+        event.preventDefault();
+        if (isPdfFile) {
+          dispatchPdfFindCommand(event.shiftKey ? "prev" : "next", query);
+        } else {
+          setHit(value => (value + (event.shiftKey ? -1 : 1) + hits.length) % hits.length);
+        }
+      }
+    }} /><span>{isPdfFile && pdfFindState.pending ? "…" : effectiveFindTotal ? `${effectiveFindCurrent}/${effectiveFindTotal}` : "0/0"}</span><button type="button" aria-label={t("上一个匹配项")} disabled={!effectiveFindTotal} onClick={() => {
+      if (isPdfFile) dispatchPdfFindCommand("prev", query);
+      else setHit(value => (value - 1 + hits.length) % hits.length);
+    }}><ChevronUp size={14} /></button><button type="button" aria-label={t("下一个匹配项")} disabled={!effectiveFindTotal} onClick={() => {
+      if (isPdfFile) dispatchPdfFindCommand("next", query);
+      else setHit(value => (value + 1) % hits.length);
+    }}><ChevronDown size={14} /></button><button type="button" aria-label={t("关闭搜索")} onClick={() => {
+      setFind(false);
+      setQuery("");
+      if (isPdfFile) dispatchPdfFindCommand("close");
+    }}><X size={14} /></button></div>}
       {goToLineOpen && (
         <form
           className="mc-file-viewer-goto"
@@ -879,7 +931,15 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         )
           : mediaUrl && media === "application/pdf" ? (
             <Suspense fallback={<div className="mc-file-viewer-message" role="status"><LoaderCircle size={18} className="animate-spin" aria-label={t("正在加载文件…")} /></div>}>
-              <LazyPdfAttachmentPreview url={mediaUrl} name={tab.title} />
+              <LazyPdfAttachmentPreview
+                url={mediaUrl}
+                name={tab.title}
+                filePath={absolutePath}
+                conversationId={tab.owner.conversationId ?? undefined}
+                externalFindControlled
+                findCommand={pdfFindCommand}
+                onFindStateChange={setPdfFindState}
+              />
             </Suspense>
           )
           : mediaUrl && media.startsWith("audio/") ? <audio className="mc-file-viewer-media" controls src={mediaUrl} />
@@ -920,11 +980,30 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
                   <button
                     type="button"
                     data-testid="file-viewer-open-rich-editor"
-                    onClick={() => openArtifactEditor({
-                      artifactType: artifactKind,
-                      filePath: absolutePath,
-                      title: tab.title,
-                    })}
+                    disabled={openingRichEditor}
+                    onClick={() => {
+                      if (openingRichEditor) return;
+                      setOpeningRichEditor(true);
+                      void (async () => {
+                        try {
+                          const blob = await readOriginal();
+                          const bytes = new Uint8Array(await blob.arrayBuffer());
+                          const sourceBytesBase64 = bytesToBase64(bytes);
+                          openArtifactEditor({
+                            artifactType: artifactKind,
+                            filePath: absolutePath,
+                            workspaceRoot: tab.owner.executionCwd,
+                            title: tab.title,
+                            sourceFormat: artifactKind === "presentation" ? "pptx" : "xlsx",
+                            sourceBytesBase64,
+                          });
+                        } catch (reason) {
+                          pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+                        } finally {
+                          setOpeningRichEditor(false);
+                        }
+                      })();
+                    }}
                     style={{
                       height: 30,
                       padding: "0 12px",
@@ -933,7 +1012,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
                       background: "var(--surface-base)",
                       color: "var(--text-primary)",
                       fontSize: 12,
-                      cursor: "pointer",
+                      cursor: openingRichEditor ? "wait" : "pointer",
                     }}
                   >
                     {artifactKind === "spreadsheet"
@@ -957,12 +1036,42 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
                 <button
                   type="button"
                   data-testid="file-viewer-open-rich-editor"
-                  onClick={() => openArtifactEditor({
-                    artifactType: "spreadsheet",
-                    filePath: absolutePath,
-                    title: tab.title,
-                    initialCsvContent: preview?.content ?? "",
-                  })}
+                  disabled={openingRichEditor}
+                  onClick={() => {
+                    if (openingRichEditor) return;
+                    const format = delimitedType === "\t" ? "tsv" : "csv";
+                    if (preview?.truncated) {
+                      setOpeningRichEditor(true);
+                      void (async () => {
+                        try {
+                          const fullText = await (await readOriginal()).text();
+                          openArtifactEditor({
+                            artifactType: "spreadsheet",
+                            filePath: absolutePath,
+                            workspaceRoot: tab.owner.executionCwd,
+                            title: tab.title,
+                            initialCsvContent: fullText,
+                            delimiter: delimitedType,
+                            sourceFormat: format,
+                          });
+                        } catch (reason) {
+                          pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+                        } finally {
+                          setOpeningRichEditor(false);
+                        }
+                      })();
+                      return;
+                    }
+                    openArtifactEditor({
+                      artifactType: "spreadsheet",
+                      filePath: absolutePath,
+                      workspaceRoot: tab.owner.executionCwd,
+                      title: tab.title,
+                      initialCsvContent: preview?.content ?? "",
+                      delimiter: delimitedType,
+                      sourceFormat: format,
+                    });
+                  }}
                   style={{
                     height: 26,
                     padding: "0 10px",
@@ -971,7 +1080,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
                     background: "var(--surface-base)",
                     color: "var(--text-primary)",
                     fontSize: 12,
-                    cursor: "pointer",
+                    cursor: openingRichEditor ? "wait" : "pointer",
                   }}
                 >
                   {isEn ? "Edit in Workbook Editor" : "在电子表格编辑器中编辑"}

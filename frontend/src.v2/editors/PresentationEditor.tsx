@@ -17,6 +17,8 @@ import {
 } from "../lib/icons";
 import { useI18n } from "../i18n";
 import {
+  desktop,
+  isDesktop,
   type ArtifactChartType,
   type ArtifactSessionSnapshot,
   type ArtifactSlideshowState,
@@ -27,16 +29,22 @@ import {
 import {
   artifactSessionClient,
   cropRatioToPercent,
+  getArtifactEditorRoute,
   isSlideshowOpen,
   normalizeCropRatio,
   normalizeSlideCropForHost,
   sanitizeCssBackground,
   SUPPORTED_ARTIFACT_CHART_TYPES,
+  type ArtifactSourceFormat,
 } from "../lib/artifact-session-client";
 import { saveBlobFile } from "../lib/save-blob";
 import { showConfirm } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
-import { ArtifactChartSvg } from "./ArtifactChartSvg";
+import {
+  PresentationEditorCanvas,
+  type CropHandleId,
+} from "./PresentationEditorCanvas";
+import { PresentationEditorSlideshow } from "./PresentationEditorSlideshow";
 import "./WorkbookEditor.css";
 import "./PresentationEditor.css";
 
@@ -44,28 +52,10 @@ export interface PresentationEditorProps {
   sessionId?: string | null;
   filePath?: string | null;
   title?: string;
+  sourceFormat?: ArtifactSourceFormat;
+  sourceBytesBase64?: string;
   onClose: () => void;
 }
-
-type CropHandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
-
-const CROP_HANDLES: ReadonlyArray<{
-  id: CropHandleId;
-  top?: number | string;
-  right?: number | string;
-  bottom?: number | string;
-  left?: number | string;
-  cursor: string;
-}> = [
-  { id: "nw", top: -4, left: -4, cursor: "nwse-resize" },
-  { id: "n", top: -4, left: "calc(50% - 4px)", cursor: "ns-resize" },
-  { id: "ne", top: -4, right: -4, cursor: "nesw-resize" },
-  { id: "e", top: "calc(50% - 4px)", right: -4, cursor: "ew-resize" },
-  { id: "se", bottom: -4, right: -4, cursor: "nwse-resize" },
-  { id: "s", bottom: -4, left: "calc(50% - 4px)", cursor: "ns-resize" },
-  { id: "sw", bottom: -4, left: -4, cursor: "nesw-resize" },
-  { id: "w", top: "calc(50% - 4px)", left: -4, cursor: "ew-resize" },
-];
 
 function base64ToBlob(base64: string, mimeType: string): Blob {
   const binary = atob(base64);
@@ -74,22 +64,12 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
   return new Blob([bytes], { type: mimeType });
 }
 
-function isSafeImageSrc(src: string): boolean {
-  const trimmed = src.trim();
-  if (!trimmed) return false;
-  if (/^data:image\/(png|jpeg|jpg|gif|webp);base64,/i.test(trimmed)) return true;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-
 export function PresentationEditor({
   sessionId: initialSessionId,
   filePath,
   title,
+  sourceFormat: propSourceFormat,
+  sourceBytesBase64: propSourceBytesBase64,
   onClose,
 }: PresentationEditorProps) {
   const { locale } = useI18n();
@@ -102,6 +82,8 @@ export function PresentationEditor({
   const [fullscreen, setFullscreen] = useState<boolean>(true);
   const [slideshowState, setSlideshowState] = useState<ArtifactSlideshowState | null>(null);
   const [cropPreview, setCropPreview] = useState<{ elementId: string; crop: SlideElementCrop } | null>(null);
+  const [saveError, setSaveError] = useState<string>("");
+  const [saving, setSaving] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
 
@@ -109,8 +91,22 @@ export function PresentationEditor({
   const activeSlideshowSessionRef = useRef<string | null>(null);
   const currentRevisionRef = useRef<number>(-1);
   const refreshSeqRef = useRef<number>(0);
+  const snapshotRef = useRef<ArtifactSessionSnapshot<PresentationArtifactState> | null>(null);
+  const savePromiseRef = useRef<Promise<boolean> | null>(null);
 
+  snapshotRef.current = snapshot;
   const slideshowOpen = isSlideshowOpen(slideshowState);
+
+  const routeSnapshot = useMemo(() => {
+    const route = getArtifactEditorRoute();
+    const matchesRoute = route.open
+      && route.artifactType === "presentation"
+      && ((route.filePath ?? null) === (filePath ?? null) || (route.title ?? "") === (title ?? ""));
+    return matchesRoute ? route : null;
+  }, [filePath, title]);
+
+  const effectiveSourceFormat = propSourceFormat ?? routeSnapshot?.sourceFormat;
+  const effectiveSourceBytesBase64 = propSourceBytesBase64 ?? routeSnapshot?.sourceBytesBase64;
 
   useEffect(() => {
     currentRevisionRef.current = snapshot?.revision ?? -1;
@@ -138,6 +134,7 @@ export function PresentationEditor({
     const init = async () => {
       setLoading(true);
       setError("");
+      setSaveError("");
       try {
         if (initialSessionId) {
           const existing = await artifactSessionClient.get<PresentationArtifactState>(initialSessionId);
@@ -154,6 +151,8 @@ export function PresentationEditor({
           artifactType: "presentation",
           title: title || filePath?.split(/[/\\]/).pop() || (isEn ? "Untitled Presentation" : "未命名演示文稿"),
           filePath: filePath ?? null,
+          sourceBytesBase64: effectiveSourceBytesBase64,
+          sourceFormat: effectiveSourceFormat,
         });
         if (!active) {
           if (!initialSessionId) {
@@ -177,7 +176,7 @@ export function PresentationEditor({
     return () => {
       active = false;
     };
-  }, [filePath, initialSessionId, isEn, title]);
+  }, [filePath, initialSessionId, isEn, title, effectiveSourceBytesBase64, effectiveSourceFormat]);
 
   useEffect(() => {
     if (!snapshot?.sessionId) return;
@@ -223,6 +222,7 @@ export function PresentationEditor({
   }, [snapshot?.sessionId, snapshot?.state?.slides]);
 
   const slides = snapshot?.state?.slides ?? [];
+  const aspectRatio = (snapshot?.state as (PresentationArtifactState & { aspectRatio?: string }) | undefined)?.aspectRatio || "16:9";
   const activeSlideIndex = Math.max(0, slides.findIndex((s) => s.id === activeSlideId));
   const activeSlide = slides[activeSlideIndex] ?? slides[0] ?? null;
   const selectedElement = useMemo(
@@ -446,18 +446,58 @@ export function PresentationEditor({
       const blob = base64ToBlob(exported.dataBase64, exported.mimeType);
       const ext = exported.format || format;
       const safeName = (snapshot.title || "presentation").replace(/[^\w.-]+/g, "_").replace(/\.(pptx|html|json)$/i, "");
-      await saveBlobFile(blob, `${safeName}.${ext}`);
-      pushToast(isEn ? `Exported ${safeName}.${ext}` : `已导出 ${safeName}.${ext}`, "success", 1800);
+      const saved = await saveBlobFile(blob, `${safeName}.${ext}`);
+      if (saved) {
+        pushToast(isEn ? `Exported ${safeName}.${ext}` : `已导出 ${safeName}.${ext}`, "success", 1800);
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }
   };
 
-  const handleSave = async () => {
-    if (!snapshot) return;
-    const saved = await artifactSessionClient.markSaved(snapshot.sessionId);
-    setSnapshot((prev) => prev ? { ...prev, ...saved, state: prev.state } : prev);
-    pushToast(isEn ? "Presentation marked saved" : "演示文稿已标记为已保存", "success", 1600);
+  const handleSave = async (): Promise<boolean> => {
+    if (!snapshot || saving) return false;
+    setSaving(true);
+    setSaveError("");
+    const run = (async (): Promise<boolean> => {
+      try {
+        const targetPath = snapshotRef.current?.filePath || filePath || null;
+        if (!targetPath && isDesktop() && typeof desktop()?.saveFile === "function") {
+          const exported = await artifactSessionClient.exportSession(snapshot.sessionId, "pptx");
+          const blob = base64ToBlob(exported.dataBase64, exported.mimeType);
+          const safeName = (snapshot.title || "presentation").replace(/[^\w.-]+/g, "_").replace(/\.(pptx|html|json)$/i, "");
+          const wrote = await saveBlobFile(blob, `${safeName}.pptx`);
+          if (!wrote) {
+            setSaveError(isEn ? "Save cancelled. Unsaved changes remain in this presentation." : "已取消保存，未保存更改仍保留。");
+            return false;
+          }
+        }
+        const saved = await artifactSessionClient.markSaved(snapshot.sessionId);
+        setSnapshot((prev) => prev ? { ...prev, ...saved, state: prev.state } : prev);
+        setSaveError("");
+        pushToast(
+          targetPath
+            ? (isEn ? "Presentation saved to file" : "演示文稿已保存到文件")
+            : (isEn ? "Presentation marked saved" : "演示文稿已保存"),
+          "success",
+          1600,
+        );
+        return true;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        const message = isEn
+          ? `Changes may not be written to the PPTX file. Keep this presentation open and try again. (${detail})`
+          : `更改可能尚未写入演示文稿文件，请保持此窗口打开并重试。（${detail}）`;
+        setSaveError(message);
+        pushToast(message, "error", 4500);
+        return false;
+      } finally {
+        setSaving(false);
+        savePromiseRef.current = null;
+      }
+    })();
+    savePromiseRef.current = run;
+    return run;
   };
 
   const handleRetrySync = async () => {
@@ -468,12 +508,15 @@ export function PresentationEditor({
   };
 
   const handleClose = async () => {
-    if (snapshot?.dirty) {
+    if (savePromiseRef.current) {
+      await savePromiseRef.current;
+    }
+    if (snapshotRef.current?.dirty) {
       const confirmed = await showConfirm({
         title: isEn ? "Unsaved presentation changes" : "演示文稿存在未保存更改",
         message: isEn
-          ? "Close this presentation without marking the latest revision as saved?"
-          : "确定在不保存最新修订的情况下关闭此演示文稿吗？",
+          ? "Close this presentation without saving the latest changes?"
+          : "确定在不保存最新更改的情况下关闭此演示文稿吗？",
         confirmLabel: isEn ? "Discard & close" : "放弃并关闭",
         cancelLabel: isEn ? "Keep editing" : "继续编辑",
       });
@@ -550,9 +593,9 @@ export function PresentationEditor({
             <Download size={13} aria-hidden="true" />
             HTML
           </button>
-          <button type="button" className="mc-art-btn" onClick={() => void handleSave()}>
+          <button type="button" className="mc-art-btn" disabled={saving} onClick={() => void handleSave()}>
             <Save size={13} aria-hidden="true" />
-            {isEn ? "Save" : "保存"}
+            {saving ? (isEn ? "Saving…" : "保存中…") : (isEn ? "Save" : "保存")}
           </button>
           <button
             type="button"
@@ -564,6 +607,15 @@ export function PresentationEditor({
           </button>
         </div>
       </div>
+
+      {saveError && (
+        <div className="mc-wb-save-error" role="alert" data-testid="presentation-save-error">
+          <span>{saveError}</span>
+          <button type="button" className="mc-art-btn" onClick={() => void handleSave()}>
+            {isEn ? "Retry Save" : "重试保存"}
+          </button>
+        </div>
+      )}
 
       {slideshowOpen && slideshowState && (
         <div className="mc-ppt-slideshow-banner" data-testid="presentation-slideshow-banner">
@@ -666,8 +718,14 @@ export function PresentationEditor({
                 <span style={{ fontSize: 11, fontWeight: 600 }}>
                   {isEn ? `Slide ${idx + 1}` : `第 ${idx + 1} 页`}
                 </span>
-                <div className="mc-ppt-thumb-preview" style={{ background: sanitizeCssBackground(slide.background) }}>
-                  {slide.elements[0]?.text || slide.elements[0]?.title || `${slide.elements.length} items`}
+                <div className="mc-ppt-thumb-preview">
+                  <PresentationEditorCanvas
+                    slide={slide}
+                    aspectRatio={aspectRatio}
+                    mode="thumbnail"
+                    scale={0.19}
+                    isEn={isEn}
+                  />
                 </div>
               </button>
             ))}
@@ -676,90 +734,18 @@ export function PresentationEditor({
           <div className="mc-ppt-stage-column">
             <div className="mc-ppt-stage-wrap">
               {activeSlide && (
-                <div
-                  className="mc-ppt-canvas"
-                  style={{ background: sanitizeCssBackground(activeSlide.background) }}
-                  onMouseDown={(e) => {
-                    if (e.target === e.currentTarget) setSelectedElementId(null);
-                  }}
-                >
-                  {activeSlide.elements.map((el) => {
-                    const selected = el.id === selectedElementId;
-                    const borderCss = el.border && el.border.style !== "none"
-                      ? `${el.border.width}px ${el.border.style} ${el.border.color}`
-                      : undefined;
-                    const activeCrop = cropPreview?.elementId === el.id ? cropPreview.crop : el.crop;
-                    const clipInset = activeCrop
-                      ? `inset(${cropRatioToPercent(activeCrop.top)}% ${cropRatioToPercent(activeCrop.right)}% ${cropRatioToPercent(activeCrop.bottom)}% ${cropRatioToPercent(activeCrop.left)}%)`
-                      : undefined;
-                    return (
-                      <div
-                        key={el.id}
-                        className="mc-ppt-element"
-                        data-element-id={el.id}
-                        data-element-kind={el.kind}
-                        data-selected={selected ? "true" : undefined}
-                        style={{
-                          left: el.x,
-                          top: el.y,
-                          width: el.width,
-                          height: el.height,
-                          background: el.kind === "shape" ? (el.fill || "#dbeafe") : undefined,
-                          borderRadius: el.kind === "shape"
-                            ? (el.shape === "ellipse" ? "999px" : el.shape === "rounded" ? "12px" : "2px")
-                            : undefined,
-                          border: borderCss,
-                          color: el.color || "#111827",
-                          fontSize: el.fontSize || 18,
-                        }}
-                        onMouseDown={(e) => {
-                          e.stopPropagation();
-                          setSelectedElementId(el.id);
-                        }}
-                      >
-                        {el.kind === "text" && <div>{el.text || ""}</div>}
-                        {el.kind === "shape" && <div>{el.text || ""}</div>}
-                        {el.kind === "image" && (
-                          el.src && isSafeImageSrc(el.src) ? (
-                            <img
-                              src={el.src}
-                              alt={el.alt || "Slide image"}
-                              style={{ width: "100%", height: "100%", objectFit: "cover", clipPath: clipInset }}
-                            />
-                          ) : (
-                            <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, color: "#64748b", clipPath: clipInset }}>
-                              {el.alt || (isEn ? "Set image URL in inspector" : "在右侧检视器填入图片 URL")}
-                            </div>
-                          )
-                        )}
-                        {el.kind === "chart" && (
-                          <ArtifactChartSvg
-                            type={el.chartType || "bar"}
-                            title={el.title}
-                            series={el.series}
-                            width={Math.max(180, el.width - 12)}
-                            height={Math.max(110, el.height - 12)}
-                          />
-                        )}
-                        {selected && el.kind === "image" && CROP_HANDLES.map((handle) => (
-                          <span
-                            key={handle.id}
-                            className="mc-ppt-crop-handle"
-                            data-crop-handle={handle.id}
-                            style={{
-                              top: handle.top,
-                              right: handle.right,
-                              bottom: handle.bottom,
-                              left: handle.left,
-                              cursor: handle.cursor,
-                            }}
-                            onPointerDown={(event) => handleCropHandlePointerDown(event, el, handle.id)}
-                          />
-                        ))}
-                      </div>
-                    );
-                  })}
-                </div>
+                <PresentationEditorCanvas
+                  slide={activeSlide}
+                  aspectRatio={aspectRatio}
+                  mode="edit"
+                  scale={1}
+                  isEn={isEn}
+                  selectedElementId={selectedElementId}
+                  cropPreview={cropPreview}
+                  onSelectElement={setSelectedElementId}
+                  onCropHandlePointerDown={handleCropHandlePointerDown}
+                  testId="presentation-editor-canvas"
+                />
               )}
             </div>
 
@@ -816,14 +802,68 @@ export function PresentationEditor({
                 </div>
 
                 {(selectedElement.kind === "text" || selectedElement.kind === "shape") && (
-                  <label className="mc-ppt-field">
-                    <span>{isEn ? "Text" : "文本内容"}</span>
-                    <textarea
-                      className="mc-ppt-notes-input"
-                      value={selectedElement.text || ""}
-                      onChange={(e) => void updateSelectedElement({ text: e.target.value })}
-                    />
-                  </label>
+                  <>
+                    <label className="mc-ppt-field">
+                      <span>{isEn ? "Text" : "文本内容"}</span>
+                      <textarea
+                        className="mc-ppt-notes-input"
+                        value={selectedElement.text || ""}
+                        onChange={(e) => void updateSelectedElement({ text: e.target.value })}
+                      />
+                    </label>
+                    <div className="mc-ppt-field-grid">
+                      <label className="mc-ppt-field">
+                        <span>{isEn ? "Font size" : "字号"}</span>
+                        <input
+                          type="number"
+                          min={8}
+                          max={120}
+                          className="mc-art-input"
+                          value={selectedElement.fontSize || 18}
+                          onChange={(e) => void updateSelectedElement({ fontSize: Math.max(8, Math.min(120, Number(e.target.value) || 18)) })}
+                        />
+                      </label>
+                      <label className="mc-ppt-field">
+                        <span>{isEn ? "Text color" : "文字颜色"}</span>
+                        <input
+                          type="color"
+                          className="mc-art-input"
+                          value={/^#[0-9a-f]{6}$/i.test(selectedElement.color || "") ? selectedElement.color! : "#111827"}
+                          onChange={(e) => void updateSelectedElement({ color: e.target.value })}
+                        />
+                      </label>
+                    </div>
+                  </>
+                )}
+
+                {selectedElement.kind === "shape" && (
+                  <div className="mc-ppt-field-grid">
+                    <label className="mc-ppt-field">
+                      <span>{isEn ? "Shape type" : "形状样式"}</span>
+                      <select
+                        className="mc-art-select"
+                        value={selectedElement.shape || "rounded"}
+                        onChange={(e) => void updateSelectedElement({ shape: e.target.value as SlideElementRecord["shape"] })}
+                      >
+                        <option value="rect">rect</option>
+                        <option value="rounded">rounded</option>
+                        <option value="ellipse">ellipse</option>
+                        <option value="triangle">triangle</option>
+                        <option value="diamond">diamond</option>
+                        <option value="arrow">arrow</option>
+                        <option value="callout">callout</option>
+                      </select>
+                    </label>
+                    <label className="mc-ppt-field">
+                      <span>{isEn ? "Fill color" : "填充色"}</span>
+                      <input
+                        type="color"
+                        className="mc-art-input"
+                        value={/^#[0-9a-f]{6}$/i.test(selectedElement.fill || "") ? selectedElement.fill! : "#dbeafe"}
+                        onChange={(e) => void updateSelectedElement({ fill: e.target.value })}
+                      />
+                    </label>
+                  </div>
                 )}
 
                 {selectedElement.kind === "image" && (
@@ -929,6 +969,21 @@ export function PresentationEditor({
             )}
           </aside>
         </div>
+      )}
+
+      {slideshowOpen && slideshowState && (
+        <PresentationEditorSlideshow
+          title={snapshot?.title || title || (isEn ? "Presentation" : "演示文稿")}
+          slides={slides}
+          currentSlideIndex={slideshowState.currentSlideIndex}
+          aspectRatio={aspectRatio}
+          withNotes={withNotes}
+          fullscreen={fullscreen}
+          isEn={isEn}
+          onStep={(nextIdx) => void handleStepSlideshow(nextIdx)}
+          onToggleNotes={() => setWithNotes((prev) => !prev)}
+          onClose={() => void handleStopSlideshow()}
+        />
       )}
     </div>
   );

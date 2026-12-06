@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
+const zlib = require("node:zlib");
 const { buildBoundedZipBuffer } = require("./crash-reporter");
 
 // ---------------------------------------------------------------------------
@@ -1995,6 +1996,1121 @@ function buildPresentationHtmlExport(session) {
 }
 
 // ---------------------------------------------------------------------------
+// OpenXML (.xlsx / .pptx) & RFC-4180 CSV/TSV Importers & Disk Persistence (FE-004 / FE-006)
+// ---------------------------------------------------------------------------
+
+const MAX_ZIP_ENTRIES = 2048;
+const MAX_ZIP_ENTRY_BYTES = 16 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES = 64 * 1024 * 1024;
+const MAX_DELIMITED_COLS = 500;
+const MAX_DELIMITED_CELLS = 100_000;
+
+function sha256Hex(buffer) {
+  return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+function decodeXmlEntities(text) {
+  return String(text ?? "")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function parseXmlAttrs(attrSource) {
+  const attrs = {};
+  const re = /([A-Za-z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m;
+  while ((m = re.exec(attrSource || "")) !== null) {
+    attrs[m[1]] = decodeXmlEntities(m[2] !== undefined ? m[2] : m[3]);
+  }
+  return attrs;
+}
+
+function readZipEntries(buffer) {
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  if (buf.length < 22) {
+    throw makeHostError("Invalid Office archive: file is too small to be a ZIP package.", "ERR_IMPORT_FAILED");
+  }
+  // Locate End of Central Directory (EOCD: 0x06054b50)
+  const searchStart = Math.max(0, buf.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= searchStart; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw makeHostError("Invalid Office archive: missing ZIP central directory.", "ERR_IMPORT_FAILED");
+  }
+
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  const cdSize = buf.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  if (totalEntries > MAX_ZIP_ENTRIES) {
+    throw makeHostError(`Archive exceeds maximum entry limit (${MAX_ZIP_ENTRIES}).`, "ERR_IMPORT_FAILED");
+  }
+  if (cdOffset + cdSize > buf.length) {
+    throw makeHostError("Corrupted ZIP central directory bounds.", "ERR_IMPORT_FAILED");
+  }
+
+  const entries = new Map();
+  let offset = cdOffset;
+  let totalUncompressed = 0;
+
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (offset + 46 > buf.length || buf.readUInt32LE(offset) !== 0x02014b50) {
+      throw makeHostError("Corrupted ZIP central directory entry.", "ERR_IMPORT_FAILED");
+    }
+    const method = buf.readUInt16LE(offset + 10);
+    const compressedSize = buf.readUInt32LE(offset + 20);
+    const uncompressedSize = buf.readUInt32LE(offset + 24);
+    const nameLen = buf.readUInt16LE(offset + 28);
+    const extraLen = buf.readUInt16LE(offset + 30);
+    const commentLen = buf.readUInt16LE(offset + 32);
+    const localOffset = buf.readUInt32LE(offset + 42);
+
+    const rawName = buf.subarray(offset + 46, offset + 46 + nameLen).toString("utf8");
+    const normName = rawName.replace(/\\/g, "/").replace(/^\/+/, "");
+    offset += 46 + nameLen + extraLen + commentLen;
+
+    if (!normName || normName.endsWith("/") || normName.includes("..")) continue;
+    if (uncompressedSize > MAX_ZIP_ENTRY_BYTES) {
+      throw makeHostError(`Archive entry '${normName}' exceeds size limit.`, "ERR_IMPORT_FAILED");
+    }
+    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) {
+      throw makeHostError(`Corrupted ZIP local header for '${normName}'.`, "ERR_IMPORT_FAILED");
+    }
+    const localNameLen = buf.readUInt16LE(localOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > buf.length) {
+      throw makeHostError(`Truncated ZIP entry payload for '${normName}'.`, "ERR_IMPORT_FAILED");
+    }
+    const slice = buf.subarray(dataStart, dataEnd);
+    let content;
+    if (method === 0) {
+      content = Buffer.from(slice);
+    } else if (method === 8) {
+      content = zlib.inflateRawSync(slice, { maxOutputLength: MAX_ZIP_ENTRY_BYTES });
+    } else {
+      throw makeHostError(`Unsupported ZIP compression method ${method} for '${normName}'.`, "ERR_IMPORT_FAILED");
+    }
+    totalUncompressed += content.length;
+    if (totalUncompressed > MAX_ZIP_TOTAL_BYTES) {
+      throw makeHostError("Archive uncompressed size exceeds safety budget.", "ERR_IMPORT_FAILED");
+    }
+    entries.set(normName, content);
+  }
+  return entries;
+}
+
+function resolveZipRelativePath(basePartPath, target) {
+  const cleanTarget = String(target || "").replace(/\\/g, "/");
+  if (!cleanTarget) return "";
+  if (cleanTarget.startsWith("/")) return cleanTarget.replace(/^\/+/, "");
+  const baseDir = basePartPath.includes("/") ? basePartPath.slice(0, basePartPath.lastIndexOf("/") + 1) : "";
+  const joined = `${baseDir}${cleanTarget}`;
+  const parts = [];
+  for (const seg of joined.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") parts.pop();
+    else parts.push(seg);
+  }
+  return parts.join("/");
+}
+
+function parseRelsXml(xmlText) {
+  const map = new Map();
+  if (!xmlText) return map;
+  const re = /<Relationship\b([^>]*)\/?>/g;
+  let m;
+  while ((m = re.exec(xmlText)) !== null) {
+    const attrs = parseXmlAttrs(m[1]);
+    if (attrs.Id && attrs.Target) {
+      map.set(attrs.Id, {
+        id: attrs.Id,
+        type: attrs.Type || "",
+        target: attrs.Target,
+        targetMode: attrs.TargetMode || "",
+      });
+    }
+  }
+  return map;
+}
+
+function guessImageMimeFromPath(entryPath) {
+  const lower = String(entryPath || "").toLowerCase();
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".svg")) return "image/svg+xml";
+  if (lower.endsWith(".bmp")) return "image/bmp";
+  return "image/png";
+}
+
+function parseChartPartXml(xmlText, fallbackId = "chart-1") {
+  const hasPie = /<c:pieChart\b/i.test(xmlText);
+  const hasScatter = /<c:scatterChart\b/i.test(xmlText);
+  const hasLine = /<c:lineChart\b/i.test(xmlText);
+  const hasBar = /<c:barChart\b/i.test(xmlText);
+  const hasArea = /<c:areaChart\b/i.test(xmlText);
+
+  let chartType = "bar";
+  if (hasBar && hasLine) chartType = "combo";
+  else if (hasPie) chartType = "pie";
+  else if (hasScatter) chartType = "scatter";
+  else if (hasLine) chartType = "line";
+  else if (hasArea) chartType = "area";
+  else if (hasBar) {
+    if (/<c:barDir\b[^>]*val="bar"/i.test(xmlText)) chartType = "funnel";
+    else if (/<c:gapWidth\b[^>]*val="0"/i.test(xmlText)) chartType = "histogram";
+    else chartType = "bar";
+  }
+
+  let title = "";
+  const titleMatch = xmlText.match(/<c:title\b[\s\S]*?<\/c:title>/i);
+  if (titleMatch) {
+    const parts = [];
+    const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+    let tm;
+    while ((tm = tRe.exec(titleMatch[0])) !== null) {
+      parts.push(decodeXmlEntities(tm[1]));
+    }
+    title = parts.join("").trim();
+  }
+
+  const extractPts = (block) => {
+    const pts = [];
+    const ptRe = /<c:pt\b[^>]*idx="(\d+)"[^>]*>[\s\S]*?<c:v>([\s\S]*?)<\/c:v>[\s\S]*?<\/c:pt>/g;
+    let pm;
+    while ((pm = ptRe.exec(block || "")) !== null) {
+      pts.push({ idx: Number.parseInt(pm[1], 10), val: decodeXmlEntities(pm[2]) });
+    }
+    pts.sort((a, b) => a.idx - b.idx);
+    return pts.map((p) => p.val);
+  };
+
+  const serBlocks = [];
+  const serRe = /<c:ser\b[\s\S]*?<\/c:ser>/g;
+  let sm;
+  while ((sm = serRe.exec(xmlText)) !== null) {
+    serBlocks.push(sm[0]);
+  }
+
+  const series = [];
+  if (serBlocks.length === 1) {
+    const block = serBlocks[0];
+    const cats = extractPts((block.match(/<c:cat\b[\s\S]*?<\/c:cat>/) || [])[0] || "");
+    const vals = extractPts((block.match(/<c:val\b[\s\S]*?<\/c:val>/) || [])[0] || "");
+    const xVals = extractPts((block.match(/<c:xVal\b[\s\S]*?<\/c:xVal>/) || [])[0] || "");
+    const yVals = extractPts((block.match(/<c:yVal\b[\s\S]*?<\/c:yVal>/) || [])[0] || "");
+    const pointColors = new Map();
+    const dPtRe = /<c:dPt\b[\s\S]*?<c:idx\b[^>]*val="(\d+)"[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"[\s\S]*?<\/c:dPt>/g;
+    let dm;
+    while ((dm = dPtRe.exec(block)) !== null) {
+      pointColors.set(Number.parseInt(dm[1], 10), `#${dm[2]}`);
+    }
+    if (chartType === "scatter" && yVals.length > 0) {
+      yVals.forEach((yv, i) => {
+        series.push({
+          label: xVals[i] ?? String(i + 1),
+          x: Number(xVals[i] ?? i + 1),
+          y: Number(yv) || 0,
+          value: Number(yv) || 0,
+        });
+      });
+    } else {
+      const len = Math.max(cats.length, vals.length);
+      for (let i = 0; i < len; i += 1) {
+        const ptColor = pointColors.get(i);
+        series.push({
+          label: cats[i] || `Item ${i + 1}`,
+          value: Number(vals[i]) || 0,
+          ...(ptColor ? { color: ptColor } : {}),
+        });
+      }
+    }
+  } else if (serBlocks.length > 1) {
+    const firstCats = extractPts((serBlocks[0].match(/<c:cat\b[\s\S]*?<\/c:cat>/) || [])[0] || "");
+    const firstVals = extractPts((serBlocks[0].match(/<c:val\b[\s\S]*?<\/c:val>/) || [])[0] || "");
+    const len = Math.max(firstCats.length, firstVals.length);
+    for (let i = 0; i < len; i += 1) {
+      series.push({
+        label: firstCats[i] || `Item ${i + 1}`,
+        value: Number(firstVals[i]) || 0,
+      });
+    }
+  }
+
+  return {
+    id: fallbackId,
+    type: SUPPORTED_CHART_TYPE_SET.has(chartType) ? chartType : "bar",
+    chartType: SUPPORTED_CHART_TYPE_SET.has(chartType) ? chartType : "bar",
+    title,
+    series,
+  };
+}
+
+function parseXlsxStylesXml(stylesXml) {
+  if (!stylesXml) return () => null;
+  const numFmts = new Map([
+    [9, "percent"],
+    [10, "percent"],
+    [14, "date"],
+    [15, "date"],
+    [16, "date"],
+    [17, "date"],
+    [22, "date"],
+    [44, "currency"],
+  ]);
+  const numFmtRe = /<numFmt\b([^>]*)\/?>/g;
+  let m;
+  while ((m = numFmtRe.exec(stylesXml)) !== null) {
+    const attrs = parseXmlAttrs(m[1]);
+    const id = Number.parseInt(attrs.numFmtId, 10);
+    if (Number.isInteger(id) && attrs.formatCode) {
+      const code = attrs.formatCode;
+      if (code.includes("%")) numFmts.set(id, "percent");
+      else if (code.includes("$") || code.includes("¥") || code.includes("€")) numFmts.set(id, "currency");
+      else if (/[ymd]{2,}/i.test(code)) numFmts.set(id, "date");
+      else numFmts.set(id, code);
+    }
+  }
+
+  const fonts = [];
+  const fontsBlock = (stylesXml.match(/<fonts\b[^>]*>([\s\S]*?)<\/fonts>/) || [])[1] || "";
+  const fontRe = /<font\b[^>]*>([\s\S]*?)<\/font>/g;
+  while ((m = fontRe.exec(fontsBlock)) !== null) {
+    const inner = m[1];
+    const bold = /<b(?:\s*\/|\s+val="(?:1|true)"\s*\/)?>/i.test(inner);
+    const italic = /<i(?:\s*\/|\s+val="(?:1|true)"\s*\/)?>/i.test(inner);
+    const underline = /<u(?:\s*\/|\s+val="[^"]+"\s*\/)?>/i.test(inner);
+    const strike = /<strike(?:\s*\/|\s+val="(?:1|true)"\s*\/)?>/i.test(inner);
+    const szMatch = inner.match(/<sz\b[^>]*val="([^"]+)"/);
+    const nameMatch = inner.match(/<name\b[^>]*val="([^"]+)"/);
+    const colorMatch = inner.match(/<color\b[^>]*rgb="([0-9A-Fa-f]{6,8})"/);
+    const rgb = colorMatch ? colorMatch[1].slice(-6).toUpperCase() : null;
+    fonts.push({
+      ...(bold ? { bold: true } : {}),
+      ...(italic ? { italic: true } : {}),
+      ...(underline ? { underline: true } : {}),
+      ...(strike ? { strike: true } : {}),
+      ...(szMatch && Number(szMatch[1]) !== 11 ? { fontSize: Number(szMatch[1]) } : {}),
+      ...(nameMatch && nameMatch[1] !== "Calibri" ? { fontFamily: decodeXmlEntities(nameMatch[1]) } : {}),
+      ...(rgb ? { color: `#${rgb}` } : {}),
+    });
+  }
+
+  const fills = [];
+  const fillsBlock = (stylesXml.match(/<fills\b[^>]*>([\s\S]*?)<\/fills>/) || [])[1] || "";
+  const fillRe = /<fill\b[^>]*>([\s\S]*?)<\/fill>/g;
+  while ((m = fillRe.exec(fillsBlock)) !== null) {
+    const inner = m[1];
+    const solid = /patternType="solid"/i.test(inner);
+    const fgMatch = inner.match(/<fgColor\b[^>]*rgb="([0-9A-Fa-f]{6,8})"/);
+    const rgb = solid && fgMatch ? fgMatch[1].slice(-6).toUpperCase() : null;
+    fills.push(rgb ? { background: `#${rgb}` } : {});
+  }
+
+  const xfs = [];
+  const cellXfsBlock = (stylesXml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/) || [])[1] || "";
+  const xfRe = /<xf\b([^>]*)(?:\/>|>([\s\S]*?)<\/xf>)/g;
+  while ((m = xfRe.exec(cellXfsBlock)) !== null) {
+    const attrs = parseXmlAttrs(m[1]);
+    const body = m[2] || "";
+    const style = {};
+    const numFmtId = Number.parseInt(attrs.numFmtId || "0", 10);
+    if (numFmts.has(numFmtId)) style.numberFormat = numFmts.get(numFmtId);
+    const fontId = Number.parseInt(attrs.fontId || "0", 10);
+    if (fonts[fontId]) Object.assign(style, fonts[fontId]);
+    const fillId = Number.parseInt(attrs.fillId || "0", 10);
+    if (fills[fillId]) Object.assign(style, fills[fillId]);
+    const alignMatch = body.match(/<alignment\b([^>]*)\/?>/);
+    if (alignMatch) {
+      const aAttrs = parseXmlAttrs(alignMatch[1]);
+      if (aAttrs.horizontal) style.align = aAttrs.horizontal;
+      if (aAttrs.vertical) style.verticalAlign = aAttrs.vertical;
+      if (aAttrs.wrapText === "1" || aAttrs.wrapText === "true") style.wrapText = true;
+    }
+    xfs.push(Object.keys(style).length > 0 ? style : null);
+  }
+
+  return (styleIdx) => {
+    if (!Number.isInteger(styleIdx) || styleIdx <= 0 || styleIdx >= xfs.length) return null;
+    return xfs[styleIdx] ? { ...xfs[styleIdx] } : null;
+  };
+}
+
+function parseXlsxBufferToState(buffer) {
+  const entries = readZipEntries(buffer);
+  const workbookBuf = entries.get("xl/workbook.xml");
+  if (!workbookBuf) {
+    throw makeHostError("Invalid XLSX file: missing xl/workbook.xml.", "ERR_IMPORT_FAILED");
+  }
+  const workbookXml = workbookBuf.toString("utf8");
+  const wbRels = parseRelsXml(entries.get("xl/_rels/workbook.xml.rels")?.toString("utf8") || "");
+
+  // Parse shared strings table if present
+  const sharedStrings = [];
+  const sstBuf = entries.get("xl/sharedStrings.xml");
+  if (sstBuf) {
+    const sstXml = sstBuf.toString("utf8");
+    const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+    let sm;
+    while ((sm = siRe.exec(sstXml)) !== null) {
+      const tParts = [];
+      const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+      let tm;
+      while ((tm = tRe.exec(sm[1])) !== null) {
+        tParts.push(decodeXmlEntities(tm[1]));
+      }
+      sharedStrings.push(tParts.join(""));
+    }
+  }
+
+  const resolveStyle = parseXlsxStylesXml(entries.get("xl/styles.xml")?.toString("utf8") || "");
+
+  const sheets = [];
+  const sheetTagRe = /<sheet\b([^>]*)\/?>/g;
+  let sm;
+  let sheetIdx = 0;
+  while ((sm = sheetTagRe.exec(workbookXml)) !== null) {
+    sheetIdx += 1;
+    const attrs = parseXmlAttrs(sm[1]);
+    const sheetName = attrs.name || `Sheet${sheetIdx}`;
+    const rId = attrs["r:id"] || attrs.id || "";
+    const rel = wbRels.get(rId);
+    const sheetPath = rel ? resolveZipRelativePath("xl/workbook.xml", rel.target) : `xl/worksheets/sheet${sheetIdx}.xml`;
+    const sheetBuf = entries.get(sheetPath);
+    const cells = {};
+    const charts = [];
+    const objects = [];
+    const columnWidths = {};
+    const rowHeights = {};
+    const mergedCells = [];
+    let freeze = null;
+
+    if (sheetBuf) {
+      const sheetXml = sheetBuf.toString("utf8");
+
+      // Column widths
+      const colRe = /<col\b([^>]*)\/?>/g;
+      let cm;
+      while ((cm = colRe.exec(sheetXml)) !== null) {
+        const cAttrs = parseXmlAttrs(cm[1]);
+        const minC = Number.parseInt(cAttrs.min, 10);
+        const maxC = Number.parseInt(cAttrs.max || cAttrs.min, 10);
+        const w = Number(cAttrs.width);
+        if (Number.isInteger(minC) && minC >= 1 && Number.isFinite(w) && w > 0) {
+          for (let ci = minC; ci <= Math.min(maxC, minC + 100); ci += 1) {
+            columnWidths[colIndexToLetters(ci - 1)] = w;
+          }
+        }
+      }
+
+      // Freeze panes
+      const paneMatch = sheetXml.match(/<pane\b([^>]*state="frozen"[^>]*)\/?>/);
+      if (paneMatch) {
+        const pAttrs = parseXmlAttrs(paneMatch[1]);
+        const rows = Number.parseInt(pAttrs.ySplit || "0", 10) || 0;
+        const cols = Number.parseInt(pAttrs.xSplit || "0", 10) || 0;
+        if (rows > 0 || cols > 0) freeze = { rows, cols };
+      }
+
+      // Merged cells
+      const mergeRe = /<mergeCell\b[^>]*ref="([^"]+)"[^>]*\/?>/g;
+      let mm;
+      while ((mm = mergeRe.exec(sheetXml)) !== null) {
+        mergedCells.push(decodeXmlEntities(mm[1]));
+      }
+
+      // Row heights & cells
+      const rowRe = /<row\b([^>]*)>([\s\S]*?)<\/row>/g;
+      let rm;
+      while ((rm = rowRe.exec(sheetXml)) !== null) {
+        const rAttrs = parseXmlAttrs(rm[1]);
+        const rowNum = Number.parseInt(rAttrs.r, 10);
+        const ht = Number(rAttrs.ht);
+        if (Number.isInteger(rowNum) && Number.isFinite(ht) && ht > 0) {
+          rowHeights[String(rowNum)] = ht;
+        }
+        const cellRe = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g;
+        let cellMatch;
+        while ((cellMatch = cellRe.exec(rm[2])) !== null) {
+          const cAttrs = parseXmlAttrs(cellMatch[1]);
+          const ref = parseCellRef(cAttrs.r)?.canonical;
+          if (!ref) continue;
+          const body = cellMatch[2] || "";
+          const tAttr = cAttrs.t || "";
+          const styleIdx = cAttrs.s !== undefined ? Number.parseInt(cAttrs.s, 10) : 0;
+          const style = resolveStyle(styleIdx);
+
+          const fMatch = body.match(/<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/);
+          const rawFormula = fMatch ? decodeXmlEntities(fMatch[1]).trim() : "";
+          const formula = rawFormula ? (rawFormula.startsWith("=") ? rawFormula : `=${rawFormula}`) : null;
+
+          const vMatch = body.match(/<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/);
+          const rawV = vMatch ? decodeXmlEntities(vMatch[1]) : null;
+
+          let value = null;
+          if (tAttr === "s" && rawV !== null) {
+            const sstIdx = Number.parseInt(rawV, 10);
+            value = Number.isInteger(sstIdx) && sstIdx >= 0 && sstIdx < sharedStrings.length
+              ? sharedStrings[sstIdx]
+              : "";
+          } else if (tAttr === "inlineStr") {
+            const isParts = [];
+            const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+            let tm;
+            while ((tm = tRe.exec(body)) !== null) isParts.push(decodeXmlEntities(tm[1]));
+            value = isParts.join("");
+          } else if (tAttr === "b" && rawV !== null) {
+            value = rawV === "1" || rawV.toLowerCase() === "true";
+          } else if (tAttr === "str" || tAttr === "e") {
+            value = rawV ?? "";
+          } else if (rawV !== null && rawV !== "") {
+            const asNum = Number(rawV);
+            value = Number.isFinite(asNum) ? asNum : rawV;
+          }
+
+          if (formula || value !== null || style) {
+            cells[ref] = {
+              value: formula ? null : value,
+              formula,
+              computed: value,
+              style,
+            };
+          }
+        }
+      }
+
+      // Drawings: charts & objects
+      const sheetRelsPath = sheetPath.replace(/\/([^/]+)$/, "/_rels/$1.rels");
+      const sheetRels = parseRelsXml(entries.get(sheetRelsPath)?.toString("utf8") || "");
+      for (const sRel of sheetRels.values()) {
+        if (!sRel.type.includes("/drawing")) continue;
+        const drawingPath = resolveZipRelativePath(sheetPath, sRel.target);
+        const drawingBuf = entries.get(drawingPath);
+        if (!drawingBuf) continue;
+        const drawingXml = drawingBuf.toString("utf8");
+        const drawingRelsPath = drawingPath.replace(/\/([^/]+)$/, "/_rels/$1.rels");
+        const drawingRels = parseRelsXml(entries.get(drawingRelsPath)?.toString("utf8") || "");
+
+        const anchorRe = /<xdr:twoCellAnchor\b[\s\S]*?<\/xdr:twoCellAnchor>/g;
+        let am;
+        let objIdx = 0;
+        while ((am = anchorRe.exec(drawingXml)) !== null) {
+          objIdx += 1;
+          const anchor = am[0];
+          const fromCol = Number((anchor.match(/<xdr:from>[\s\S]*?<xdr:col>(\d+)<\/xdr:col>/) || [])[1] || 0);
+          const fromRow = Number((anchor.match(/<xdr:from>[\s\S]*?<xdr:row>(\d+)<\/xdr:row>/) || [])[1] || 0);
+          const toCol = Number((anchor.match(/<xdr:to>[\s\S]*?<xdr:col>(\d+)<\/xdr:col>/) || [])[1] || fromCol + 4);
+          const toRow = Number((anchor.match(/<xdr:to>[\s\S]*?<xdr:row>(\d+)<\/xdr:row>/) || [])[1] || fromRow + 8);
+          const position = {
+            x: fromCol * 64,
+            y: fromRow * 20,
+            width: Math.max(80, (toCol - fromCol) * 64),
+            height: Math.max(36, (toRow - fromRow) * 20),
+          };
+
+          const chartRefMatch = anchor.match(/<c:chart\b[^>]*r:id="([^"]+)"/);
+          if (chartRefMatch) {
+            const cRel = drawingRels.get(chartRefMatch[1]);
+            if (cRel) {
+              const chartPath = resolveZipRelativePath(drawingPath, cRel.target);
+              const chartBuf = entries.get(chartPath);
+              if (chartBuf) {
+                const parsedChart = parseChartPartXml(chartBuf.toString("utf8"), `chart-${sheetIdx}-${objIdx}`);
+                charts.push({
+                  id: parsedChart.id,
+                  type: parsedChart.type,
+                  title: parsedChart.title,
+                  dataRange: "",
+                  series: parsedChart.series,
+                  position,
+                  options: {},
+                });
+              }
+            }
+            continue;
+          }
+
+          const picMatch = anchor.match(/<xdr:pic\b[\s\S]*?<\/xdr:pic>/);
+          if (picMatch) {
+            const blipAttrs = parseXmlAttrs((picMatch[0].match(/<a:blip\b([^>]*)\/?>/) || [])[1] || "");
+            const cNvPrAttrs = parseXmlAttrs((picMatch[0].match(/<xdr:cNvPr\b([^>]*)\/?>/) || [])[1] || "");
+            let src = "";
+            if (blipAttrs["r:embed"]) {
+              const iRel = drawingRels.get(blipAttrs["r:embed"]);
+              if (iRel) {
+                const mediaPath = resolveZipRelativePath(drawingPath, iRel.target);
+                const mediaBuf = entries.get(mediaPath);
+                if (mediaBuf) {
+                  src = `data:${guessImageMimeFromPath(mediaPath)};base64,${mediaBuf.toString("base64")}`;
+                }
+              }
+            } else if (blipAttrs["r:link"]) {
+              const iRel = drawingRels.get(blipAttrs["r:link"]);
+              if (iRel && isSafeHttpImageUrl(iRel.target)) src = iRel.target;
+            }
+            objects.push({
+              id: cNvPrAttrs.name || `img-${sheetIdx}-${objIdx}`,
+              kind: "image",
+              src,
+              alt: cNvPrAttrs.descr || "",
+              position,
+            });
+            continue;
+          }
+
+          const spMatch = anchor.match(/<xdr:sp\b[\s\S]*?<\/xdr:sp>/);
+          if (spMatch) {
+            const cNvPrAttrs = parseXmlAttrs((spMatch[0].match(/<xdr:cNvPr\b([^>]*)\/?>/) || [])[1] || "");
+            const tParts = [];
+            const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+            let tm;
+            while ((tm = tRe.exec(spMatch[0])) !== null) tParts.push(decodeXmlEntities(tm[1]));
+            const text = tParts.join("");
+            if (text.startsWith("[x] ") || text.startsWith("[ ] ") || text === "[x]" || text === "[ ]") {
+              objects.push({
+                id: cNvPrAttrs.name || `cb-${sheetIdx}-${objIdx}`,
+                kind: "checkbox",
+                checked: text.startsWith("[x]"),
+                label: text.slice(3).trim(),
+                linkedCell: null,
+                position,
+              });
+            } else {
+              objects.push({
+                id: cNvPrAttrs.name || `tb-${sheetIdx}-${objIdx}`,
+                kind: "textbox",
+                text,
+                position,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    sheets.push({
+      id: `sheet-${sheetIdx}`,
+      name: sheetName,
+      cells,
+      charts,
+      objects,
+      ...(Object.keys(columnWidths).length > 0 ? { columnWidths } : {}),
+      ...(Object.keys(rowHeights).length > 0 ? { rowHeights } : {}),
+      ...(mergedCells.length > 0 ? { mergedCells } : {}),
+      ...(freeze ? { freeze } : {}),
+    });
+  }
+
+  if (sheets.length === 0) {
+    throw makeHostError("Invalid XLSX file: workbook contains no worksheets.", "ERR_IMPORT_FAILED");
+  }
+  const state = { sheets, activeSheetId: sheets[0].id };
+  evaluateWorkbookFormulas(state);
+  return state;
+}
+
+function mapOoxmlGeomToShape(prst) {
+  const p = String(prst || "rect").trim().toLowerCase();
+  if (p === "ellipse" || p === "oval") return "ellipse";
+  if (p === "roundrect") return "rounded";
+  if (p === "triangle") return "triangle";
+  if (p === "diamond") return "diamond";
+  if (p === "rightarrow") return "arrow";
+  if (p.includes("callout")) return "callout";
+  return "rect";
+}
+
+function parseDrawingBorderFromXml(spPrXml) {
+  const lnMatch = (spPrXml || "").match(/<a:ln\b([^>]*)>([\s\S]*?)<\/a:ln>/);
+  if (!lnMatch) return null;
+  const lnAttrs = parseXmlAttrs(lnMatch[1]);
+  const lnBody = lnMatch[2] || "";
+  if (/<a:noFill\s*\/>/i.test(lnBody)) return null;
+  const widthEmu = Number(lnAttrs.w || EMU_PER_PX);
+  const width = Math.max(1, Math.round((widthEmu / EMU_PER_PX) * 10) / 10);
+  const colorMatch = lnBody.match(/<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
+  const color = colorMatch ? `#${colorMatch[1]}` : "#000000";
+  let style = "solid";
+  if (lnAttrs.cmpd === "dbl") style = "double";
+  else if (/<a:prstDash\b[^>]*val="(?:dash|lgDash|sysDash)"/i.test(lnBody)) style = "dashed";
+  else if (/<a:prstDash\b[^>]*val="(?:dot|sysDot)"/i.test(lnBody)) style = "dotted";
+  return { style, color, width };
+}
+
+function parsePptxBufferToState(buffer) {
+  const entries = readZipEntries(buffer);
+  const presBuf = entries.get("ppt/presentation.xml");
+  if (!presBuf) {
+    throw makeHostError("Invalid PPTX file: missing ppt/presentation.xml.", "ERR_IMPORT_FAILED");
+  }
+  const presXml = presBuf.toString("utf8");
+  const presRels = parseRelsXml(entries.get("ppt/_rels/presentation.xml.rels")?.toString("utf8") || "");
+
+  let aspectRatio = "16:9";
+  let emuScale = 1 / EMU_PER_PX;
+  const sldSzMatch = presXml.match(/<p:sldSz\b([^>]*)\/?>/);
+  if (sldSzMatch) {
+    const szAttrs = parseXmlAttrs(sldSzMatch[1]);
+    const cx = Number(szAttrs.cx || 9144000);
+    const cy = Number(szAttrs.cy || 5143500);
+    const ratio = cx / Math.max(1, cy);
+    if (Math.abs(ratio - 4 / 3) < 0.08 || szAttrs.type === "screen4x3") aspectRatio = "4:3";
+    else if (Math.abs(ratio - 16 / 10) < 0.08 || szAttrs.type === "screen16x10") aspectRatio = "16:10";
+    else aspectRatio = "16:9";
+    // Standard 9144000 EMU maps 1:1 with EMU_PER_PX; scale larger widescreen decks cleanly into 800px stage
+    if (cx > 9_600_000) {
+      emuScale = 800 / cx;
+    }
+  }
+
+  const slideIds = [];
+  const sldIdRe = /<p:sldId\b([^>]*)\/?>/g;
+  let sidMatch;
+  while ((sidMatch = sldIdRe.exec(presXml)) !== null) {
+    const attrs = parseXmlAttrs(sidMatch[1]);
+    const rId = attrs["r:id"] || attrs.id;
+    if (rId && presRels.has(rId)) {
+      slideIds.push(presRels.get(rId));
+    }
+  }
+  if (slideIds.length === 0) {
+    for (const rel of presRels.values()) {
+      if (rel.type.includes("/slide") && !rel.type.includes("slideMaster") && !rel.type.includes("slideLayout")) {
+        slideIds.push(rel);
+      }
+    }
+  }
+
+  const slides = [];
+  slideIds.forEach((rel, idx) => {
+    const slidePath = resolveZipRelativePath("ppt/presentation.xml", rel.target);
+    const slideBuf = entries.get(slidePath);
+    if (!slideBuf) return;
+    const slideXml = slideBuf.toString("utf8");
+    const slideRelsPath = slidePath.replace(/\/([^/]+)$/, "/_rels/$1.rels");
+    const slideRels = parseRelsXml(entries.get(slideRelsPath)?.toString("utf8") || "");
+
+    // Background color / linear gradient
+    let background = "#ffffff";
+    const bgMatch = slideXml.match(/<p:bg\b[\s\S]*?<\/p:bg>/);
+    if (bgMatch) {
+      const solidMatch = bgMatch[0].match(/<a:solidFill>[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
+      const gradMatch = bgMatch[0].match(/<a:gradFill>([\s\S]*?)<\/a:gradFill>/);
+      if (solidMatch) {
+        background = `#${solidMatch[1].toLowerCase()}`;
+      } else if (gradMatch) {
+        const stops = [];
+        const gsRe = /<a:gs\b[^>]*>[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"[\s\S]*?<\/a:gs>/g;
+        let gm;
+        while ((gm = gsRe.exec(gradMatch[1])) !== null) stops.push(`#${gm[1].toLowerCase()}`);
+        const angMatch = gradMatch[1].match(/<a:lin\b[^>]*ang="(\d+)"/);
+        const deg = angMatch ? Math.round(Number(angMatch[1]) / 60000) : 180;
+        if (stops.length >= 2) {
+          background = sanitizeCssBackground(`linear-gradient(${deg}deg, ${stops.join(", ")})`);
+        }
+      }
+    }
+
+    // Speaker notes
+    let speakerNotes = "";
+    for (const sRel of slideRels.values()) {
+      if (!sRel.type.includes("/notesSlide")) continue;
+      const notesPath = resolveZipRelativePath(slidePath, sRel.target);
+      const notesBuf = entries.get(notesPath);
+      if (notesBuf) {
+        const notesXml = notesBuf.toString("utf8");
+        const pTexts = [];
+        const pRe = /<a:p\b[\s\S]*?<\/a:p>/g;
+        let pm;
+        while ((pm = pRe.exec(notesXml)) !== null) {
+          const runs = [];
+          const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+          let tm;
+          while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlEntities(tm[1]));
+          if (runs.length > 0) pTexts.push(runs.join(""));
+        }
+        speakerNotes = pTexts.join("\n").trim();
+      }
+      break;
+    }
+
+    // Elements inside spTree in document order
+    const elements = [];
+    const spTreeMatch = slideXml.match(/<p:spTree\b[\s\S]*?<\/p:spTree>/);
+    const spTreeXml = spTreeMatch ? spTreeMatch[0] : slideXml;
+    const elemRe = /<(p:sp|p:pic|p:graphicFrame)\b[\s\S]*?<\/\1>/g;
+    let em;
+    let elemSeq = 0;
+
+    while ((em = elemRe.exec(spTreeXml)) !== null) {
+      elemSeq += 1;
+      const tag = em[1];
+      const block = em[0];
+
+      const xfrmMatch = block.match(/<(?:a|p):xfrm\b([^>]*)>([\s\S]*?)<\/(?:a|p):xfrm>/);
+      const xfrmAttrs = parseXmlAttrs(xfrmMatch?.[1] || "");
+      const xfrmBody = xfrmMatch?.[2] || "";
+      const offAttrs = parseXmlAttrs((xfrmBody.match(/<a:off\b([^>]*)\/?>/) || [])[1] || "");
+      const extAttrs = parseXmlAttrs((xfrmBody.match(/<a:ext\b([^>]*)\/?>/) || [])[1] || "");
+      const x = Math.round((Number(offAttrs.x) || 0) * emuScale);
+      const y = Math.round((Number(offAttrs.y) || 0) * emuScale);
+      const width = Math.max(20, Math.round((Number(extAttrs.cx) || 320 * EMU_PER_PX) * emuScale));
+      const height = Math.max(20, Math.round((Number(extAttrs.cy) || 120 * EMU_PER_PX) * emuScale));
+      const rotation = xfrmAttrs.rot ? Math.round(Number(xfrmAttrs.rot) / 60000) : 0;
+
+      const cNvPrAttrs = parseXmlAttrs((block.match(/<p:cNvPr\b([^>]*)\/?>/) || [])[1] || "");
+      const elId = cNvPrAttrs.name || `el-${idx + 1}-${elemSeq}`;
+
+      if (tag === "p:pic") {
+        const blipAttrs = parseXmlAttrs((block.match(/<a:blip\b([^>]*)\/?>/) || [])[1] || "");
+        let src = "";
+        if (blipAttrs["r:embed"]) {
+          const iRel = slideRels.get(blipAttrs["r:embed"]);
+          if (iRel) {
+            const mediaPath = resolveZipRelativePath(slidePath, iRel.target);
+            const mediaBuf = entries.get(mediaPath);
+            if (mediaBuf) {
+              src = `data:${guessImageMimeFromPath(mediaPath)};base64,${mediaBuf.toString("base64")}`;
+            }
+          }
+        } else if (blipAttrs["r:link"]) {
+          const iRel = slideRels.get(blipAttrs["r:link"]);
+          if (iRel && isSafeHttpImageUrl(iRel.target)) src = iRel.target;
+        }
+        const srcRectMatch = block.match(/<a:srcRect\b([^>]*)\/?>/);
+        let crop = null;
+        if (srcRectMatch) {
+          const cr = parseXmlAttrs(srcRectMatch[1]);
+          crop = {
+            left: Math.max(0, Math.min(1, (Number(cr.l) || 0) / 100000)),
+            top: Math.max(0, Math.min(1, (Number(cr.t) || 0) / 100000)),
+            right: Math.max(0, Math.min(1, (Number(cr.r) || 0) / 100000)),
+            bottom: Math.max(0, Math.min(1, (Number(cr.b) || 0) / 100000)),
+          };
+        }
+        const spPr = (block.match(/<p:spPr\b[\s\S]*?<\/p:spPr>/) || [])[0] || "";
+        const border = parseDrawingBorderFromXml(spPr);
+        elements.push({
+          id: elId,
+          kind: "image",
+          x,
+          y,
+          width,
+          height,
+          ...(rotation ? { rotation } : {}),
+          src,
+          alt: cNvPrAttrs.descr || "",
+          ...(crop ? { crop } : {}),
+          ...(border ? { border } : {}),
+        });
+        continue;
+      }
+
+      if (tag === "p:graphicFrame") {
+        const chartMatch = block.match(/<c:chart\b[^>]*r:id="([^"]+)"/);
+        if (chartMatch) {
+          const cRel = slideRels.get(chartMatch[1]);
+          if (cRel) {
+            const chartPath = resolveZipRelativePath(slidePath, cRel.target);
+            const chartBuf = entries.get(chartPath);
+            if (chartBuf) {
+              const parsedChart = parseChartPartXml(chartBuf.toString("utf8"), elId);
+              elements.push({
+                id: elId,
+                kind: "chart",
+                chartType: parsedChart.chartType,
+                title: parsedChart.title || cNvPrAttrs.name || "",
+                series: parsedChart.series,
+                x,
+                y,
+                width,
+                height,
+                ...(rotation ? { rotation } : {}),
+              });
+            }
+          }
+        }
+        continue;
+      }
+
+      // p:sp -> text or shape
+      const spPr = (block.match(/<p:spPr\b[\s\S]*?<\/p:spPr>/) || [])[0] || "";
+      const isTxBox = /<p:cNvSpPr\b[^>]*txBox="(?:1|true)"/i.test(block);
+      const geomMatch = spPr.match(/<a:prstGeom\b[^>]*prst="([^"]+)"/);
+      const geom = geomMatch ? geomMatch[1] : "rect";
+      const spPrNoLn = spPr.replace(/<a:ln\b[\s\S]*?<\/a:ln>/g, "");
+      const fillMatch = spPrNoLn.match(/<a:solidFill>[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
+      const fill = fillMatch ? `#${fillMatch[1].toLowerCase()}` : undefined;
+      const border = parseDrawingBorderFromXml(spPr);
+
+      const txBody = (block.match(/<p:txBody\b[\s\S]*?<\/p:txBody>/) || [])[0] || "";
+      const paragraphs = [];
+      let fontSize;
+      let color;
+      let bold;
+      let italic;
+      let underline;
+      let align;
+      let fontFamily;
+
+      const pRe = /<a:p\b[\s\S]*?<\/a:p>/g;
+      let pm;
+      while ((pm = pRe.exec(txBody)) !== null) {
+        const pBlock = pm[0];
+        if (!align) {
+          const pPrMatch = pBlock.match(/<a:pPr\b[^>]*algn="([^"]+)"/);
+          if (pPrMatch) {
+            const algnMap = { l: "left", ctr: "center", r: "right", just: "justify" };
+            align = algnMap[pPrMatch[1]] || undefined;
+          }
+        }
+        const rPrMatch = pBlock.match(/<a:rPr\b([^>]*)(?:\/>|>([\s\S]*?)<\/a:rPr>)/);
+        if (rPrMatch) {
+          const rAttrs = parseXmlAttrs(rPrMatch[1]);
+          const rBody = rPrMatch[2] || "";
+          if (fontSize === undefined && rAttrs.sz) {
+            const pt = Number(rAttrs.sz) / 100;
+            if (Number.isFinite(pt) && pt > 0) fontSize = pt;
+          }
+          if (bold === undefined && (rAttrs.b === "1" || rAttrs.b === "true")) bold = true;
+          if (italic === undefined && (rAttrs.i === "1" || rAttrs.i === "true")) italic = true;
+          if (underline === undefined && rAttrs.u && rAttrs.u !== "none") underline = true;
+          if (!color) {
+            const cMatch = rBody.match(/<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
+            if (cMatch) color = `#${cMatch[1].toLowerCase()}`;
+          }
+          if (!fontFamily) {
+            const fMatch = rBody.match(/<a:latin\b[^>]*typeface="([^"]+)"/);
+            if (fMatch) fontFamily = decodeXmlEntities(fMatch[1]);
+          }
+        }
+        const runs = [];
+        const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+        let tm;
+        while ((tm = tRe.exec(pBlock)) !== null) runs.push(decodeXmlEntities(tm[1]));
+        paragraphs.push(runs.join(""));
+      }
+      const text = paragraphs.join("\n");
+      const kind = isTxBox || (!fill && !border && geom === "rect" && text.length > 0) ? "text" : "shape";
+
+      elements.push({
+        id: elId,
+        kind,
+        x,
+        y,
+        width,
+        height,
+        ...(rotation ? { rotation } : {}),
+        ...(kind === "shape" ? { shape: mapOoxmlGeomToShape(geom) } : {}),
+        ...(fill ? { fill } : {}),
+        ...(border ? { border } : {}),
+        ...(text || kind === "text" ? { text } : {}),
+        ...(fontSize ? { fontSize } : {}),
+        ...(color ? { color } : {}),
+        ...(bold ? { bold } : {}),
+        ...(italic ? { italic } : {}),
+        ...(underline ? { underline } : {}),
+        ...(align ? { align } : {}),
+        ...(fontFamily ? { fontFamily } : {}),
+      });
+    }
+
+    slides.push({
+      id: `slide-${idx + 1}`,
+      background,
+      elements,
+      speakerNotes,
+    });
+  });
+
+  if (slides.length === 0) {
+    throw makeHostError("Invalid PPTX file: presentation contains no slides.", "ERR_IMPORT_FAILED");
+  }
+  return {
+    slides,
+    activeSlideId: slides[0].id,
+    aspectRatio,
+  };
+}
+
+function parseDelimitedRecords(content, delimiter = ",") {
+  const normalized = String(content ?? "").replace(/^\uFEFF/, "");
+  if (!normalized) return [];
+  const records = [];
+  let row = [];
+  let field = "";
+  let inQuotes = false;
+  let fieldStarted = false;
+
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (normalized[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"' && !fieldStarted) {
+      inQuotes = true;
+      fieldStarted = true;
+    } else if (ch === delimiter) {
+      row.push(field);
+      field = "";
+      fieldStarted = false;
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && normalized[i + 1] === "\n") i += 1;
+      row.push(field);
+      field = "";
+      fieldStarted = false;
+      records.push(row);
+      row = [];
+    } else {
+      field += ch;
+      fieldStarted = true;
+    }
+  }
+  if (fieldStarted || field.length > 0 || row.length > 0) {
+    row.push(field);
+    records.push(row);
+  }
+  while (records.length > 0 && records[records.length - 1].every((cell) => cell.length === 0)) {
+    records.pop();
+  }
+  return records;
+}
+
+function buildSpreadsheetStateFromDelimited(content, delimiter = ",", sheetName = "Sheet1") {
+  const records = parseDelimitedRecords(content, delimiter);
+  const maxCols = records.reduce((m, rec) => Math.max(m, rec.length), 0);
+  if (maxCols > MAX_DELIMITED_COLS) {
+    throw makeHostError(
+      `Delimited import exceeds maximum supported column count (${maxCols} > ${MAX_DELIMITED_COLS}).`,
+      "ERR_IMPORT_LIMIT_EXCEEDED",
+    );
+  }
+  const cells = {};
+  let cellCount = 0;
+  for (let r = 0; r < records.length; r += 1) {
+    const row = records[r];
+    for (let c = 0; c < row.length; c += 1) {
+      const raw = row[c];
+      if (raw === "") continue;
+      cellCount += 1;
+      if (cellCount > MAX_DELIMITED_CELLS) {
+        throw makeHostError(
+          `Delimited import exceeds maximum supported cell budget (${MAX_DELIMITED_CELLS} cells).`,
+          "ERR_IMPORT_LIMIT_EXCEEDED",
+        );
+      }
+      const canonical = `${colIndexToLetters(c)}${r + 1}`;
+      const trimmed = raw.trim();
+      const isFormula = trimmed.startsWith("=");
+      const asNum = !isFormula && trimmed !== "" ? Number(trimmed) : Number.NaN;
+      const value = isFormula ? null : (Number.isFinite(asNum) && trimmed === raw.trim() && !/\s/.test(trimmed) ? asNum : raw);
+      cells[canonical] = {
+        value,
+        formula: isFormula ? trimmed : null,
+        computed: isFormula ? null : value,
+        style: r === 0 ? { bold: true } : null,
+      };
+    }
+  }
+  const state = {
+    activeSheetId: "sheet-1",
+    sheets: [{ id: "sheet-1", name: sheetName, cells, charts: [], objects: [] }],
+  };
+  evaluateWorkbookFormulas(state);
+  return state;
+}
+
+function buildDelimitedExportBuffer(session, delimiter = ",") {
+  const wb = session.state;
+  evaluateWorkbookFormulas(wb);
+  const sheet = wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0];
+  if (!sheet) return Buffer.from("", "utf8");
+  let maxRow = 0;
+  let maxCol = 0;
+  let hasAny = false;
+  for (const key of Object.keys(sheet.cells || {})) {
+    const parsed = parseCellRef(key);
+    if (!parsed) continue;
+    hasAny = true;
+    if (parsed.row > maxRow) maxRow = parsed.row;
+    if (parsed.col > maxCol) maxCol = parsed.col;
+  }
+  if (!hasAny) return Buffer.from("", "utf8");
+  const lines = [];
+  for (let r = 1; r <= maxRow; r += 1) {
+    const cols = [];
+    for (let c = 0; c <= maxCol; c += 1) {
+      const ref = `${colIndexToLetters(c)}${r}`;
+      const cell = sheet.cells[ref];
+      const raw = cell ? String(cell.computed ?? cell.value ?? "") : "";
+      const needsQuote = raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
+      cols.push(needsQuote ? `"${raw.replace(/"/g, '""')}"` : raw);
+    }
+    lines.push(cols.join(delimiter));
+  }
+  return Buffer.from(`${lines.join("\n")}\n`, "utf8");
+}
+
+function inferSourceFormat(artifactType, sourceFormat, filePath, delimiter) {
+  const explicit = typeof sourceFormat === "string" ? sourceFormat.trim().toLowerCase() : "";
+  if (["xlsx", "pptx", "csv", "tsv"].includes(explicit)) return explicit;
+  if (delimiter === "\t") return "tsv";
+  const lower = typeof filePath === "string" ? filePath.trim().toLowerCase() : "";
+  if (lower.endsWith(".tsv")) return "tsv";
+  if (lower.endsWith(".csv")) return "csv";
+  if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) return "xlsx";
+  if (lower.endsWith(".pptx")) return "pptx";
+  return artifactType === "presentation" ? "pptx" : "xlsx";
+}
+
+function writeBufferAtomically(targetPath, buffer) {
+  const resolved = path.resolve(targetPath);
+  const dir = path.dirname(resolved);
+  const base = path.basename(resolved);
+  if (!fs.existsSync(dir)) {
+    throw makeHostError(`Target directory does not exist: ${dir}`, "ERR_SAVE_FAILED");
+  }
+  const tmpPath = path.join(dir, `.${base}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, buffer);
+    fs.renameSync(tmpPath, resolved);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup failure */ }
+    throw makeHostError(
+      `Failed to save artifact to '${targetPath}': ${err instanceof Error ? err.message : String(err)}`,
+      "ERR_SAVE_FAILED",
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // ArtifactSessionHostLifecycle (Socket + 3-token Auth + Generation Guard)
 // ---------------------------------------------------------------------------
 
@@ -2093,6 +3209,9 @@ function createArtifactSessionHost({
     title = "",
     filePath = null,
     initialState = null,
+    sourceBytesBase64 = null,
+    sourceFormat = null,
+    delimiter = null,
     sessionMaxOps = maxOps,
     sessionMaxBytes = maxBytes,
   } = {}) => {
@@ -2105,14 +3224,65 @@ function createArtifactSessionHost({
     if (sessions.has(id)) {
       throw makeHostError(`Artifact session already exists: ${id}`, "ERR_SESSION_EXISTS");
     }
-    const state = createInitialDocumentState(artifactType, initialState);
+    const normalizedFilePath = typeof filePath === "string" && filePath.trim() ? filePath.trim() : null;
+    let resolvedInitialState = initialState;
+    let sourceFileHash = null;
+
+    if (!resolvedInitialState) {
+      const fmt = inferSourceFormat(artifactType, sourceFormat, normalizedFilePath, delimiter);
+      let sourceBuf = null;
+      if (typeof sourceBytesBase64 === "string" && sourceBytesBase64.trim()) {
+        sourceBuf = Buffer.from(sourceBytesBase64.trim(), "base64");
+      } else if (normalizedFilePath) {
+        try {
+          if (fs.existsSync(normalizedFilePath) && fs.statSync(normalizedFilePath).isFile()) {
+            const diskBuf = fs.readFileSync(normalizedFilePath);
+            if (diskBuf.length > 0) {
+              sourceBuf = diskBuf;
+            }
+          }
+        } catch (readErr) {
+          throw makeHostError(
+            `Unable to read existing file '${normalizedFilePath}': ${readErr instanceof Error ? readErr.message : String(readErr)}`,
+            "ERR_IMPORT_FAILED",
+          );
+        }
+      }
+      if (sourceBuf && sourceBuf.length > 0) {
+        sourceFileHash = sha256Hex(sourceBuf);
+        if (artifactType === "spreadsheet") {
+          if (fmt === "csv" || fmt === "tsv") {
+            const sep = fmt === "tsv" || delimiter === "\t" ? "\t" : ",";
+            const sheetTitle = normalizedFilePath
+              ? path.basename(normalizedFilePath, path.extname(normalizedFilePath)).slice(0, 31) || "Sheet1"
+              : "Sheet1";
+            resolvedInitialState = buildSpreadsheetStateFromDelimited(sourceBuf.toString("utf8"), sep, sheetTitle);
+          } else {
+            resolvedInitialState = parseXlsxBufferToState(sourceBuf);
+          }
+        } else if (artifactType === "presentation") {
+          resolvedInitialState = parsePptxBufferToState(sourceBuf);
+        }
+      }
+    } else if (normalizedFilePath) {
+      try {
+        if (fs.existsSync(normalizedFilePath) && fs.statSync(normalizedFilePath).isFile()) {
+          sourceFileHash = sha256Hex(fs.readFileSync(normalizedFilePath));
+        }
+      } catch {
+        // Ignore hash capture errors when caller supplies explicit initialState
+      }
+    }
+
+    const state = createInitialDocumentState(artifactType, resolvedInitialState);
     const estimatedBytes = Buffer.byteLength(JSON.stringify(state), "utf8");
     const now = Date.now();
     const session = {
       sessionId: id,
       artifactType,
       title: typeof title === "string" && title.trim() ? title.trim().slice(0, 200) : `Untitled ${artifactType}`,
-      filePath: typeof filePath === "string" && filePath.trim() ? filePath.trim() : null,
+      filePath: normalizedFilePath,
+      sourceFileHash,
       state,
       revision: 1,
       lamportClock: 1,
@@ -2324,8 +3494,43 @@ function createArtifactSessionHost({
     throw makeHostError(`Unsupported export format '${chosen}' for ${session.artifactType}.`, "ERR_UNSUPPORTED_FORMAT");
   };
 
-  const markSaved = ({ sessionId } = {}) => {
+  const markSaved = ({ sessionId, filePath = null, force = false } = {}) => {
     const session = requireSession(sessionId);
+    const targetPath = typeof filePath === "string" && filePath.trim() ? filePath.trim() : session.filePath;
+    if (targetPath) {
+      if (session.sourceFileHash && !force && fs.existsSync(targetPath)) {
+        try {
+          const currentDiskHash = sha256Hex(fs.readFileSync(targetPath));
+          if (currentDiskHash !== session.sourceFileHash) {
+            throw makeHostError(
+              `File '${targetPath}' was modified externally since it was opened. Resolve conflict or export a copy.`,
+              "ERR_EXTERNAL_CONFLICT",
+              { filePath: targetPath },
+            );
+          }
+        } catch (err) {
+          if (err?.code === "ERR_EXTERNAL_CONFLICT") throw err;
+        }
+      }
+      const lower = targetPath.toLowerCase();
+      let payloadBuffer;
+      if (session.artifactType === "spreadsheet") {
+        if (lower.endsWith(".tsv")) payloadBuffer = buildDelimitedExportBuffer(session, "\t");
+        else if (lower.endsWith(".csv")) payloadBuffer = buildDelimitedExportBuffer(session, ",");
+        else payloadBuffer = buildXlsxExportBuffer(session);
+      } else if (session.artifactType === "presentation") {
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+          payloadBuffer = Buffer.from(buildPresentationHtmlExport(session), "utf8");
+        } else {
+          payloadBuffer = buildPptxExportBuffer(session);
+        }
+      } else {
+        payloadBuffer = Buffer.from(`${JSON.stringify(serializeSession(session), null, 2)}\n`, "utf8");
+      }
+      writeBufferAtomically(targetPath, payloadBuffer);
+      session.filePath = targetPath;
+      session.sourceFileHash = sha256Hex(payloadBuffer);
+    }
     session.dirty = false;
     session.lastSavedRevision = session.revision;
     if (!session.paused) session.syncState = "synced";
@@ -2617,6 +3822,10 @@ module.exports = {
   sendArtifactSessionRpc,
   evaluateWorkbookFormulas,
   sanitizeCssBackground,
+  parseXlsxBufferToState,
+  parsePptxBufferToState,
+  parseDelimitedRecords,
+  buildSpreadsheetStateFromDelimited,
   SUPPORTED_ARTIFACT_TYPES,
   SUPPORTED_CHART_TYPES,
   DEFAULT_MAX_OPS,

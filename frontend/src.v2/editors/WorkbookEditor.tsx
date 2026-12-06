@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import {
   BarChart3,
   Download,
@@ -13,6 +20,7 @@ import {
 import { useI18n } from "../i18n";
 import {
   desktop,
+  isDesktop,
   type ArtifactChartType,
   type ArtifactSessionSnapshot,
   type SpreadsheetArtifactState,
@@ -23,8 +31,12 @@ import {
   buildInitialSpreadsheetFromCsv,
   columnIndexToLetters,
   exportSheetToCsv,
+  getArtifactEditorRoute,
+  parseCellRef,
   SUPPORTED_ARTIFACT_CHART_TYPES,
+  type ArtifactSourceFormat,
 } from "../lib/artifact-session-client";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { saveBlobFile } from "../lib/save-blob";
 import { showConfirm } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
@@ -36,11 +48,51 @@ export interface WorkbookEditorProps {
   filePath?: string | null;
   title?: string;
   initialCsvContent?: string;
+  delimiter?: "," | "\t";
+  sourceFormat?: ArtifactSourceFormat;
+  sourceBytesBase64?: string;
   onClose: () => void;
 }
 
 const DEFAULT_COLS = 10;
 const DEFAULT_ROWS = 20;
+const MAX_GRID_COLS = 500;
+const MIN_MAX_GRID_ROWS = 500;
+const ROW_HEIGHT_PX = 28;
+const VIRTUAL_ROW_THRESHOLD = 260;
+const VIRTUAL_OVERSCAN_ROWS = 24;
+const VIRTUAL_DEFAULT_WINDOW = 60;
+
+interface CellCoord {
+  col: number; // 0-based
+  row: number; // 0-based
+}
+
+interface SelectionBounds {
+  minCol: number;
+  maxCol: number;
+  minRow: number;
+  maxRow: number;
+}
+
+function coordToRef(coord: CellCoord): string {
+  return `${columnIndexToLetters(Math.max(0, coord.col))}${Math.max(0, coord.row) + 1}`;
+}
+
+function normalizeBounds(a: CellCoord, b: CellCoord): SelectionBounds {
+  return {
+    minCol: Math.min(a.col, b.col),
+    maxCol: Math.max(a.col, b.col),
+    minRow: Math.min(a.row, b.row),
+    maxRow: Math.max(a.row, b.row),
+  };
+}
+
+function formatSelectionAddress(anchor: CellCoord, focus: CellCoord): string {
+  const startRef = coordToRef(anchor);
+  const endRef = coordToRef(focus);
+  return startRef === endRef ? startRef : `${startRef}:${endRef}`;
+}
 
 function base64ToBlob(base64: string, mimeType: string): Blob {
   const binary = atob(base64);
@@ -66,11 +118,27 @@ function formatCellDisplay(cell: SpreadsheetCellRecord | undefined): string {
   return String(val);
 }
 
+function inferDelimiter(
+  delimiter?: "," | "\t",
+  sourceFormat?: ArtifactSourceFormat,
+  filePath?: string | null,
+  title?: string,
+): "," | "\t" {
+  if (delimiter === "\t" || delimiter === ",") return delimiter;
+  if (sourceFormat === "tsv") return "\t";
+  if (sourceFormat === "csv") return ",";
+  const target = (filePath || title || "").trim().toLowerCase();
+  return target.endsWith(".tsv") ? "\t" : ",";
+}
+
 export function WorkbookEditor({
   sessionId: initialSessionId,
   filePath,
   title,
   initialCsvContent,
+  delimiter: propDelimiter,
+  sourceFormat: propSourceFormat,
+  sourceBytesBase64: propSourceBytesBase64,
   onClose,
 }: WorkbookEditorProps) {
   const { locale } = useI18n();
@@ -78,16 +146,64 @@ export function WorkbookEditor({
   const [snapshot, setSnapshot] = useState<ArtifactSessionSnapshot<SpreadsheetArtifactState> | null>(null);
   const [sessionMode, setSessionMode] = useState<"desktop-host" | "local-browser">("local-browser");
   const [activeSheetId, setActiveSheetId] = useState<string>("sheet-1");
-  const [selectedCell, setSelectedCell] = useState<string>("A1");
+
+  // FE-005: Active cell, range selection, editable name box, inline cell editor & dynamic viewport
+  const [activeCoord, setActiveCoord] = useState<CellCoord>({ col: 0, row: 0 });
+  const [selectionAnchor, setSelectionAnchor] = useState<CellCoord>({ col: 0, row: 0 });
+  const [isPointerSelecting, setIsPointerSelecting] = useState<boolean>(false);
+  const [addressDraft, setAddressDraft] = useState<string>("A1");
   const [formulaDraft, setFormulaDraft] = useState<string>("");
+  const [inlineEdit, setInlineEdit] = useState<{ ref: string; value: string } | null>(null);
+  const [expandedCols, setExpandedCols] = useState<number>(DEFAULT_COLS);
+  const [expandedRows, setExpandedRows] = useState<number>(DEFAULT_ROWS);
+  const [scrollTop, setScrollTop] = useState<number>(0);
+  const [viewportHeight, setViewportHeight] = useState<number>(0);
+
   const [chartType, setChartType] = useState<ArtifactChartType>("bar");
   const [chartTitle, setChartTitle] = useState<string>("");
   const [statusMessage, setStatusMessage] = useState<string>("");
+  const [saveError, setSaveError] = useState<string>("");
+  const [saving, setSaving] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
+
   const ownedSessionIdRef = useRef<string | null>(null);
   const currentRevisionRef = useRef<number>(-1);
   const refreshSeqRef = useRef<number>(0);
+  const snapshotRef = useRef<ArtifactSessionSnapshot<SpreadsheetArtifactState> | null>(null);
+  const savePromiseRef = useRef<Promise<boolean> | null>(null);
+  const gridWrapRef = useRef<HTMLDivElement>(null);
+  const inlineInputRef = useRef<HTMLInputElement>(null);
+
+  snapshotRef.current = snapshot;
+
+  // Resolve route-supplied source bytes/format/delimiter when mounted via App.tsx
+  const routeSnapshot = useMemo(() => {
+    const route = getArtifactEditorRoute();
+    const matchesRoute = route.open
+      && route.artifactType === "spreadsheet"
+      && ((route.filePath ?? null) === (filePath ?? null) || (route.title ?? "") === (title ?? ""));
+    return matchesRoute ? route : null;
+  }, [filePath, title]);
+
+  const effectiveSourceFormat = propSourceFormat ?? routeSnapshot?.sourceFormat;
+  const effectiveSourceBytesBase64 = propSourceBytesBase64 ?? routeSnapshot?.sourceBytesBase64;
+  const effectiveDelimiter = inferDelimiter(
+    propDelimiter ?? routeSnapshot?.delimiter,
+    effectiveSourceFormat,
+    filePath,
+    title,
+  );
+
+  const selectedCell = useMemo(() => coordToRef(activeCoord), [activeCoord]);
+  const selectionBounds = useMemo(
+    () => normalizeBounds(selectionAnchor, activeCoord),
+    [selectionAnchor, activeCoord],
+  );
+
+  useEffect(() => {
+    setAddressDraft(formatSelectionAddress(selectionAnchor, activeCoord));
+  }, [selectionAnchor, activeCoord]);
 
   useEffect(() => {
     currentRevisionRef.current = snapshot?.revision ?? -1;
@@ -102,10 +218,38 @@ export function WorkbookEditor({
   }, []);
 
   useEffect(() => {
+    const handlePointerUp = () => setIsPointerSelecting(false);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("mouseup", handlePointerUp);
+    return () => {
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("mouseup", handlePointerUp);
+    };
+  }, []);
+
+  // Measure grid scroll viewport height for virtualized large sheets
+  useEffect(() => {
+    const el = gridWrapRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
+    };
+    syncHeight();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(syncHeight);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, [loading]);
+
+  // Initialize / import existing workbook or CSV/TSV
+  useEffect(() => {
     let active = true;
     const init = async () => {
       setLoading(true);
       setError("");
+      setSaveError("");
       try {
         if (initialSessionId) {
           const existing = await artifactSessionClient.get<SpreadsheetArtifactState>(initialSessionId);
@@ -117,8 +261,12 @@ export function WorkbookEditor({
             return;
           }
         }
-        const initialState = initialCsvContent
-          ? buildInitialSpreadsheetFromCsv(initialCsvContent)
+        const initialState = initialCsvContent !== undefined
+          ? buildInitialSpreadsheetFromCsv(
+              initialCsvContent,
+              (title || filePath?.split(/[/\\]/).pop() || "Sheet1").replace(/\.(csv|tsv)$/i, "").slice(0, 31) || "Sheet1",
+              { delimiter: effectiveDelimiter },
+            )
           : undefined;
         const handle = await artifactSessionClient.create<SpreadsheetArtifactState>({
           sessionId: initialSessionId ?? null,
@@ -126,6 +274,9 @@ export function WorkbookEditor({
           title: title || filePath?.split(/[/\\]/).pop() || (isEn ? "Untitled Workbook" : "未命名工作簿"),
           filePath: filePath ?? null,
           initialState,
+          sourceBytesBase64: initialState ? undefined : effectiveSourceBytesBase64,
+          sourceFormat: effectiveSourceFormat,
+          delimiter: effectiveDelimiter,
         });
         if (!active) {
           if (!initialSessionId) {
@@ -149,7 +300,16 @@ export function WorkbookEditor({
     return () => {
       active = false;
     };
-  }, [filePath, initialCsvContent, initialSessionId, isEn, title]);
+  }, [
+    filePath,
+    initialCsvContent,
+    initialSessionId,
+    isEn,
+    title,
+    effectiveDelimiter,
+    effectiveSourceFormat,
+    effectiveSourceBytesBase64,
+  ]);
 
   useEffect(() => {
     if (!snapshot?.sessionId) return;
@@ -189,9 +349,112 @@ export function WorkbookEditor({
   );
   const selectedCellRecord = activeSheet?.cells?.[selectedCell];
 
+  // Compute true usedRange across all populated cells in the active sheet (FE-005)
+  const usedRange = useMemo(() => {
+    let maxCol = -1;
+    let maxRow = -1;
+    if (activeSheet?.cells) {
+      for (const ref of Object.keys(activeSheet.cells)) {
+        const parsed = parseCellRef(ref);
+        if (!parsed) continue;
+        if (parsed.col > maxCol) maxCol = parsed.col;
+        if (parsed.row > maxRow) maxRow = parsed.row;
+      }
+    }
+    return { maxCol, maxRow };
+  }, [activeSheet]);
+
+  const maxAllowedRows = Math.max(MIN_MAX_GRID_ROWS, usedRange.maxRow + 50);
+  const totalCols = Math.min(
+    MAX_GRID_COLS,
+    Math.max(DEFAULT_COLS, expandedCols, usedRange.maxCol + 4, activeCoord.col + 3, selectionBounds.maxCol + 2),
+  );
+  const totalRows = Math.min(
+    maxAllowedRows,
+    Math.max(DEFAULT_ROWS, expandedRows, usedRange.maxRow + 10, activeCoord.row + 6, selectionBounds.maxRow + 2),
+  );
+
+  // Virtual row windowing for large sheets (> 260 rows) while guaranteeing active row is mounted
+  const rowWindow = useMemo(() => {
+    if (totalRows <= VIRTUAL_ROW_THRESHOLD) {
+      return { startRow: 0, endRow: totalRows - 1, topSpacerPx: 0, bottomSpacerPx: 0 };
+    }
+    let startRow: number;
+    let endRow: number;
+    if (viewportHeight > 0) {
+      const visibleCount = Math.max(15, Math.ceil(viewportHeight / ROW_HEIGHT_PX));
+      const scrollRow = Math.floor(scrollTop / ROW_HEIGHT_PX);
+      startRow = Math.max(0, scrollRow - VIRTUAL_OVERSCAN_ROWS);
+      endRow = Math.min(totalRows - 1, scrollRow + visibleCount + VIRTUAL_OVERSCAN_ROWS);
+      if (activeCoord.row < startRow || activeCoord.row > endRow) {
+        startRow = Math.max(0, activeCoord.row - VIRTUAL_OVERSCAN_ROWS);
+        endRow = Math.min(totalRows - 1, activeCoord.row + visibleCount + VIRTUAL_OVERSCAN_ROWS);
+      }
+    } else {
+      startRow = Math.max(0, activeCoord.row - Math.floor(VIRTUAL_DEFAULT_WINDOW / 2));
+      endRow = Math.min(totalRows - 1, startRow + VIRTUAL_DEFAULT_WINDOW - 1);
+      startRow = Math.max(0, endRow - VIRTUAL_DEFAULT_WINDOW + 1);
+    }
+    return {
+      startRow,
+      endRow,
+      topSpacerPx: startRow * ROW_HEIGHT_PX,
+      bottomSpacerPx: Math.max(0, (totalRows - 1 - endRow) * ROW_HEIGHT_PX),
+    };
+  }, [totalRows, viewportHeight, scrollTop, activeCoord.row]);
+
+  const cols = useMemo(() => Array.from({ length: totalCols }, (_, i) => columnIndexToLetters(i)), [totalCols]);
+  const visibleRowNumbers = useMemo(() => {
+    const out: number[] = [];
+    for (let r = rowWindow.startRow; r <= rowWindow.endRow; r += 1) {
+      out.push(r + 1);
+    }
+    return out;
+  }, [rowWindow.startRow, rowWindow.endRow]);
+
   useEffect(() => {
     setFormulaDraft(selectedCellRecord?.formula ?? (selectedCellRecord?.value != null ? String(selectedCellRecord.value) : ""));
   }, [selectedCell, selectedCellRecord?.formula, selectedCellRecord?.value]);
+
+  const revealCell = useCallback((coord: CellCoord) => {
+    const ref = coordToRef(coord);
+    const wrap = gridWrapRef.current;
+    if (!wrap) return;
+    requestAnimationFrame(() => {
+      const td = wrap.querySelector<HTMLElement>(`td[data-cell-ref="${ref}"]`);
+      if (td) {
+        td.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      } else if (totalRows > VIRTUAL_ROW_THRESHOLD) {
+        const targetTop = Math.max(0, coord.row * ROW_HEIGHT_PX - Math.floor((wrap.clientHeight || 300) / 2));
+        wrap.scrollTop = targetTop;
+        setScrollTop(targetTop);
+      }
+    });
+  }, [totalRows]);
+
+  const selectCoord = useCallback(
+    (next: CellCoord, { extendSelection = false, focusGrid = false } = {}) => {
+      const clamped: CellCoord = {
+        col: Math.max(0, Math.min(MAX_GRID_COLS - 1, next.col)),
+        row: Math.max(0, Math.min(maxAllowedRows - 1, next.row)),
+      };
+      setActiveCoord(clamped);
+      if (!extendSelection) {
+        setSelectionAnchor(clamped);
+      }
+      if (clamped.col + 3 > expandedCols) {
+        setExpandedCols(Math.min(MAX_GRID_COLS, clamped.col + 6));
+      }
+      if (clamped.row + 5 > expandedRows) {
+        setExpandedRows(Math.min(maxAllowedRows, clamped.row + 15));
+      }
+      revealCell(clamped);
+      if (focusGrid) {
+        gridWrapRef.current?.focus({ preventScroll: true });
+      }
+    },
+    [expandedCols, expandedRows, maxAllowedRows, revealCell],
+  );
 
   const applyOps = async (ops: Array<Record<string, unknown> & { type: string }>) => {
     if (!snapshot) return;
@@ -218,13 +481,148 @@ export function WorkbookEditor({
       return;
     }
     const asNumber = Number(trimmed);
-    const value = Number.isFinite(asNumber) && trimmed !== "" ? asNumber : rawInput;
+    const value = Number.isFinite(asNumber) && trimmed !== "" && trimmed === rawInput ? asNumber : rawInput;
     await applyOps([{ type: "cell.set", sheetId: activeSheet.id, cell: cellRef, value }]);
+  };
+
+  const commitInlineEdit = async () => {
+    if (!inlineEdit) return;
+    const { ref, value } = inlineEdit;
+    setInlineEdit(null);
+    await commitCellValue(ref, value);
+  };
+
+  const clearSelectedRange = async () => {
+    if (!activeSheet) return;
+    const ops: Array<Record<string, unknown> & { type: string }> = [];
+    for (let r = selectionBounds.minRow; r <= selectionBounds.maxRow; r += 1) {
+      for (let c = selectionBounds.minCol; c <= selectionBounds.maxCol; c += 1) {
+        const ref = coordToRef({ col: c, row: r });
+        if (activeSheet.cells[ref]) {
+          ops.push({ type: "cell.clear", sheetId: activeSheet.id, cell: ref });
+        }
+      }
+    }
+    if (ops.length > 0) {
+      await applyOps(ops);
+    }
   };
 
   const updateCellStyle = async (stylePatch: Record<string, unknown>) => {
     if (!activeSheet) return;
-    await applyOps([{ type: "cell.style", sheetId: activeSheet.id, cell: selectedCell, style: stylePatch }]);
+    const ops: Array<Record<string, unknown> & { type: string }> = [];
+    for (let r = selectionBounds.minRow; r <= selectionBounds.maxRow; r += 1) {
+      for (let c = selectionBounds.minCol; c <= selectionBounds.maxCol; c += 1) {
+        ops.push({ type: "cell.style", sheetId: activeSheet.id, cell: coordToRef({ col: c, row: r }), style: stylePatch });
+      }
+    }
+    await applyOps(ops);
+  };
+
+  const handleAddressJump = () => {
+    const raw = addressDraft.trim();
+    if (!raw) {
+      setAddressDraft(formatSelectionAddress(selectionAnchor, activeCoord));
+      return;
+    }
+    if (raw.includes(":")) {
+      const [startRaw, endRaw] = raw.split(":");
+      const start = parseCellRef(startRaw);
+      const end = parseCellRef(endRaw);
+      if (start && end) {
+        const clampedStart = { col: Math.min(MAX_GRID_COLS - 1, start.col), row: Math.min(maxAllowedRows - 1, start.row) };
+        const clampedEnd = { col: Math.min(MAX_GRID_COLS - 1, end.col), row: Math.min(maxAllowedRows - 1, end.row) };
+        setSelectionAnchor(clampedStart);
+        selectCoord(clampedEnd, { extendSelection: true, focusGrid: true });
+        return;
+      }
+    }
+    const single = parseCellRef(raw);
+    if (single) {
+      selectCoord({ col: single.col, row: single.row }, { extendSelection: false, focusGrid: true });
+    } else {
+      setAddressDraft(formatSelectionAddress(selectionAnchor, activeCoord));
+    }
+  };
+
+  const handleGridKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isImeComposingEvent(event)) return;
+    if (inlineEdit) return;
+
+    const mod = event.metaKey || event.ctrlKey;
+    const shift = event.shiftKey;
+
+    if (event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      let nextCol = activeCoord.col;
+      let nextRow = activeCoord.row;
+      if (mod) {
+        if (event.key === "ArrowUp") nextRow = 0;
+        else if (event.key === "ArrowDown") nextRow = Math.max(usedRange.maxRow, totalRows - 1);
+        else if (event.key === "ArrowLeft") nextCol = 0;
+        else if (event.key === "ArrowRight") nextCol = Math.max(usedRange.maxCol, totalCols - 1);
+      } else {
+        if (event.key === "ArrowUp") nextRow -= 1;
+        else if (event.key === "ArrowDown") nextRow += 1;
+        else if (event.key === "ArrowLeft") nextCol -= 1;
+        else if (event.key === "ArrowRight") nextCol += 1;
+      }
+      selectCoord({ col: nextCol, row: nextRow }, { extendSelection: shift });
+      return;
+    }
+
+    if (event.key === "Tab") {
+      event.preventDefault();
+      selectCoord({ col: activeCoord.col + (shift ? -1 : 1), row: activeCoord.row });
+      return;
+    }
+
+    if (event.key === "Enter") {
+      event.preventDefault();
+      selectCoord({ col: activeCoord.col, row: activeCoord.row + (shift ? -1 : 1) });
+      return;
+    }
+
+    if (event.key === "Home") {
+      event.preventDefault();
+      selectCoord({ col: 0, row: mod ? 0 : activeCoord.row }, { extendSelection: shift });
+      return;
+    }
+
+    if (event.key === "End") {
+      event.preventDefault();
+      const targetCol = Math.max(0, usedRange.maxCol);
+      const targetRow = mod ? Math.max(0, usedRange.maxRow) : activeCoord.row;
+      selectCoord({ col: targetCol, row: targetRow }, { extendSelection: shift });
+      return;
+    }
+
+    if (event.key === "PageDown" || event.key === "PageUp") {
+      event.preventDefault();
+      const delta = event.key === "PageDown" ? 20 : -20;
+      selectCoord({ col: activeCoord.col, row: activeCoord.row + delta }, { extendSelection: shift });
+      return;
+    }
+
+    if (event.key === "Delete" || event.key === "Backspace") {
+      event.preventDefault();
+      void clearSelectedRange();
+      return;
+    }
+
+    if (event.key === "F2") {
+      event.preventDefault();
+      const currentRaw = selectedCellRecord?.formula ?? (selectedCellRecord?.value != null ? String(selectedCellRecord.value) : "");
+      setInlineEdit({ ref: selectedCell, value: currentRaw });
+      requestAnimationFrame(() => inlineInputRef.current?.focus());
+      return;
+    }
+
+    if (!mod && !event.altKey && event.key.length === 1) {
+      event.preventDefault();
+      setInlineEdit({ ref: selectedCell, value: event.key });
+      requestAnimationFrame(() => inlineInputRef.current?.focus());
+    }
   };
 
   const handleAddSheet = async () => {
@@ -232,6 +630,8 @@ export function WorkbookEditor({
     const nextId = `sheet-${nextNum}-${Date.now().toString(36)}`;
     await applyOps([{ type: "sheet.add", sheetId: nextId, name: `Sheet${nextNum}` }]);
     setActiveSheetId(nextId);
+    setActiveCoord({ col: 0, row: 0 });
+    setSelectionAnchor({ col: 0, row: 0 });
   };
 
   const handleDeleteSheet = async (sheetId: string) => {
@@ -244,9 +644,17 @@ export function WorkbookEditor({
   const handleInsertChart = async () => {
     if (!activeSheet) return;
     const series: Array<{ label: string; value: number }> = [];
-    for (let r = 1; r <= DEFAULT_ROWS; r += 1) {
-      const labelCell = activeSheet.cells[`A${r}`];
-      const valCell = activeSheet.cells[`B${r}`] ?? activeSheet.cells[`A${r}`];
+    const hasMultiRowSel = selectionBounds.maxRow > selectionBounds.minRow;
+    const startRow = hasMultiRowSel ? selectionBounds.minRow + 1 : 1;
+    const endRow = hasMultiRowSel ? selectionBounds.maxRow + 1 : Math.max(DEFAULT_ROWS, usedRange.maxRow + 1);
+    const labelCol = hasMultiRowSel ? columnIndexToLetters(selectionBounds.minCol) : "A";
+    const valueCol = hasMultiRowSel
+      ? columnIndexToLetters(Math.min(selectionBounds.maxCol, selectionBounds.minCol + 1))
+      : "B";
+
+    for (let r = startRow; r <= endRow; r += 1) {
+      const labelCell = activeSheet.cells[`${labelCol}${r}`];
+      const valCell = activeSheet.cells[`${valueCol}${r}`] ?? activeSheet.cells[`${labelCol}${r}`];
       const numeric = Number(valCell?.computed ?? valCell?.value);
       if (Number.isFinite(numeric)) {
         series.push({
@@ -262,7 +670,7 @@ export function WorkbookEditor({
         chart: {
           type: chartType,
           title: chartTitle.trim() || `${chartType.toUpperCase()} Chart`,
-          dataRange: "A1:B10",
+          dataRange: `${labelCol}${startRow}:${valueCol}${endRow}`,
           series,
         },
       },
@@ -283,15 +691,52 @@ export function WorkbookEditor({
     ]);
   };
 
-  const handleSave = async () => {
-    if (!snapshot) return;
-    try {
-      const saved = await artifactSessionClient.markSaved(snapshot.sessionId);
-      setSnapshot((prev) => prev ? { ...prev, ...saved, state: prev.state } : prev);
-      pushToast(isEn ? "Workbook marked saved" : "工作簿已标记为已保存", "success", 1600);
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
+  const handleSave = async (): Promise<boolean> => {
+    if (!snapshot || saving) return false;
+    if (inlineEdit) {
+      await commitInlineEdit();
     }
+    setSaving(true);
+    setSaveError("");
+    const run = (async (): Promise<boolean> => {
+      try {
+        const targetPath = snapshotRef.current?.filePath || filePath || null;
+        if (!targetPath && isDesktop() && typeof desktop()?.saveFile === "function") {
+          const exported = await artifactSessionClient.exportSession(snapshot.sessionId, "xlsx");
+          const blob = base64ToBlob(exported.dataBase64, exported.mimeType);
+          const safeName = (snapshot.title || "workbook").replace(/[^\w.-]+/g, "_").replace(/\.(xlsx|csv|tsv|json)$/i, "");
+          const wrote = await saveBlobFile(blob, `${safeName}.xlsx`);
+          if (!wrote) {
+            setSaveError(isEn ? "Save cancelled. Unsaved changes remain in this workbook." : "已取消保存，未保存更改仍保留。");
+            return false;
+          }
+        }
+        const saved = await artifactSessionClient.markSaved(snapshot.sessionId);
+        setSnapshot((prev) => prev ? { ...prev, ...saved, state: prev.state } : prev);
+        setSaveError("");
+        pushToast(
+          targetPath
+            ? (isEn ? "Workbook saved to file" : "工作簿已保存到文件")
+            : (isEn ? "Workbook marked saved" : "工作簿已保存"),
+          "success",
+          1600,
+        );
+        return true;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        const message = isEn
+          ? `Changes may not be written to the XLSX file. Keep this workbook open and try again. (${detail})`
+          : `更改可能尚未写入工作簿文件，请保持此窗口打开并重试。（${detail}）`;
+        setSaveError(message);
+        pushToast(message, "error", 4500);
+        return false;
+      } finally {
+        setSaving(false);
+        savePromiseRef.current = null;
+      }
+    })();
+    savePromiseRef.current = run;
+    return run;
   };
 
   const handleRetrySync = async () => {
@@ -311,29 +756,39 @@ export function WorkbookEditor({
       const exported = await artifactSessionClient.exportSession(snapshot.sessionId, "xlsx");
       const blob = base64ToBlob(exported.dataBase64, exported.mimeType);
       const ext = exported.format === "xlsx" ? "xlsx" : "json";
-      const safeName = (snapshot.title || "workbook").replace(/[^\w.-]+/g, "_").replace(/\.(xlsx|csv|json)$/i, "");
-      await saveBlobFile(blob, `${safeName}.${ext}`);
-      pushToast(isEn ? `Exported ${safeName}.${ext}` : `已导出 ${safeName}.${ext}`, "success", 1800);
+      const safeName = (snapshot.title || "workbook").replace(/[^\w.-]+/g, "_").replace(/\.(xlsx|csv|tsv|json)$/i, "");
+      const saved = await saveBlobFile(blob, `${safeName}.${ext}`);
+      if (saved) {
+        pushToast(isEn ? `Exported ${safeName}.${ext}` : `已导出 ${safeName}.${ext}`, "success", 1800);
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }
   };
 
-  const handleExportCsv = async () => {
+  const handleExportDelimited = async () => {
     if (!activeSheet || !snapshot) return;
-    const csv = exportSheetToCsv(activeSheet);
+    const isTsv = effectiveDelimiter === "\t";
+    const text = exportSheetToCsv(activeSheet, effectiveDelimiter);
+    const ext = isTsv ? "tsv" : "csv";
+    const mime = isTsv ? "text/tab-separated-values;charset=utf-8" : "text/csv;charset=utf-8";
     const safeName = `${snapshot.title || "workbook"}-${activeSheet.name}`.replace(/[^\w.-]+/g, "_");
-    await saveBlobFile(new Blob([csv], { type: "text/csv;charset=utf-8" }), `${safeName}.csv`);
-    pushToast(isEn ? `Exported ${safeName}.csv` : `已导出 ${safeName}.csv`, "success", 1800);
+    const saved = await saveBlobFile(new Blob([text], { type: mime }), `${safeName}.${ext}`);
+    if (saved) {
+      pushToast(isEn ? `Exported ${safeName}.${ext}` : `已导出 ${safeName}.${ext}`, "success", 1800);
+    }
   };
 
   const handleClose = async () => {
-    if (snapshot?.dirty) {
+    if (savePromiseRef.current) {
+      await savePromiseRef.current;
+    }
+    if (snapshotRef.current?.dirty) {
       const confirmed = await showConfirm({
         title: isEn ? "Unsaved workbook changes" : "工作簿存在未保存更改",
         message: isEn
-          ? "Close this workbook without marking the latest revision as saved?"
-          : "确定在不保存最新修订的情况下关闭此工作簿吗？",
+          ? "Close this workbook without saving the latest changes?"
+          : "确定在不保存最新更改的情况下关闭此工作簿吗？",
         confirmLabel: isEn ? "Discard & close" : "放弃并关闭",
         cancelLabel: isEn ? "Keep editing" : "继续编辑",
       });
@@ -346,9 +801,6 @@ export function WorkbookEditor({
     }
     onClose();
   };
-
-  const cols = useMemo(() => Array.from({ length: DEFAULT_COLS }, (_, i) => columnIndexToLetters(i)), []);
-  const rows = useMemo(() => Array.from({ length: DEFAULT_ROWS }, (_, i) => i + 1), []);
 
   return (
     <div
@@ -378,6 +830,9 @@ export function WorkbookEditor({
               ? (isEn ? "Artifact Host" : "桌面宿主会话")
               : (isEn ? "Local Browser Session" : "本地浏览器会话")}
           </span>
+          <span className="mc-art-editor-badge" data-testid="workbook-grid-dimensions">
+            {`${columnIndexToLetters(totalCols - 1)}${totalRows}`}
+          </span>
         </div>
 
         <div className="mc-art-editor-actions">
@@ -395,17 +850,22 @@ export function WorkbookEditor({
             <RefreshCw size={13} aria-hidden="true" />
             {isEn ? "Retry Sync" : "重试同步"}
           </button>
-          <button type="button" className="mc-art-btn" onClick={() => void handleExportCsv()}>
+          <button type="button" className="mc-art-btn" onClick={() => void handleExportDelimited()}>
             <Download size={13} aria-hidden="true" />
-            CSV
+            {effectiveDelimiter === "\t" ? "TSV" : "CSV"}
           </button>
           <button type="button" className="mc-art-btn" onClick={() => void handleExportXlsx()}>
             <Download size={13} aria-hidden="true" />
             XLSX
           </button>
-          <button type="button" className="mc-art-btn mc-art-btn-primary" onClick={() => void handleSave()}>
+          <button
+            type="button"
+            className="mc-art-btn mc-art-btn-primary"
+            disabled={saving}
+            onClick={() => void handleSave()}
+          >
             <Save size={13} aria-hidden="true" />
-            {isEn ? "Save" : "保存"}
+            {saving ? (isEn ? "Saving…" : "保存中…") : (isEn ? "Save" : "保存")}
           </button>
           <button
             type="button"
@@ -417,6 +877,15 @@ export function WorkbookEditor({
           </button>
         </div>
       </div>
+
+      {saveError && (
+        <div className="mc-wb-save-error" role="alert" data-testid="workbook-save-error">
+          <span>{saveError}</span>
+          <button type="button" className="mc-art-btn" onClick={() => void handleSave()}>
+            {isEn ? "Retry Save" : "重试保存"}
+          </button>
+        </div>
+      )}
 
       <div className="mc-wb-toolbar">
         <button
@@ -461,6 +930,22 @@ export function WorkbookEditor({
         <button type="button" className="mc-art-btn" onClick={() => void handleInsertObject("checkbox")}>
           {isEn ? "+ Checkbox" : "+ 复选框"}
         </button>
+        <button
+          type="button"
+          className="mc-art-btn"
+          onClick={() => setExpandedCols((c) => Math.min(MAX_GRID_COLS, c + 10))}
+          disabled={totalCols >= MAX_GRID_COLS}
+        >
+          {isEn ? "+10 Cols" : "+10 列"}
+        </button>
+        <button
+          type="button"
+          className="mc-art-btn"
+          onClick={() => setExpandedRows((r) => Math.min(maxAllowedRows, r + 50))}
+          disabled={totalRows >= maxAllowedRows}
+        >
+          {isEn ? "+50 Rows" : "+50 行"}
+        </button>
         {statusMessage && <span className="mc-art-editor-badge" data-tone="paused">{statusMessage}</span>}
       </div>
 
@@ -471,7 +956,26 @@ export function WorkbookEditor({
           void commitCellValue(selectedCell, formulaDraft);
         }}
       >
-        <span className="mc-wb-cell-ref" data-testid="workbook-selected-cell">{selectedCell}</span>
+        <input
+          type="text"
+          className="mc-wb-cell-ref"
+          data-testid="workbook-selected-cell"
+          aria-label={isEn ? "Cell address" : "单元格地址"}
+          value={addressDraft}
+          onChange={(event) => setAddressDraft(event.target.value)}
+          onBlur={handleAddressJump}
+          onKeyDown={(event) => {
+            if (isImeComposingEvent(event)) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.stopPropagation();
+              handleAddressJump();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              setAddressDraft(formatSelectionAddress(selectionAnchor, activeCoord));
+            }
+          }}
+        />
         <input
           type="text"
           className="mc-wb-formula-input"
@@ -479,6 +983,14 @@ export function WorkbookEditor({
           placeholder={isEn ? "Enter value or formula, e.g. =SUM(A1:A5)" : "输入数值或公式，例如 =SUM(A1:A5)"}
           value={formulaDraft}
           onChange={(event) => setFormulaDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (isImeComposingEvent(event)) return;
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setFormulaDraft(selectedCellRecord?.formula ?? (selectedCellRecord?.value != null ? String(selectedCellRecord.value) : ""));
+              gridWrapRef.current?.focus({ preventScroll: true });
+            }
+          }}
         />
         <button type="submit" className="mc-art-btn">
           {isEn ? "Apply" : "应用"}
@@ -491,7 +1003,20 @@ export function WorkbookEditor({
         <div className="mc-wtabs-empty" role="alert">{error}</div>
       ) : (
         <div className="mc-wb-workspace">
-          <div className="mc-wb-grid-wrap">
+          <div
+            ref={gridWrapRef}
+            className="mc-wb-grid-wrap"
+            role="grid"
+            tabIndex={0}
+            aria-label={isEn ? "Spreadsheet grid" : "电子表格网格"}
+            data-testid="workbook-grid"
+            onKeyDown={handleGridKeyDown}
+            onScroll={(event) => {
+              if (totalRows > VIRTUAL_ROW_THRESHOLD) {
+                setScrollTop(event.currentTarget.scrollTop);
+              }
+            }}
+          >
             <table className="mc-wb-table">
               <thead>
                 <tr>
@@ -502,34 +1027,107 @@ export function WorkbookEditor({
                 </tr>
               </thead>
               <tbody>
-                {rows.map((rowNum) => (
-                  <tr key={rowNum}>
-                    <td className="mc-wb-row-header">{rowNum}</td>
-                    {cols.map((col) => {
-                      const ref = `${col}${rowNum}`;
-                      const cell = activeSheet?.cells?.[ref];
-                      const style = cell?.style;
-                      return (
-                        <td
-                          key={ref}
-                          className="mc-wb-cell"
-                          data-cell-ref={ref}
-                          data-selected={selectedCell === ref ? "true" : undefined}
-                          style={{
-                            fontWeight: style?.bold ? 700 : undefined,
-                            fontStyle: style?.italic ? "italic" : undefined,
-                            textAlign: style?.align,
-                            color: style?.color,
-                            background: style?.background,
-                          }}
-                          onClick={() => setSelectedCell(ref)}
-                        >
-                          {formatCellDisplay(cell)}
-                        </td>
-                      );
-                    })}
+                {rowWindow.topSpacerPx > 0 && (
+                  <tr aria-hidden="true" style={{ height: rowWindow.topSpacerPx }}>
+                    <td colSpan={cols.length + 1} style={{ padding: 0, border: "none" }} />
                   </tr>
-                ))}
+                )}
+                {visibleRowNumbers.map((rowNum) => {
+                  const rowIdx = rowNum - 1;
+                  return (
+                    <tr key={rowNum} data-row-number={rowNum}>
+                      <td className="mc-wb-row-header">{rowNum}</td>
+                      {cols.map((col, colIdx) => {
+                        const ref = `${col}${rowNum}`;
+                        const cell = activeSheet?.cells?.[ref];
+                        const style = cell?.style;
+                        const isSelected = selectedCell === ref;
+                        const inSelection =
+                          colIdx >= selectionBounds.minCol
+                          && colIdx <= selectionBounds.maxCol
+                          && rowIdx >= selectionBounds.minRow
+                          && rowIdx <= selectionBounds.maxRow;
+                        const isEditingThis = inlineEdit?.ref === ref;
+                        return (
+                          <td
+                            key={ref}
+                            role="gridcell"
+                            className="mc-wb-cell"
+                            data-cell-ref={ref}
+                            data-selected={isSelected ? "true" : undefined}
+                            data-in-selection={inSelection && !isSelected ? "true" : undefined}
+                            aria-selected={inSelection}
+                            style={{
+                              fontWeight: style?.bold ? 700 : undefined,
+                              fontStyle: style?.italic ? "italic" : undefined,
+                              textAlign: style?.align,
+                              color: style?.color,
+                              background: style?.background,
+                            }}
+                            onMouseDown={(event) => {
+                              if (event.button !== 0) return;
+                              if (inlineEdit && inlineEdit.ref !== ref) {
+                                void commitInlineEdit();
+                              }
+                              setIsPointerSelecting(true);
+                              selectCoord({ col: colIdx, row: rowIdx }, { extendSelection: event.shiftKey, focusGrid: !isEditingThis });
+                            }}
+                            onMouseEnter={() => {
+                              if (!isPointerSelecting) return;
+                              selectCoord({ col: colIdx, row: rowIdx }, { extendSelection: true });
+                            }}
+                            onClick={(event) => {
+                              selectCoord({ col: colIdx, row: rowIdx }, { extendSelection: event.shiftKey });
+                            }}
+                            onDoubleClick={() => {
+                              const currentRaw = cell?.formula ?? (cell?.value != null ? String(cell.value) : "");
+                              setInlineEdit({ ref, value: currentRaw });
+                              requestAnimationFrame(() => inlineInputRef.current?.focus());
+                            }}
+                          >
+                            {isEditingThis ? (
+                              <input
+                                ref={inlineInputRef}
+                                type="text"
+                                className="mc-wb-inline-input"
+                                aria-label={isEn ? `Edit cell ${ref}` : `编辑单元格 ${ref}`}
+                                value={inlineEdit.value}
+                                onChange={(e) => setInlineEdit({ ref, value: e.target.value })}
+                                onBlur={() => void commitInlineEdit()}
+                                onKeyDown={(e) => {
+                                  if (isImeComposingEvent(e)) return;
+                                  e.stopPropagation();
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void commitInlineEdit().then(() => {
+                                      selectCoord({ col: colIdx, row: rowIdx + (e.shiftKey ? -1 : 1) }, { focusGrid: true });
+                                    });
+                                  } else if (e.key === "Tab") {
+                                    e.preventDefault();
+                                    void commitInlineEdit().then(() => {
+                                      selectCoord({ col: colIdx + (e.shiftKey ? -1 : 1), row: rowIdx }, { focusGrid: true });
+                                    });
+                                  } else if (e.key === "Escape") {
+                                    e.preventDefault();
+                                    setInlineEdit(null);
+                                    gridWrapRef.current?.focus({ preventScroll: true });
+                                  }
+                                }}
+                              />
+                            ) : (
+                              formatCellDisplay(cell)
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+                {rowWindow.bottomSpacerPx > 0 && (
+                  <tr aria-hidden="true" style={{ height: rowWindow.bottomSpacerPx }}>
+                    <td colSpan={cols.length + 1} style={{ padding: 0, border: "none" }} />
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -630,7 +1228,12 @@ export function WorkbookEditor({
               aria-selected={activeSheet?.id === sheet.id}
               data-active={activeSheet?.id === sheet.id ? "true" : undefined}
               className="mc-wb-sheet-tab"
-              onClick={() => setActiveSheetId(sheet.id)}
+              onClick={() => {
+                setActiveSheetId(sheet.id);
+                setActiveCoord({ col: 0, row: 0 });
+                setSelectionAnchor({ col: 0, row: 0 });
+                setInlineEdit(null);
+              }}
             >
               {sheet.name}
             </button>

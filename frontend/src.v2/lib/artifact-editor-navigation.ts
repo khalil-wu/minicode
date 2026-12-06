@@ -1,12 +1,18 @@
 import { useSyncExternalStore } from "react";
 
+export type ArtifactSourceFormat = "xlsx" | "pptx" | "csv" | "tsv";
+
 export interface ArtifactEditorRoute {
   open: boolean;
   artifactType: "spreadsheet" | "presentation";
   sessionId?: string | null;
   filePath?: string | null;
+  workspaceRoot?: string | null;
   title?: string;
   initialCsvContent?: string;
+  delimiter?: "," | "\t";
+  sourceFormat?: ArtifactSourceFormat;
+  sourceBytesBase64?: string;
 }
 
 const CLOSED_ROUTE: ArtifactEditorRoute = {
@@ -14,8 +20,12 @@ const CLOSED_ROUTE: ArtifactEditorRoute = {
   artifactType: "spreadsheet",
   sessionId: null,
   filePath: null,
+  workspaceRoot: null,
   title: undefined,
   initialCsvContent: undefined,
+  delimiter: undefined,
+  sourceFormat: undefined,
+  sourceBytesBase64: undefined,
 };
 
 let currentRoute: ArtifactEditorRoute = CLOSED_ROUTE;
@@ -47,16 +57,24 @@ export function openArtifactEditor(params: {
   artifactType: "spreadsheet" | "presentation";
   sessionId?: string | null;
   filePath?: string | null;
+  workspaceRoot?: string | null;
   title?: string;
   initialCsvContent?: string;
+  delimiter?: "," | "\t";
+  sourceFormat?: ArtifactSourceFormat;
+  sourceBytesBase64?: string;
 }): void {
   currentRoute = {
     open: true,
     artifactType: params.artifactType,
     sessionId: params.sessionId ?? null,
     filePath: params.filePath ?? null,
+    workspaceRoot: params.workspaceRoot ?? null,
     title: params.title,
     initialCsvContent: params.initialCsvContent,
+    delimiter: params.delimiter,
+    sourceFormat: params.sourceFormat,
+    sourceBytesBase64: params.sourceBytesBase64,
   };
   notifyRoute();
 }
