@@ -400,6 +400,7 @@ export function PullRequestsModal({
         if (status && workspaceRootsEqual(latestStore.workingDirectory, workingDirectory)) {
           const previous = latestStore.workspaceGit;
           latestStore.setWorkspaceGit({
+            isGitRepo: status.is_git_repo,
             branch: status.branch || prItem?.headRefName || previous?.branch || "",
             isWorktree: previous?.isWorktree ?? false,
             currentPath: workingDirectory,

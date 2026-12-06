@@ -123,6 +123,7 @@ export function GitBranchSwitcherModal({
       if (status) {
         const previous = useAppStore.getState().workspaceGit;
         useAppStore.getState().setWorkspaceGit({
+          isGitRepo: status.is_git_repo,
           branch: status.branch || "",
           isWorktree: previous?.isWorktree ?? false,
           currentPath: resolvedRoot,
