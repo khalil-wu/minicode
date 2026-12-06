@@ -643,6 +643,12 @@ const runtimeConfig = {
       request: (hostId, action, payload) => ipcRenderer.invoke("minicode:settings:request", hostId, action, payload),
       openTarget: request => ipcRenderer.invoke("minicode:settings:openTarget", request),
     },
+    chromiumBrowser: {
+      getInstalledBrowserFamilies: () => ipcRenderer.invoke("minicode:chromiumBrowser:getInstalledBrowserFamilies"),
+      getExtensionStatus: request => ipcRenderer.invoke("minicode:chromiumBrowser:getExtensionStatus", request),
+      openExtensionSettings: request => ipcRenderer.invoke("minicode:chromiumBrowser:openExtensionSettings", request),
+      openUrl: request => ipcRenderer.invoke("minicode:chromiumBrowser:openUrl", request),
+    },
     skills: {
       reveal: request => ipcRenderer.invoke("minicode:skills:reveal", request),
     },

@@ -20,6 +20,11 @@ export async function settingsRequest<T>(hostId: string, action: SettingsAction,
     return await native.request(hostId, action, payload) as T;
   }
   if (hostId !== currentSettingsHost().id) throw new Error("This settings host is not connected to this page.");
+  const pluginFile = payload as { plugin_id?: string; path?: string; workspace_root?: string | null } | undefined;
+  const pluginId = typeof pluginFile?.plugin_id === "string" ? pluginFile.plugin_id.trim() : "";
+  if (action === "read-plugin-file" && (!pluginId || pluginId.includes("/") || pluginId.includes("\\"))) {
+    throw new TypeError("Invalid plugin_id for settings request");
+  }
   const operations = {
     "read-memory": ["GET", "/api/settings/memory"], "update-memory": ["PUT", "/api/settings/memory"],
     "read-instructions": ["GET", "/api/settings/personalization"], "update-instructions": ["PUT", "/api/settings/personalization"],
@@ -40,12 +45,18 @@ export async function settingsRequest<T>(hostId: string, action: SettingsAction,
     "update-worktrees-repositories": ["PUT", "/api/settings/worktrees/repositories"],
     "remove-worktree": ["POST", "/api/settings/worktrees/remove"],
     "read-storage": ["GET", "/api/settings/storage"],
+    "read-plugins": ["GET", "/api/plugins"],
+    "read-plugin-file": ["GET", `/api/plugins/${encodeURIComponent(pluginId)}/files/content`],
   } as const;
   const [method, path] = operations[action];
   const url = new URL(path, apiBase());
-  if (action === "read-config") {
-    const { workspace_root } = payload as { workspace_root: string | null };
-    if (workspace_root !== null) url.searchParams.set("workspace_root", workspace_root);
+  if (action === "read-config" || action === "read-plugins") {
+    const { workspace_root } = (payload as { workspace_root?: string | null } | undefined) ?? {};
+    if (workspace_root != null) url.searchParams.set("workspace_root", workspace_root);
+  } else if (action === "read-plugin-file") {
+    const { path: pluginPath, workspace_root } = payload as { path: string; workspace_root?: string | null };
+    url.searchParams.set("path", pluginPath);
+    if (workspace_root != null) url.searchParams.set("workspace_root", workspace_root);
   } else if (action === "read-storage") {
     const { workspace_root } = (payload as { workspace_root?: string | null } | undefined) ?? {};
     if (workspace_root !== undefined && workspace_root !== null) url.searchParams.set("workspace_root", String(workspace_root));

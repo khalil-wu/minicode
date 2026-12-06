@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { closeCodeReview, getCodeReviewRoute } from "./lib/code-review-navigation";
 import { closePluginEditor, getPluginEditorRoute } from "./lib/plugin-editor-navigation";
+import { consumePendingSettingsDeepLink } from "./lib/settings-navigation";
 
 const lifecycle = vi.hoisted(() => ({ close: vi.fn(), failSettings: false, failQuickOpen: false, pendingSettings: null as Promise<void> | null }));
 vi.mock("./hooks/useWebSocket", () => ({ useWebSocketConnection: () => {} }));
@@ -55,6 +56,20 @@ import { App } from "./App";
 
 beforeEach(() => { useAppStore.setState({ modelsOpen: false, modelsSearchTarget: null }); vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN"); });
 afterEach(() => { cleanup(); lifecycle.failSettings = false; lifecycle.failQuickOpen = false; lifecycle.pendingSettings = null; vi.restoreAllMocks(); });
+
+it.each(["/settings/computer-use/chrome", "/#/settings/computer-use/google-chrome", "/settings/computer-use/brave"])("canonical browser route %s forwards the decoded family without a second path prefix", async (route) => {
+  consumePendingSettingsDeepLink();
+  useAppStore.setState({ settingsOpen: false, modelsOpen: false });
+  window.history.replaceState(null, "", route);
+  try {
+    render(<App />);
+    await screen.findByText("Settings page");
+    expect(consumePendingSettingsDeepLink()).toMatchObject({ section: "computerUse", subpath: route.split("/").at(-1) });
+    expect(useAppStore.getState().settingsTab).toBe("computerUse");
+  } finally {
+    window.history.replaceState(null, "", "/");
+  }
+});
 
 it("retains independent model, settings and composer drafts across main navigation", async () => {
   useAppStore.setState({ settingsOpen: false, modelsOpen: false, commandPaletteOpen: false, quickOpenVisible: false,

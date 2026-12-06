@@ -38,6 +38,7 @@ const security = require("./security");
 const backendSidecar = require("./backend-sidecar");
 const cdpBridge = require("./cdp-bridge");
 const embeddedBrowserManager = require("./embedded-browser-manager");
+const { ChromiumBrowserService } = require("./chromium-browser-service");
 const { createNativeBrowserProxy } = require("./native-browser-proxy");
 const embeddedBrowserBridge = require("./embedded-browser-bridge");
 const { RealtimeVoiceManager, stopBackendRealtimeSession, stopBackendRealtimeViaWebSocket } = require("./realtime-voice-manager");
@@ -338,6 +339,10 @@ crashReporting.init({ crashReporter, app, logger: appendDesktopLog });
 function getAppRoot() {
   return app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "..");
 }
+
+const chromiumBrowserService = new ChromiumBrowserService({
+  registryPath: path.join(getAppRoot(), "backend", "plugins", "bundled", "chrome", "scripts", "extension-ids.json"),
+});
 
 function resolveDesktopIconPath() {
   const iconCandidates = [
@@ -2494,6 +2499,7 @@ ipcHandlers.init({
   clickChromeTarget: cdpBridge.clickChromeTarget,
   typeIntoChromeTarget: cdpBridge.typeIntoChromeTarget,
   embeddedBrowserManager,
+  chromiumBrowserService,
   ptyManager,
   updater,
   getRuntimeConfig: getWindowRuntimeConfig,

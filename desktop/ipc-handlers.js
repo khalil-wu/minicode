@@ -738,6 +738,10 @@ function registerIpcHandlers() {
     ctx.getRemoteDesktop().settingsHosts()));
   ipcMain.handle("minicode:settings:request", withMainSender("minicode:settings:request", (_event, hostId, action, payload) =>
     ctx.getRemoteDesktop().settingsRequest(hostId, action, payload, ctx.getBackendRuntimeConfig())));
+  for (const method of ["getInstalledBrowserFamilies", "getExtensionStatus", "openExtensionSettings", "openUrl"]) {
+    const channel = `minicode:chromiumBrowser:${method}`;
+    ipcMain.handle(channel, withMainSender(channel, (_event, request) => ctx.chromiumBrowserService[method](request)));
+  }
 
   for (const action of ["claim", "update", "release", "ready", "reply"]) {
     const channel = `minicode:realtimeVoice:${action}`;

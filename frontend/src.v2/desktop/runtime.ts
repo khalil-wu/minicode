@@ -965,6 +965,12 @@ export type AppshotCaptureEvent = { id: string } & (
 );
 export type DesktopVoiceClaim = { claimId: string; hostId: string; captureScreenContext: boolean; transferVoiceCall: boolean };
 export interface SettingsHost { id: string; displayName: string; kind: "local" | "ssh" | "wsl"; color?: RemoteConnectionColor | null }
+export type ChromiumBrowserFamily = "chrome" | "edge" | "brave" | "opera" | "vivaldi";
+export interface ChromiumBrowserExtensionStatus {
+  installUrl: string | null;
+  installedExtensionId: string | null;
+  detectionError?: "permission-denied" | "unknown";
+}
 export type SettingsAction = "read-memory" | "update-memory" | "read-instructions" | "update-instructions" | "reset-memory"
   | "read-config" | "update-config"
   | "read-code-navigation" | "update-code-navigation" | "stop-code-navigation-server" | "remove-code-navigation-server"
@@ -972,7 +978,7 @@ export type SettingsAction = "read-memory" | "update-memory" | "read-instruction
   | "read-hooks" | "update-hooks"
   | "read-worktrees" | "read-worktrees-managed" | "read-worktrees-repositories"
   | "update-worktrees" | "update-worktrees-repositories" | "remove-worktree"
-  | "read-storage";
+  | "read-storage" | "read-plugins" | "read-plugin-file";
 export type DesktopVoiceRequest = { type: "cancel"; requestId: string } | {
   type: "capture" | "prepare" | "stop" | "start"; requestId: string; claimId: string; callId: string;
   threadId?: string; transferId?: string; context?: string; capability?: import("../protocol/realtime-types").RealtimeCapability;
@@ -1672,6 +1678,12 @@ export interface MiniCodeDesktop {
     listHosts(): Promise<SettingsHost[]>;
     request(hostId: string, action: SettingsAction, payload?: unknown): Promise<unknown>;
     openTarget(request: ManagedSettingsTarget): Promise<ManagedSettingsOpenResult>;
+  };
+  chromiumBrowser: {
+    getInstalledBrowserFamilies(): Promise<ChromiumBrowserFamily[]>;
+    getExtensionStatus(request: { browserFamily: ChromiumBrowserFamily }): Promise<ChromiumBrowserExtensionStatus>;
+    openExtensionSettings(request: { browserFamily: ChromiumBrowserFamily; extensionId: string }): Promise<void>;
+    openUrl(request: { browserFamily: ChromiumBrowserFamily; url: string }): Promise<void>;
   };
   skills: {
     reveal(request: { path: string; workspaceRoot: string }): Promise<boolean>;
