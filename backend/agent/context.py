@@ -52,7 +52,13 @@ from backend.llm.base import (
     estimate_tool_schema_tokens,
 )
 from backend.llm.capabilities import capabilities_for_adapter
-from backend.llm.native_compaction import NATIVE_COMPACTION_TYPE, native_compaction_windows, require_native_context_origin, validate_compaction_window
+from backend.llm.native_compaction import (
+    NATIVE_COMPACTION_TYPE,
+    NativeContextCompatibilityError,
+    native_compaction_windows,
+    require_native_context_origin,
+    validate_compaction_window,
+)
 from backend.ids import new_uuid7
 from backend.hooks.models import HookContext
 from backend.skills.manager import SkillManager
@@ -186,7 +192,7 @@ def should_retry_compaction_with_current_model(
     current_llm: Any,
 ) -> bool:
     """Codex parity (compact_model_fallback.rs:10-36): decide whether previous-model compaction failure falls back."""
-    if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, CompactionNoopError)):
+    if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, CompactionNoopError, NativeContextCompatibilityError)):
         return False
     if previous_llm is None or current_llm is None or previous_llm is current_llm:
         return False
@@ -3677,7 +3683,16 @@ class ContextBuilder:
                 if self._is_durable_runtime_update(later):
                     latest_runtime = str(later.runtime_context or "").strip()
                     break
-            if latest_runtime == delta_runtime:
+            if latest_runtime == delta_runtime or (
+                delta_parts
+                and all(
+                    part == latest_runtime
+                    or latest_runtime.startswith(f"{part}\n\n")
+                    or latest_runtime.endswith(f"\n\n{part}")
+                    or f"\n\n{part}\n\n" in latest_runtime
+                    for part in delta_parts
+                )
+            ):
                 return False
             wrapper = f"<system-reminder>\n{delta_runtime}\n</system-reminder>"
             self._history_store.append(
@@ -6225,6 +6240,13 @@ class ContextBuilder:
         self._tool_result_budget_seen_ids.clear()
         self._tool_result_budget_replacements.clear()
         self._pending_runtime_context_update = ""
+        prior_commands = self._post_compaction_commands(state) or []
+        self._command_world_state = {
+            str(item["command_id"]): dict(item)
+            for item in prior_commands
+            if item.get("command_id")
+        }
+        self._prompt_context(state).pop("runtime_deltas", None)
         self._prepared_prompt_parts = None
         self._prepared_prompt_state = None
         self._last_actual_prompt_tokens = 0
@@ -7053,18 +7075,22 @@ class ContextBuilder:
             return
 
         self._load_snapshot_metadata(snapshot, guardian_history_reset=guardian_history_reset)
+        restored_frozen_metadata_present = self._history_frozen_metadata_present
+        restored_frozen_count = self._history_frozen_count
         if prepared_history is None:
             self._history = self._deserialize_normalized_history(
                 self._snapshot_history_with_admissions(snapshot)
             )
         else:
             self._history_store = prepared_history
+        self._history_frozen_metadata_present = restored_frozen_metadata_present
         if not self._history_frozen_metadata_present and self._history:
             self._history_frozen_count = len(self._history)
-        self._history_frozen_count = min(
-            max(0, int(self._history_frozen_count)),
-            len(self._history),
-        )
+        else:
+            self._history_frozen_count = min(
+                max(0, int(restored_frozen_count)),
+                len(self._history),
+            )
         self._last_message_timestamp_ms = max(
             (int(message.timestamp_ms or 0) for message in self._history),
             default=0,

@@ -472,8 +472,11 @@ def test_source_sidechat_developer_boundary_survives_rollover_and_new_user_turn(
         state, builder, _, _ = await run_window(tmp_path, model, builder=builder,
             metadata={"conversation_type": "side_chat", "parent_conversation_id": "parent-conv"})
         assert state.terminal_status == "completed"
+        expected_side_policy = codex_side_chat_instructions(
+            parent_thread_id="parent-conv", parent_host_id="local"
+        )
         for request in model.inputs:
-            boundary = [message for message in request if message.content == codex_side_chat_instructions()]
+            boundary = [message for message in request if message.content == expected_side_policy]
             assert len(boundary) == 1
             assert boundary[0].role == "developer"
         assert "PARENT_TASK_REFERENCE_ONLY" in "\n".join(message.content for message in model.inputs[0])
@@ -483,8 +486,8 @@ def test_source_sidechat_developer_boundary_survives_rollover_and_new_user_turn(
         restored.configure_context_window(ContextWindowConfig())
         await restored.start_turn("NEW_SIDE_USER_REQUEST", state)
         request = await restored.build(state)
-        assert sum(message.content == codex_side_chat_instructions() for message in request) == 1
+        assert sum(message.content == expected_side_policy for message in request) == 1
         assert "NEW_SIDE_USER_REQUEST" in "\n".join(message.content for message in request)
         state.prompt_context["conversation_type"] = "main"
-        assert not any(message.content == codex_side_chat_instructions() for message in restored._render_prompt_messages(state, tmp_path))
+        assert not any(message.content == expected_side_policy for message in restored._render_prompt_messages(state, tmp_path))
     asyncio.run(scenario())

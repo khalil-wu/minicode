@@ -172,7 +172,7 @@ async def test_real_strict_turn_grant_requires_guardian_even_for_approve_and_nev
     context.model_execution = ModelExecutionSnapshot.capture(config, model)
     observed = []
     class Reviewer:
-        async def decide(self, action, issuing, *, strict_auto_review):
+        async def decide(self, action, issuing, *, strict_auto_review, **_kwargs):
             observed.append((action, issuing, strict_auto_review))
             return GuardianReceipt("real-review", action.request_digest, action.policy_identity, action.turn_id, action.environment_id, "approved")
     context.run_context.guardian_review_service = Reviewer()

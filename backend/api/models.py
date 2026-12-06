@@ -40,6 +40,7 @@ class ToolCallRecord(BaseModel):
     model_observation: str | None = None
     delegations: list[dict[str, Any]] = Field(default_factory=list)
     command_actions: list[dict[str, str]] = Field(default_factory=list)
+    terminal_interactions: list[dict[str, Any]] = Field(default_factory=list)
     stdout_preview: str | None = None
     stderr_preview: str | None = None
     exit_code: int | None = None
@@ -97,6 +98,9 @@ class ToolCallRecord(BaseModel):
             model_observation=record.model_observation,
             delegations=project_public_tool_call({"delegations": record.delegations})["delegations"],
             command_actions=project_public_tool_call({"command_actions": record.command_actions}).get("commandActions", []),
+            terminal_interactions=project_public_tool_call(
+                {"terminal_interactions": record.terminal_interactions}
+            ).get("terminalInteractions", []),
             stdout_preview=record.stdout_preview,
             stderr_preview=record.stderr_preview,
             exit_code=record.exit_code,

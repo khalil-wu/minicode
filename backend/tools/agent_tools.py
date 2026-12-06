@@ -2873,7 +2873,6 @@ class TaskTool(BaseTool):
                 # First delegation per git root sweeps orphaned worktrees left by a
                 # killed process (clean ones removed, changed ones kept). Best-effort.
                 await to_thread_cancel_safe(cleanup_stale_worktrees, parent_workspace_root)
-                import inspect
 
                 wt_kwargs: dict[str, Any] = {}
                 try:

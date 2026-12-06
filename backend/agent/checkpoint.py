@@ -273,6 +273,24 @@ def _fit_checkpoint_payload(
     for field in _CHECKPOINT_DYNAMIC_FIELDS:
         value = original_dynamic[field]
         fitted[field] = [] if isinstance(value, (list, tuple, set)) else ({} if isinstance(value, dict) else "")
+    if not authoritative_snapshot:
+        raw_snap = original_dynamic.get("context_snapshot")
+        try:
+            snap_ver = int(
+                raw_snap.get("context_schema_version", CONTEXT_SNAPSHOT_SCHEMA_VERSION)
+                if isinstance(raw_snap, dict)
+                else CONTEXT_SNAPSHOT_SCHEMA_VERSION
+            )
+        except (TypeError, ValueError):
+            snap_ver = CONTEXT_SNAPSHOT_SCHEMA_VERSION
+        # Reserve the minimal valid fallback snapshot shape up front so the
+        # post-fit degraded-snapshot guard in save_checkpoint never pushes the
+        # serialized file over MAX_CHECKPOINT_BYTES.
+        fitted["context_snapshot"] = {
+            "history": [],
+            "context_schema_version": snap_ver,
+            "context_revision": "0" * 64,
+        }
 
     # The final checksum is always a 64-character SHA-256 hex digest. Reserving
     # its exact wire shape here makes the limit authoritative after replacement.
@@ -292,7 +310,11 @@ def _fit_checkpoint_payload(
             continue
         bounded = _bounded_checkpoint_value(value, budget=budget)
         if bounded is not _CHECKPOINT_OMITTED:
-            fitted[field] = bounded
+            if field == "context_snapshot" and not authoritative_snapshot:
+                if isinstance(bounded, dict) and isinstance(bounded.get("history"), list):
+                    fitted[field] = bounded
+            else:
+                fitted[field] = bounded
 
     encoded = json.dumps(fitted, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) <= MAX_CHECKPOINT_BYTES:

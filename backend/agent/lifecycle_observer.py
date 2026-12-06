@@ -66,8 +66,20 @@ class LifecycleObserverOwner:
     async def start(self) -> AgentEvent | None:
         if self.observer is None:
             return None
+        task = asyncio.create_task(self.observer.start())
         try:
-            await asyncio.wait_for(self.observer.start(), timeout=_OBSERVER_FINISH_TIMEOUT_SECONDS)
+            done, _ = await asyncio.wait({task}, timeout=_OBSERVER_FINISH_TIMEOUT_SECONDS)
+            if not done:
+                await self.run_context.drain_lifecycle_task(
+                    task, timeout=0, label="lifecycle observer start", llm=self.llm,
+                )
+                return self._projection_error("Lifecycle observer start deadline reached.", phase="start")
+            task.result()
+        except asyncio.CancelledError:
+            await self.run_context.drain_lifecycle_task(
+                task, timeout=0, label="lifecycle observer start", llm=self.llm,
+            )
+            raise
         except Exception as exc:
             logger.warning(
                 "Lifecycle observer start failed; continuing canonical run",
@@ -82,8 +94,20 @@ class LifecycleObserverOwner:
     async def observe(self, event: AgentEvent) -> AgentEvent | None:
         if self.observer is None:
             return None
+        task = asyncio.create_task(self.observer.observe(event))
         try:
-            await asyncio.wait_for(self.observer.observe(event), timeout=_OBSERVER_FINISH_TIMEOUT_SECONDS)
+            done, _ = await asyncio.wait({task}, timeout=_OBSERVER_FINISH_TIMEOUT_SECONDS)
+            if not done:
+                await self.run_context.drain_lifecycle_task(
+                    task, timeout=0, label="lifecycle observer observe", llm=self.llm,
+                )
+                return self._projection_error("Lifecycle observer observe deadline reached.", phase="observe")
+            task.result()
+        except asyncio.CancelledError:
+            await self.run_context.drain_lifecycle_task(
+                task, timeout=0, label="lifecycle observer observe", llm=self.llm,
+            )
+            raise
         except Exception as exc:
             logger.warning(
                 "Lifecycle observer event failed; continuing canonical run",

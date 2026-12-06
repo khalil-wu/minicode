@@ -83,6 +83,10 @@ def collect_message_delivery_fingerprints(messages: Sequence[Any]) -> set[str]:
         content = str(getattr(message, "content", "") or "")
         if content.strip():
             found.add(_text_delivery_fingerprint(content))
+        if getattr(message, "runtime_context", ""):
+            stripped = ContextBuilder._strip_trusted_runtime_context(message)
+            if stripped.strip():
+                found.add(_text_delivery_fingerprint(stripped))
         user_parts = getattr(message, "user_text_parts", None)
         if callable(user_parts) and getattr(message, "role", "") == "user":
             try:

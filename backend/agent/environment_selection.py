@@ -833,16 +833,11 @@ class ThreadEnvironments:
         completions: list[tuple[asyncio.Future[_ConfigurationResult], _ConfigurationResult]] = []
         completed_future_ids: set[int] = set()
         for requested in selected:
-            manager_env = self.manager.get_environment(requested.environment_id)
             old_same_attachment = next(
                 (item for item in previous_target if item.selection.same_attachment(requested)),
                 None,
             )
-            old = (
-                old_same_attachment
-                if old_same_attachment is not None and old_same_attachment.lease.environment is manager_env
-                else None
-            )
+            old = old_same_attachment
             failed = old is not None and self._binding_failed(old)
             reusable_peer = None
             if old is None and peer_bindings:
@@ -851,13 +846,21 @@ class ThreadEnvironments:
                         item
                         for item in peer_bindings
                         if item.selection.same_attachment(requested)
-                        and item.lease.environment is manager_env
                         and not self._binding_failed(item)
                     ),
                     None,
                 )
                 reusable_peer = peer_candidate
-            local = isinstance(manager_env, LocalEnvironment)
+            environment = (
+                old.lease.environment
+                if old is not None and not failed
+                else (
+                    reusable_peer.lease.environment
+                    if reusable_peer is not None
+                    else self.manager.get_environment(requested.environment_id)
+                )
+            )
+            local = isinstance(environment, LocalEnvironment)
             selection, origin = _normalize(requested, target_defaults,
                 runtime_workspace_roots=self.runtime_workspace_roots if local else (),
                 unavailable_runtime_workspace_roots=(

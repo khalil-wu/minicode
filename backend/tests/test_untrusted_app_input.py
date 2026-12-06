@@ -151,15 +151,25 @@ async def test_reviewed_input_and_native_placeholder_survive_model_history_and_s
 
 @pytest.mark.asyncio
 async def test_app_image_tool_pair_round_trips_in_the_existing_responses_channel():
+    valid_png_image = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+    )
     projected = app_input({"untrusted_app_message": {"source": "visualization", "sourceId": "/actual/chart.html",
-        "text": "Inspect image", "imageUrls": [IMAGE]}})
+        "text": "Inspect image", "imageUrls": [valid_png_image]}})
+    expected_items = deepcopy(projected["responseItems"])
+    for item in expected_items:
+        if item.get("type") == "function_call_output" and isinstance(item.get("output"), list):
+            for part in item["output"]:
+                if isinstance(part, dict) and part.get("type") == "input_image":
+                    part.setdefault("detail", "high")
     builder = ContextBuilder(llm=Replies())
     await builder.inject_passive_context({"items": projected["responseItems"]}, AgentState(user_message=""))
     restored = ContextBuilder(llm=Replies())
     restored.load_snapshot(builder.export_snapshot())
     adapter = adapter_with_gate(True)
     try:
-        assert adapter._build_responses_input(restored._history) == projected["responseItems"]
+        assert adapter._build_responses_input(restored._history) == expected_items
         assert all(message.private_model_only and not message.is_user_input for message in restored._history)
     finally:
         await adapter.aclose()

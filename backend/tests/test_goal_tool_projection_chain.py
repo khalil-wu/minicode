@@ -169,7 +169,13 @@ def test_goal_control_outputs_keep_live_history_and_code_mode_contracts(tmp_path
     if mode == "direct":
         exposed = {tool["function"]["name"] for tool in model.requests[0][1]}
         assert GOAL_NAMES <= exposed
-        assert len(model_outputs) == 8
+        call_outputs = [m for m in model_outputs if m.tool_call_id]
+        standalone_outputs = [m for m in model_outputs if not m.tool_call_id]
+        assert len(call_outputs) == 8
+        assert len(standalone_outputs) == 1
+        assert standalone_outputs[0].content_kind == "additional_context.tool_output"
+        assert standalone_outputs[0].name == "additional_context_goal_objective"
+        assert standalone_outputs[0].content == OBJECTIVE
         assert all(event.get("call_source", {"kind": "direct"})["kind"] == "direct" for event in goal_events)
     else:
         assert all(event["call_source"]["kind"] == "code_mode" for event in goal_events)

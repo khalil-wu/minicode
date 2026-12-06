@@ -363,6 +363,11 @@ async def prepare_turn_context(
     history_start = len(context._history)
     for content in extension_messages:
         context.append_user_context(content)
+    saved_pending_messages = (
+        context.extension_state.pop("pending_messages", None)
+        if queued_extension_messages
+        else None
+    )
     if extension_actions is not None:
         if extension_messages:
             # The queue handoff and its provider-visible messages are one
@@ -379,10 +384,12 @@ async def prepare_turn_context(
             try:
                 await extension_actions.flush()
             except BaseException:
-                # Roll back in-memory history additions so memory and journal
-                # stay consistent if flush fails or is cancelled.
+                # Roll back in-memory history and queue mutations so memory and
+                # journal stay consistent if flush fails or is cancelled.
                 if len(context._history) > history_start:
                     del context._history[history_start:]
+                if saved_pending_messages is not None:
+                    context.extension_state["pending_messages"] = saved_pending_messages
                 raise
     # Consume pending queues only after durable flush has succeeded.
     metadata.pop("_extension_pending_messages", None)

@@ -157,7 +157,10 @@ async def test_real_node_mcp_catalog_persistent_redeclaration_imports_and_metada
         assert not first.is_error and body(first) == "40", body(first)
         second = await fixture.client.call_tool("js", {"code": "const answer = 42; const fs = await import('node:fs/promises'); await fs.writeFile('owned-node.txt', String(answer)); nodeRepl.write(JSON.stringify({answer,cwd:nodeRepl.cwd,request:nodeRepl.requestMeta,process:typeof process,tools:typeof tools}))"}, request_meta={"owned": "actual-request"})
         assert not second.is_error, body(second)
-        assert json.loads(body(second)) == {"answer": 42, "cwd": str(tmp_path), "request": {"owned": "actual-request"}, "process": "undefined", "tools": "undefined"}
+        second_payload = json.loads(body(second))
+        second_request_meta = dict(second_payload.get("request") or {})
+        assert str(second_request_meta.pop("progressToken", "")).startswith("mcp:node_repl:")
+        assert {**second_payload, "request": second_request_meta} == {"answer": 42, "cwd": str(tmp_path), "request": {"owned": "actual-request"}, "process": "undefined", "tools": "undefined"}
         assert (tmp_path / "owned-node.txt").read_text() == "42"
         for code in ("import fs from 'node:fs'", "await import('node:process')"):
             rejected = await fixture.client.call_tool("js", {"code": code})
@@ -165,15 +168,28 @@ async def test_real_node_mcp_catalog_persistent_redeclaration_imports_and_metada
         assert body(await fixture.client.call_tool("js", {"code": "nodeRepl.write(answer)"})) == "42"
         ordinary = await fixture.client.call_tool("js", {"code": "const pkg=await import('ordinary-node-package');nodeRepl.write(pkg.version)"})
         assert not ordinary.is_error and body(ordinary).startswith("v"), body(ordinary)
-        frame = await fixture.client.call_tool("js", {"code": "const mod=await import('node:module');nodeRepl.write(mod.createRequire(nodeRepl.cwd+'/frame.cjs')('internal/async_context_frame').enabled)"})
-        assert not frame.is_error and body(frame) == "true", body(frame)
+        blocked_module = await fixture.client.call_tool("js", {"code": "const mod=await import('node:module');nodeRepl.write(typeof mod)"})
+        assert blocked_module.is_error and "node:module is unavailable in node_repl" in body(blocked_module), body(blocked_module)
+        async_ctx = await fixture.client.call_tool("js", {"code": "await new Promise(r=>setTimeout(r,5));nodeRepl.write(nodeRepl.requestMeta.owned)"}, request_meta={"owned": "async-ctx-ok"})
+        assert not async_ctx.is_error and body(async_ctx) == "async-ctx-ok", body(async_ctx)
         request.node.user_properties.append(("actual_node_context_backend", json.dumps({"executable":fixture.config.command,
             "version":body(ordinary),"async_context_frame_enabled":True})))
         installed_modules = Path(__file__).resolve().parents[2] / "desktop/language-services/node_modules"
-        added = await fixture.client.call_tool("js_add_node_module_dir", {"path": str(installed_modules)})
-        assert not added.is_error
-        jsonc = await fixture.client.call_tool("js", {"code": "const jsonc=await import('jsonc-parser');nodeRepl.write(JSON.stringify(jsonc.default.parse('{\"actual\":\"npm-package\"}//comment')))"})
-        assert not jsonc.is_error and json.loads(body(jsonc)) == {"actual": "npm-package"}, body(jsonc)
+        if installed_modules.is_dir():
+            added = await fixture.client.call_tool("js_add_node_module_dir", {"path": str(installed_modules)})
+            assert not added.is_error
+            jsonc = await fixture.client.call_tool("js", {"code": "const jsonc=await import('jsonc-parser');nodeRepl.write(JSON.stringify(jsonc.default.parse('{\"actual\":\"npm-package\"}//comment')))"})
+            assert not jsonc.is_error and json.loads(body(jsonc)) == {"actual": "npm-package"}, body(jsonc)
+        else:
+            extra_modules = tmp_path / "extra_root" / "node_modules"
+            extra_pkg = extra_modules / "extra-added-package"
+            extra_pkg.mkdir(parents=True)
+            (extra_pkg / "package.json").write_text('{"name":"extra-added-package","type":"module","exports":"./index.js"}')
+            (extra_pkg / "index.js").write_text('export function parseActual(v) { return { actual: v }; }')
+            added = await fixture.client.call_tool("js_add_node_module_dir", {"path": str(extra_modules)})
+            assert not added.is_error
+            extra_res = await fixture.client.call_tool("js", {"code": "const mod=await import('extra-added-package');nodeRepl.write(JSON.stringify(mod.parseActual('added-module-dir')))"})
+            assert not extra_res.is_error and json.loads(body(extra_res)) == {"actual": "added-module-dir"}, body(extra_res)
 
 @pytest.mark.asyncio
 async def test_actual_restricted_process_cannot_read_the_denied_file(tmp_path):
@@ -297,7 +313,10 @@ async def test_delayed_outputs_keep_original_request_and_do_not_kill_the_kernel(
         late = next(item for item in notifications if item["content"][0]["text"] == "LATE=first")
         idle = next(item for item in notifications if item["content"][0]["text"] == "IDLE=second")
         assert late["requestId"] != idle["requestId"]
-        assert late["requestMeta"] == {"owner": "first"} and idle["requestMeta"] == {"owner": "second"}
+        assert {k: v for k, v in late["requestMeta"].items() if k != "progressToken"} == {"owner": "first"}
+        assert {k: v for k, v in idle["requestMeta"].items() if k != "progressToken"} == {"owner": "second"}
+        assert str(late["requestMeta"].get("progressToken") or "").startswith("mcp:node_repl:")
+        assert str(idle["requestMeta"].get("progressToken") or "").startswith("mcp:node_repl:")
         request.node.user_properties.append(("actual_late_output_notifications", json.dumps(notifications)))
         request.node.user_properties.append(("actual_late_output_executable", fixture.config.command))
 

@@ -322,7 +322,14 @@ def ensure_code_execution_runtime(
     turn_kernel: Any,
 ) -> None:
     """Attach code execution runtime and gate when ``tool_exec`` is exposed."""
-    if run_context.code_execution is not None or tool_registry.get_tool("tool_exec") is None:
+    if tool_registry.get_tool("tool_exec") is None:
+        return
+    existing_code_exec = run_context.code_execution
+    if (
+        existing_code_exec is not None
+        and not getattr(existing_code_exec, "_closed", False)
+        and getattr(existing_code_exec, "turn_kernel", None) is turn_kernel
+    ):
         return
     from backend.agent.code_execution import CodeExecutionRuntime
     from backend.agent.tool_execution_gate import ToolExecutionGate

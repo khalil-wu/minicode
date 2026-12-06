@@ -414,7 +414,13 @@ def test_actual_host_callback_owner_holds_process_claim_after_public_done(
             elif host == "scheduler":
                 await asyncio.wait_for(public_done.wait(), 1)
                 assert not caller.done()
-                persisted = repository.get_conversation(conversation_id)
+                async with asyncio.timeout(1):
+                    while True:
+                        persisted = repository.get_conversation(conversation_id)
+                        if persisted and persisted.transcript and persisted.transcript[-1]["role"] == "assistant":
+                            break
+                        await asyncio.sleep(0.01)
+                assert not caller.done()
                 assert persisted.transcript[-1]["role"] == "assistant"
                 assert persisted.context_snapshot["scheduled_task"]["lifecycle_cleanup_pending_count"] > 0
             else:

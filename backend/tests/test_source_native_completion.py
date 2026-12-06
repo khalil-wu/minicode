@@ -33,6 +33,23 @@ def _child(runtime, *, parent="root", name="worker", version="v2"):
         background=True, agent_path_segment=name, resume_config={"source_spawn_version": version})
 
 
+class _ResidentSession:
+    _owned_commands = None
+    _command_shutdown_task = None
+    active_turn = False
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def _attach_resident(runtime, child, *, conversation_id="conversation"):
+    await runtime.acquire_subagent_session(
+        child.subagent_id,
+        _ResidentSession,
+        conversation_id=conversation_id,
+    )
+
+
 def _finish(runtime, child, *, status="completed", content="Actual child answer", error="", reason="completed"):
     fence = {"agent_path": child.agent_path, "mailbox_epoch": child.mailbox_epoch}
     result = runtime.store_subagent_result(child.subagent_id, status=status, content=content,
@@ -248,6 +265,7 @@ async def test_guardian_stop_notifies_active_or_cold_parent_without_changing_chi
     runtime = _runtime(tmp_path)
     runtime.start_run(run_id="root", conversation_id="conversation")
     child = _child(runtime)
+    await _attach_resident(runtime, child)
     warning = "Automatic approval review rejected too many approval requests for this turn (3 consecutive, 3 in the last 50 reviews); interrupting the turn."
     _finish(runtime, child, status="cancelled", content="Original partial output", error=warning, reason="guardian_denials")
     try:
@@ -264,9 +282,19 @@ async def test_guardian_stop_notifies_active_or_cold_parent_without_changing_chi
         assert not item.starts_turn and item.payload["codex_error_info"] == "too_many_denials"
         assert item.payload["content"] == "Original partial output" and item.payload["error"] == warning
         listed = await ListAgentsTool().execute({}, context)
-        child_status = next(agent["agent_status"] for agent in json.loads(listed.content)["agents"]
-            if agent["agent_name"] == "/root/worker")
-        assert child_status == "interrupted"
+        listed_agents = json.loads(listed.content)["agents"]
+        if cold:
+            # H-SUBAGENT-LIVE-LIST-01: V2 list_agents only lists live/resident threads;
+            # after cold recovery the persisted worker is no longer resident, while its
+            # authoritative terminal status remains "interrupted" on the control plane.
+            assert [agent["agent_name"] for agent in listed_agents] == ["/root"]
+            interrupted = await InterruptAgentTool().execute({"target": "/root/worker"}, context)
+            assert not interrupted.is_error, interrupted.content
+            assert json.loads(interrupted.content)["previous_status"] == "interrupted"
+        else:
+            child_status = next(agent["agent_status"] for agent in listed_agents
+                if agent["agent_name"] == "/root/worker")
+            assert child_status == "interrupted"
         assert await wait_for_coordination(context, timeout_seconds=0) == {"kind": "message"}
         builder, state = ContextBuilder(), AgentState(user_message="Read the actual worker result")
         assert await _inject(runtime, builder, state, parent=parent) == 1
@@ -298,6 +326,7 @@ async def test_list_and_interrupt_use_the_same_actual_source_terminal_status(tmp
     runtime = _runtime(tmp_path)
     runtime.start_run(run_id="root", conversation_id="conversation")
     child = _child(runtime)
+    await _attach_resident(runtime, child)
     _finish(runtime, child, status=status, content="Captured output", error=error, reason=reason)
     context = ToolExecutionContext(permission=PermissionContext(mode="bypass"), conversation_id="conversation",
         metadata={"run_id": "root"}, run_context=RunContext(agent_runtime=runtime, multi_agent_version="v2"))

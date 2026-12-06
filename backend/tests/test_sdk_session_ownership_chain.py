@@ -405,9 +405,10 @@ def test_app_server_preserves_multi_turn_resumed_context_isolation_and_model_pri
                 # Turn 2 on A: explicit override uses turn-explicit-model and keeps prior context.
                 r2 = await service.handle_turn_start({"threadId": tid_a, "model": "turn-explicit-model", "input": [{"type": "text", "text": "ALPHA_TURN_2"}]}, rpc_session)
                 await asyncio.wait_for(service._active_turns[(tid_a, r2["turn"]["id"])].task, 10)
-                # Resume A then Turn 3: still uses thread-a-model and retains complete A history.
+                # Resume A then Turn 3: Codex turn/start model overrides persist on the thread
+                # while keeping A isolated from B and retaining complete A history.
                 resumed_a = await service.handle_thread_resume({"threadId": tid_a}, rpc_session)
-                assert resumed_a["thread"]["modelSelection"]["model"] == "thread-a-model"
+                assert resumed_a["thread"]["modelSelection"]["model"] == "turn-explicit-model"
                 r3 = await service.handle_turn_start({"threadId": tid_a, "input": [{"type": "text", "text": "ALPHA_TURN_3"}]}, rpc_session)
                 await asyncio.wait_for(service._active_turns[(tid_a, r3["turn"]["id"])].task, 10)
                 # Turn 1 on B: uses config-default-model and must not see anything from A.
@@ -417,7 +418,7 @@ def test_app_server_preserves_multi_turn_resumed_context_isolation_and_model_pri
             assert seen_models == [
                 "thread-a-model",
                 "turn-explicit-model",
-                "thread-a-model",
+                "turn-explicit-model",
                 "config-default-model",
             ]
             rendered = [
@@ -1043,7 +1044,15 @@ def test_app_server_resume_and_fork_apply_cwd_and_sandbox_overrides_on_real_exec
             assert resumed_ro["thread"]["permissionMode"] == "plan"
 
             # Execute real turn on fork_ro (using real permissions/tool_registry, NO approval requests).
-            real_cfg = AppConfig(llm=LLMSettings(api_key=""), permissions=permission_settings_from_config({}))
+            from dataclasses import replace as dc_replace
+            from backend.config import load_config_layer_stack
+
+            trusted_stack = dc_replace(load_config_layer_stack(cwd=ws_new), project_trusted=True)
+            real_cfg = AppConfig(
+                llm=LLMSettings(api_key=""),
+                permissions=permission_settings_from_config({}),
+                config_layer_stack=trusted_stack,
+            )
             with patch("backend.config.load_config", return_value=real_cfg), patch(
                 "backend.app_server.service.load_config", return_value=real_cfg
             ):

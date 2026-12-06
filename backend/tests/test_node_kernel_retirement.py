@@ -175,7 +175,8 @@ async def test_outer_evaluation_preserves_repl_imports_images_and_late_metadata(
         assert not persisted.is_error and body(persisted) == "44", body(persisted)
         assert second.content[1]["type"] == "image" and second.content[1]["_meta"]["codex/imageDetail"] == "original"
         late = next(item for item in notifications(caplog) if item.get("content", [{}])[0].get("text") == "late:first")
-        assert late["requestMeta"] == {"owner": "first"}
+        assert {k: v for k, v in late["requestMeta"].items() if k != "progressToken"} == {"owner": "first"}
+        assert str(late["requestMeta"].get("progressToken") or "").startswith("mcp:node_repl:")
         assert "late:first" not in body(second)
         assert not (await fixture.client.call_tool("js_reset", {})).is_error
         restored = await fixture.client.call_tool("js", {"code":
@@ -209,7 +210,10 @@ async def test_late_uncaught_error_is_logged_for_original_request_and_dead_kerne
         assert not first.is_error and body(first) == "scheduled"
         await wait_file(tmp_path / "actual-worker-exit", "1")
         errors = [item for item in notifications(caplog) if "owned late callback fault" in json.dumps(item)]
-        assert errors and any(item.get("requestMeta") == {"owner": "late original"} for item in errors), errors
+        assert errors and any(
+            {k: v for k, v in (item.get("requestMeta") or {}).items() if k != "progressToken"} == {"owner": "late original"}
+            for item in errors
+        ), errors
         fresh = await asyncio.wait_for(fixture.client.call_tool("js", {"code": "nodeRepl.write(typeof old)"}), 10)
         assert not fresh.is_error and body(fresh) == "undefined", body(fresh)
 

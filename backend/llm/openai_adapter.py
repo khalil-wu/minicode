@@ -5589,6 +5589,26 @@ class OpenAIAdapter(LLMAdapter):
                                         else f"content:{content_index}"
                                     )
                                 )
+                                if part_key not in response_text_by_item:
+                                    fallback_keys: list[str] = []
+                                    if output_index_value is not None:
+                                        fallback_keys.append(
+                                            f"output:{output_index_value}:content:{content_index}"
+                                        )
+                                    anon_key = f"output:0:content:{content_index}"
+                                    if anon_key not in fallback_keys:
+                                        fallback_keys.append(anon_key)
+                                    for fallback_key in fallback_keys:
+                                        if (
+                                            fallback_key != part_key
+                                            and fallback_key in response_text_by_item
+                                            and fallback_key not in terminal_response_text_keys
+                                            and part_text.startswith(response_text_by_item[fallback_key])
+                                        ):
+                                            response_text_by_item[part_key] = response_text_by_item.pop(fallback_key)
+                                            if fallback_key in response_text_last_source:
+                                                response_text_last_source[part_key] = response_text_last_source.pop(fallback_key)
+                                            break
                                 recovered_text = reconcile_terminal_text(
                                     part_key,
                                     part_text,

@@ -276,7 +276,7 @@ async def test_actual_browser_admission_retains_the_registration_for_strict_webm
         await review_tool_request(request, context, registry)
 
     class Reviewer:
-        async def decide(self, action, owned, *, strict_auto_review):
+        async def decide(self, action, owned, *, strict_auto_review, **_kwargs):
             assert strict_auto_review and owned.permission.strict_auto_review
             assert action.call_id == call.id and action.payload["arguments"] == {"quantity": 2}
             assert action.payload["tool_name"] == "webmcp:example.com:buy"

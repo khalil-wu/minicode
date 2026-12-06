@@ -127,8 +127,24 @@ async def test_nested_hook_context_reaches_model_once_independent_of_selected_ou
         assert [item["content"] for item in chat if item["role"] == "developer"] == [
             PRE_CONTEXT, POST_CONTEXT,
         ]
-        assert anthropic_system.count(PRE_CONTEXT.strip()) == 1
-        assert anthropic_system.count(POST_CONTEXT.strip()) == 1
+        # Mid-history developer hook contexts stay in trailing Anthropic messages
+        # (not hoisted into system) to preserve prompt-cache prefix invariance,
+        # and never leak into tool_result blocks or summaries.
+        assert PRE_CONTEXT.strip() not in anthropic_system
+        assert POST_CONTEXT.strip() not in anthropic_system
+        assert POST_FEEDBACK not in anthropic_system
+        anthropic_wire = json.dumps(anthropic_messages, ensure_ascii=False)
+        assert anthropic_wire.count(PRE_CONTEXT.strip()) == 1
+        assert anthropic_wire.count(POST_CONTEXT.strip()) == 1
+        assert POST_FEEDBACK not in anthropic_wire
+        anthropic_tool_results = [
+            block
+            for msg in anthropic_messages
+            if isinstance(msg.get("content"), list)
+            for block in msg["content"]
+            if isinstance(block, dict) and block.get("type") == "tool_result"
+        ]
+        anthropic_tool_result_text = json.dumps(anthropic_tool_results, ensure_ascii=False)
         native = next(item["output"] for item in responses if item.get("type") == "function_call_output")
         native_text = "\n".join(item["text"] for item in native if item["type"] == "input_text")
         if len(output) > 256:
@@ -138,7 +154,7 @@ async def test_nested_hook_context_reaches_model_once_independent_of_selected_ou
             assert output in native_text
         for marker in (PRE_CONTEXT.strip(), POST_CONTEXT.strip(), POST_FEEDBACK):
             assert marker not in native_text
-            assert marker not in json.dumps(anthropic_messages)
+            assert marker not in anthropic_tool_result_text
             assert marker not in event.data["summary"]
             assert marker not in nested_event.data["summary"]
         assert json.loads(event.data["summary"])["cell_id"] == "cell"

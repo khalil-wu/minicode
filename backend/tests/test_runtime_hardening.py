@@ -707,8 +707,8 @@ def test_approval_cache_key_is_policy_scoped_and_parses_false_strictly() -> None
         payload={**payload, "workspace_root": "C:/workspace/b"},
     )
 
-    assert "::ordinary::" in ordinary
-    assert "::escalated::" in escalated
+    assert "::use_default::" in ordinary
+    assert "::require_escalated::" in escalated
     assert ordinary != escalated
     assert ordinary != other_workspace
 

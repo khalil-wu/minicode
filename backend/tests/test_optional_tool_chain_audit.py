@@ -111,11 +111,11 @@ def test_ast_file_work_yields_to_the_host_and_retains_cancelled_worker(tmp_path,
     (tmp_path / "source.py").write_text("def target(): pass", encoding="utf-8")
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
     original = ast_tools._read_safe
-    def held(path):
+    def held(path, **kwargs):
         started.set()
         release.wait(2)
         try:
-            return original(path)
+            return original(path, **kwargs)
         finally:
             finished.set()
     monkeypatch.setattr(ast_tools, "_read_safe", held)

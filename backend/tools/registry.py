@@ -952,7 +952,12 @@ class CapabilityRegistry:
                     timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
                     label=f"registry cancellation waiter {name}",
                 )
-        return finish(result, ToolCallCompleted(success=not result.is_error))
+        outcome = (
+            result.tool_call_outcome
+            if result.tool_call_outcome is not None
+            else ToolCallCompleted(success=not result.is_error)
+        )
+        return finish(result, outcome)
 
 
     def list_tools(self) -> list[str]:

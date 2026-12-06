@@ -15,7 +15,7 @@ from backend.async_cleanup import to_thread_cancel_safe
 from backend.llm.source_context_metadata import source_context_metadata
 from backend.mcp.result_projection import truncate_history_output, truncate_output_items
 from backend.permissions.context import ToolExecutionContext
-from backend.tools.base import BaseTool, ToolResult, ToolSchema, artifact_owner_workspace_root, validate_tool_input
+from backend.tools.base import BaseTool, ToolCallFailed, ToolResult, ToolSchema, artifact_owner_workspace_root, validate_tool_input
 
 # Codex code-mode-protocol/src/host/mod.rs & code-mode-runtime/src/output/output_collection.rs
 BOUNDED_OUTPUT_MAX_BYTES = 1024 * 1024
@@ -281,12 +281,22 @@ class ToolExecTool(BaseTool):
             return ToolResult("tool_exec requires a QueryEngine-owned code runtime.", is_error=True, status="failed")
         parsed_code, pragma_options, pragma_error = parse_exec_source(args.get("code"))
         if pragma_error:
-            return ToolResult(pragma_error, is_error=True, status="failed")
+            return ToolResult(
+                pragma_error,
+                is_error=True,
+                status="failed",
+                tool_call_outcome=ToolCallFailed(handler_executed=True),
+            )
         merged_args = {**args, **pragma_options, "code": parsed_code}
         if pragma_options:
             error = validate_tool_input(self, merged_args)
             if error:
-                return ToolResult(error, is_error=True, status="failed")
+                return ToolResult(
+                    error,
+                    is_error=True,
+                    status="failed",
+                    tool_call_outcome=ToolCallFailed(handler_executed=True),
+                )
         max_output_tokens = merged_args.get("max_output_tokens", 10000)
         result = await context.run_context.code_execution.execute(
             merged_args["code"],
