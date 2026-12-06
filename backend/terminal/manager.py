@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import inspect
 import logging
 import os
@@ -12,6 +13,7 @@ import time
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Callable, Coroutine
 
 from backend.agent.execution_lifecycle import ExecutionLifecycle
@@ -22,9 +24,12 @@ from backend.async_cleanup import (
 from backend.sandbox import SandboxPolicy, SandboxRunner
 from backend.terminal.task_output import (
     DurableTaskOutput,
+    _decode_bounded_utf8_prefix,
+    _join_output_preview,
     cleanup_task_output_owner,
     delete_task_output,
     format_task_output,
+    preview_text_output,
 )
 from backend.terminal.task_persistence import (
     PersistedTaskState,
@@ -86,6 +91,170 @@ def _stall_tail_looks_like_prompt(output: str) -> bool:
 
     return any(pattern.search(last_line) for pattern in _STALL_PROMPT_RE)
 MAX_BACKGROUND_LIVE_TAIL = MAX_TOOL_RESULT_BYTES
+UNIFIED_EXEC_PENDING_MAX_BYTES = 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class ConsumedOutputChunk:
+    """One incrementally consumed model-facing terminal output delta."""
+
+    text: str
+    truncated: bool
+    output_path: str
+    raw_bytes: int
+    next_cursor: int | None
+    end_cursor: int | None
+    omitted_bytes: int = 0
+
+
+def _strip_leading_utf8_continuations(data: bytes | bytearray) -> tuple[bytes, int]:
+    """Drop leading UTF-8 continuation bytes so tail slices start on a valid codepoint."""
+    idx = 0
+    length = len(data)
+    while idx < length and (data[idx] & 0xC0) == 0x80:
+        idx += 1
+    return bytes(data[idx:]), idx
+
+
+def _utf8_complete_end(stream: Any, start: int, size: int, *, at_eof: bool) -> int:
+    """Return the byte offset <= size excluding any incomplete trailing UTF-8 sequence while running."""
+    if at_eof or size <= start:
+        return size
+    probe_len = min(size - start, 4)
+    stream.seek(size - probe_len)
+    probe = stream.read(probe_len)
+    if not probe:
+        return size
+    for offset in range(len(probe) - 1, -1, -1):
+        lead = probe[offset]
+        if (lead & 0xC0) == 0x80:
+            continue
+        if lead < 0x80:
+            return size
+        if (lead & 0xE0) == 0xC0:
+            expected = 2
+        elif (lead & 0xF0) == 0xE0:
+            expected = 3
+        elif (lead & 0xF8) == 0xF0:
+            expected = 4
+        else:
+            return size
+        avail = len(probe) - offset
+        return size - avail if avail < expected else size
+    return size
+
+
+class _BoundedPendingOutputBuffer:
+    """Bounded head/tail pending buffer for in-memory commands without a durable output file."""
+
+    def __init__(self, max_bytes: int = UNIFIED_EXEC_PENDING_MAX_BYTES) -> None:
+        self._max_bytes = max(1, int(max_bytes))
+        self._head_budget = self._max_bytes // 2
+        self._tail_budget = self._max_bytes - self._head_budget
+        self._head = bytearray()
+        self._tail = bytearray()
+        self._omitted_bytes = 0
+        self._total_bytes = 0
+
+    def push_text(self, piece: str) -> None:
+        if not piece:
+            return
+        encoded = piece.encode("utf-8")
+        self._total_bytes += len(encoded)
+        if not self._tail and self._omitted_bytes == 0 and len(self._head) < self._head_budget:
+            remaining_head = self._head_budget - len(self._head)
+            if len(encoded) <= remaining_head:
+                self._head.extend(encoded)
+                return
+            # Split on a UTF-8 boundary so head never ends mid-character.
+            split_at = remaining_head
+            while split_at > 0 and (encoded[split_at] & 0xC0) == 0x80:
+                split_at -= 1
+            if split_at > 0:
+                self._head.extend(encoded[:split_at])
+            encoded = encoded[split_at:]
+        if not encoded:
+            return
+        if self._tail_budget <= 0:
+            self._omitted_bytes += len(encoded)
+            return
+        self._tail.extend(encoded)
+        if len(self._tail) > self._tail_budget:
+            overflow = len(self._tail) - self._tail_budget
+            trimmed, extra = _strip_leading_utf8_continuations(self._tail[overflow:])
+            self._omitted_bytes += overflow + extra
+            self._tail = bytearray(trimmed)
+
+    def drain(self) -> tuple[str, int, int]:
+        if self._total_bytes == 0 and not self._head and not self._tail:
+            return "", 0, 0
+        head_text = self._head.decode("utf-8", errors="replace")
+        tail_text = self._tail.decode("utf-8", errors="replace")
+        omitted = self._omitted_bytes
+        total = self._total_bytes
+        self.clear()
+        if omitted > 0:
+            return _join_output_preview(head_text, tail_text, omitted), omitted, total
+        return head_text + tail_text, 0, total
+
+    def clear(self) -> None:
+        self._head.clear()
+        self._tail.clear()
+        self._omitted_bytes = 0
+        self._total_bytes = 0
+
+
+def _read_unconsumed_file_delta(
+    path: str,
+    start_cursor: int,
+    max_chars: int,
+    *,
+    at_eof: bool,
+) -> tuple[ConsumedOutputChunk, int]:
+    """Read only newly produced UTF-8 bytes from ``start_cursor`` without duplicating earlier output."""
+    limit = max(1, int(max_chars))
+    with Path(path).open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        start = max(0, min(int(start_cursor), size))
+        effective_end = _utf8_complete_end(stream, start, size, at_eof=at_eof)
+        delta_bytes = effective_end - start
+        if delta_bytes <= 0:
+            return ConsumedOutputChunk("", False, path, 0, start, start, 0), start
+        stream.seek(start)
+        read_len = min(delta_bytes, max(4096, limit * 4 + 4))
+        raw = stream.read(read_len)
+        if len(raw) == delta_bytes:
+            decoded = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(raw, final=True)
+            if len(decoded) <= limit:
+                return ConsumedOutputChunk(decoded, False, path, delta_bytes, effective_end, effective_end, 0), effective_end
+        head_chars = limit // 2
+        head, head_consumed = _decode_bounded_utf8_prefix(raw, head_chars, at_eof=True)
+        head_end = min(effective_end, start + head_consumed)
+        tail_chars = limit - len(head)
+        if tail_chars > 0 and effective_end > head_end:
+            tail_offset = max(head_end, effective_end - tail_chars * 4 - 4)
+            stream.seek(tail_offset)
+            tail_raw = stream.read(effective_end - tail_offset)
+            if tail_offset > head_end:
+                tail_raw, _ = _strip_leading_utf8_continuations(tail_raw)
+            tail = tail_raw.decode("utf-8", errors="replace")[-tail_chars:]
+        else:
+            tail = ""
+    omitted = max(0, effective_end - head_end - len(tail.encode("utf-8")))
+    text = _join_output_preview(head, tail, omitted) if omitted > 0 else (head + tail)
+    truncated = omitted > 0
+    return (
+        ConsumedOutputChunk(
+            text=text,
+            truncated=truncated,
+            output_path=path,
+            raw_bytes=delta_bytes,
+            next_cursor=head_end if truncated else effective_end,
+            end_cursor=effective_end,
+            omitted_bytes=omitted,
+        ),
+        effective_end,
+    )
 
 
 @dataclass
@@ -143,19 +312,31 @@ class BackgroundCommand:
     startup_ready: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     elicitations: Any = field(default=None, repr=False)
     last_accessed_at: float = field(default_factory=time.monotonic, repr=False)
+    consumed_output_bytes: int = 0
+    _pending_output: _BoundedPendingOutputBuffer = field(
+        default_factory=_BoundedPendingOutputBuffer, repr=False
+    )
+
+    def __post_init__(self) -> None:
+        if self.output and not self.output_path:
+            self._pending_output.push_text(self.output)
 
     def append_live_output(self, piece: str) -> None:
         """Persist one streamed chunk and keep only a bounded in-memory tail."""
         self.output_changed.set()
         if not piece:
             return
+        wrote_to_file = False
         if self.task_output is not None and not self.output_write_error:
             try:
                 self.task_output.append(piece)
                 self.output_bytes = self.task_output.bytes_written
                 self.output_chars = self.task_output.characters_written
+                wrote_to_file = True
             except OSError as exc:
                 self.output_write_error = str(exc)
+        if not wrote_to_file:
+            self._pending_output.push_text(piece)
         combined = f"{self.output}{piece}"
         self.output = truncate_text_tail(
             combined,
@@ -1133,6 +1314,79 @@ class BackgroundCommandManager:
             return False
         return await self._cancel_unscoped(command_id)
 
+    def mark_output_consumed(
+        self,
+        command_id: str,
+        byte_offset: int | None = None,
+        *,
+        conversation_id: str,
+    ) -> None:
+        """Advance the model's incremental output consumption cursor without mutating transcript."""
+        command = self.get_status(command_id, conversation_id=conversation_id)
+        if command is None:
+            return
+        if byte_offset is not None:
+            command.consumed_output_bytes = max(command.consumed_output_bytes, max(0, int(byte_offset)))
+        else:
+            command.consumed_output_bytes = max(command.consumed_output_bytes, int(command.output_bytes or 0))
+        if not command.output_path or command.output_write_error:
+            command._pending_output.clear()
+
+    def _consume_output_locked(
+        self,
+        command: BackgroundCommand,
+        *,
+        max_chars: int,
+    ) -> ConsumedOutputChunk:
+        """Drain only newly produced output since the last model consumption."""
+        if command.output_path and not command.output_write_error:
+            try:
+                chunk, next_consumed = _read_unconsumed_file_delta(
+                    command.output_path,
+                    command.consumed_output_bytes,
+                    max_chars,
+                    at_eof=(command.status != "running"),
+                )
+                command.consumed_output_bytes = max(command.consumed_output_bytes, next_consumed)
+                command._pending_output.clear()
+                return chunk
+            except OSError as exc:
+                logger.debug(
+                    "Incremental background output read failed for %s: %s",
+                    command.command_id,
+                    exc,
+                )
+        text, omitted_bytes, raw_bytes = command._pending_output.drain()
+        command.consumed_output_bytes = max(
+            command.consumed_output_bytes + raw_bytes,
+            int(command.output_bytes or 0),
+        )
+        truncated = omitted_bytes > 0
+        if max_chars > 0 and len(text) > max_chars:
+            text = preview_text_output(text, max_chars)
+            truncated = True
+        return ConsumedOutputChunk(
+            text=text,
+            truncated=truncated,
+            output_path="",
+            raw_bytes=raw_bytes,
+            next_cursor=command.consumed_output_bytes,
+            end_cursor=command.consumed_output_bytes,
+            omitted_bytes=omitted_bytes,
+        )
+
+    def consume_output(
+        self,
+        command_id: str,
+        *,
+        conversation_id: str,
+        max_chars: int,
+    ) -> ConsumedOutputChunk | None:
+        command = self.get_status(command_id, conversation_id=conversation_id)
+        if command is None:
+            return None
+        return self._consume_output_locked(command, max_chars=max_chars)
+
     async def write_stdin(
         self,
         command_id: str,
@@ -1145,6 +1399,60 @@ class BackgroundCommandManager:
         wait_ms: int = 0,
         cursor: int | None = None,
     ) -> int:
+        written, _ = await self._write_stdin_impl(
+            command_id,
+            chars,
+            conversation_id=conversation_id,
+            close_stdin=close_stdin,
+            context=context,
+            authorize_input=authorize_input,
+            wait_ms=wait_ms,
+            cursor=cursor,
+            consume_max_chars=None,
+        )
+        return written
+
+    async def write_stdin_consume(
+        self,
+        command_id: str,
+        chars: str,
+        *,
+        conversation_id: str,
+        close_stdin: bool = False,
+        context: Any = None,
+        authorize_input: Callable[[TerminalInputApproval], Any] | None = None,
+        wait_ms: int = 0,
+        cursor: int | None = None,
+        max_chars: int = MAX_BACKGROUND_LIVE_TAIL,
+    ) -> tuple[int, ConsumedOutputChunk]:
+        """Atomically write stdin, wait, and drain newly produced output under the terminal lock."""
+        written, consumed = await self._write_stdin_impl(
+            command_id,
+            chars,
+            conversation_id=conversation_id,
+            close_stdin=close_stdin,
+            context=context,
+            authorize_input=authorize_input,
+            wait_ms=wait_ms,
+            cursor=cursor,
+            consume_max_chars=max(1, int(max_chars)),
+        )
+        assert consumed is not None
+        return written, consumed
+
+    async def _write_stdin_impl(
+        self,
+        command_id: str,
+        chars: str,
+        *,
+        conversation_id: str,
+        close_stdin: bool = False,
+        context: Any = None,
+        authorize_input: Callable[[TerminalInputApproval], Any] | None = None,
+        wait_ms: int = 0,
+        cursor: int | None = None,
+        consume_max_chars: int | None = None,
+    ) -> tuple[int, ConsumedOutputChunk | None]:
         command = self.get_status(command_id, conversation_id=conversation_id)
         if command is None:
             raise KeyError(command_id)
@@ -1248,7 +1556,12 @@ class BackgroundCommandManager:
             await self._wait_for_output(command, wait_ms=wait_ms, cursor=cursor,
                 cancel_event=context.cancel_event if context is not None else None,
                 elicitations=context.run_context.elicitations if context is not None and context.run_context is not None else None)
-        return len(payload)
+            consumed = (
+                self._consume_output_locked(command, max_chars=consume_max_chars)
+                if consume_max_chars is not None
+                else None
+            )
+        return len(payload), consumed
 
     def _verify_interaction_instance(self, command_id, command, process, conversation_id, *, interrupt=False):
         if self.get_status(command_id, conversation_id=conversation_id) is not command or self._processes.get(command_id) is not process:

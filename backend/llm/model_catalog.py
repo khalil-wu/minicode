@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 import json
 from pathlib import Path
@@ -155,6 +157,11 @@ def terminal_model_id(model: str) -> str:
 _CATALOG_LOCK = threading.RLock()
 _CUSTOM_MODEL_CATALOG: dict[str, ResponsesModelCatalogEntry] = {}
 _CUSTOM_MODEL_CATALOG_SOURCE: str = ""
+_SCOPED_CATALOG_UNSET = object()
+_SCOPED_CUSTOM_MODEL_CATALOG: ContextVar[Any] = ContextVar(
+    "minicode_scoped_custom_model_catalog",
+    default=_SCOPED_CATALOG_UNSET,
+)
 
 
 def _parse_custom_catalog_entry(slug: str, raw: Any) -> ResponsesModelCatalogEntry:
@@ -241,6 +248,49 @@ def load_custom_model_catalog_json(path: Path | str) -> dict[str, ResponsesModel
     return parse_custom_model_catalog_payload(payload)
 
 
+def resolve_custom_model_catalog_from_settings(
+    settings_data: Mapping[str, Any] | None,
+    *,
+    base_dir: Path | None = None,
+) -> tuple[Path | None, dict[str, ResponsesModelCatalogEntry]]:
+    """Resolve `model_catalog_json` for one config/runtime scope without global side effects."""
+    if not isinstance(settings_data, Mapping):
+        return None, {}
+    raw = settings_data.get("model_catalog_json")
+    if raw is None:
+        return None, {}
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("model_catalog_json must be a non-empty file path string")
+    candidate = Path(raw.strip()).expanduser()
+    if not candidate.is_absolute():
+        anchor = base_dir.expanduser().resolve() if isinstance(base_dir, Path) else Path.cwd().resolve()
+        candidate = (anchor / candidate).resolve()
+    entries = load_custom_model_catalog_json(candidate)
+    return candidate, {slug: entry for slug, entry in entries.items()}
+
+
+def is_custom_model_catalog_scoped() -> bool:
+    """True when the current task/thread has an explicit config-scoped catalog active."""
+    return _SCOPED_CUSTOM_MODEL_CATALOG.get() is not _SCOPED_CATALOG_UNSET
+
+
+@contextmanager
+def scoped_custom_model_catalog(
+    entries: Mapping[str, ResponsesModelCatalogEntry] | None,
+):
+    """Bind an isolated custom model catalog for the current config/runtime evaluation."""
+    normalized = {
+        str(slug or "").strip().lower(): entry
+        for slug, entry in (entries or {}).items()
+        if str(slug or "").strip()
+    }
+    token = _SCOPED_CUSTOM_MODEL_CATALOG.set(normalized)
+    try:
+        yield normalized
+    finally:
+        _SCOPED_CUSTOM_MODEL_CATALOG.reset(token)
+
+
 def register_custom_model_catalog(
     entries: Mapping[str, ResponsesModelCatalogEntry],
     *,
@@ -266,11 +316,32 @@ def clear_custom_model_catalog() -> None:
 
 
 def custom_model_catalog_snapshot() -> dict[str, ResponsesModelCatalogEntry]:
+    scoped = _SCOPED_CUSTOM_MODEL_CATALOG.get()
+    if scoped is not _SCOPED_CATALOG_UNSET:
+        return dict(scoped)
     with _CATALOG_LOCK:
         return dict(_CUSTOM_MODEL_CATALOG)
 
 
-def _merged_model_catalog() -> dict[str, ResponsesModelCatalogEntry]:
+def _merged_model_catalog(
+    custom_catalog: Mapping[str, ResponsesModelCatalogEntry] | None = None,
+) -> dict[str, ResponsesModelCatalogEntry]:
+    if custom_catalog is not None:
+        if not custom_catalog:
+            return _RESPONSES_MODEL_CATALOG
+        merged = dict(_RESPONSES_MODEL_CATALOG)
+        for slug, entry in custom_catalog.items():
+            clean = str(slug or "").strip().lower()
+            if clean:
+                merged[clean] = entry
+        return merged
+    scoped = _SCOPED_CUSTOM_MODEL_CATALOG.get()
+    if scoped is not _SCOPED_CATALOG_UNSET:
+        if not scoped:
+            return _RESPONSES_MODEL_CATALOG
+        merged = dict(_RESPONSES_MODEL_CATALOG)
+        merged.update(scoped)
+        return merged
     with _CATALOG_LOCK:
         if not _CUSTOM_MODEL_CATALOG:
             return _RESPONSES_MODEL_CATALOG
@@ -279,21 +350,27 @@ def _merged_model_catalog() -> dict[str, ResponsesModelCatalogEntry]:
         return merged
 
 
-def responses_model_catalog_exact(model: str) -> bool:
+def responses_model_catalog_exact(
+    model: str,
+    *,
+    custom_catalog: Mapping[str, ResponsesModelCatalogEntry] | None = None,
+) -> bool:
     """True only for a catalog id or its alias, never for a prefix lookalike."""
     from backend.llm.bedrock import MODEL_ALIASES
     model_id = terminal_model_id(model)
-    catalog = _merged_model_catalog()
+    catalog = _merged_model_catalog(custom_catalog)
     return MODEL_ALIASES.get(model_id, model_id) in catalog
 
 
 def responses_model_catalog_entry(
     model: str,
+    *,
+    custom_catalog: Mapping[str, ResponsesModelCatalogEntry] | None = None,
 ) -> ResponsesModelCatalogEntry | None:
     from backend.llm.bedrock import MODEL_ALIASES
     model_id = terminal_model_id(model)
     source_id = MODEL_ALIASES.get(model_id, model_id)
-    catalog = _merged_model_catalog()
+    catalog = _merged_model_catalog(custom_catalog)
     entry = catalog.get(source_id)
     if entry is None:
         matches = (name for name in catalog if source_id.startswith(name))
@@ -309,10 +386,13 @@ __all__ = [
     "ResponsesModelCatalogEntry",
     "clear_custom_model_catalog",
     "custom_model_catalog_snapshot",
+    "is_custom_model_catalog_scoped",
     "load_custom_model_catalog_json",
     "parse_custom_model_catalog_payload",
     "register_custom_model_catalog",
+    "resolve_custom_model_catalog_from_settings",
     "responses_model_catalog_entry",
     "responses_model_catalog_exact",
+    "scoped_custom_model_catalog",
     "terminal_model_id",
 ]

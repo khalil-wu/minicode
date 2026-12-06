@@ -149,6 +149,7 @@ class ModelRuntime:
         self._cwd = cwd if cwd is not None else STATE_ROOT
         self._network_policy = network_policy
         self._gcp_auth_owner = None
+        self._custom_model_catalog: dict[str, Any] = {}
         self._base_providers = self._load_base_providers()
         self._models_path = (
             Path(models_path).expanduser().resolve(strict=False)
@@ -255,8 +256,22 @@ class ModelRuntime:
     _auth_method = staticmethod(_oauth_method)
     _base_model = staticmethod(_base_model)
 
+    @property
+    def custom_model_catalog(self) -> dict[str, Any]:
+        return dict(self._custom_model_catalog)
+
+    def _resolve_custom_model_catalog(self, settings: Mapping[str, Any] | None) -> dict[str, Any]:
+        from backend.llm.model_catalog import resolve_custom_model_catalog_from_settings
+
+        _, entries = resolve_custom_model_catalog_from_settings(
+            settings,
+            base_dir=getattr(self, "_cwd", None),
+        )
+        return entries
+
     def _load_base_providers(self) -> dict[str, dict[str, Any]]:
         from backend.llm.gcp import base_provider
+        from backend.llm.model_catalog import scoped_custom_model_catalog
         from backend.llm.oss_providers import (
             configured_model_provider_definitions,
             extract_model_provider_overrides,
@@ -266,84 +281,87 @@ class ModelRuntime:
         settings = self._settings_snapshot
         if settings is None:
             settings = _load_effective_settings_json()
-        providers = _load_base_providers(
-            openai=get_openai_settings(settings, resolve_credentials=False),
-            anthropic=get_anthropic_settings(settings, resolve_credentials=False),
-            custom=get_custom_settings(settings, resolve_credentials=False),
-            profiles=get_provider_profiles(settings, resolve_credentials=False),
-        )
-        providers["gcp"] = base_provider(settings)
-        # Apply Codex `[model_providers.<id>]` overrides onto built-in base definitions
-        # without expanding secret env vars into metadata definitions.
-        for builtin_id in ("openai", "anthropic", "custom", "gcp"):
-            definition = providers.get(builtin_id)
-            if not isinstance(definition, dict):
-                continue
-            overrides = extract_model_provider_overrides(builtin_id, settings)
-            if not overrides:
-                continue
-            if "base_url" in overrides:
-                definition["base_url"] = overrides["base_url"]
-                definition["models"] = tuple(
-                    replace(m, base_url=overrides["base_url"]) for m in definition.get("models", ())
-                )
-            if "wire_api" in overrides:
-                wire = overrides["wire_api"]
-                mapped_api = (
-                    "anthropic-messages"
-                    if wire == "anthropic"
-                    else "openai-responses"
-                    if wire == "responses"
-                    else "openai-completions"
-                )
-                definition["api"] = mapped_api
-                definition["models"] = tuple(
-                    replace(m, api=mapped_api) for m in definition.get("models", ())
-                )
-            if "http_headers" in overrides:
-                merged_static = resolve_provider_headers(
-                    overrides.get("http_headers"),
-                    None,
-                    base_headers=tuple((definition.get("headers") or {}).items()),
-                    resolve_env_headers=False,
-                )
-                definition["headers"] = dict(merged_static)
-            if "env_http_headers" in overrides:
-                definition["env_http_headers"] = dict(overrides["env_http_headers"])
-            if "query_params" in overrides:
-                definition["query_params"] = dict(overrides["query_params"])
-            for field_name in (
-                "request_max_retries",
-                "stream_max_retries",
-                "stream_idle_timeout_ms",
-                "websocket_connect_timeout_ms",
-                "supports_websockets",
-                "supports_standalone_web_search",
-                "command_auth",
-                "aws",
-                "env_key",
-                "env_key_instructions",
-            ):
-                if field_name in overrides:
-                    definition[field_name] = overrides[field_name]
-            if overrides.get("experimental_bearer_token"):
-                definition["has_experimental_bearer_token"] = True
-            if any(
-                overrides.get(k)
-                for k in ("env_key", "experimental_bearer_token", "command_auth", "aws")
-            ):
-                definition["has_explicit_mp_auth"] = True
-            if "external_web_access" in overrides:
-                definition["supports_hosted_web_search"] = bool(overrides["external_web_access"])
-            elif overrides.get("supports_standalone_web_search") and definition.get("supports_hosted_web_search") is None:
-                definition["supports_hosted_web_search"] = True
-        providers.update(
-            configured_model_provider_definitions(
-                settings,
-                existing_ids=frozenset(providers),
+        custom_catalog = self._resolve_custom_model_catalog(settings)
+        self._custom_model_catalog = custom_catalog
+        with scoped_custom_model_catalog(custom_catalog):
+            providers = _load_base_providers(
+                openai=get_openai_settings(settings, resolve_credentials=False),
+                anthropic=get_anthropic_settings(settings, resolve_credentials=False),
+                custom=get_custom_settings(settings, resolve_credentials=False),
+                profiles=get_provider_profiles(settings, resolve_credentials=False),
             )
-        )
-        return providers
+            providers["gcp"] = base_provider(settings)
+            # Apply Codex `[model_providers.<id>]` overrides onto built-in base definitions
+            # without expanding secret env vars into metadata definitions.
+            for builtin_id in ("openai", "anthropic", "custom", "gcp"):
+                definition = providers.get(builtin_id)
+                if not isinstance(definition, dict):
+                    continue
+                overrides = extract_model_provider_overrides(builtin_id, settings)
+                if not overrides:
+                    continue
+                if "base_url" in overrides:
+                    definition["base_url"] = overrides["base_url"]
+                    definition["models"] = tuple(
+                        replace(m, base_url=overrides["base_url"]) for m in definition.get("models", ())
+                    )
+                if "wire_api" in overrides:
+                    wire = overrides["wire_api"]
+                    mapped_api = (
+                        "anthropic-messages"
+                        if wire == "anthropic"
+                        else "openai-responses"
+                        if wire == "responses"
+                        else "openai-completions"
+                    )
+                    definition["api"] = mapped_api
+                    definition["models"] = tuple(
+                        replace(m, api=mapped_api) for m in definition.get("models", ())
+                    )
+                if "http_headers" in overrides:
+                    merged_static = resolve_provider_headers(
+                        overrides.get("http_headers"),
+                        None,
+                        base_headers=tuple((definition.get("headers") or {}).items()),
+                        resolve_env_headers=False,
+                    )
+                    definition["headers"] = dict(merged_static)
+                if "env_http_headers" in overrides:
+                    definition["env_http_headers"] = dict(overrides["env_http_headers"])
+                if "query_params" in overrides:
+                    definition["query_params"] = dict(overrides["query_params"])
+                for field_name in (
+                    "request_max_retries",
+                    "stream_max_retries",
+                    "stream_idle_timeout_ms",
+                    "websocket_connect_timeout_ms",
+                    "supports_websockets",
+                    "supports_standalone_web_search",
+                    "command_auth",
+                    "aws",
+                    "env_key",
+                    "env_key_instructions",
+                ):
+                    if field_name in overrides:
+                        definition[field_name] = overrides[field_name]
+                if overrides.get("experimental_bearer_token"):
+                    definition["has_experimental_bearer_token"] = True
+                if any(
+                    overrides.get(k)
+                    for k in ("env_key", "experimental_bearer_token", "command_auth", "aws")
+                ):
+                    definition["has_explicit_mp_auth"] = True
+                if "external_web_access" in overrides:
+                    definition["supports_hosted_web_search"] = bool(overrides["external_web_access"])
+                elif overrides.get("supports_standalone_web_search") and definition.get("supports_hosted_web_search") is None:
+                    definition["supports_hosted_web_search"] = True
+            providers.update(
+                configured_model_provider_definitions(
+                    settings,
+                    existing_ids=frozenset(providers),
+                )
+            )
+            return providers
 
     def _provider_lock(self, provider_id: str, *, oauth: bool) -> asyncio.Lock:
         clean_id = _clean_text(provider_id)
@@ -1461,6 +1479,7 @@ class ModelRuntime:
         self.assert_active()
         if settings_snapshot is not None:
             self._settings_snapshot = deepcopy(dict(settings_snapshot))
+        previous_catalog = dict(self._custom_model_catalog)
         refreshed = self._load_base_providers()
         model_configs = (
             self._model_configs
@@ -1470,6 +1489,7 @@ class ModelRuntime:
         if (
             refreshed == self._base_providers
             and model_configs == self._model_configs
+            and self._custom_model_catalog == previous_catalog
         ):
             return
         changed_providers = {
@@ -3086,22 +3106,28 @@ class ModelRuntime:
         return tuple(available)
 
     def _refresh_available_snapshot(self, *, apply_filters: bool) -> None:
-        self._available_snapshot = self._compute_available(
-            apply_filters=apply_filters,
-            apply_model_modifiers=apply_filters,
-        )
+        from backend.llm.model_catalog import scoped_custom_model_catalog
+
+        with scoped_custom_model_catalog(self._custom_model_catalog):
+            self._available_snapshot = self._compute_available(
+                apply_filters=apply_filters,
+                apply_model_modifiers=apply_filters,
+            )
 
     def _record_availability_failure(self, exc: BaseException) -> None:
         self._availability_error = str(exc) or type(exc).__name__
         self._available_snapshot = ()
 
     def get_available(self, provider_id: str | None = None) -> tuple[ModelDefinition, ...]:
+        from backend.llm.model_catalog import scoped_custom_model_catalog
+
         try:
-            available = self._compute_available(
-                provider_id,
-                apply_filters=True,
-                apply_model_modifiers=True,
-            )
+            with scoped_custom_model_catalog(self._custom_model_catalog):
+                available = self._compute_available(
+                    provider_id,
+                    apply_filters=True,
+                    apply_model_modifiers=True,
+                )
         except Exception as exc:
             if provider_id is None:
                 self._record_availability_failure(exc)
@@ -3519,6 +3545,7 @@ class ModelRuntime:
             self._base_providers.get(clean_provider),
             self._model_configs.get(clean_provider),
             self._extension_providers.get(clean_provider),
+            self._custom_model_catalog,
         )
         source_serialized = json.dumps(
             source_values,
@@ -3548,14 +3575,17 @@ class ModelRuntime:
                 and base_for_dynamic.get("dynamic_models_allowed")
                 and model_key[1]
             ):
-                model = _base_model(
-                    clean_provider,
-                    model_key[1],
-                    api=str(base_for_dynamic.get("api") or "openai-responses"),
-                    base_url=_clean_text(base_for_dynamic.get("base_url")),
-                    max_tokens=int(base_for_dynamic.get("max_tokens") or 0),
-                    settings=base_for_dynamic,
-                )
+                from backend.llm.model_catalog import scoped_custom_model_catalog
+
+                with scoped_custom_model_catalog(self._custom_model_catalog):
+                    model = _base_model(
+                        clean_provider,
+                        model_key[1],
+                        api=str(base_for_dynamic.get("api") or "openai-responses"),
+                        base_url=_clean_text(base_for_dynamic.get("base_url")),
+                        max_tokens=int(base_for_dynamic.get("max_tokens") or 0),
+                        settings=base_for_dynamic,
+                    )
         if model is None:
             raise ProviderRegistrationError(
                 f"Unknown model '{clean_provider}/{_clean_text(model_id)}'"
@@ -3663,11 +3693,16 @@ class ModelRuntime:
             if "supports_hosted_web_search" in base and base.get("supports_hosted_web_search") is not None
             else model.supports_hosted_web_search
         )
+        gcp_auth = self._gcp_auth() if clean_provider == "gcp" else None
         return ProviderAdapterSpec(
             provider_id=clean_provider,
-            request_auth=self._gcp_auth().request_auth if clean_provider == "gcp" else None,
+            request_auth=gcp_auth.request_auth if gcp_auth is not None else None,
             aws=self._provider_aws_config(clean_provider),
-            command_auth=base.get("command_auth") if isinstance(base.get("command_auth"), Mapping) else None,
+            command_auth=(
+                dict(gcp_auth.request_auth.config)
+                if gcp_auth is not None
+                else (base.get("command_auth") if isinstance(base.get("command_auth"), Mapping) else None)
+            ),
             model_id=model.id,
             api=model.api,
             api_key=api_key,
@@ -3793,6 +3828,11 @@ class ModelRuntime:
             )
             if levels else ""
         )
+        from backend.llm.model_catalog import scoped_custom_model_catalog
+
+        with scoped_custom_model_catalog(self._custom_model_catalog):
+            wire_effort = reasoning_effort_wire_value(model.id if model is not None else "", effective_effort)
+            wire_map = reasoning_effort_wire_map(model.id if model is not None else "")
         return {
             "provider_id": clean_id,
             "display_name": (_clean_text(extension.get("name")) or _clean_text(config.get("name"))
@@ -3807,8 +3847,8 @@ class ModelRuntime:
             "reasoning_effort": configured_effort,
             "configured_reasoning_effort": configured_effort,
             "effective_reasoning_effort": effective_effort,
-            "wire_reasoning_effort": reasoning_effort_wire_value(model.id if model is not None else "", effective_effort),
-            "reasoning_effort_wire_map": reasoning_effort_wire_map(model.id if model is not None else ""),
+            "wire_reasoning_effort": wire_effort,
+            "reasoning_effort_wire_map": wire_map,
             "reasoning_effort_supported": bool(levels),
             "reasoning_effort_levels": levels,
             "context_window": metadata["context_window"],

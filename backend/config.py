@@ -21,9 +21,9 @@ from backend.application_network import ApplicationNetworkDenied, ApplicationNet
 from backend.config_requirements import normalize_string_array
 from backend.feature_flags import FeatureFlags, coerce_feature_bool, load_feature_flags
 from backend.llm.model_catalog import (
-    load_custom_model_catalog_json,
-    register_custom_model_catalog,
+    resolve_custom_model_catalog_from_settings,
     responses_model_catalog_entry,
+    scoped_custom_model_catalog,
 )
 from backend.llm.model_request_policy import ModelRequestPolicy
 from backend.permissions.approval_policy import ApprovalPolicy
@@ -184,10 +184,10 @@ _load_env_file(PROJECT_ROOT / "backend" / ".env")
 
 # Published model capacities live separately from the common application default.
 
-def resolve_context_window(model: str) -> int:
+def resolve_context_window(model: str, *, custom_catalog: Mapping[str, Any] | None = None) -> int:
     """Backward-compatible numeric context-window resolver."""
 
-    return resolve_context_window_details(model).tokens
+    return resolve_context_window_details(model, custom_catalog=custom_catalog).tokens
 
 
 @dataclass(frozen=True)
@@ -553,21 +553,11 @@ def _configured_model_catalog_json(
     *,
     cwd: Path | None | object = _CONFIG_CWD_UNSET,
 ) -> tuple[Path | None, dict[str, Any]]:
-    raw = settings_data.get("model_catalog_json")
-    if raw is None:
-        return None, {}
-    if not isinstance(raw, str) or not raw.strip():
-        raise SettingsError("model_catalog_json must be a non-empty file path string")
-    candidate = Path(raw.strip()).expanduser()
-    if not candidate.is_absolute():
-        base_dir = cwd.expanduser().resolve() if isinstance(cwd, Path) else STATE_ROOT.resolve()
-        candidate = (base_dir / candidate).resolve()
+    base_dir = cwd.expanduser().resolve() if isinstance(cwd, Path) else STATE_ROOT.resolve()
     try:
-        entries = load_custom_model_catalog_json(candidate)
+        return resolve_custom_model_catalog_from_settings(settings_data, base_dir=base_dir)
     except ValueError as exc:
         raise SettingsError(str(exc)) from exc
-    register_custom_model_catalog(entries, source_path=str(candidate))
-    return candidate, {slug: entry for slug, entry in entries.items()}
 
 
 def _configured_openai_base_url(settings_data: Mapping[str, Any]) -> str | None:
@@ -1392,11 +1382,12 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
             llm_settings_data["llm"] = llm_copy
     resolved_provider = get_llm_provider(llm_settings_data)
     resolved_cwd = cwd if isinstance(cwd, Path) else STATE_ROOT
-    if resolved_provider == "gcp" or resolved_provider in {"ollama", "lmstudio"} or resolved_provider.lower() not in BUILTIN_PROVIDERS:
-        llm = load_llm_settings(llm_settings_data, resolve_credentials=resolve_credentials, cwd=resolved_cwd)
-    else:
-        llm = (load_llm_settings(llm_settings_data) if resolve_credentials
-               else load_llm_settings(llm_settings_data, resolve_credentials=False))
+    with scoped_custom_model_catalog(custom_model_catalog):
+        if resolved_provider == "gcp" or resolved_provider in {"ollama", "lmstudio"} or resolved_provider.lower() not in BUILTIN_PROVIDERS:
+            llm = load_llm_settings(llm_settings_data, resolve_credentials=resolve_credentials, cwd=resolved_cwd)
+        else:
+            llm = (load_llm_settings(llm_settings_data) if resolve_credentials
+                   else load_llm_settings(llm_settings_data, resolve_credentials=False))
     if llm.enable_request_compression != enable_req_compression:
         llm = replace(llm, enable_request_compression=enable_req_compression)
     if responses_api_metadata:
@@ -1511,7 +1502,10 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
     # unverified provenance on the LLM settings payload.
     default_total = int(getattr(llm, "context_window", 0) or 0)
     if default_total <= 0:
-        default_total = resolve_context_window(getattr(llm, "model", ""))
+        default_total = resolve_context_window(
+            getattr(llm, "model", ""),
+            custom_catalog=custom_model_catalog,
+        )
     total = _coerce_nonnegative_int(budget_data.get("total"), default_total)
     if total < 2:
         total = default_total

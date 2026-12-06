@@ -36,8 +36,17 @@ def _bash_parser() -> tree_sitter.Parser:
     return parser
 
 
+_GENERIC_DISPLAY_PATH_SEGMENTS = frozenset({"build", "dist", "node_modules", "src"})
+
+
 def _short_path(path: str) -> str:
-    return path.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1] or path
+    """Shorten a display path to its last meaningful segment, matching Codex ``short_display_path``."""
+    normalized = path.replace("\\", "/")
+    trimmed = normalized.rstrip("/")
+    for part in reversed(trimmed.split("/")):
+        if part and part not in _GENERIC_DISPLAY_PATH_SEGMENTS:
+            return part
+    return trimmed
 
 
 def _operands(args: list[str], value_flags: tuple[str, ...] = ()) -> list[str]:

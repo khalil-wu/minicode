@@ -99,13 +99,40 @@ def vertex_base_url(config) -> str:
     return f"https://aiplatform.googleapis.com/v1/projects/{project}/locations/{location}/publishers/openai/v1"
 
 
+def _resolve_credential_file_override(config) -> str | None:
+    """Extract and validate an optional absolute GCP credential_file path from provider config."""
+    if not isinstance(config, dict):
+        return None
+    raw = config["credential_file"] if "credential_file" in config else config.get("credentialFile")
+    if raw is None:
+        return None
+    if isinstance(raw, Path):
+        text = str(raw).strip()
+    elif isinstance(raw, str):
+        text = raw.strip()
+    else:
+        raise ValueError("model_providers.gcp.credential_file must be a path string")
+    if not text:
+        return None
+    expanded = Path(text).expanduser()
+    if not expanded.is_absolute():
+        raise ValueError("model_providers.gcp.credential_file must be an absolute path")
+    return str(expanded)
+
+
 def gcp_command_config(config, *, cwd: Path) -> dict:
     value = config.get("auth")
     if value is None:
         value = {"command": "gcloud.cmd" if os.name == "nt" else "gcloud",
             "args": ["auth", "application-default", "print-access-token"],
             "timeout_ms": 30000, "refresh_interval_ms": 3000000}
-    return command_auth_config(value, cwd=cwd)
+    auth_cfg = command_auth_config(value, cwd=cwd)
+    cred_file = _resolve_credential_file_override(config)
+    if cred_file is not None:
+        env = dict(auth_cfg.get("env") or {})
+        env["GOOGLE_APPLICATION_CREDENTIALS"] = cred_file
+        auth_cfg["env"] = env
+    return auth_cfg
 
 
 def vertex_model(model):
@@ -164,12 +191,16 @@ def llm_settings(settings, *, cwd: Path, model_override=None):
         default_headers=tuple(config.get("headers", {}).items()))
 
 
-def _ensure_gcp_login_allowed(config=None) -> None:
+def _ensure_gcp_login_allowed(config=None, *, config_layer_stack=None) -> None:
     """Enforce managed `allowed_login_methods` (1:1 with Codex gcp_setup.rs:37)."""
-    from backend.config import load_config
+    if config_layer_stack is None:
+        if config is not None:
+            config_layer_stack = config.config_layer_stack
+        else:
+            from backend.config import load_config_layer_stack
 
-    cfg = config if config is not None else load_config(cwd=None, resolve_credentials=False)
-    requirements = cfg.config_layer_stack.requirements.raw if cfg.config_layer_stack is not None else {}
+            config_layer_stack = load_config_layer_stack(cwd=None)
+    requirements = config_layer_stack.requirements.raw if config_layer_stack is not None else {}
     if "allowed_login_methods" not in requirements or requirements["allowed_login_methods"] is None:
         return
     methods = requirements["allowed_login_methods"]
@@ -221,13 +252,13 @@ async def setup_gcp_provider(
     """Validate and persist `[model_providers.gcp]` settings (1:1 Codex `gcp_setup.rs`)."""
     from backend.application_network import reload_application_config
     from backend.async_cleanup import to_thread_cancel_safe
-    from backend.config import SETTINGS_FILE, _update_settings_json, load_config
+    from backend.config import SETTINGS_FILE, _update_settings_json, load_config, load_config_layer_stack
     from backend.hooks.runtime import raise_if_config_change_blocked, run_config_change_hook
 
-    cfg = await to_thread_cancel_safe(lambda: load_config(cwd=cwd, resolve_credentials=False))
-    _ensure_gcp_login_allowed(config=cfg)
+    stack = await to_thread_cancel_safe(lambda: load_config_layer_stack(cwd=cwd))
+    _ensure_gcp_login_allowed(config_layer_stack=stack)
 
-    effective = cfg.config_layer_stack.effective_config() if cfg.config_layer_stack is not None else {}
+    effective = stack.effective_config() if stack is not None else {}
     existing_gcp = provider_config(effective) if isinstance(effective, dict) else {}
     if existing_gcp.get("base_url"):
         raise GcpSetupError(
@@ -246,15 +277,15 @@ async def setup_gcp_provider(
 
     resolved_cwd = (cwd or Path.cwd()).expanduser().resolve()
     clean_cred_file: str | None = None
-    if credential_file is not None and str(credential_file).strip():
+    if credential_file is not None:
         validated_path = await to_thread_cancel_safe(
             _validate_gcp_credential_file_strict, str(credential_file), cwd=resolved_cwd
         )
         clean_cred_file = str(validated_path)
-    elif credential_file is None:
+    else:
         # Clearing active user override: verify another non-user layer doesn't still force a credential_file.
-        if cfg.config_layer_stack is not None:
-            for layer in cfg.config_layer_stack.layers:
+        if stack is not None:
+            for layer in stack.layers:
                 if layer.source.kind == "user":
                     continue
                 layer_gcp = provider_config(layer.config) if isinstance(layer.config, dict) else {}
@@ -264,6 +295,11 @@ async def setup_gcp_provider(
                         reason="credentialFileInvalid",
                     )
 
+    if clean_cred_file is not None:
+        candidate_cfg["credential_file"] = clean_cred_file
+    else:
+        candidate_cfg.pop("credential_file", None)
+
     if verify_auth_command:
         default_gcloud = candidate_cfg.get("auth") is None
         if default_gcloud and shutil.which("gcloud.cmd" if os.name == "nt" else "gcloud") is None:
@@ -272,10 +308,6 @@ async def setup_gcp_provider(
                 reason="gcloudNotInstalled",
             )
         auth_cfg = gcp_command_config(candidate_cfg, cwd=resolved_cwd)
-        if clean_cred_file:
-            env = dict(auth_cfg.get("env") or {})
-            env["GOOGLE_APPLICATION_CREDENTIALS"] = clean_cred_file
-            auth_cfg["env"] = env
         try:
             await CommandBearerAuth(auth_cfg, provider_id="gcp").token(force=True)
         except FileNotFoundError as exc:

@@ -11,7 +11,14 @@ from backend.atomic_io import (
     file_mutation_locks,
 )
 from backend.feature_flags import coerce_feature_bool
-from backend.llm.model_catalog import MODEL_CONTEXT_WINDOW_DEFAULT, responses_model_catalog_entry, responses_model_catalog_exact
+from backend.llm.model_catalog import (
+    MODEL_CONTEXT_WINDOW_DEFAULT,
+    is_custom_model_catalog_scoped,
+    resolve_custom_model_catalog_from_settings,
+    responses_model_catalog_entry,
+    responses_model_catalog_exact,
+    scoped_custom_model_catalog,
+)
 from backend.llm.proxy_policy import normalize_provider_proxy_mode
 from backend.llm.provider_contracts import normalize_model_limit, normalize_tool_mode
 from collections.abc import Callable, Iterable
@@ -147,6 +154,7 @@ def resolve_context_window_details(
     *,
     provider_context_window: Any = 0,
     provider_max_context_window: Any = 0,
+    custom_catalog: Mapping[str, Any] | None = None,
 ) -> ContextWindowResolution:
     """Resolve context size with MiniCode-style model-metadata precedence.
 
@@ -155,7 +163,7 @@ def resolve_context_window_details(
     """
 
     model_id = str(model or "").strip()
-    catalog_entry = responses_model_catalog_entry(model_id)
+    catalog_entry = responses_model_catalog_entry(model_id, custom_catalog=custom_catalog)
     try:
         provider_max_value = int(provider_max_context_window or 0)
     except (TypeError, ValueError):
@@ -829,6 +837,8 @@ def _coerce_model_labels(value: Any) -> dict[str, str]:
 def get_provider_model_metadata(
     section: Mapping[str, Any] | None,
     model: str,
+    *,
+    custom_catalog: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resolve one model's enforceable metadata and its provenance."""
 
@@ -839,20 +849,21 @@ def get_provider_model_metadata(
     if not declared:
         terminal_id = model_id.rsplit("/", 1)[-1]
         declared = dict(catalog.get(terminal_id, {}))
-    known = responses_model_catalog_entry(model_id)
+    known = responses_model_catalog_entry(model_id, custom_catalog=custom_catalog)
     from backend.llm.source_context_metadata import source_context_metadata
 
     source_context = source_context_metadata(model_id.rsplit("/", 1)[-1])
     levels = _coerce_model_list(declared.get("reasoning_effort_levels"))
     if not levels and model_id == str(data.get("model") or "").strip():
         levels = _coerce_model_list(data.get("reasoning_effort_levels"))
-    if not levels and known is not None and responses_model_catalog_exact(model_id):
+    if not levels and known is not None and responses_model_catalog_exact(model_id, custom_catalog=custom_catalog):
         levels = list(known.reasoning_effort_levels)
     declared_max_context = _coerce_int(declared.get("max_context_window"), 0)
     resolution = resolve_context_window_details(
         model_id,
         provider_context_window=declared.get("context_window", 0),
         provider_max_context_window=declared_max_context,
+        custom_catalog=custom_catalog,
     )
     if declared_max_context > 0:
         max_context_window = declared_max_context
@@ -869,7 +880,11 @@ def get_provider_model_metadata(
     max_output_tokens = _coerce_int(declared.get("max_output_tokens"), 0)
     default_reasoning_effort = str(
         declared.get("default_reasoning_effort")
-        or (known.default_reasoning_effort if known is not None and responses_model_catalog_exact(model_id) else "")
+        or (
+            known.default_reasoning_effort
+            if known is not None and responses_model_catalog_exact(model_id, custom_catalog=custom_catalog)
+            else ""
+        )
     ).strip().lower()
     default_reasoning_summary = str(
         declared.get("default_reasoning_summary")
@@ -3050,7 +3065,11 @@ def _apply_model_provider_overrides(
     if "wire_api" in overrides:
         updates["wire_api"] = overrides["wire_api"]
     if "command_auth" in overrides:
-        updates["command_auth"] = overrides["command_auth"]
+        if provider_id.strip().lower() == "gcp" and isinstance(llm.command_auth, Mapping):
+            # gcp_command_config already incorporates model_providers.gcp.auth and credential_file.
+            pass
+        else:
+            updates["command_auth"] = overrides["command_auth"]
     if "aws" in overrides:
         updates["aws"] = overrides["aws"]
     if "env_key" in overrides:
@@ -3212,6 +3231,14 @@ def load_llm_settings(settings_data: dict[str, Any] | None = None, *, resolve_cr
     """从环境变量与 settings.json 加载 LLM 配置。"""
     if settings_data is None:
         settings_data = _load_effective_settings_json()
+    if not is_custom_model_catalog_scoped():
+        base_dir = cwd.expanduser().resolve() if isinstance(cwd, Path) else STATE_ROOT.resolve()
+        try:
+            _, scoped_entries = resolve_custom_model_catalog_from_settings(settings_data, base_dir=base_dir)
+        except ValueError as exc:
+            raise SettingsError(str(exc)) from exc
+        with scoped_custom_model_catalog(scoped_entries):
+            return load_llm_settings(settings_data, resolve_credentials=resolve_credentials, cwd=cwd)
     configured_raw = _configured_provider_raw(settings_data)
     configured_lower = configured_raw.lower()
     if configured_lower and configured_lower not in BUILTIN_PROVIDERS:

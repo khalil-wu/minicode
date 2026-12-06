@@ -810,12 +810,15 @@ class RunCommandTool(BaseTool):
                 and escalated
                 and native.command.sandbox_permissions == "require_escalated"
             )
+            resolved_profile = getattr(native.command, "resolved_profile", None)
+            if resolved_profile is None and hasattr(base_policy, "resolve"):
+                resolved_profile = base_policy.resolve(cwd=effective_cwd)
             return await self._execute_intercepted_apply_patch(
                 patch_text=patch_text,
                 cd_dir=cd_dir,
                 effective_cwd=effective_cwd,
                 base_policy=base_policy,
-                resolved_profile=native.command.resolved_profile,
+                resolved_profile=resolved_profile,
                 escalated=explicit_escalation_approved,
                 preserve_denied_reads=override == "escalated_sandbox_with_restrictions",
                 approved=approved,
@@ -895,7 +898,10 @@ class RunCommandTool(BaseTool):
         from backend.tools.apply_patch_parser import ApplyPatchError, patch_target_paths
         from backend.tools.path_resolution import _is_bypass_mode
 
-        if context is not None and context.permission.mode == "plan":
+        if context is not None and getattr(context, "cancel_event", None) is not None and context.cancel_event.is_set():
+            raise asyncio.CancelledError
+
+        if context is not None and getattr(context, "permission", None) is not None and context.permission.mode == "plan":
             return self._error_result("apply_patch is not allowed in plan mode.")
 
         try:
@@ -911,7 +917,7 @@ class RunCommandTool(BaseTool):
 
         # 1. Defense-in-depth approval check: sandboxed command auto-allow must
         # never bypass file-edit approval policy for unsandboxed host patch writes.
-        if context is not None and not approved:
+        if context is not None and getattr(context, "permission", None) is not None and not approved:
             permission = context.permission
             auto_edit_mode = (
                 _is_bypass_mode(context)
@@ -995,7 +1001,10 @@ class RunCommandTool(BaseTool):
         if isinstance(expected_hashes, dict):
             patch_args["_expected_hashes"] = expected_hashes
         # Keep the ORIGINAL context (never overwrite workspace_root with cd_dir).
-        return await ApplyPatchTool().execute(patch_args, context=context)
+        result = await ApplyPatchTool().execute(patch_args, context=context)
+        if not result.is_error:
+            result.runtime_metadata["intercepted_apply_patch"] = True
+        return result
 
     def _resolve_cwd(
         self,
@@ -1188,6 +1197,7 @@ class RunCommandTool(BaseTool):
             result = MonitorTool()._command_snapshot(
                 background_manager, bg_cmd.command_id, snapshot_args, conversation_id=conversation_id,
                 wall_time_seconds=round(max(0.0, time.monotonic() - started_monotonic), 4) if started_monotonic is not None else None,
+                consume_output=True,
             )
             result.result_kind = "command"
             if bg_cmd.lifecycle.error.get("kind") == "timeout":
@@ -1249,6 +1259,7 @@ class RunCommandTool(BaseTool):
             result = MonitorTool()._command_snapshot(
                 background_manager, bg_cmd.command_id, snapshot_args, conversation_id=conversation_id,
                 wall_time_seconds=round(max(0.0, time.monotonic() - started_monotonic), 4) if started_monotonic is not None else None,
+                consume_output=True,
             )
             result.runtime_metadata.update(
                 command_id=bg_cmd.command_id,
@@ -1817,6 +1828,12 @@ class ExecCommandTool(RunCommandTool):
         result = await super().execute(args, context=context)
         if not result.is_error:
             unified = result.runtime_metadata.get("unified_exec_output")
+            if not isinstance(unified, dict) and result.runtime_metadata.get("intercepted_apply_patch"):
+                unified = {
+                    "chunk_id": "",
+                    "wall_time_seconds": 0.0,
+                    "output": result.content,
+                }
             if isinstance(unified, dict):
                 unified = dict(unified)
                 if args.get("max_output_tokens") is None and isinstance(unified.get("output"), str):

@@ -242,22 +242,63 @@ class MonitorTool(BaseTool):
     ) -> ToolResult:
         if not command_id:
             return self._error_result("command_id is required when action is write_stdin.")
+        consumed_output = None
+        use_incremental = (
+            cursor is None
+            and approval_args.get("output_mode") is None
+            and callable(getattr(manager, "write_stdin_consume", None))
+        )
         try:
-            written = await manager.write_stdin(
-                command_id,
-                chars,
-                conversation_id=conversation_id,
-                close_stdin=close_stdin,
-                context=context,
-                authorize_input=lambda action: self._approve_terminal_input(action, context, approval_args),
-                wait_ms=wait_ms,
-                cursor=cursor,
-            )
+            if use_incremental:
+                raw_max_chars = approval_args.get("max_chars")
+                if raw_max_chars is not None:
+                    try:
+                        consume_max_chars = max(1, min(int(raw_max_chars), TASK_OUTPUT_MAX_CHARS))
+                    except (TypeError, ValueError):
+                        consume_max_chars = TASK_OUTPUT_DEFAULT_CHARS
+                else:
+                    try:
+                        tok_limit = parse_max_output_tokens(approval_args.get("max_output_tokens"), default=None)
+                    except ValueError as exc:
+                        return self._error_result(str(exc))
+                    consume_max_chars = (
+                        max(1, min(tok_limit * 4, TASK_OUTPUT_MAX_CHARS))
+                        if tok_limit is not None
+                        else TASK_OUTPUT_DEFAULT_CHARS
+                    )
+                written, consumed_output = await manager.write_stdin_consume(
+                    command_id,
+                    chars,
+                    conversation_id=conversation_id,
+                    close_stdin=close_stdin,
+                    context=context,
+                    authorize_input=lambda action: self._approve_terminal_input(action, context, approval_args),
+                    wait_ms=wait_ms,
+                    cursor=cursor,
+                    max_chars=consume_max_chars,
+                )
+            else:
+                written = await manager.write_stdin(
+                    command_id,
+                    chars,
+                    conversation_id=conversation_id,
+                    close_stdin=close_stdin,
+                    context=context,
+                    authorize_input=lambda action: self._approve_terminal_input(action, context, approval_args),
+                    wait_ms=wait_ms,
+                    cursor=cursor,
+                )
         except KeyError:
             return self._error_result(f"Background command '{command_id}' was not found.")
         except RuntimeError as exc:
             return self._error_result(str(exc))
-        result = self._command_snapshot(manager, command_id, approval_args, conversation_id=conversation_id)
+        result = self._command_snapshot(
+            manager,
+            command_id,
+            approval_args,
+            conversation_id=conversation_id,
+            consumed_output=consumed_output,
+        )
         result.runtime_metadata.update(stdin_bytes_written=written, stdin_closed=close_stdin)
         if chars or close_stdin:
             import time as _time
@@ -406,6 +447,8 @@ class MonitorTool(BaseTool):
         *,
         conversation_id: str,
         wall_time_seconds: float | None = None,
+        consume_output: bool = False,
+        consumed_output: Any = None,
     ) -> ToolResult:
         command = manager.get_status(command_id, conversation_id=conversation_id)
         if command is None:
@@ -422,7 +465,15 @@ class MonitorTool(BaseTool):
         next_cursor = None
         end_cursor = None
         more = False
-        if args.get("cursor") is not None:
+        if consumed_output is not None:
+            output = consumed_output.text
+            truncated = bool(consumed_output.truncated)
+            output_path = consumed_output.output_path
+            next_cursor = consumed_output.next_cursor
+            end_cursor = consumed_output.end_cursor
+            more = truncated
+            snapshot = (output, truncated, output_path)
+        elif args.get("cursor") is not None:
             try:
                 chunk = manager.get_output_chunk(command_id, conversation_id=conversation_id, cursor=args["cursor"], max_chars=max_chars)
             except (ValueError, OSError) as exc:
@@ -435,17 +486,25 @@ class MonitorTool(BaseTool):
             preview = manager.get_output_preview(command_id, conversation_id=conversation_id, max_chars=max_chars)
             output, next_cursor, more, end_cursor = preview
             snapshot = (output, more, command.output_path)
+            if consume_output and callable(getattr(manager, "mark_output_consumed", None)):
+                manager.mark_output_consumed(command_id, end_cursor, conversation_id=conversation_id)
         else:
             snapshot = manager.get_output_snapshot(
                 command_id, conversation_id=conversation_id, max_chars=max_chars,
             )
+            if consume_output and callable(getattr(manager, "mark_output_consumed", None)):
+                manager.mark_output_consumed(command_id, None, conversation_id=conversation_id)
         if snapshot is None:
             return self._error_result(f"Background command '{command_id}' was not found.")
         output, truncated, output_path = snapshot
-        total_output_bytes = int(getattr(command, "output_bytes", 0) or 0)
+        basis_output_bytes = (
+            int(getattr(consumed_output, "raw_bytes", 0) or 0)
+            if consumed_output is not None
+            else int(getattr(command, "output_bytes", 0) or 0)
+        )
         original_tokens = max(
             approx_token_count(output),
-            (total_output_bytes + 3) // 4 if total_output_bytes > 0 else 0,
+            (basis_output_bytes + 3) // 4 if basis_output_bytes > 0 else 0,
         )
         token_truncated = False
         if max_output_tokens is not None:

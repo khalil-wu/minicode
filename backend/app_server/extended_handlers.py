@@ -2180,6 +2180,19 @@ class AppServerExtendedHandlersMixin:
                 cwd=self.default_workspace,
                 verify_auth_command=verify_auth,
             )
+            runtime = getattr(self, "model_runtime", None)
+            if runtime is not None and callable(getattr(runtime, "refresh", None)):
+                from backend.config import load_config
+
+                fresh_cfg = await to_thread_cancel_safe(
+                    lambda: load_config(cwd=self.default_workspace, resolve_credentials=False)
+                )
+                snapshot = (
+                    fresh_cfg.config_layer_stack.effective_config()
+                    if fresh_cfg.config_layer_stack is not None
+                    else None
+                )
+                runtime.refresh(settings_snapshot=snapshot)
         except GcpSetupError as exc:
             err_data = {"reason": exc.reason} if exc.reason else None
             raise JsonRpcError(INVALID_REQUEST, str(exc), data=err_data) from exc
