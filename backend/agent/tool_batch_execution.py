@@ -432,7 +432,7 @@ async def _reject_tool_call(
     status: str = "blocked",
 ) -> AsyncIterator[AgentEvent]:
     """Flush pending auto-queue, emit a blocked tool-call event, and store the result."""
-    async for ev in _flush_queue(
+    async with aclosing(_flush_queue(
         auto_queue,
         ctx=runtime.ctx,
         state=runtime.state,
@@ -442,8 +442,9 @@ async def _reject_tool_call(
         permission_checker=runtime.permission_checker,
         permission_context=runtime.permission_context,
         approval_handler=runtime.approval_handler,
-    ):
-        yield ev
+    )) as child_events:
+        async for ev in child_events:
+            yield ev
     auto_queue.clear()
     epoch = started_epoch if started_epoch is not None else time.time()
     yield tool_call_start_event(
@@ -708,7 +709,7 @@ async def _execute_tool_batch(
             reason = execution_limit_reason.strip() or (
                 "Tool call was not executed because the explicit per-turn tool-call budget was exhausted."
             )
-            async for ev in _reject_tool_call(
+            async with aclosing(_reject_tool_call(
                 tc,
                 auto_queue,
                 _rejection_result(
@@ -728,15 +729,16 @@ async def _execute_tool_batch(
                 runtime=runtime,
                 started_epoch=started_epoch,
                 status="blocked",
-            ):
-                yield ev
+            )) as child_events:
+                async for ev in child_events:
+                    yield ev
             continue
         started_epoch = time.time()
         _tool_start_times(state)[tc.id] = started_epoch
 
         invalid_reason = invalid_tool_call_guard_reason(tc, tool_registry)
         if invalid_reason:
-            async for ev in _reject_tool_call(
+            async with aclosing(_reject_tool_call(
                 tc,
                 auto_queue,
                 _rejection_result(
@@ -751,8 +753,9 @@ async def _execute_tool_batch(
                 ),
                 runtime=runtime,
                 started_epoch=started_epoch,
-            ):
-                yield ev
+            )) as child_events:
+                async for ev in child_events:
+                    yield ev
             continue
 
         advertised_tool = _tool_for_call(tc, tool_registry)
@@ -761,7 +764,7 @@ async def _execute_tool_batch(
             state, tc, tool_registry
         )
         if required_reason:
-            async for ev in _reject_tool_call(
+            async with aclosing(_reject_tool_call(
                 tc,
                 auto_queue,
                 _invalid_call_result(
@@ -770,13 +773,14 @@ async def _execute_tool_batch(
                 ),
                 runtime=runtime,
                 started_epoch=started_epoch,
-            ):
-                yield ev
+            )) as child_events:
+                async for ev in child_events:
+                    yield ev
             continue
 
         policy_reason = toolset_policy_guard_reason(tc, tool_registry, tool_ctx)
         if policy_reason:
-            async for ev in _reject_tool_call(
+            async with aclosing(_reject_tool_call(
                 tc,
                 auto_queue,
                 _rejection_result(
@@ -795,21 +799,23 @@ async def _execute_tool_batch(
                 runtime=runtime,
                 started_epoch=started_epoch,
                 status="blocked",
-            ):
-                yield ev
+            )) as child_events:
+                async for ev in child_events:
+                    yield ev
             continue
 
         pre_tool_result = await _apply_pre_tool_hook(tc, tool_ctx)
         if pre_tool_result is not None:
-            async for ev in _reject_tool_call(
+            async with aclosing(_reject_tool_call(
                 tc,
                 auto_queue,
                 pre_tool_result,
                 runtime=runtime,
                 started_epoch=started_epoch,
                 status="blocked",
-            ):
-                yield ev
+            )) as child_events:
+                async for ev in child_events:
+                    yield ev
             continue
 
         scope_guard_reason = "" if cached_mcp_call else subagent_scope_guard_reason(tc, tool_registry, tool_ctx)
@@ -835,7 +841,7 @@ async def _execute_tool_batch(
                     tc.name, tc.arguments or {}
                 ),
             )
-            async for ev in _reject_tool_call(
+            async with aclosing(_reject_tool_call(
                 tc,
                 auto_queue,
                 _rejection_result(
@@ -851,8 +857,9 @@ async def _execute_tool_batch(
                 runtime=runtime,
                 started_epoch=started_epoch,
                 status="blocked",
-            ):
-                yield ev
+            )) as child_events:
+                async for ev in child_events:
+                    yield ev
             continue
 
         authorization = await _authorize_final_tool_request(
@@ -870,7 +877,7 @@ async def _execute_tool_batch(
         ):
             if authorization.request is not None:
                 _bind_final_tool_request(tc, authorization.request)
-            async for ev in _reject_tool_call(
+            async with aclosing(_reject_tool_call(
                 tc,
                 auto_queue,
                 _rejection_result(
@@ -890,8 +897,9 @@ async def _execute_tool_batch(
                 runtime=runtime,
                 started_epoch=started_epoch,
                 status="blocked",
-            ):
-                yield ev
+            )) as child_events:
+                async for ev in child_events:
+                    yield ev
             continue
         final_request = authorization.request
         permission_decision = authorization.permission_decision
@@ -970,7 +978,7 @@ async def _execute_tool_batch(
                     permission_denied_retry = denied_hook.retry
                 except Exception as exc:
                     logger.warning("permission_denied hook failed: %s", exc)
-            async for ev in _reject_tool_call(
+            async with aclosing(_reject_tool_call(
                 tc,
                 auto_queue,
                 _rejection_result(
@@ -988,8 +996,9 @@ async def _execute_tool_batch(
                 ),
                 runtime=runtime,
                 started_epoch=started_epoch,
-            ):
-                yield ev
+            )) as child_events:
+                async for ev in child_events:
+                    yield ev
             continue
 
         await _emit_tool_runtime_span(
@@ -1033,7 +1042,7 @@ async def _execute_tool_batch(
             auto_queue.append(tc)
             continue
 
-        async for ev in _flush_queue(
+        async with aclosing(_flush_queue(
             auto_queue,
             ctx=ctx,
             state=state,
@@ -1043,11 +1052,12 @@ async def _execute_tool_batch(
             permission_checker=permission_checker,
             permission_context=permission_context,
             approval_handler=approval_handler,
-        ):
-            yield ev
+        )) as child_events:
+            async for ev in child_events:
+                yield ev
         auto_queue = []
 
-        async for ev in execute_serial(
+        async with aclosing(execute_serial(
             tc,
             perm=perm,
             permission_decision=permission_decision,
@@ -1060,10 +1070,11 @@ async def _execute_tool_batch(
             approval_handler=approval_handler,
             skill_manager=skill_manager,
             iteration_id=iteration_id,
-        ):
-            yield ev
+        )) as child_events:
+            async for ev in child_events:
+                yield ev
 
-    async for ev in _flush_queue(
+    async with aclosing(_flush_queue(
         auto_queue,
         ctx=ctx,
         state=state,
@@ -1073,8 +1084,9 @@ async def _execute_tool_batch(
         permission_checker=permission_checker,
         permission_context=permission_context,
         approval_handler=approval_handler,
-    ):
-        yield ev
+    )) as child_events:
+        async for ev in child_events:
+            yield ev
 
 
 async def _maybe_retry_sandbox_denied(

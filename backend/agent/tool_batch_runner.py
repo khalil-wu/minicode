@@ -9,6 +9,7 @@ semantics.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 import time
 from typing import Any
 
@@ -62,7 +63,7 @@ class ToolBatchRunner:
 
         async def _traced_run() -> AsyncIterator[AgentEvent]:
             try:
-                async for event in execute_tool_batch(
+                async with aclosing(execute_tool_batch(
                     tool_calls,
                     ctx=self.ctx,
                     state=self.state,
@@ -75,8 +76,9 @@ class ToolBatchRunner:
                     prepared_tool_calls=prepared_tool_calls,
                     execution_limit=execution_limit,
                     execution_limit_reason=execution_limit_reason,
-                ):
-                    yield event
+                )) as events:
+                    async for event in events:
+                        yield event
             finally:
                 end_ms = max(started_ms, (time.monotonic() - trace.started) * 1000.0)
                 trace.record_span(
