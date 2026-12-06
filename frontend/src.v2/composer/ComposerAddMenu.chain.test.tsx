@@ -454,6 +454,111 @@ const queryComposer = (draft: string, appMode: "code" | "cowork" = "code") => {
   return { input, view, caret, insert, open };
 };
 
+const installSketchExport = () => {
+  const exports: Array<(blob: Blob | null) => void> = [];
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(),
+    lineTo: vi.fn(), stroke: vi.fn() } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(callback => { exports.push(callback); });
+  useAppStore.setState({ activeConversationDraftId: null, conversationDrafts: {} });
+  const open = async () => {
+    const trigger = screen.getByRole("button", { name: "添加文件等内容" });
+    fireEvent.mouseDown(trigger); fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "绘图 绘制草图" }));
+    const modal = await screen.findByTestId("composer-sketch-modal");
+    fireEvent.pointerDown(modal.querySelector("canvas")!, { clientX: 20, clientY: 20, pointerId: 1 });
+    fireEvent.pointerUp(modal.querySelector("canvas")!);
+    return modal;
+  };
+  const attach = () => fireEvent.click(screen.getByRole("button", { name: "附加 草图.png" }));
+  const finish = (index = 0, blob: Blob | null = new Blob(["sketch bytes"], { type: "image/png" })) =>
+    act(() => exports[index](blob));
+  return { exports, open, attach, finish };
+};
+
+it("attaches the actual Sketch export through the captured composer upload owner", async () => {
+  const sketch = installSketchExport();
+  queryComposer("Keep this draft"); await sketch.open(); sketch.attach();
+  expect(remote.audioUpload).not.toHaveBeenCalled();
+  sketch.finish();
+  expect(remote.audioUpload).toHaveBeenCalledOnce();
+  expect(remote.audioUpload.mock.calls[0][0][0]).toMatchObject({ name: "草图.png", type: "image/png", size: 12 });
+  expect(remote.audioUpload.mock.calls[0].slice(1)).toEqual([undefined,
+    { conversationId: "menu-owner", draftId: null, workspaceRoot: "C:/menu-project" }]);
+  expect(screen.queryByTestId("composer-sketch-modal")).toBeNull();
+  expect(useAppStore.getState().draft).toBe("Keep this draft");
+});
+
+it("rejects a pending Sketch export after navigating to a successor chat", async () => {
+  const sketch = installSketchExport();
+  queryComposer("Original draft"); await sketch.open(); sketch.attach();
+  act(() => useAppStore.setState({ conversationId: "next-sketch-owner", draft: "New owner draft" }));
+  sketch.finish();
+  expect(remote.audioUpload).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("composer-sketch-modal")).toBeNull();
+  expect(useAppStore.getState()).toMatchObject({ draft: "New owner draft", attachments: [] });
+});
+
+it.each([
+  { conversationId: "next-sketch-owner" }, { workingDirectory: "C:/next-sketch-project" },
+  { activeConversationDraftId: "next-sketch-draft" }, { pendingConversationSwitchId: "next-sketch-owner" },
+])("retires Sketch export across a switch and return: %j", async patch => {
+  const sketch = installSketchExport();
+  queryComposer("Original draft"); await sketch.open(); sketch.attach();
+  act(() => {
+    useAppStore.setState(patch);
+    useAppStore.setState({ conversationId: "menu-owner", workingDirectory: "C:/menu-project", activeConversationDraftId: null,
+      pendingConversationSwitchId: null, draft: "Returned draft" });
+  });
+  sketch.finish();
+  expect(remote.audioUpload).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("composer-sketch-modal")).toBeNull();
+  expect(useAppStore.getState().draft).toBe("Returned draft");
+});
+
+it("keeps a successor Sketch modal open when an old export callback arrives", async () => {
+  const sketch = installSketchExport();
+  queryComposer("Original draft"); await sketch.open(); sketch.attach();
+  act(() => useAppStore.setState({ conversationId: "next-sketch-owner", draft: "New owner draft" }));
+  const successor = await sketch.open();
+  sketch.finish();
+  expect(remote.audioUpload).not.toHaveBeenCalled();
+  expect(screen.getByTestId("composer-sketch-modal")).toBe(successor);
+  sketch.attach(); sketch.finish(1);
+  expect(remote.audioUpload).toHaveBeenCalledOnce();
+  expect(remote.audioUpload.mock.calls[0][2].conversationId).toBe("next-sketch-owner");
+  expect(screen.queryByTestId("composer-sketch-modal")).toBeNull();
+  expect(useAppStore.getState().draft).toBe("New owner draft");
+});
+
+it.each(["cancel", "unmount"] as const)("ignores a Sketch export callback after %s", async action => {
+  const sketch = installSketchExport();
+  queryComposer("Keep this draft"); await sketch.open(); sketch.attach();
+  if (action === "cancel") fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  else cleanup();
+  sketch.finish();
+  expect(remote.audioUpload).not.toHaveBeenCalled();
+  expect(useAppStore.getState().draft).toBe("Keep this draft");
+});
+
+it("keeps a Sketch export valid while its own draft materializes into its conversation", async () => {
+  const sketch = installSketchExport();
+  const draftId = "sketch-draft";
+  const context: ConversationDraftContext = { id: draftId, workspaceRoot: "C:/menu-project", bindWorkspace: true, appMode: "code",
+    permissionMode: "confirm", permissionEdited: false, selectionLoading: false, selectionError: null, modelSelection: { mode: "default" } };
+  useAppStore.setState({ conversationId: null, activeConversationDraftId: draftId, conversationDrafts: { [draftId]: context } });
+  queryComposer("Draft sketch"); const modal = await sketch.open(); sketch.attach();
+  act(() => useAppStore.setState({ conversationDrafts: { [draftId]: { ...context, conversationId: "sketch-created", materializing: true } },
+    pendingConversationSwitchId: "sketch-created" }));
+  act(() => useAppStore.setState({ conversationId: "sketch-created", activeConversationDraftId: null, pendingConversationSwitchId: null,
+    conversationDrafts: { [draftId]: { ...context, conversationId: "sketch-created", adopted: true, materializing: false } } }));
+  expect(screen.getByTestId("composer-sketch-modal")).toBe(modal);
+  sketch.finish();
+  expect(remote.audioUpload).toHaveBeenCalledOnce();
+  expect(remote.audioUpload.mock.calls[0].slice(1)).toEqual([undefined,
+    { conversationId: "", draftId, workspaceRoot: "C:/menu-project" }]);
+  expect(useAppStore.getState().draft).toBe("Draft sketch");
+});
+
 const installAudioRecorder = (deferStop = false) => {
   const stopTrack = vi.fn();
   const stream = { getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream;

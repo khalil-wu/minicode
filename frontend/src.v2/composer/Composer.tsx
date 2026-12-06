@@ -376,7 +376,26 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   });
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const [activeSlashCard, setActiveSlashCard] = useState<ComposerSlashCardKind | null>(null);
-  const [sketchOpen, setSketchOpen] = useState(false);
+  const [sketch, setSketch] = useState<{ owner: CapturedComposerOwner; id: number } | null>(null);
+  const sketchOwnerRef = useRef<CapturedComposerOwner | null>(null);
+  const sketchIdRef = useRef(0);
+  const closeSketch = useCallback(() => {
+    sketchOwnerRef.current = null;
+    setSketch(null);
+  }, []);
+  const openSketch = useCallback(() => {
+    if (minimal || useAppStore.getState().pendingConversationSwitchId) return;
+    const owner = captureComposerOwner();
+    sketchOwnerRef.current = owner;
+    setSketch({ owner, id: ++sketchIdRef.current });
+  }, [minimal]);
+  useEffect(() => {
+    const unsubscribe = useAppStore.subscribe(() => {
+      const owner = sketchOwnerRef.current;
+      if (owner && !audioOwnerIsCurrent(owner, true)) closeSketch();
+    });
+    return () => { unsubscribe(); sketchOwnerRef.current = null; };
+  }, [closeSketch]);
   const [worktreeGuideOpen, setWorktreeGuideOpen] = useState(false);
   const [worktreeTipDismissed, setWorktreeTipDismissed] = useState(() => {
     try { return typeof localStorage !== "undefined" && localStorage.getItem(WORKTREE_TIP_DISMISSED_KEY) === "1"; } catch { return false; }
@@ -2026,6 +2045,13 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     }
 
     if (slashPanelOpen) {
+      if (value === "/sketch") {
+        setSelectedSlashCommand(null);
+        setDraft(draft.replace(/^\s*\/[\w-]+\s*/, ""));
+        closeSlashPanel(); setMenuFilter("");
+        openSketch();
+        return;
+      }
       if (value === "/goal" && useAppStore.getState().slashCommands.some(command => command.name === "goal" && command.source === "builtin")) {
         if (!enterComposerGoalMode()) return;
         setSelectedSlashCommand(null);
@@ -2450,7 +2476,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       setActiveSlashCard(kind);
     };
     const onAddPhotos = () => { if (!minimal) photoInputRef.current?.click(); };
-    const onOpenSketch = () => { if (!minimal) setSketchOpen(true); };
+    const onOpenSketch = () => openSketch();
     const onToggleAudioRecord = () => { if (!minimal) startOrStopAudioRecording(); };
     const onDirMissing = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceRoot?: string; missing?: boolean }>).detail;
@@ -2502,7 +2528,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       window.removeEventListener("composer:start-voice-mode", onStartVoiceMode);
       window.removeEventListener("composer:capture-region-screenshot", onCaptureRegion);
     };
-  }, [hasPendingApproval, locale, minimal, startOrStopAudioRecording, tr]);
+  }, [hasPendingApproval, locale, minimal, openSketch, startOrStopAudioRecording, tr]);
 
   const activeRemoteHost = window.__MINICODE_RUNTIME__?.remoteHost;
   const matchedRemoteConnection = useMemo(() => {
@@ -3187,11 +3213,17 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           }}
         />
       )}
-      {sketchOpen && (
+      {sketch && (
         <Suspense fallback={null}>
           <ComposerSketchModal
-            onClose={() => setSketchOpen(false)}
-            onAttach={(file) => uploadComposerFiles([file])}
+            key={sketch.id}
+            isAvailable={() => sketchOwnerRef.current === sketch.owner && audioOwnerIsCurrent(sketch.owner, true)}
+            onClose={() => { if (sketchOwnerRef.current === sketch.owner) closeSketch(); }}
+            onAttach={(file) => {
+              if (sketchOwnerRef.current === sketch.owner && audioOwnerIsCurrent(sketch.owner, true)) {
+                uploadComposerFiles([file], undefined, sketch.owner);
+              }
+            }}
           />
         </Suspense>
       )}
